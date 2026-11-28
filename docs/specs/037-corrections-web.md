@@ -50,8 +50,10 @@ name now reads "61.0 → 94.0 corrected".
 
 - Nothing is stored and nothing is written to the cache. The operation runs on the series'
   corrected layer at its highest approved version, exactly as `apply_repair` would.
-- `shown` is the window widened by a quarter of its length on each side (inside what was
-  read); `before` and `after` are that range of the base and of the result, downsampled to
+- `shown` is the window widened by a quarter of its length on each side; where that wider
+  read would pass the row limit it is clipped to what the computation reads. The repair
+  itself gets exactly the rows `apply_repair` reads, so a preview is refused exactly when
+  the job would fail. `before` and `after` are that range of the base and of the result, downsampled to
   `width` like the chart's points (M4), gaps as nulls.
 - Validation and errors as for proposing (422 with the core's message); more rows than
   `TABAYYUN_CORRECTION_MAX_ROWS` is 422 `window_too_large`; a cache error is 503; viewers
@@ -62,7 +64,8 @@ name now reads "61.0 → 94.0 corrected".
 URL keys added: `layer` (`raw`, omitted, or `corrected@latest`).
 
 - **Header.** The score reads "61.0" as today; with a `corrected_score` it reads
-  "61.0 → 94.0 corrected", with the title "Raw and corrected layer scored with the same
+  "61.0 → 94.0 corrected" (the left number is then the raw layer scored the same way,
+  `corrected_score.raw`, so the two compare), with the title "Raw and corrected layer scored with the same
   checks, version 3".
 - **Layer switch.** Shown when the series has a `corrected_score` or an approved
   correction: two buttons "Raw" and "Corrected" (`aria-pressed`), which set `layer`. The
@@ -84,9 +87,10 @@ URL keys added: `layer` (`raw`, omitted, or `corrected@latest`).
 - **Corrections list** (everybody): newest first: version, state (badge), repair in words,
   window, who proposed it and when, the counts once computed, the error when failed. A
   proposed one is polled every two seconds until it is computed or failed. Opening one
-  shows reason, ranges, the decision (who, when, note) and its preview (asked again for its
-  repair and window while it is not decided).
-  - Editors get "Approve" and "Reject" (with an optional note) on a computed one, and
+  shows reason, ranges, the decision (who, when, note) and, for editors, its preview (asked
+  again for its repair and window while it is not decided; the route is the editor's).
+  - In the opened correction editors get "Approve" and "Reject" (with an optional note)
+    on a computed one, and
     "Reject" on a proposed one. 409 `stale` reads "Another correction of this window was
     approved since this one was computed. Propose it again." with "Propose again", which
     fills the form from it. After an approval the series, its scores and the chart are
@@ -115,16 +119,16 @@ URL keys added: `layer` (`raw`, omitted, or `corrected@latest`).
 
 ## Acceptance criteria
 
-- [ ] The preview route returns counts, ranges and both curves, stores nothing, and refuses
+- [x] The preview route returns counts, ranges and both curves, stores nothing, and refuses
       as above.
-- [ ] An editor marks a window by drag, by typing or from a finding, previews and proposes;
+- [x] An editor marks a window by drag, by typing or from a finding, previews and proposes;
       the list shows the correction and follows it to `computed`.
-- [ ] Approve, reject, the `stale` message with "Propose again", and the refresh of score
+- [x] Approve, reject, the `stale` message with "Propose again", and the refresh of score
       and chart after an approval.
-- [ ] The layer switch reads the corrected layer in chart and profile and is kept in the URL.
-- [ ] The score pair is shown when the series has a corrected score.
-- [ ] A viewer sees the list and the switch and no form or buttons.
-- [ ] The flow is seen in Chromium against a local api, light and dark and at phone width.
+- [x] The layer switch reads the corrected layer in chart and profile and is kept in the URL.
+- [x] The score pair is shown when the series has a corrected score.
+- [x] A viewer sees the list and the switch and no form or buttons.
+- [x] The flow is seen in Chromium against a local api, light and dark and at phone width.
 
 ## Test cases
 
@@ -139,7 +143,17 @@ URL keys added: `layer` (`raw`, omitted, or `corrected@latest`).
 
 ## Implementation notes
 
-(filled in when done)
+- Written with the code (28 Nov): the left number of the score pair, the clipping of
+  `shown`, the preview only for editors and the decision buttons inside the opened
+  correction were decided while building; the reasons are in the sections above.
+- `compute` and the preview share one plan, repair and result path in
+  `services/corrections.py`; only `compute` writes.
+- The corrections list lives under the series' query key, so one invalidation after an
+  approval reads series, chart, profile, findings and the list again; the page then reads
+  the series every 2 s (up to 60 s) until the corrected score carries the approved version.
+- uPlot breaks a line only between a null's index neighbours; in the preview's joined
+  data those belong to the other curve, so breaks are spread over them.
+- The preview route is in the tenancy guard's `ROUTES` (`tests/db/test_rls.py`).
 
 ## Out of scope
 
