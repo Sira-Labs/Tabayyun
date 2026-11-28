@@ -1,0 +1,556 @@
+// Corrections on the series page (spec 037): the API's types and calls, the seven repair
+// operations in plain words with their fields, and the form's model. Pure functions, so the
+// page and its tests share them.
+import { ApiError, apiGet, apiSend } from "./api";
+import type { Range } from "./seriesChart";
+import type { Page } from "./types";
+
+export type CorrectionStatus = "proposed" | "computed" | "failed" | "approved" | "rejected";
+
+export const METHODS = [
+  "mask",
+  "clamp",
+  "dedupe",
+  "impute.linear",
+  "impute.like_day",
+  "align.resample",
+  "transform.affine",
+] as const;
+export type Method = (typeof METHODS)[number];
+
+export type CorrectionStats = { rows: number; changed: number; added: number; removed: number; unrepaired: number };
+/** A run of touched samples; `from` and `to` are ns strings, half-open. */
+export type CorrectionRange = { from: string; to: string; changed: number; added: number; removed: number };
+export type Person = { id: string; name: string | null };
+export type Params = Record<string, string | number | boolean | null>;
+
+/** A correction as the API returns it; `ranges` only from the single-correction route. */
+export type Correction = {
+  id: string;
+  series_id: string;
+  version: number;
+  status: CorrectionStatus;
+  method: string;
+  params: Params;
+  window: { from: string; to: string };
+  reason: string;
+  finding_id: string | null;
+  base_version: number | null;
+  stats: CorrectionStats | null;
+  error: string | null;
+  proposed_by: Person | null;
+  decided_by: Person | null;
+  decision_note: string | null;
+  created_at: string;
+  computed_at: string | null;
+  decided_at: string | null;
+  ranges?: CorrectionRange[];
+};
+
+/** A curve of the preview: ns strings, `values` null where the line breaks. */
+export type Curve = { ts: string[]; values: (number | null)[]; n_raw: number };
+
+/** `POST /api/series/{id}/corrections/preview`. */
+export type PreviewResponse = {
+  window: { from: string; to: string };
+  shown: { from: string; to: string };
+  base_version: number | null;
+  stats: CorrectionStats;
+  ranges: CorrectionRange[];
+  before: Curve;
+  after: Curve;
+};
+
+/** What a preview and a proposal share. */
+export type OperationBody = { method: Method; params: Params; from: string; to: string };
+export type ProposalBody = OperationBody & { reason: string; finding_id: string | null };
+
+const id = encodeURIComponent;
+
+export const correctionsApi = {
+  /** The series' corrections, newest version first (the first 200). */
+  list: (seriesId: string) => apiGet<Page<Correction>>(`/api/series/${id(seriesId)}/corrections?limit=200`),
+  get: (correctionId: string) => apiGet<Correction>(`/api/corrections/${id(correctionId)}`),
+  preview: (seriesId: string, body: OperationBody, width: number) =>
+    apiSend<PreviewResponse>("POST", `/api/series/${id(seriesId)}/corrections/preview`, { ...body, width }),
+  propose: (seriesId: string, body: ProposalBody) => apiSend<Correction>("POST", `/api/series/${id(seriesId)}/corrections`, body),
+  approve: (correctionId: string, note: string | null) =>
+    apiSend<Correction>("POST", `/api/corrections/${id(correctionId)}/approve`, { note }),
+  reject: (correctionId: string, note: string | null) =>
+    apiSend<Correction>("POST", `/api/corrections/${id(correctionId)}/reject`, { note }),
+};
+
+/** Query keys; the list lives under the series' key, so reading the series again reads it too. */
+export const correctionKeys = {
+  list: (seriesId: string) => ["series", seriesId, "corrections"] as const,
+  detail: (correctionId: string) => ["corrections", correctionId] as const,
+  preview: (correctionId: string, width: number) => ["corrections", correctionId, "preview", width] as const,
+};
+
+/** How often the list is read while a correction is being computed; tests shorten it. */
+export const correctionPolling = { intervalMs: 2000 };
+
+/** How often and how long the page looks for the corrected layer's score after an approval. */
+export const rescorePolling = { intervalMs: 2000, timeoutMs: 60_000 };
+
+// ---- durations ----
+
+const NS_PER_S = 1e9;
+const UNIT_NS = { s: NS_PER_S, m: 60 * NS_PER_S, h: 3600 * NS_PER_S, d: 86_400 * NS_PER_S } as const;
+const PIECE = /(\d+)\s*([smhd])/gy;
+// 2^53: beyond it a number of ns is no longer exact, and no duration here is that long (104 days).
+const MAX_DURATION_NS = Number.MAX_SAFE_INTEGER;
+
+/** A duration typed as `15m`, `1h`, `1d` or `1h 30m` in ns; null for anything else, and for zero. */
+export function parseDuration(text: string): number | null {
+  const s = text.trim().toLowerCase();
+  if (!s) return null;
+  let total = 0;
+  let at = 0;
+  while (at < s.length) {
+    PIECE.lastIndex = at;
+    const m = PIECE.exec(s);
+    if (!m) return null;
+    total += Number(m[1]) * UNIT_NS[m[2] as keyof typeof UNIT_NS];
+    at = PIECE.lastIndex;
+    while (s[at] === " ") at++;
+  }
+  return total > 0 && total <= MAX_DURATION_NS ? total : null;
+}
+
+/** A duration in ns as it is typed: `90m` reads `1h 30m`. Empty for what cannot be typed. */
+export function durationText(ns: number): string {
+  if (!Number.isFinite(ns) || ns <= 0 || ns % NS_PER_S !== 0) return "";
+  const parts: string[] = [];
+  let rest = ns;
+  for (const unit of ["d", "h", "m", "s"] as const) {
+    const n = Math.floor(rest / UNIT_NS[unit]);
+    if (n > 0) parts.push(`${n}${unit}`);
+    rest -= n * UNIT_NS[unit];
+  }
+  return parts.join(" ");
+}
+
+// ---- the operations ----
+
+/** The form's fields besides the window and the reason. */
+export type OperationField = "min" | "max" | "keep" | "maxGap" | "days" | "sameWeekday" | "grid" | "scale" | "offset";
+
+export type Operation = {
+  method: Method;
+  /** The operation in plain words, as the select and the list show it. */
+  label: string;
+  /** One sentence on what it does to the samples of the window. */
+  help: string;
+  fields: readonly OperationField[];
+};
+
+export const OPERATIONS: readonly Operation[] = [
+  { method: "mask", label: "Mask (mark as bad)", help: "Every sample of the window keeps its value and is marked bad.", fields: [] },
+  {
+    method: "clamp",
+    label: "Clamp to limits",
+    help: "Values below the minimum or above the maximum are set to it. Without either, the series' physical limits are used.",
+    fields: ["min", "max"],
+  },
+  {
+    method: "dedupe",
+    label: "Remove duplicate timestamps",
+    help: "Of several samples at one timestamp, one is kept.",
+    fields: ["keep"],
+  },
+  {
+    method: "impute.linear",
+    label: "Fill gaps on a straight line",
+    help: "Missing samples are estimated on the line between their neighbours.",
+    fields: ["maxGap"],
+  },
+  {
+    method: "impute.like_day",
+    label: "Fill gaps like the same time on other days",
+    help: "Missing samples are estimated from the same time of day on the days before and after.",
+    fields: ["days", "sameWeekday"],
+  },
+  { method: "align.resample", label: "Resample to a grid", help: "The window gets one sample per step of the grid.", fields: ["grid"] },
+  {
+    method: "transform.affine",
+    label: "Scale and shift",
+    help: "Every value v becomes scale × v + offset.",
+    fields: ["scale", "offset"],
+  },
+];
+
+const BY_METHOD = new Map<string, Operation>(OPERATIONS.map((o) => [o.method, o]));
+
+export function isMethod(value: string): value is Method {
+  return BY_METHOD.has(value);
+}
+
+export function operationOf(method: Method): Operation {
+  return BY_METHOD.get(method)!;
+}
+
+export const KEEP = ["first", "last", "mean"] as const;
+export type Keep = (typeof KEEP)[number];
+export const LIKE_DAY_DEFAULT_DAYS = 4;
+export const LIKE_DAY_MAX_DAYS = 60;
+export const MAX_REASON = 2000;
+
+// ---- the form ----
+
+/** What the form edits: text fields stay text until they are sent. */
+export type CorrectionForm = {
+  method: Method;
+  /** The window as datetime-local text (local time, seconds). */
+  from: string;
+  to: string;
+  /** The window as it was marked (drag, finding, visible range), exact to the ns; it holds
+   * while the two texts still show it. */
+  exact: Range | null;
+  reason: string;
+  findingId: string | null;
+  min: string;
+  max: string;
+  keep: Keep;
+  maxGap: string;
+  days: string;
+  sameWeekday: boolean;
+  grid: string;
+  scale: string;
+  offset: string;
+};
+
+export function emptyForm(): CorrectionForm {
+  return {
+    method: "impute.linear",
+    from: "",
+    to: "",
+    exact: null,
+    reason: "",
+    findingId: null,
+    min: "",
+    max: "",
+    keep: "first",
+    maxGap: "",
+    days: String(LIKE_DAY_DEFAULT_DAYS),
+    sameWeekday: false,
+    grid: "",
+    scale: "1",
+    offset: "0",
+  };
+}
+
+const NS_PER_MS = 1e6;
+
+/** A datetime-local value with seconds (local time) of an ns instant. */
+export function localSeconds(ns: number): string {
+  const d = new Date(ns / NS_PER_MS);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/** The form with its window set to a marked range. */
+export function withWindow(form: CorrectionForm, range: Range): CorrectionForm {
+  const exact = { from: Math.round(range.from), to: Math.round(range.to) };
+  return { ...form, exact, from: localSeconds(exact.from), to: localSeconds(exact.to) };
+}
+
+/** The form's window in ns: the marked one while the texts still show it, else the texts'.
+ * Null when a bound is missing, malformed, or `to` is not after `from`. */
+export function windowOf(form: Pick<CorrectionForm, "from" | "to" | "exact">): Range | null {
+  if (form.exact && localSeconds(form.exact.from) === form.from && localSeconds(form.exact.to) === form.to) return form.exact;
+  const from = Date.parse(form.from) * NS_PER_MS;
+  const to = Date.parse(form.to) * NS_PER_MS;
+  return Number.isFinite(from) && Number.isFinite(to) && to > from ? { from, to } : null;
+}
+
+/** Where the form shows a message. */
+export type FormField = "window" | "reason" | "method" | OperationField;
+export type FormErrors = Partial<Record<FormField, string>>;
+
+const number = (text: string): number | null => {
+  const t = text.trim();
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+};
+
+const DURATION_HINT = "Type a duration such as 15m, 1h or 1d.";
+
+/** What is wrong with the operation's fields and the window; empty when a preview can be asked. */
+export function operationErrors(form: CorrectionForm): FormErrors {
+  const out: FormErrors = {};
+  if (!form.from || !form.to) out.window = "Mark a window on the chart or enter From and To.";
+  else if (!windowOf(form)) out.window = "To must be later than From.";
+  switch (form.method) {
+    case "clamp": {
+      const min = number(form.min);
+      const max = number(form.max);
+      if (form.min.trim() && min === null) out.min = "Enter a number, or leave it empty.";
+      if (form.max.trim() && max === null) out.max = "Enter a number, or leave it empty.";
+      if (min !== null && max !== null && min > max) out.max = "The maximum must not be below the minimum.";
+      break;
+    }
+    case "impute.linear":
+      if (form.maxGap.trim() && parseDuration(form.maxGap) === null) out.maxGap = DURATION_HINT;
+      break;
+    case "impute.like_day": {
+      const days = number(form.days);
+      if (days === null || !Number.isInteger(days) || days < 1 || days > LIKE_DAY_MAX_DAYS) out.days = `Enter a whole number from 1 to ${LIKE_DAY_MAX_DAYS}.`;
+      break;
+    }
+    case "align.resample":
+      if (parseDuration(form.grid) === null) out.grid = DURATION_HINT;
+      break;
+    case "transform.affine": {
+      const scale = number(form.scale);
+      if (scale === null) out.scale = "Enter a number.";
+      else if (scale === 0) out.scale = "The scale must not be zero.";
+      if (number(form.offset) === null) out.offset = "Enter a number.";
+      break;
+    }
+    default:
+      break;
+  }
+  return out;
+}
+
+/** What keeps the form from being proposed: the operation's errors and the reason's. */
+export function formErrors(form: CorrectionForm): FormErrors {
+  const out = operationErrors(form);
+  const reason = form.reason.trim();
+  if (!reason) out.reason = "Say why this correction is right.";
+  else if (reason.length > MAX_REASON) out.reason = `At most ${MAX_REASON} characters.`;
+  return out;
+}
+
+/** The operation's parameters as the API takes them: durations in ns as strings. */
+export function paramsOf(form: CorrectionForm): Params {
+  switch (form.method) {
+    case "clamp": {
+      const out: Params = {};
+      const min = number(form.min);
+      const max = number(form.max);
+      if (min !== null) out.min = min;
+      if (max !== null) out.max = max;
+      return out;
+    }
+    case "dedupe":
+      return { keep: form.keep };
+    case "impute.linear": {
+      const gap = parseDuration(form.maxGap);
+      return gap === null ? {} : { max_gap_ns: String(gap) };
+    }
+    case "impute.like_day":
+      return { days: Number(form.days), same_weekday: form.sameWeekday };
+    case "align.resample":
+      return { grid_ns: String(parseDuration(form.grid) ?? 0) };
+    case "transform.affine":
+      return { scale: Number(form.scale), offset: Number(form.offset) };
+    default:
+      return {};
+  }
+}
+
+/** The preview's body of a form without operation errors, else null. */
+export function operationBody(form: CorrectionForm): OperationBody | null {
+  const window = windowOf(form);
+  if (!window || Object.keys(operationErrors(form)).length > 0) return null;
+  return { method: form.method, params: paramsOf(form), from: String(window.from), to: String(window.to) };
+}
+
+/** The proposal of a valid form, else null. */
+export function proposalBody(form: CorrectionForm): ProposalBody | null {
+  const body = operationBody(form);
+  if (!body || Object.keys(formErrors(form)).length > 0) return null;
+  return { ...body, reason: form.reason.trim(), finding_id: form.findingId };
+}
+
+/** The form filled from a correction, to propose it again. */
+export function formOfCorrection(c: Pick<Correction, "method" | "params" | "window" | "reason" | "finding_id">): CorrectionForm {
+  const p = c.params;
+  const text = (v: unknown, fallback: string) => (typeof v === "number" || typeof v === "string" ? String(v) : fallback);
+  const duration = (v: unknown) => (v === null || v === undefined ? "" : durationText(Number(v)));
+  const base = emptyForm();
+  const form: CorrectionForm = {
+    ...base,
+    method: isMethod(c.method) ? c.method : base.method,
+    reason: c.reason,
+    findingId: c.finding_id,
+    min: text(p.min, ""),
+    max: text(p.max, ""),
+    keep: (KEEP as readonly unknown[]).includes(p.keep) ? (p.keep as Keep) : "first",
+    maxGap: duration(p.max_gap_ns),
+    days: text(p.days, base.days),
+    sameWeekday: p.same_weekday === true,
+    grid: duration(p.grid_ns),
+    scale: text(p.scale, base.scale),
+    offset: text(p.offset, base.offset),
+  };
+  return withWindow(form, { from: Number(c.window.from), to: Number(c.window.to) });
+}
+
+/** The preview's body of a stored correction, or null for a method this page does not know. */
+export function bodyOfCorrection(c: Pick<Correction, "method" | "params" | "window">): OperationBody | null {
+  return isMethod(c.method) ? { method: c.method, params: c.params, from: c.window.from, to: c.window.to } : null;
+}
+
+// ---- words ----
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
+/** "12 samples added, 0 changed, 0 removed; 0 could not be estimated". */
+export function countsSentence(stats: CorrectionStats): string {
+  const n = (v: number) => v.toLocaleString("en-US");
+  return `${plural(stats.added, "sample")} added, ${n(stats.changed)} changed, ${n(stats.removed)} removed; ${n(stats.unrepaired)} could not be estimated`;
+}
+
+/** A stored correction's repair in words, with the parameters that were set. */
+export function operationWords(method: string, params: Params): string {
+  if (!isMethod(method)) return method;
+  const label = operationOf(method).label;
+  const num = (v: unknown) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumSignificantDigits: 6 }) : String(v));
+  const has = (key: string) => params[key] !== undefined && params[key] !== null;
+  const notes: string[] = [];
+  switch (method) {
+    case "clamp":
+      if (has("min")) notes.push(`minimum ${num(params.min)}`);
+      if (has("max")) notes.push(`maximum ${num(params.max)}`);
+      if (notes.length === 0) notes.push("the series' physical limits");
+      break;
+    case "dedupe":
+      notes.push(`keep the ${typeof params.keep === "string" ? params.keep : "first"}`);
+      break;
+    case "impute.linear":
+      if (has("max_gap_ns")) notes.push(`gaps up to ${durationText(Number(params.max_gap_ns)) || `${String(params.max_gap_ns)} ns`}`);
+      break;
+    case "impute.like_day": {
+      const days = typeof params.days === "number" ? params.days : LIKE_DAY_DEFAULT_DAYS;
+      notes.push(`${plural(days, "day")} before and after${params.same_weekday === true ? ", same weekday" : ""}`);
+      break;
+    }
+    case "align.resample":
+      if (has("grid_ns")) notes.push(`every ${durationText(Number(params.grid_ns)) || `${String(params.grid_ns)} ns`}`);
+      break;
+    case "transform.affine":
+      notes.push(`× ${num(params.scale ?? 1)}, + ${num(params.offset ?? 0)}`);
+      break;
+    default:
+      break;
+  }
+  return notes.length ? `${label} (${notes.join(", ")})` : label;
+}
+
+export const STATUS_WORDS: Record<CorrectionStatus, string> = {
+  proposed: "being computed",
+  computed: "computed, waiting for a decision",
+  failed: "failed",
+  approved: "approved",
+  rejected: "rejected",
+};
+
+// ---- errors ----
+
+export const STALE_TEXT = "Another correction of this window was approved since this one was computed. Propose it again.";
+
+const DECISION_TEXT: Record<string, string> = {
+  stale: STALE_TEXT,
+  not_computed: "This correction is no longer waiting for a decision.",
+  already_decided: "This correction was already decided.",
+};
+
+export function isStale(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.message === "stale";
+}
+
+/** What a refused approval or rejection means, or the API's text. */
+export function decisionErrorText(error: unknown): string | null {
+  if (!error) return null;
+  if (error instanceof ApiError) {
+    if (error.status === 403) return "Only editors of the workspace decide corrections.";
+    return DECISION_TEXT[error.message] ?? error.message;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+export type CorrectionErrors = { fields: FormErrors; other: string | null };
+
+// Which field a 422 line of the API is about, by the name it mentions; the first match wins.
+const FIELD_HINTS: readonly [RegExp, FormField][] = [
+  [/\breason\b/, "reason"],
+  [/\bmax_gap_ns\b/, "maxGap"],
+  [/\bgrid_ns\b/, "grid"],
+  [/\bsame_weekday\b/, "sameWeekday"],
+  [/\bdays\b/, "days"],
+  [/\bkeep\b|unknown variant .*`first`/, "keep"],
+  [/\bscale\b/, "scale"],
+  [/\boffset\b/, "offset"],
+  [/\bclamp\b.*above max/, "max"],
+  [/\bclamp\b/, "min"],
+  [/^(from|to)\b|\bto must be later than from\b|\bwindow\b/, "window"],
+];
+
+const BODY_FIELDS: Record<string, FormField> = { from: "window", to: "window", reason: "reason", method: "method", params: "method" };
+
+type Item = { loc?: (string | number)[]; msg?: string; field?: string; message?: string };
+
+/** The API's answer to a refused preview or proposal, by the form's fields: a 422 with the
+ * core's message goes to the field it names (to the repair when it names none), FastAPI's
+ * list to the field of each item. */
+export function correctionErrors(error: unknown): CorrectionErrors {
+  const out: CorrectionErrors = { fields: {}, other: null };
+  if (!error) return out;
+  if (!(error instanceof ApiError)) {
+    out.other = error instanceof Error ? error.message : String(error);
+    return out;
+  }
+  const detail = (error.body as { detail?: unknown } | null)?.detail;
+  if (error.status === 403) out.other = "Only editors of the workspace correct series.";
+  else if (error.status === 503) out.other = "The data store cannot be read right now. Try again in a moment.";
+  else if (error.status !== 422) out.other = error.message;
+  else if (detail === "window_too_large") out.fields.window = "This window holds too many samples to correct at once. Choose a shorter one.";
+  else if (detail === "finding_not_found") out.other = "The finding this correction was started from no longer exists. Clear it and propose again.";
+  else if (typeof detail === "string") {
+    const field = FIELD_HINTS.find(([re]) => re.test(detail))?.[1] ?? "method";
+    out.fields[field] = detail;
+  } else if (Array.isArray(detail)) {
+    const rest: string[] = [];
+    for (const item of detail as Item[]) {
+      const name = item.field ?? item.loc?.filter((p) => p !== "body")[0];
+      const msg = item.message ?? item.msg ?? "invalid";
+      const field = typeof name === "string" ? BODY_FIELDS[name] : undefined;
+      if (field) out.fields[field] = out.fields[field] ? `${out.fields[field]}; ${msg}` : msg;
+      else rest.push(name === undefined ? msg : `${name}: ${msg}`);
+    }
+    if (rest.length) out.other = rest.join("; ");
+  } else out.other = error.message;
+  return out;
+}
+
+// ---- the preview's chart ----
+
+type Column = (number | null | undefined)[];
+
+/** A break (`null`) spreads over the x's next to it that the curve has no point at: uPlot
+ * draws a gap between a null's neighbours in the joined x's, which are the other curve's. */
+function spreadBreaks(column: Column): Column {
+  const out = [...column];
+  for (let i = 0; i < column.length; i++) {
+    if (column[i] !== null) continue;
+    for (let j = i - 1; j >= 0 && out[j] === undefined; j--) out[j] = null;
+    for (let j = i + 1; j < out.length && out[j] === undefined; j++) out[j] = null;
+  }
+  return out;
+}
+
+/** uPlot's aligned data of a preview: x in seconds over both curves, then before and after.
+ * A curve without a point at an x has `undefined` there, which its line passes through;
+ * `null` is where it breaks. */
+export function previewPlotData(preview: Pick<PreviewResponse, "before" | "after">): [number[], Column, Column] {
+  const xs = [...new Set([...preview.before.ts, ...preview.after.ts].map(Number))].sort((a, b) => a - b);
+  const column = (curve: Curve) => {
+    const at = new Map(curve.ts.map((t, i) => [Number(t), curve.values[i] ?? null] as const));
+    return spreadBreaks(xs.map((x) => (at.has(x) ? at.get(x)! : undefined)));
+  };
+  return [xs.map((x) => x / NS_PER_S), column(preview.before), column(preview.after)];
+}

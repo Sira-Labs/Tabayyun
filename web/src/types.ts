@@ -66,6 +66,8 @@ export type Finding = {
 /** Where a public example series comes from (spec 019). */
 export type ExampleSource = { source?: string; url?: string; licence?: string; notes?: string };
 
+export type CorrectedScore = { overall: number; computed_at: string; version: number; raw: { overall: number } };
+
 export type Series = {
   id: string;
   source_id: string;
@@ -86,6 +88,8 @@ export type Series = {
   /** Free-form metadata; `example` is set by `deploy/examples/public.py` (spec 019). */
   metadata?: { example?: ExampleSource } & Record<string, unknown>;
   latest_score: { overall: number; computed_at: string } | null;
+  /** The corrected layer's score at `version` and the raw layer scored the same way (spec 036). */
+  corrected_score?: CorrectedScore | null;
   open_findings: number;
   n_runs: number;
   last_run_at: string | null;

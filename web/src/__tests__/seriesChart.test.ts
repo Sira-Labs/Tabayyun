@@ -5,11 +5,13 @@ import {
   atLeastMin,
   findingRects,
   keyAction,
+  layerOfSearch,
   pan,
   presetRange,
   rangeOfSearch,
   requestWidth,
   rugSegments,
+  searchOfLayer,
   searchOfRange,
   toPlotData,
   validateSeriesPageSearch,
@@ -88,6 +90,18 @@ describe("URL search", () => {
     expect(validateSeriesPageSearch({ from: "200", to: "100" })).toEqual({});
     expect(validateSeriesPageSearch({ from: "1e9", to: "2e9", finding: "x" })).toEqual({});
     expect(validateSeriesPageSearch({ from: "100" })).toEqual({});
+  });
+
+  it("keeps the corrected layer and leaves raw out", () => {
+    expect(validateSeriesPageSearch({ layer: "corrected@latest" })).toEqual({ layer: "corrected@latest" });
+    expect(validateSeriesPageSearch({ from: "100", to: "200", layer: "corrected@latest" })).toEqual({ from: "100", to: "200", layer: "corrected@latest" });
+    for (const layer of ["raw", "corrected@v2", "corrected", "", 3, null]) expect(validateSeriesPageSearch({ layer })).toEqual({});
+    expect(layerOfSearch({})).toBe("raw");
+    expect(layerOfSearch({ layer: "raw" })).toBe("raw");
+    expect(layerOfSearch({ layer: "corrected@latest" })).toBe("corrected@latest");
+    expect(searchOfLayer("raw")).toEqual({});
+    expect(searchOfLayer("corrected@latest")).toEqual({ layer: "corrected@latest" });
+    expect(layerOfSearch(searchOfLayer(layerOfSearch({ layer: "corrected@latest" })))).toBe("corrected@latest");
   });
 
   it("round-trips a range", () => {
