@@ -1,5 +1,5 @@
 """Correction endpoints (spec 035): propose a repair of a window of a series, list and read
-corrections, approve or reject one.
+corrections, approve or reject one; and the preview of a repair (spec 037).
 
 Reading needs any role in the workspace; proposing and deciding need its editor role.
 """
@@ -20,9 +20,10 @@ from tabayyun.authz import Principal, ReadScope, Scope, WriteScope, get_principa
 from tabayyun.db import for_org
 from tabayyun.db.models import Correction, Series
 from tabayyun.services import corrections as service
-from tabayyun.services import rescoring
+from tabayyun.services import rescoring, series_chart
 from tabayyun.services import series as series_service
 from tabayyun.services.admin import audit
+from tabayyun.services.cache import CacheError
 
 router = APIRouter(prefix="/api", tags=["corrections"])
 log = structlog.get_logger()
@@ -42,6 +43,19 @@ class CorrectionCreate(BaseModel):
     to: int | str
     reason: str
     finding_id: str | None = None
+
+
+class CorrectionPreview(BaseModel):
+    """Body of `POST /api/series/{id}/corrections/preview`: a proposal without reason and
+    finding, and the width in pixels the curves are downsampled to."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    method: str = Field(min_length=1, max_length=service.MAX_METHOD)
+    params: dict[str, Any] = {}
+    from_: int | str = Field(alias="from")
+    to: int | str
+    width: int = Field(default=800, ge=100, le=4000)
 
 
 class Decision(BaseModel):
@@ -158,6 +172,65 @@ async def propose_correction(
             computed = await fresh.get(Correction, correction.id)
             return await _out(fresh, computed or correction, ranges=False)
     return await _out(session, correction, ranges=False)
+
+
+async def _curve(batch: Any, shown: tuple[int, int], width: int, interval_ns: int | None) -> dict[str, Any]:
+    """Rows as the chart's points: M4 to `width` buckets, ns as strings, gaps as nulls."""
+    points = await series_chart.chart_points(batch, *shown, width, interval_ns)
+    return {"ts": [str(t) for t in points.ts], "values": points.values, "n_raw": points.n_raw}
+
+
+@router.post("/series/{series_id}/corrections/preview")
+async def preview_correction(
+    series_id: str,
+    body: CorrectionPreview,
+    request: Request,
+    session: SessionDep,
+    scope: WriteScope,
+) -> dict[str, Any]:
+    """What a correction would do (spec 037): its counts and ranges, and the curve before and
+    after around its window. Nothing is stored and nothing is written to the cache.
+
+    422 with the core's message for a refused operation, 422 `window_too_large` above
+    `TABAYYUN_CORRECTION_MAX_ROWS`, 503 `cache_unavailable` when the store cannot be read.
+    """
+    series = await _series(session, scope, series_id)
+    state = request.app.state
+    try:
+        proposal = service.validate_preview(
+            series, method=body.method, params=body.params, from_=body.from_, to=body.to
+        )
+        found = await service.preview(
+            session, state.run_cache, series, proposal, state.settings.correction_max_rows
+        )
+    except service.WindowTooLargeError as exc:
+        raise HTTPException(status_code=422, detail=exc.code) from exc
+    except service.InvalidCorrectionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except CacheError as exc:
+        # As for the chart: the store's own message goes to the log only.
+        log.warning("series.cache_read_failed", series_id=str(series.id), error=str(exc))
+        raise HTTPException(status_code=503, detail="cache_unavailable") from exc
+    shown = (found.shown_start_ns, found.shown_end_ns)
+    interval = series.expected_interval_ns
+    return {
+        "window": {"from": str(found.start_ns), "to": str(found.end_ns)},
+        "shown": {"from": str(shown[0]), "to": str(shown[1])},
+        "base_version": found.base_version,
+        "stats": found.stats,
+        "ranges": [
+            {
+                "from": str(r["start_ns"]),
+                "to": str(r["end_ns"]),
+                "changed": r["changed"],
+                "added": r["added"],
+                "removed": r["removed"],
+            }
+            for r in found.ranges
+        ],
+        "before": await _curve(found.before, shown, body.width, interval),
+        "after": await _curve(found.after, shown, body.width, interval),
+    }
 
 
 @router.get("/series/{series_id}/corrections")
