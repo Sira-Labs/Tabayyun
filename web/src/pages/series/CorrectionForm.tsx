@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { buttonClass } from "../../components/Brand";
 import {
   KEEP,
@@ -49,7 +49,11 @@ type Props = {
   width: number;
   /** The summary of the finding the window was taken from, when it is still known. */
   findingSummary: string | null;
+  /** The proposal was stored. The form is reset and closed by the caller. Not called when
+   * the form was changed while the request ran: that newer draft stays. */
   onProposed: (correction: Correction) => void;
+  /** Called for every stored proposal, also one whose form has moved on. */
+  onStored?: (correction: Correction) => void;
 };
 
 /** A labelled field with its message underneath. */
@@ -79,7 +83,7 @@ const MISSING: Partial<Record<FormField, string>> = { window: "mark a window", r
 /** "Correct a window": the window (marked on the chart, typed, or the visible one), the
  * repair with its fields, the reason; a preview of what it would do, and the proposal
  * (spec 037). */
-export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting, onSelecting, visible, width, findingSummary, onProposed }: Props) {
+export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting, onSelecting, visible, width, findingSummary, onProposed, onStored }: Props) {
   const queryClient = useQueryClient();
   // Fields the user has left: their messages show from then on.
   const [touched, setTouched] = useState<ReadonlySet<FormField>>(new Set());
@@ -98,12 +102,19 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
   });
   const propose = useMutation({
     mutationFn: (v: { body: ProposalBody; key: string }) => correctionsApi.propose(seriesId, v.body),
-    onSuccess: (made) => {
+    onSuccess: (made, sent) => {
       void queryClient.invalidateQueries({ queryKey: correctionKeys.list(seriesId) });
+      onStored?.(made);
+      // A form that was changed while the request ran is a newer draft: it stays.
+      if (latestKey.current !== sent.key) return;
       preview.reset();
       setTouched(new Set());
       onProposed(made);
     },
+  });
+  const latestKey = useRef(bodyKey);
+  useEffect(() => {
+    latestKey.current = bodyKey;
   });
 
   // An answer belongs to the form it was asked for: a change of the window, the repair or

@@ -238,6 +238,23 @@ describe("series.corrections", () => {
     expect(within(section).getByText(/Resample to a grid \(every 15m\)/)).toBeTruthy();
   });
 
+  it("keeps a form that was changed while its proposal was on the way", async () => {
+    const fake = backend();
+    const { user, section } = await page(fake);
+    const form = await openForm(user, section);
+    setWindow(form, T0, T0 + 4 * H);
+    await user.type(within(form).getByLabelText("Reason"), "first");
+    let answer: (r: Response) => void = () => {};
+    fake.onPropose = () => new Promise<Response>((resolve) => (answer = resolve));
+    await user.click(within(form).getByRole("button", { name: "Propose" }));
+    await waitFor(() => expect(fake.proposals).toHaveLength(1));
+    await user.type(within(form).getByLabelText("Reason"), " and more");
+    answer(json(correction({ version: 1, status: "proposed", reason: "first" }), 201));
+    expect(await within(section).findByText("Correction proposed as version 1.")).toBeTruthy();
+    // The newer draft is still there, open, with what was typed since.
+    expect((within(section).getByLabelText("Reason") as HTMLTextAreaElement).value).toBe("first and more");
+  });
+
   it("lists the corrections and follows a proposed one until it is computed", async () => {
     const proposed = correction({ status: "proposed", stats: null, computed_at: null, version: 2, id: "c0000000-0000-4000-8000-000000000002" });
     const failed = correction({ status: "failed", stats: null, error: "window too large", version: 1 });

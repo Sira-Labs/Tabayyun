@@ -122,8 +122,8 @@ export function Corrections(props: Props) {
             visible={props.visible}
             width={props.width ?? 800}
             findingSummary={props.findingSummary}
+            onStored={(made) => setStatus(`Correction proposed as version ${made.version}.`)}
             onProposed={(made) => {
-              setStatus(`Correction proposed as version ${made.version}.`);
               setOpenId(made.id);
               props.onProposed(made);
               onFormOpen(false);

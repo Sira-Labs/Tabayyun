@@ -239,7 +239,7 @@ export function SeriesDetail() {
                     dragMarks={selecting}
                   />
                 </Suspense>
-                <ChartLegend chart={shown} band={band} series={s} layer={layer} marked={marked !== null} />
+                <ChartLegend chart={shown} band={band} series={s} marked={marked !== null} />
               </>
             ) : shown && !shown.extent ? (
               <EmptyState sourceId={sourceId} sourceType={source.data?.type} />
@@ -280,7 +280,7 @@ export function SeriesDetail() {
         </div>
         <aside className="space-y-4">
           {s && <MetadataPanel series={s} />}
-          <ProfilePanel profile={profile.data} error={profile.error} layer={layer} />
+          <ProfilePanel profile={profile.data} error={profile.error} />
           <BaselinePanel key={seriesId} seriesId={seriesId} />
         </aside>
       </div>
@@ -453,19 +453,20 @@ function RangeBar({ range, extent, onRange, onBack, canGoBack }: RangeBarProps) 
 }
 
 /** Which layer the chart shows, in words. */
-function layerWords(chart: ChartResponse, layer: Layer): string {
-  if (layer !== CORRECTED || chart.layer !== CORRECTED) return "Raw layer";
+function layerWords(chart: ChartResponse): string {
+  // The answer's own layer: a chart kept while another layer loads (or fails) keeps its name.
+  if (chart.layer !== CORRECTED) return "Raw layer";
   return chart.layer_version ? `Corrected layer, version ${chart.layer_version}` : "Corrected layer: no correction is approved yet, so this is the raw data";
 }
 
-type LegendProps = { chart: ChartResponse; band: Band | null; series: Series; layer: Layer; marked: boolean };
+type LegendProps = { chart: ChartResponse; band: Band | null; series: Series; marked: boolean };
 
-function ChartLegend({ chart, band, series, layer, marked }: LegendProps) {
+function ChartLegend({ chart, band, series, marked }: LegendProps) {
   const limits = series.physical_min !== null || series.physical_max !== null;
   return (
     <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
       <span data-testid="chart-layer" className="font-medium text-slate-900 dark:text-slate-100">
-        {layerWords(chart, layer)}
+        {layerWords(chart)}
       </span>
       <span>
         {formatNumber(chart.n_raw)} samples, {formatNumber(chart.ts.length)} drawn
@@ -621,7 +622,7 @@ function MetadataPanel({ series: s }: { series: Series }) {
   );
 }
 
-function ProfilePanel({ profile, error, layer }: { profile: ProfileResponse | undefined; error: unknown; layer: Layer }) {
+function ProfilePanel({ profile, error }: { profile: ProfileResponse | undefined; error: unknown }) {
   const p = profile?.profile;
   const counts = profile?.quality_counts;
   const total = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;
@@ -634,7 +635,7 @@ function ProfilePanel({ profile, error, layer }: { profile: ProfileResponse | un
       <ErrorLine error={error} prefix="Could not load the profile" />
       {window && (
         <p className="mb-2 text-xs text-slate-600 dark:text-slate-400">
-          {layer === CORRECTED ? "Corrected layer, " : ""}
+          {profile?.layer === CORRECTED ? "Corrected layer, " : ""}
           {formatLocalTime(window.from)} to {formatLocalTime(window.to)}, without bad-quality samples
         </p>
       )}
