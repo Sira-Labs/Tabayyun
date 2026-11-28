@@ -101,20 +101,22 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
     mutationFn: (v: { body: OperationBody; key: string }) => correctionsApi.preview(seriesId, v.body, width),
   });
   const propose = useMutation({
-    mutationFn: (v: { body: ProposalBody; key: string }) => correctionsApi.propose(seriesId, v.body),
+    mutationFn: (v: { body: ProposalBody; key: string; draft: string }) => correctionsApi.propose(seriesId, v.body),
     onSuccess: (made, sent) => {
       void queryClient.invalidateQueries({ queryKey: correctionKeys.list(seriesId) });
       onStored?.(made);
       // A form that was changed while the request ran is a newer draft: it stays.
-      if (latestKey.current !== sent.key) return;
+      if (latestDraft.current !== sent.draft) return;
       preview.reset();
       setTouched(new Set());
       onProposed(made);
     },
   });
-  const latestKey = useRef(bodyKey);
+  // The whole form as typed, not the body: a space after the reason is an edit too.
+  const draftKey = JSON.stringify(form);
+  const latestDraft = useRef(draftKey);
   useEffect(() => {
-    latestKey.current = bodyKey;
+    latestDraft.current = draftKey;
   });
 
   // An answer belongs to the form it was asked for: a change of the window, the repair or
@@ -127,7 +129,7 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (body && bodyKey && !propose.isPending) propose.mutate({ body, key: bodyKey });
+    if (body && bodyKey && !propose.isPending) propose.mutate({ body, key: bodyKey, draft: draftKey });
   };
   const askPreview = () => {
     if (opBody && opKey) preview.mutate({ body: opBody, key: opKey });
