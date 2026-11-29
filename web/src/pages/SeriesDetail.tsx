@@ -260,6 +260,7 @@ export function SeriesDetail() {
               selecting={draft.selecting}
               onSelecting={(on) => patchDraft({ selecting: on })}
               visible={range}
+              layer={layer}
               width={width}
               findingSummary={draftFinding?.summary ?? null}
               focusKey={draft.focusKey}

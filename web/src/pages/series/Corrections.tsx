@@ -17,10 +17,12 @@ import {
   type CorrectionStatus,
 } from "../../corrections";
 import { formatDuration, formatLocalTime } from "../../format";
-import type { Range } from "../../seriesChart";
+import type { AwaitedPublication } from "../../publishing";
+import type { Layer, Range } from "../../seriesChart";
 import { ErrorLine, dangerButtonClass, inputClass, panelClass } from "../admin/ui";
 import { CorrectionForm } from "./CorrectionForm";
 import { CorrectionPreview, RangesTable } from "./CorrectionPreview";
+import { DownloadMenu, Published } from "./Publish";
 
 const mutedClass = "text-slate-600 dark:text-slate-400";
 
@@ -66,6 +68,8 @@ type Props = {
   selecting: boolean;
   onSelecting: (on: boolean) => void;
   visible: Range | null;
+  /** The layer the chart shows: a download is of it. */
+  layer: Layer;
   width: number | null;
   findingSummary: string | null;
   /** Counts up when the form was filled from elsewhere (a finding): it then takes the focus. */
@@ -75,12 +79,14 @@ type Props = {
   onProposed: (correction: Correction) => void;
 };
 
-/** The series page's "Corrections" section: the form for editors and the list for everybody (spec 037). */
+/** The series page's "Corrections" section: the form for editors and the list for everybody
+ * (spec 037); the download and the series' publications (spec 038). */
 export function Corrections(props: Props) {
   const { seriesId, canWrite, formOpen, onFormOpen, focusKey } = props;
   const corrections = useCorrections(seriesId);
   const [openId, setOpenId] = useState<string | null>(null);
   const [status, setStatus] = useState("");
+  const [awaited, setAwaited] = useState<AwaitedPublication | null>(null);
   const formHeading = useRef<HTMLHeadingElement>(null);
   const items = corrections.data?.items ?? [];
 
@@ -96,11 +102,14 @@ export function Corrections(props: Props) {
         <h2 id="corrections-heading" className="text-base font-semibold">
           Corrections
         </h2>
-        {canWrite && (
-          <button type="button" className={buttonClass} aria-expanded={formOpen} onClick={() => onFormOpen(!formOpen)}>
-            Correct a window
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <DownloadMenu seriesId={seriesId} layer={props.layer} range={props.visible} />
+          {canWrite && (
+            <button type="button" className={buttonClass} aria-expanded={formOpen} onClick={() => onFormOpen(!formOpen)}>
+              Correct a window
+            </button>
+          )}
+        </div>
       </div>
       <p className={`text-sm ${mutedClass}`}>
         A correction repairs a window as a new version of the corrected layer; the raw data is never changed. Any editor of the workspace approves
@@ -152,11 +161,16 @@ export function Corrections(props: Props) {
               unit={props.unit}
               width={props.width ?? 800}
               onProposeAgain={props.onProposeAgain}
-              onApproved={props.onApproved}
+              onApproved={(approved) => {
+                // The approval's job publishes the series: look for its publications for a while.
+                setAwaited({ correctionId: approved.id, since: Date.now() });
+                props.onApproved(approved);
+              }}
             />
           ))}
         </ul>
       )}
+      <Published seriesId={seriesId} canWrite={canWrite} hasCorrected={items.some((c) => c.status === "approved")} waiting={awaited} />
     </section>
   );
 }

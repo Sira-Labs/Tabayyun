@@ -5,12 +5,19 @@ import { authApi } from "../../auth";
 import { Audit } from "./Audit";
 import { Members } from "./Members";
 import { PasskeyGate } from "./PasskeyGate";
+import { PublishTargets } from "./PublishTargets";
 import { Teams } from "./Teams";
 import { Workspaces } from "./Workspaces";
 
-export type AdminTab = "members" | "workspaces" | "teams" | "audit";
-export const ADMIN_TABS: AdminTab[] = ["members", "workspaces", "teams", "audit"];
-const TAB_LABELS: Record<AdminTab, string> = { members: "Members", workspaces: "Workspaces", teams: "Teams", audit: "Audit log" };
+export type AdminTab = "members" | "workspaces" | "teams" | "publish" | "audit";
+export const ADMIN_TABS: AdminTab[] = ["members", "workspaces", "teams", "publish", "audit"];
+const TAB_LABELS: Record<AdminTab, string> = {
+  members: "Members",
+  workspaces: "Workspaces",
+  teams: "Teams",
+  publish: "Publish targets",
+  audit: "Audit log",
+};
 
 const route = getRouteApi("/_app/admin");
 
@@ -18,8 +25,9 @@ const tabClass = "rounded px-3 py-2 text-sm font-medium hover:bg-slate-200 dark:
 const tabActive = "bg-slate-200 text-slate-900 dark:bg-slate-800 dark:text-white";
 
 /** `/admin` (spec 014): members and invitations, workspaces and their access, teams, and the
- * audit log. Org admins see every tab; workspace admins see their workspaces and its log. A
- * missing passkey sign-in shows the gate instead. */
+ * audit log; the current workspace's publish targets (spec 038). Org admins see every tab;
+ * workspace admins see their workspaces, the publish targets and the log. A missing passkey
+ * sign-in shows the gate instead. */
 export function Admin() {
   const { tab } = route.useSearch();
   const me = useQuery({ queryKey: ["me"], queryFn: authApi.me, retry: false, staleTime: 60_000 });
@@ -32,7 +40,7 @@ export function Admin() {
     enabled: me.isSuccess,
     retry: false,
   });
-  const tabs = isOrgAdmin ? ADMIN_TABS : (["workspaces", "audit"] as AdminTab[]);
+  const tabs = isOrgAdmin ? ADMIN_TABS : (["workspaces", "publish", "audit"] as AdminTab[]);
   const current = tabs.includes(tab ?? "members") ? (tab ?? tabs[0]) : tabs[0];
 
   return (
@@ -65,6 +73,7 @@ export function Admin() {
           {current === "members" && <Members myRole={role} />}
           {current === "workspaces" && <Workspaces isOrgAdmin={isOrgAdmin} isOwner={role === "owner"} />}
           {current === "teams" && <Teams />}
+          {current === "publish" && <PublishTargets />}
           {current === "audit" && <Audit isOrgAdmin={isOrgAdmin} />}
         </>
       )}

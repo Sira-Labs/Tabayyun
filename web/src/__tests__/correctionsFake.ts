@@ -1,5 +1,7 @@
-// A fake backend of the series page with corrections (spec 037), shared by its tests.
+// A fake backend of the series page with corrections (spec 037), publications and downloads
+// (spec 038), shared by its tests.
 import type { Correction, PreviewResponse } from "../corrections";
+import type { Publication, PublishTarget } from "../publishing";
 import type { ChartResponse, ProfileResponse } from "../seriesChart";
 import type { Finding, Series } from "../types";
 import { json, stubFetch } from "./helpers";
@@ -116,6 +118,39 @@ export function preview(body: { from: string; to: string }): PreviewResponse {
   };
 }
 
+export const TARGET_ID = "70000000-0000-4000-8000-000000000001";
+
+export function target(overrides: Partial<PublishTarget> = {}): PublishTarget {
+  return {
+    id: TARGET_ID,
+    name: "Billing export",
+    type: "parquet",
+    config: { folder: "billing" },
+    enabled: true,
+    created_at: "2026-01-02T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+    ...overrides,
+  };
+}
+
+export function publication(overrides: Partial<Publication> = {}): Publication {
+  return {
+    id: "b0000000-0000-4000-8000-000000000001",
+    series_id: SID,
+    target: { id: TARGET_ID, name: "Billing export", type: "parquet" },
+    correction_id: "c0000000-0000-4000-8000-000000000001",
+    version: 3,
+    status: "published",
+    rows: 1234,
+    location: "w1/billing/f-12-5e7a1c2b.parquet",
+    error: null,
+    requested_by: { id: "u1", name: "Ana" },
+    created_at: "2026-01-04T09:00:00Z",
+    finished_at: "2026-01-04T09:00:02Z",
+    ...overrides,
+  };
+}
+
 type Body = Record<string, unknown>;
 
 export type Fake = {
@@ -129,15 +164,43 @@ export type Fake = {
   previews: Body[];
   proposals: Body[];
   decisions: { id: string; action: string; body: Body }[];
+  /** The workspace's publish targets and the series' publications, newest first. */
+  targets: PublishTarget[];
+  publications: Publication[];
+  publicationReads: number;
+  publishes: Body[];
+  exports: URLSearchParams[];
   /** Answers that replace the default ones, each used for every request while set. */
   onPreview?: (body: Body) => unknown;
   onPropose?: (body: Body) => unknown;
   onDecide?: (id: string, action: string) => unknown;
+  onPublish?: (body: Body) => unknown;
+  onExport?: (q: URLSearchParams) => unknown;
 };
 
 /** The series page's backend; `role` is the caller's role in the workspace. */
-export function backend({ role = "editor", corrections = [] }: { role?: "viewer" | "editor" | "admin"; corrections?: Correction[] } = {}): Fake {
-  const fake: Fake = { corrections, series: series(), charts: [], profiles: [], seriesReads: 0, lists: 0, previews: [], proposals: [], decisions: [] };
+export function backend({
+  role = "editor",
+  corrections = [],
+  targets = [],
+  publications = [],
+}: { role?: "viewer" | "editor" | "admin"; corrections?: Correction[]; targets?: PublishTarget[]; publications?: Publication[] } = {}): Fake {
+  const fake: Fake = {
+    corrections,
+    series: series(),
+    charts: [],
+    profiles: [],
+    seriesReads: 0,
+    lists: 0,
+    previews: [],
+    proposals: [],
+    decisions: [],
+    targets,
+    publications,
+    publicationReads: 0,
+    publishes: [],
+    exports: [],
+  };
   const bodyOf = (init?: RequestInit) => JSON.parse(String(init?.body ?? "{}")) as Body;
   stubFetch((url, init) => {
     const [path = "", query = ""] = url.split("?");
@@ -185,6 +248,36 @@ export function backend({ role = "editor", corrections = [] }: { role?: "viewer"
     if (path === `/api/series/${SID}/corrections`) {
       fake.lists += 1;
       return { items: fake.corrections, next_cursor: null };
+    }
+    if (path === "/api/publish-targets") return { items: fake.targets };
+    if (path === `/api/series/${SID}/publications`) {
+      fake.publicationReads += 1;
+      return { items: fake.publications };
+    }
+    if (path === `/api/series/${SID}/publish` && method === "POST") {
+      const body = bodyOf(init);
+      fake.publishes.push(body);
+      if (fake.onPublish) return fake.onPublish(body);
+      const to = fake.targets.find((t) => t.id === body.target_id)!;
+      const made = publication({
+        id: `b0000000-0000-4000-8000-0000000000${10 + fake.publications.length}`,
+        target: { id: to.id, name: to.name, type: to.type },
+        correction_id: null,
+        status: "queued",
+        version: null,
+        rows: null,
+        location: null,
+        finished_at: null,
+      });
+      fake.publications = [made, ...fake.publications];
+      return json(made, 202);
+    }
+    if (path === `/api/series/${SID}/export`) {
+      fake.exports.push(q);
+      if (fake.onExport) return fake.onExport(q);
+      const format = q.get("format") ?? "parquet";
+      const layer = q.get("layer") ? "corrected-v3" : "raw";
+      return new Response("file", { headers: { "Content-Disposition": `attachment; filename="f-12-${layer}.${format}"` } });
     }
     const one = /^\/api\/corrections\/([^/]+)(?:\/(approve|reject))?$/.exec(path);
     if (one) {
