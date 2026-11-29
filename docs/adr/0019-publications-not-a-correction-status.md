@@ -26,10 +26,11 @@ every approved correction laid over the raw rows.
   so a publication with version 2 need not contain version 1) and not from times (a
   correction approved while a publication runs has an earlier `decided_at` than the
   publication's `finished_at` and may still be missing from it).
-- What holds instead: every approval causes its own publication to every enabled target,
-  which is linked to the correction (`correction_id`) and reads the layer after the
-  approval is committed, so it contains that correction. "Is this correction published to
-  this target?" is answered by that record.
+- `correction_id` names what caused an attempt, nothing more: every approval causes one
+  publication per enabled target. Such an attempt can still be `queued` or `failed`; and
+  once `published`, it wrote the layer as composed after that approval, in which a later
+  approved correction of an overlapping window may cover the first one's rows. It is no
+  proof that the correction's values are in the copy.
 - Everything else in ADR-0010 holds: publishing goes to separate destinations and never to
   the source, and every read names its layer.
 

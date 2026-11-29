@@ -714,8 +714,8 @@ starts; the plan is the backlog until then.
         unique index); a cancelled publication waits for its writer thread, so the lock
         covers the rename; a workspace folder that is a link elsewhere is refused.
       - A publication records the version it read, not which corrections were in it;
-        neither versions nor times infer that. The publication an approval causes carries
-        its `correction_id` and reads the layer after the approval.
+        neither versions nor times infer that. `correction_id` names what caused an
+        attempt, not what the copy contains.
       - Not done: a reaper for a publication left `queued` by a lost worker.
 - [ ] Owner, optional: give `tabayyun-worker` on staging a persistent directory at
       `/data/published` and set `TABAYYUN_PUBLISH_ROOT=/data/published`

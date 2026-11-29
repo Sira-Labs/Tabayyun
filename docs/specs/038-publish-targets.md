@@ -115,8 +115,9 @@ publication (the route above).
    them. A publication replaces the target's earlier copy of that series (the file, or
    the series' rows of that target in one transaction). A publication records the
    version it read, not which corrections were in it; neither versions nor times say that
-   (ADR-0019). The publication an approval causes carries its `correction_id` and reads
-   the layer after the approval is committed, so it contains that correction.
+   (ADR-0019). `correction_id` names the approval that caused an attempt and is no
+   proof that the correction's values are in the copy: the attempt may be queued or
+   failed, and a later correction of an overlapping window may cover its rows.
 2. **The source is never written.** Targets are a folder under the publish root or
    Tabayyun's own table; there is no target type that names a source.
 3. **A correction's status does not change** by publishing: what was published where is
