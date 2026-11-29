@@ -36,9 +36,12 @@ services:
       TABAYYUN_TIMESCALE: ${TABAYYUN_TIMESCALE:-auto}
       # File-drop sources (spec 026): the worker scans them; the api too with TABAYYUN_INLINE_JOBS.
       TABAYYUN_FILE_SOURCES_ROOT: /data/files
+      # Parquet publish targets (spec 038): written by the worker; by the api with inline jobs.
+      TABAYYUN_PUBLISH_ROOT: /data/published
     volumes:
       - cache:/data/cache
       - ${TABAYYUN_DROP_DIR:-./drop}:/data/files:ro
+      - ${TABAYYUN_PUBLISH_DIR:-published}:/data/published
     depends_on:
       postgres:
         condition: service_healthy
@@ -56,10 +59,14 @@ services:
       TABAYYUN_TIMESCALE: ${TABAYYUN_TIMESCALE:-auto}
       # File-drop sources (spec 026) read under this folder, mounted read-only below.
       TABAYYUN_FILE_SOURCES_ROOT: /data/files
+      # Parquet publish targets (spec 038) write under this folder, mounted below.
+      TABAYYUN_PUBLISH_ROOT: /data/published
     volumes:
       - cache:/data/cache
       # The host folder files are dropped into; Tabayyun only reads it.
       - ${TABAYYUN_DROP_DIR:-./drop}:/data/files:ro
+      # Published Parquet files: the `published` volume, or a host folder the consumers read.
+      - ${TABAYYUN_PUBLISH_DIR:-published}:/data/published
     depends_on:
       api:
         condition: service_healthy
@@ -84,4 +91,5 @@ services:
 volumes:
   pgdata:
   cache:
+  published:
   caddy_data:
