@@ -5,7 +5,7 @@ import { ApiError, api } from "../api";
 import { compareSearchOfFinding } from "../compare/findings";
 import { MAX_SERIES, searchOfState } from "../compare/url";
 import { SeverityBadge } from "../components/Badges";
-import { emptyForm, formOfCorrection, rescorePolling, windowOf, withWindow, type Correction, type CorrectionForm } from "../corrections";
+import { emptyForm, formOfCorrection, rescorePolling, scoreIncludes, windowOf, withWindow, type Awaited, type Correction, type CorrectionForm } from "../corrections";
 import { atLeast, useWorkspaceRole } from "../hooks/useWorkspaceRole";
 import { buttonClass } from "../components/Brand";
 import { RUG_CLASS } from "../components/chart/rug";
@@ -91,7 +91,7 @@ type Draft = {
   /** Counts up when the form is filled from a finding or a correction, so it takes the focus. */
   focusKey: number;
   /** The approved version whose score the page is waiting for, and since when. */
-  rescore: { version: number; since: number } | null;
+  rescore: Awaited | null;
 };
 
 const newDraft = (seriesId: string): Draft => ({ seriesId, form: emptyForm(), open: false, selecting: false, focusKey: 0, rescore: null });
@@ -121,7 +121,7 @@ export function SeriesDetail() {
     // After an approval the corrected layer is scored by a job: look for its score for a while.
     refetchInterval: (q) => {
       const waiting = draft.rescore;
-      if (!waiting || (q.state.data?.corrected_score?.version ?? 0) >= waiting.version) return false;
+      if (!waiting || scoreIncludes(q.state.data?.corrected_score, waiting)) return false;
       return Date.now() - waiting.since < rescorePolling.timeoutMs ? rescorePolling.intervalMs : false;
     },
   });
@@ -264,7 +264,7 @@ export function SeriesDetail() {
               findingSummary={draftFinding?.summary ?? null}
               focusKey={draft.focusKey}
               onProposeAgain={proposeAgain}
-              onApproved={(c) => patchDraft({ rescore: { version: c.version, since: Date.now() } })}
+              onApproved={(c) => patchDraft({ rescore: { version: c.version, decidedAt: c.decided_at, since: Date.now() } })}
               onProposed={() => patchDraft({ form: emptyForm(), selecting: false })}
             />
           )}

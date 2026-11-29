@@ -111,7 +111,14 @@ describe("corrections.model: durations", () => {
     expect(durationText(1.5 * H)).toBe("1h 30m");
     expect(durationText(24 * H)).toBe("1d");
     expect(durationText(25 * H + 5e9)).toBe("1d 1h 5s");
-    expect(durationText(1500)).toBe("");
+    // Below a second too, so that a stored gap or grid is shown and sent back as it is.
+    expect(durationText(1500)).toBe("1us 500ns");
+    expect(durationText(250e6)).toBe("250ms");
+    expect(parseDuration("250ms")).toBe(250e6);
+    expect(parseDuration(durationText(1e9 + 1))).toBe(1e9 + 1);
+    expect(durationText(0)).toBe("");
+    expect(durationText(1.5)).toBe("");
+    expect(formOfCorrection({ method: "impute.linear", params: { max_gap_ns: "500000000" }, window: { from: "0", to: "1000" }, reason: "r", finding_id: null }).maxGap).toBe("500ms");
     for (const text of ["15m", "1h 30m", "2d", "45s"]) expect(durationText(parseDuration(text)!)).toBe(text);
   });
 });

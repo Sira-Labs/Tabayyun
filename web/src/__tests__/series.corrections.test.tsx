@@ -361,8 +361,14 @@ describe("series.corrections", () => {
     await waitFor(() => expect(fake.decisions).toHaveLength(1));
     const reads = fake.seriesReads;
     await waitFor(() => expect(fake.seriesReads).toBeGreaterThan(reads + 2));
+    // A score from before the decision does not count, whatever its version (an older
+    // version approved after a newer one is scored under the newer one's number).
+    fake.series = { ...fake.series, corrected_score: { overall: 90, computed_at: "2026-01-04T08:59:00Z", version: 3, raw: { overall: 61 } } };
+    expect(await screen.findByText(/90\.0 corrected/)).toBeTruthy();
+    const before = fake.seriesReads;
+    await waitFor(() => expect(fake.seriesReads).toBeGreaterThan(before + 2));
     // The job stored the score: the pair shows and the page stops asking.
-    fake.series = { ...fake.series, corrected_score: { overall: 94, computed_at: "2026-01-04T09:00:02Z", version: 1, raw: { overall: 61 } } };
+    fake.series = { ...fake.series, corrected_score: { overall: 94, computed_at: "2026-01-04T09:00:02Z", version: 3, raw: { overall: 61 } } };
     expect(await screen.findByText(/94\.0 corrected/)).toBeTruthy();
     const settled = fake.seriesReads;
     await new Promise((r) => setTimeout(r, 120));

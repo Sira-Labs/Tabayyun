@@ -93,11 +93,26 @@ export const correctionPolling = { intervalMs: 2000 };
 /** How often and how long the page looks for the corrected layer's score after an approval. */
 export const rescorePolling = { intervalMs: 2000, timeoutMs: 60_000 };
 
+/** An approval the page waits to see scored: its version and when it was decided. */
+export type Awaited = { version: number; decidedAt: string | null; since: number };
+
+/** Whether a corrected score includes an approval. The version alone does not say so: an
+ * older version approved after a newer one is scored under the newer one's number, so the
+ * score must also have been computed after the decision. */
+export function scoreIncludes(score: { version: number | null; computed_at: string } | null | undefined, waiting: Awaited): boolean {
+  if (!score || (score.version ?? 0) < waiting.version) return false;
+  if (!waiting.decidedAt) return true;
+  return Date.parse(score.computed_at) >= Date.parse(waiting.decidedAt);
+}
+
 // ---- durations ----
 
 const NS_PER_S = 1e9;
-const UNIT_NS = { s: NS_PER_S, m: 60 * NS_PER_S, h: 3600 * NS_PER_S, d: 86_400 * NS_PER_S } as const;
-const PIECE = /(\d+)\s*([smhd])/gy;
+// The small units are there so that every stored duration can be shown and sent back as it
+// is: a correction proposed through the API may carry a gap or a grid below a second.
+const UNIT_NS = { d: 86_400 * NS_PER_S, h: 3600 * NS_PER_S, m: 60 * NS_PER_S, s: NS_PER_S, ms: 1e6, us: 1e3, ns: 1 } as const;
+const UNITS = ["d", "h", "m", "s", "ms", "us", "ns"] as const;
+const PIECE = /(\d+)\s*(ms|us|ns|s|m|h|d)/gy;
 // 2^53: beyond it a number of ns is no longer exact, and no duration here is that long (104 days).
 const MAX_DURATION_NS = Number.MAX_SAFE_INTEGER;
 
@@ -118,12 +133,13 @@ export function parseDuration(text: string): number | null {
   return total > 0 && total <= MAX_DURATION_NS ? total : null;
 }
 
-/** A duration in ns as it is typed: `90m` reads `1h 30m`. Empty for what cannot be typed. */
+/** A duration in ns as it is typed, exactly: `90m` reads `1h 30m`, 1500 ns `1us 500ns`.
+ * Empty for what is no duration (zero, a fraction of a ns, beyond what a number holds). */
 export function durationText(ns: number): string {
-  if (!Number.isFinite(ns) || ns <= 0 || ns % NS_PER_S !== 0) return "";
+  if (!Number.isSafeInteger(ns) || ns <= 0) return "";
   const parts: string[] = [];
   let rest = ns;
-  for (const unit of ["d", "h", "m", "s"] as const) {
+  for (const unit of UNITS) {
     const n = Math.floor(rest / UNIT_NS[unit]);
     if (n > 0) parts.push(`${n}${unit}`);
     rest -= n * UNIT_NS[unit];
