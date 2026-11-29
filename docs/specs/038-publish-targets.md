@@ -128,16 +128,16 @@ publication (the route above).
 
 ## Acceptance criteria
 
-- [ ] Approving a correction with an enabled Parquet target leaves a Parquet file with
+- [x] Approving a correction with an enabled Parquet target leaves a Parquet file with
       the corrected series; raw is untouched and the file is replaced on the next approval.
-- [ ] A `sql_table` target holds the series' corrected rows, replaced on the next
+- [x] A `sql_table` target holds the series' corrected rows, replaced on the next
       publication.
-- [ ] Targets: create, list, change, disable, delete, with roles, validation and audit.
-- [ ] Publish by hand, the publications list, and every failure as a recorded state.
-- [ ] Download of a window as Parquet and CSV for raw and corrected layers, with limits.
-- [ ] The series page shows the download, the publications and "Publish now"; the admin
+- [x] Targets: create, list, change, disable, delete, with roles, validation and audit.
+- [x] Publish by hand, the publications list, and every failure as a recorded state.
+- [x] Download of a window as Parquet and CSV for raw and corrected layers, with limits.
+- [x] The series page shows the download, the publications and "Publish now"; the admin
       page manages targets.
-- [ ] The architecture and domain documents say what a publication is (ADR-0019).
+- [x] The architecture and domain documents say what a publication is (ADR-0019).
 
 ## Test cases
 
@@ -158,7 +158,38 @@ publication (the route above).
 
 ## Implementation notes
 
-(filled in when done)
+- **Where it lives.** `services/publish_files.py` (folder, slug, path, the Parquet and CSV
+  forms; no database), `services/publishing.py` (targets, publications, the write),
+  `routers/publishing.py`, migration 0022, tasks `publish_correction` and `publish_series`.
+  Web: `publishing.ts`, `pages/series/Publish.tsx`, `pages/admin/PublishTargets.tsx`.
+- **More than the interface above says** (each needed by something the spec asks for):
+  - `GET /api/publish-targets/{id}` (viewer): the tenancy guard reads a row back by id.
+  - 422 codes `invalid_name` (empty or over 100 characters after trimming) and
+    `invalid_config` (a table target with any setting).
+  - A recorded failure `target_disabled`: a queued publication whose target was disabled
+    before the job ran.
+  - The download answers with `X-Tabayyun-Layer` and names the layer that was read:
+    `corrected@latest` is `corrected-v3` in the file name and `corrected@v3` in the metadata,
+    and for a series without an approved correction it is `raw`, because those are its rows.
+- **`location`** is the path under the publish root, so it starts with the workspace id:
+  `{workspace_id}/{folder}/{slug}-{id8}.parquet`.
+- **The lock** is a Postgres advisory transaction lock on (target, series), taken before the
+  layer is read and held until the file is renamed or the rows are committed. For a table
+  target the rows and the publication's `published` state commit together.
+- **Rows go in with `INSERT … SELECT FROM unnest(arrays)`**, 20 000 at a time: `COPY` is
+  refused on a table with row-level security.
+- **`published_samples` keeps one row per instant** (its key). Of samples that share a
+  timestamp the layer's last one stands; the Parquet file keeps them all.
+- **Limits** are checked twice, as for corrections: on the coverage estimate before the read
+  and on the rows that were read.
+- **Publish targets in the web app** are a tab of `/admin` for the current workspace, shown to
+  org admins and workspace admins; someone who is admin of another workspace only sees the
+  list. The tab sits behind the admin area's passkey gate; the API routes need only the
+  workspace's admin role.
+- **After an approval the page looks for the publications** for a minute (they are made by
+  the job), then polls only while one is queued.
+- **Not done:** a reaper for a publication left `queued` by a lost worker (it stays `queued`;
+  "Publish now" makes a new one), and live events for publications.
 
 ## Out of scope
 
