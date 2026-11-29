@@ -260,7 +260,10 @@ export function SeriesDetail() {
               selecting={draft.selecting}
               onSelecting={(on) => patchDraft({ selecting: on })}
               visible={range}
-              layer={layer}
+              // The chart on screen may be of another layer than the URL asks for (the next
+              // one is loading, or failed): a download is of what is seen.
+              layer={layerOfSearch({ layer: shown?.layer })}
+              hasCorrectedScore={!!s.corrected_score}
               width={width}
               findingSummary={draftFinding?.summary ?? null}
               focusKey={draft.focusKey}

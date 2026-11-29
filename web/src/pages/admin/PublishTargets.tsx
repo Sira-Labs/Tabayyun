@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FormEvent } from "react";
-import { api } from "../../api";
+import { ApiError, api } from "../../api";
 import { buttonClass } from "../../components/Brand";
 import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
 import { TARGET_TYPE_WORDS, publishErrorText, publishingApi, publishingKeys, targetPlace, type PublishTarget, type TargetType } from "../../publishing";
@@ -108,6 +108,7 @@ function AddTarget() {
   const [folder, setFolder] = useState("");
   const [added, setAdded] = useState("");
   const typeId = useId();
+  const folderId = useId();
   const create = useMutation({
     mutationFn: () => publishingApi.createTarget({ name: name.trim(), type, config: type === "parquet" ? { folder: folder.trim() } : {} }),
     onMutate: () => setAdded(""),
@@ -122,6 +123,8 @@ function AddTarget() {
     e.preventDefault();
     create.mutate();
   };
+  // A folder another target has is said at the folder, where it is put right.
+  const folderTaken = type === "parquet" && create.error instanceof ApiError && create.error.message === "folder_taken";
   return (
     <section aria-labelledby="add-target-heading" className={`${panelClass} space-y-3`}>
       <h2 id="add-target-heading" className="font-semibold">
@@ -144,17 +147,24 @@ function AddTarget() {
           </select>
         </div>
         {type === "parquet" && (
-          <label className="flex min-w-0 flex-col gap-1 text-sm">
-            Folder
+          <div className="flex min-w-0 flex-col gap-1 text-sm">
+            <label htmlFor={folderId}>Folder</label>
             <input
+              id={folderId}
               required
               className={`${inputClass} min-w-0`}
               placeholder="billing"
-              aria-describedby="add-target-folder-hint"
+              aria-describedby={folderTaken ? `${folderId}-error add-target-folder-hint` : "add-target-folder-hint"}
+              aria-invalid={folderTaken || undefined}
               value={folder}
               onChange={(e) => setFolder(e.target.value)}
             />
-          </label>
+            {folderTaken && (
+              <p id={`${folderId}-error`} role="alert" className="text-sm text-red-700 dark:text-red-400">
+                {publishErrorText(create.error)}
+              </p>
+            )}
+          </div>
         )}
         <button type="submit" className={buttonClass} disabled={create.isPending}>
           Add target
@@ -162,13 +172,14 @@ function AddTarget() {
       </form>
       {type === "parquet" && (
         <p id="add-target-folder-hint" className={`text-sm ${mutedClass}`}>
-          The folder lies under the workspace&apos;s own folder in the publish root, e.g. billing or exports/billing.
+          The folder lies under the workspace&apos;s own folder in the publish root, e.g. billing or exports/billing. A folder belongs to one
+          target; each series is one file in it, named by the series&apos; id.
         </p>
       )}
       <p role="status" aria-live="polite" className={added ? "text-sm" : "sr-only"}>
         {added}
       </p>
-      <Refused error={create.error} prefix="Could not add the target" />
+      {!folderTaken && <Refused error={create.error} prefix="Could not add the target" />}
     </section>
   );
 }

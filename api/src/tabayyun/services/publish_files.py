@@ -81,7 +81,7 @@ def validate_folder(value: object) -> str:
 
 
 def slug(name: str) -> str:
-    """A series' name for a file name: lower case, everything outside `[a-z0-9]` as `-`, at
+    """A series' name for a download's file name: lower case, everything outside `[a-z0-9]` as `-`, at
     most 60 characters; `series` when nothing is left."""
     made = _NOT_SLUG.sub("-", name.lower())[:MAX_SLUG]
     return made if made.strip("-") else EMPTY_SLUG
@@ -92,9 +92,10 @@ def layer_name(version: int | None) -> str:
     return "raw" if version is None else f"corrected@v{version}"
 
 
-def file_name(series_name: str, series_id: uuid.UUID | str) -> str:
-    """`{slug}-{first 8 of the series id}.parquet`."""
-    return f"{slug(series_name)}-{str(series_id)[:8]}.parquet"
+def file_name(series_id: uuid.UUID | str) -> str:
+    """`{series id}.parquet`: the whole id and nothing of the name, so a renamed series keeps
+    its file and no two series share one."""
+    return f"{series_id}.parquet"
 
 
 def download_name(series_name: str, layer: str, extension: str) -> str:
@@ -112,10 +113,14 @@ def target_path(root: Path, workspace_id: uuid.UUID | str, folder: str, name: st
 
     Raises:
         FolderError: the folder is not a valid one.
-        OutsideRootError: the resolved path leaves the workspace's folder (a link in the way).
+        OutsideRootError: the workspace's folder is a link to somewhere else, or the resolved
+            path leaves it (a link in the way). The root itself may be a link.
     """
     validate_folder(folder)
-    home = (root / str(workspace_id)).resolve()
+    expected = root.resolve() / str(workspace_id)
+    home = expected.resolve()
+    if home != expected:
+        raise OutsideRootError(f"{expected} is redirected to {home}")
     path = (home / folder / name).resolve()
     if not path.is_relative_to(home) or path == home:
         raise OutsideRootError(f"{path} is outside {home}")

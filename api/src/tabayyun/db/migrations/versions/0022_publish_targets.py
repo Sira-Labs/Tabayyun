@@ -1,7 +1,8 @@
 """Publish targets (spec 038, ADR-0019).
 
 - `publish_targets`: where a workspace's corrected series are copied to: a folder of Parquet
-  files under the publish root, or the table below;
+  files under the publish root (a folder belongs to one target of a workspace), or the
+  table below;
 - `publications`: one attempt to write a series' corrected layer to a target, with the
   version written and how it ended;
 - `published_samples`: the rows of the `sql_table` targets.
@@ -67,6 +68,14 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_publish_targets")),
         sa.UniqueConstraint("workspace_id", "name", name=op.f("uq_publish_targets_workspace_id_name")),
+    )
+    # A folder belongs to one Parquet target of a workspace.
+    op.create_index(
+        "uq_publish_targets_workspace_id_folder",
+        "publish_targets",
+        ["workspace_id", sa.text("(config ->> 'folder')")],
+        unique=True,
+        postgresql_where=sa.text("type = 'parquet'"),
     )
     op.create_table(
         "publications",

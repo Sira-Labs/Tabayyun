@@ -87,6 +87,26 @@ describe("admin.publishTargets", () => {
     expect(screen.getByText("Added Billing export.")).toBeTruthy();
     expect((within(form).getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("");
 
+    // A folder another target has is said at the folder field, once.
+    await user.type(within(form).getByRole("textbox", { name: "Name" }), "Second export");
+    await user.type(within(form).getByRole("textbox", { name: "Folder" }), "billing");
+    state.onCreate = () => json({ detail: "folder_taken" }, 422);
+    await user.click(within(form).getByRole("button", { name: "Add target" }));
+    const taken = await within(form).findByRole("alert");
+    expect(taken.textContent).toBe("Another target already writes to this folder.");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    const field = within(form).getByRole("textbox", { name: "Folder" });
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(field.getAttribute("aria-describedby")!.split(" ")).toContain(taken.id);
+    expect(state.requests.at(-1)?.body).toEqual({ name: "Second export", type: "parquet", config: { folder: "billing" } });
+    // Another folder is taken; the message goes with the refusal.
+    state.onCreate = undefined;
+    await user.type(field, "/second");
+    await user.click(within(form).getByRole("button", { name: "Add target" }));
+    expect(await screen.findByRole("listitem", { name: "Second export" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(within(form).getByRole("textbox", { name: "Folder" }).getAttribute("aria-invalid")).toBeNull();
+
     // A table target has no folder.
     await user.type(within(form).getByRole("textbox", { name: "Name" }), "Billing export");
     await user.selectOptions(within(form).getByRole("combobox", { name: "Type" }), "sql_table");

@@ -13,9 +13,10 @@ of the approval or of the job.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,8 @@ PARQUET = "parquet"
 SQL_TABLE = "sql_table"
 SQL_LOCATION = "published_samples"
 MAX_NAME = 100
+# The unique index that gives a folder to one Parquet target of a workspace (migration 0022).
+FOLDER_INDEX = "uq_publish_targets_workspace_id_folder"
 # Rows of one INSERT into `published_samples`.
 INSERT_CHUNK = 20_000
 
@@ -166,6 +169,23 @@ async def _name_taken(session: AsyncSession, scope: Scope, name: str, but: uuid.
     return (await session.execute(stmt.limit(1))).first() is not None
 
 
+async def _folder_taken(
+    session: AsyncSession, scope: Scope, config: Mapping[str, Any], but: uuid.UUID | None = None
+) -> bool:
+    """Whether another Parquet target of the workspace already writes to the config's folder."""
+    folder = config.get("folder")
+    if folder is None:
+        return False
+    stmt = select(PublishTarget.id).where(
+        PublishTarget.workspace_id == scope.workspace_id,
+        PublishTarget.type == PARQUET,
+        PublishTarget.config["folder"].astext == folder,
+    )
+    if but is not None:
+        stmt = stmt.where(PublishTarget.id != but)
+    return (await session.execute(stmt.limit(1))).first() is not None
+
+
 async def create_target(
     session: AsyncSession,
     scope: Scope,
@@ -180,12 +200,14 @@ async def create_target(
 
     Raises:
         TargetError: `invalid_name`, `unknown_type`, `invalid_folder`, `invalid_config`,
-            `name_taken`.
+            `name_taken`; `folder_taken` for a folder another target of the workspace has.
     """
     stored = validate_config(type_, config)
     trimmed = validate_name(name)
     if await _name_taken(session, scope, trimmed):
         raise TargetError("name_taken")
+    if await _folder_taken(session, scope, stored):
+        raise TargetError("folder_taken")
     target = PublishTarget(
         id=uuid.uuid4(),
         org_id=scope.org_id,
@@ -208,12 +230,16 @@ async def change_target(
     Raises:
         TargetError: as `create_target`.
     """
-    if "config" in changes:
-        target.config = validate_config(target.type, changes["config"])
-    if "name" in changes:
-        trimmed = validate_name(changes["name"])
-        if await _name_taken(session, scope, trimmed, but=target.id):
-            raise TargetError("name_taken")
+    # Everything is checked before anything is set: a query would flush a half-changed row.
+    stored = validate_config(target.type, changes["config"]) if "config" in changes else None
+    trimmed = validate_name(changes["name"]) if "name" in changes else None
+    if trimmed is not None and await _name_taken(session, scope, trimmed, but=target.id):
+        raise TargetError("name_taken")
+    if stored is not None and await _folder_taken(session, scope, stored, but=target.id):
+        raise TargetError("folder_taken")
+    if stored is not None:
+        target.config = stored
+    if trimmed is not None:
         target.name = trimmed
     if "enabled" in changes:
         target.enabled = bool(changes["enabled"])
@@ -222,13 +248,16 @@ async def change_target(
 
 
 async def _flush_named(session: AsyncSession, target: PublishTarget) -> None:
-    """Flush the target; the unique name decides between two requests at the same time."""
+    """Flush the target; the unique name and the unique folder decide between two requests
+    at the same time."""
     try:
         async with session.begin_nested():
             session.add(target)
             await session.flush()
     except IntegrityError as exc:
-        raise TargetError("name_taken") from exc
+        diag = getattr(exc.orig, "diag", None)
+        folder = getattr(diag, "constraint_name", None) == FOLDER_INDEX
+        raise TargetError("folder_taken" if folder else "name_taken") from exc
     await session.refresh(target)
 
 
@@ -409,6 +438,27 @@ async def _replace_samples(
     return int(batch.num_rows)
 
 
+async def _to_the_end(work: Callable[[], None]) -> None:
+    """Run blocking `work` in a thread and wait for it even when the caller is cancelled: the
+    cancellation leaves only after the thread has returned. The caller's transaction holds
+    the lock of the publication, and it must not be released while the thread can still
+    rename its file over a newer one.
+
+    Raises:
+        asyncio.CancelledError: the caller was cancelled; the work is over all the same.
+    """
+    writer = asyncio.get_running_loop().run_in_executor(None, work)
+    try:
+        await asyncio.shield(writer)
+    except asyncio.CancelledError:
+        while not writer.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait([writer])
+        if not writer.cancelled():
+            writer.exception()  # looked at, so that the loop does not report it as lost
+        raise
+
+
 async def _write(
     session: AsyncSession,
     deps: Deps,
@@ -434,12 +484,12 @@ async def _write(
     if target.type == SQL_TABLE:
         return await _replace_samples(session, target, series, table, version), SQL_LOCATION
     folder = str(target.config.get("folder", ""))
-    name = publish_files.file_name(series.name, series.id)
+    name = publish_files.file_name(series.id)
     try:
         path = publish_files.target_path(deps.root, series.workspace_id, folder, name)
     except publish_files.FolderError as exc:
         raise OSError(str(exc)) from exc
-    await asyncio.to_thread(publish_files.write_parquet, path, table)
+    await _to_the_end(lambda: publish_files.write_parquet(path, table))
     return int(table.num_rows), publish_files.location(series.workspace_id, folder, name)
 
 

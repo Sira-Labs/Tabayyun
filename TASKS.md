@@ -709,6 +709,12 @@ starts; the plan is the backlog until then.
         the core's object store has no writer for single files.
       - Rows go in by `INSERT … SELECT FROM unnest`, since `COPY` is refused under RLS;
         the table keeps one row per instant.
+      - After review: a published file is `{series id}.parquet` (a rename keeps it, no two
+        series share one); a folder belongs to one target of a workspace (`folder_taken`,
+        unique index); a cancelled publication waits for its writer thread, so the lock
+        covers the rename; a workspace folder that is a link elsewhere is refused.
+      - Whether a correction is in a publication is read from the times (`decided_at`
+        against `finished_at`), not from versions: approvals need not follow version order.
       - Not done: a reaper for a publication left `queued` by a lost worker.
 - [ ] Owner, optional: give `tabayyun-worker` on staging a persistent directory at
       `/data/published` and set `TABAYYUN_PUBLISH_ROOT=/data/published`

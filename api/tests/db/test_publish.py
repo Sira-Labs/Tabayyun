@@ -62,8 +62,8 @@ class PublishLab(Lab):
         assert r.status_code == 200, r.text
         return r.json()["items"]
 
-    def file(self, folder: str = "billing", name: str = "flow") -> Path:
-        return self.root / WS / folder / f"{name}-{self.sid[:8]}.parquet"
+    def file(self, folder: str = "billing") -> Path:
+        return self.root / WS / folder / f"{self.sid}.parquet"
 
     def samples(self, target: str) -> list[tuple]:
         return [
@@ -143,6 +143,21 @@ async def test_targets_crud_roles_validation(lab):
         assert await refused({"name": "Analytics table"}, one, "PATCH") == "name_taken"
         assert await refused({"config": {"folder": "../up"}}, one, "PATCH") == "invalid_folder"
         assert await refused({"config": {"folder": "a"}}, f"{url}/{table}", "PATCH") == "invalid_config"
+        # A folder belongs to one target of the workspace.
+        taken = {"name": "Second", "type": "parquet", "config": {"folder": "billing"}}
+        assert await refused(taken) == "folder_taken"
+        assert await refused(taken | {"enabled": False}) == "folder_taken"
+        other = await lab.target(admin, "Second", folder="billing/second")
+        assert await refused({"config": {"folder": "billing"}}, f"{url}/{other}", "PATCH") == "folder_taken"
+        assert await refused({"name": "Third", "config": {"folder": "billing"}}, f"{url}/{other}", "PATCH")
+        unchanged = (await admin.get(f"{url}/{other}")).json()
+        assert (unchanged["name"], unchanged["config"]) == ("Second", {"folder": "billing/second"})
+        # Its own folder is not taken, and a folder that differs only in case is another one.
+        assert (await admin.patch(one, json={"config": {"folder": "billing"}})).status_code == 200
+        assert (
+            await admin.patch(f"{url}/{other}", json={"config": {"folder": "Billing"}})
+        ).status_code == 200
+        assert (await admin.delete(f"{url}/{other}")).status_code == 204
         assert await refused({"type": "sql_table"}, one, "PATCH")
         assert lab.env.scalar("SELECT count(*) FROM publish_targets") == 2
 
@@ -176,9 +191,11 @@ async def test_targets_crud_roles_validation(lab):
         assert [t["id"] for t in (await admin.get(url)).json()["items"]] == [target["id"]]
 
     events = [e for e in lab.env.events() if e.action.startswith("publish_target.")]
+    events = [e for e in events if e.target_id in (target["id"], table)]
     assert [(e.action, e.target_id) for e in events] == [
         ("publish_target.create", target["id"]),
         ("publish_target.create", table),
+        ("publish_target.update", target["id"]),
         ("publish_target.update", target["id"]),
         ("publish_target.update", target["id"]),
         ("publish_target.delete", table),
@@ -193,14 +210,14 @@ async def test_targets_crud_roles_validation(lab):
         "config": {"folder": "billing"},
         "enabled": True,
     }
-    assert events[2].details["before"]["name"] == "Billing export"
-    assert events[2].details["after"] == {
+    assert events[3].details["before"]["name"] == "Billing export"
+    assert events[3].details["after"] == {
         "name": "Billing",
         "type": "parquet",
         "config": {"folder": "out/billing"},
         "enabled": False,
     }
-    assert events[4].details["name"] == "Analytics table"
+    assert events[5].details["name"] == "Analytics table"
 
 
 async def test_approval_publishes_to_parquet(lab):
@@ -215,7 +232,7 @@ async def test_approval_publishes_to_parquet(lab):
         [done] = await lab.publications(c)
         assert done["target"] == {"id": target, "name": "Billing export", "type": "parquet"}
         assert (done["status"], done["version"], done["rows"], done["error"]) == ("published", 1, HOURS, None)
-        assert done["location"] == f"{WS}/billing/flow-{lab.sid[:8]}.parquet"
+        assert done["location"] == f"{WS}/billing/{lab.sid}.parquet"
         assert (done["correction_id"], done["series_id"]) == (first["id"], lab.sid)
         assert done["requested_by"] == {"id": str(ADAM), "name": "adam"} and done["finished_at"]
 
@@ -252,7 +269,7 @@ async def test_approval_publishes_to_parquet(lab):
         assert rows_of(replaced.to_batches()[0]) == await lab.layer("latest")
         # One file, no temporary one, nothing of the disabled target.
         assert sorted(p.relative_to(lab.root).as_posix() for p in lab.root.rglob("*") if p.is_file()) == [
-            f"{WS}/billing/flow-{lab.sid[:8]}.parquet"
+            f"{WS}/billing/{lab.sid}.parquet"
         ]
         # Publishing is no status of a correction (ADR-0019).
         listed = (await c.get(f"/api/series/{lab.sid}/corrections")).json()["items"]
@@ -263,6 +280,68 @@ async def test_approval_publishes_to_parquet(lab):
     assert after.schema == raw_before.schema and after.equals(raw_before)
     assert lab.coverage() == coverage_before and await lab.layer(None) == RAW
     assert lab.env.scalar("SELECT count(*) FROM published_samples") == 0
+
+
+async def test_a_renamed_series_keeps_its_file(lab):
+    """The file is named by the series' id: after a rename the next publication replaces the
+    same file, and a second series of the same name has a file of its own."""
+    async with lab.client(ADAM) as c:
+        target = await lab.target(c, "Billing export")
+        await lab.approve(c, "impute.linear", 8, 16, max_gap_ns=str(6 * HOUR))
+        [first] = await lab.publications(c)
+        assert first["location"] == f"{WS}/billing/{lab.sid}.parquet"
+        before = lab.file().read_bytes()
+
+        renamed = await c.patch(f"/api/series/{lab.sid}", json={"name": "Feeder F-12 (north)"})
+        assert renamed.status_code == 200 and renamed.json()["name"] == "Feeder F-12 (north)", renamed.text
+        await lab.approve(c, "mask", 20, 22)
+        by_hand = await c.post(f"/api/series/{lab.sid}/publish", json={"target_id": target})
+        assert by_hand.status_code == 202 and by_hand.json()["status"] == "published", by_hand.text
+        assert {p["location"] for p in await lab.publications(c)} == {first["location"]}
+        assert [p.name for p in lab.file().parent.iterdir()] == [f"{lab.sid}.parquet"]
+        read = pq.read_table(lab.file())
+        assert lab.file().read_bytes() != before
+        assert read.schema.metadata[b"tabayyun.name"] == b"Feeder F-12 (north)"
+        assert read.schema.metadata[b"tabayyun.layer"] == b"corrected@v2"
+        assert rows_of(read.to_batches()[0]) == await lab.layer("latest")
+
+        # Another series that takes the old name writes beside it, not over it.
+        mine, lab.sid = lab.sid, await lab.upload(c, "other")
+        assert (await c.patch(f"/api/series/{lab.sid}", json={"name": "flow"})).status_code == 200
+        await lab.approve(c, "mask", 0, 1)
+        theirs = lab.file()
+        lab.sid = mine
+        assert sorted(p.name for p in lab.file().parent.iterdir()) == sorted([lab.file().name, theirs.name])
+        assert pq.read_table(lab.file()).equals(read)
+
+
+async def test_a_folder_belongs_to_one_target_in_the_database(lab):
+    """Two requests at once for one folder: the unique index refuses the second as
+    `folder_taken`; a table target has no folder, and another workspace has its own."""
+    scope = publishing.Scope(org_id=DEFAULT_ORG_ID, workspace_id=DEFAULT_WORKSPACE_ID)
+
+    def new(name: str, type_: str = "parquet", folder: str | None = "billing") -> PublishTarget:
+        return PublishTarget(
+            id=uuid.uuid4(),
+            org_id=scope.org_id,
+            workspace_id=scope.workspace_id,
+            name=name,
+            type=type_,
+            config={} if folder is None else {"folder": folder},
+        )
+
+    async with lab.client() as c:
+        await lab.target(c, "Billing export")
+    async with lab.factory() as session, session.begin():
+        # Past the service's own look, as a request that lost the race arrives.
+        with pytest.raises(publishing.TargetError, match="folder_taken"):
+            await publishing._flush_named(session, new("Second"))
+        with pytest.raises(publishing.TargetError, match="name_taken"):
+            await publishing._flush_named(session, new("Billing export", folder="elsewhere"))
+        await publishing._flush_named(session, new("Table", "sql_table", None))
+        await publishing._flush_named(session, new("Table 2", "sql_table", None))
+        await publishing._flush_named(session, new("Third", folder="third"))
+    assert lab.env.scalar("SELECT count(*) FROM publish_targets") == 4
 
 
 async def test_approval_publishes_to_sql_table(lab):
@@ -536,7 +615,7 @@ async def test_one_target_failing_does_not_stop_the_others(lab):
         assert (found[table]["status"], found[table]["rows"]) == ("published", len(RAW))
         assert (found[last]["status"], found[last]["location"]) == (
             "published",
-            f"{WS}/c/flow-{lab.sid[:8]}.parquet",
+            f"{WS}/c/{lab.sid}.parquet",
         )
         assert len(lab.samples(table)) == len(RAW) and lab.file("c").exists()
         assert (lab.root / WS / "billing").read_text() == "in the way"
@@ -554,7 +633,7 @@ async def test_tenancy(lab):
         target = await lab.target(c, "Billing export")
         table = await lab.target(c, "Analytics", "sql_table")
     async with lab.client(headers=elsewhere) as other:
-        # The same name and folder in another workspace are its own.
+        # The same name and folder in another workspace are its own (and so is the folder's lock).
         foreign = await lab.target(other, "Billing export")
         assert [t["id"] for t in (await other.get("/api/publish-targets")).json()["items"]] == [foreign]
         for method, path, body in (
@@ -572,7 +651,7 @@ async def test_tenancy(lab):
         answer = await c.post(f"/api/series/{lab.sid}/publish", json={"target_id": foreign})
         assert answer.status_code == 404
         assert sorted(p.relative_to(lab.root).as_posix() for p in lab.root.rglob("*.parquet")) == [
-            f"{WS}/billing/flow-{lab.sid[:8]}.parquet"
+            f"{WS}/billing/{lab.sid}.parquet"
         ]
         assert {(r[5], r[6]) for r in lab.samples(table)} == {(DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID)}
         assert lab.env.sql("SELECT DISTINCT org_id, workspace_id FROM publications") == [

@@ -113,6 +113,7 @@ export const PUBLISH_ERROR_TEXT: Record<string, string> = {
   invalid_config: "A table target has no settings.",
   unknown_type: "That target type is not known.",
   name_taken: "Another target of this workspace has that name.",
+  folder_taken: "Another target already writes to this folder.",
   "not found": "It no longer exists, or you cannot see it.",
   "not allowed to manage": "Only admins of the workspace change its publish targets.",
   "not allowed to write": "Only editors of the workspace publish a series.",

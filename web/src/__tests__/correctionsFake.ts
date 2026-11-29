@@ -142,7 +142,7 @@ export function publication(overrides: Partial<Publication> = {}): Publication {
     version: 3,
     status: "published",
     rows: 1234,
-    location: "w1/billing/f-12-5e7a1c2b.parquet",
+    location: `w1/billing/${SID}.parquet`,
     error: null,
     requested_by: { id: "u1", name: "Ana" },
     created_at: "2026-01-04T09:00:00Z",
@@ -171,6 +171,7 @@ export type Fake = {
   publishes: Body[];
   exports: URLSearchParams[];
   /** Answers that replace the default ones, each used for every request while set. */
+  onChart?: (q: URLSearchParams) => unknown;
   onPreview?: (body: Body) => unknown;
   onPropose?: (body: Body) => unknown;
   onDecide?: (id: string, action: string) => unknown;
@@ -213,7 +214,7 @@ export function backend({
     if (path === `/api/sources/${PI_ID}`) return detail();
     if (path === `/api/series/${SID}/chart`) {
       fake.charts.push(q);
-      return chart(q);
+      return fake.onChart ? fake.onChart(q) : chart(q);
     }
     if (path === `/api/series/${SID}/profile`) {
       fake.profiles.push(q);

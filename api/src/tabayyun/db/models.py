@@ -434,6 +434,15 @@ class PublishTarget(TenantMixin, Base):
         UniqueConstraint("workspace_id", "name"),
         CheckConstraint(_in("type", PUBLISH_TARGET_TYPES), name="type"),
         CheckConstraint("char_length(name) BETWEEN 1 AND 100", name="name"),
+        # A folder belongs to one Parquet target of a workspace: two would replace each
+        # other's files.
+        Index(
+            "uq_publish_targets_workspace_id_folder",
+            "workspace_id",
+            text("(config ->> 'folder')"),
+            unique=True,
+            postgresql_where=text("type = 'parquet'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()

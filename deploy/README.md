@@ -126,7 +126,7 @@ publish a series by hand. The source system is never written.
 
 | Setting | Default | What it is |
 |---|---|---|
-| `TABAYYUN_PUBLISH_ROOT` | `./data/published` | The folder Parquet targets write under: `{root}/{workspace id}/{target folder}/{series slug}-{first 8 of the series id}.parquet`. A local path that the worker (and the api, with `TABAYYUN_INLINE_JOBS`) can write and the consumers can read. |
+| `TABAYYUN_PUBLISH_ROOT` | `./data/published` | The folder Parquet targets write under: `{root}/{workspace id}/{target folder}/{series id}.parquet` (the name is the series' id, so it stays when the series is renamed; a folder belongs to one target). A local path that the worker (and the api, with `TABAYYUN_INLINE_JOBS`) can write and the consumers can read. |
 | `TABAYYUN_PUBLISH_MAX_ROWS` | `5000000` | The most rows of one series a publication writes; a longer series fails with `too_large`. |
 | `TABAYYUN_EXPORT_MAX_ROWS` | `2000000` | The most rows one download (`GET /api/series/{id}/export`) returns. |
 

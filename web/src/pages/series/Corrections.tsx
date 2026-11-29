@@ -68,8 +68,11 @@ type Props = {
   selecting: boolean;
   onSelecting: (on: boolean) => void;
   visible: Range | null;
-  /** The layer the chart shows: a download is of it. */
+  /** The layer of the chart on screen: a download is of it. */
   layer: Layer;
+  /** Whether the series is known to have a corrected layer by its corrected score; the list
+   * below holds only the newest corrections, and a fresh approval is not scored yet. */
+  hasCorrectedScore: boolean;
   width: number | null;
   findingSummary: string | null;
   /** Counts up when the form was filled from elsewhere (a finding): it then takes the focus. */
@@ -170,7 +173,12 @@ export function Corrections(props: Props) {
           ))}
         </ul>
       )}
-      <Published seriesId={seriesId} canWrite={canWrite} hasCorrected={items.some((c) => c.status === "approved")} waiting={awaited} />
+      <Published
+        seriesId={seriesId}
+        canWrite={canWrite}
+        hasCorrected={props.hasCorrectedScore || items.some((c) => c.status === "approved")}
+        waiting={awaited}
+      />
     </section>
   );
 }

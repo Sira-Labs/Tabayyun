@@ -656,7 +656,8 @@ def test_0018_adds_score_days_filled_from_scores_and_downgrades(db_url, fresh_sc
 
 def test_0022_adds_the_publish_tables_and_downgrades(db_url, fresh_schema):
     """0022 brings `publish_targets`, `publications` and `published_samples`, each with the
-    tenant policy and the app role's DML, the publications' index and the samples' key; its
+    tenant policy and each of the app role's four DML privileges, the unique folder of a
+    Parquet target, the publications' index and the samples' key; its
     downgrade removes the three and nothing else."""
     fresh_schema("auto")
     engine = create_engine(db_url)
@@ -665,7 +666,11 @@ def test_0022_adds_the_publish_tables_and_downgrades(db_url, fresh_schema):
         "SELECT tablename FROM pg_policies WHERE policyname = 'tenant' AND tablename LIKE 'publi%'"
     )
     secured = text("SELECT relname FROM pg_class WHERE relrowsecurity AND relname LIKE 'publi%'")
-    may = text("SELECT has_table_privilege('tabayyun_app', :t, 'SELECT, INSERT, UPDATE, DELETE')")
+    # One privilege at a time: a list is true when the role has any of them.
+    may = text("SELECT has_table_privilege('tabayyun_app', :t, :p)")
+    folder_index = text(
+        "SELECT indexdef FROM pg_indexes WHERE indexname = 'uq_publish_targets_workspace_id_folder'"
+    )
 
     def present() -> set[str]:
         return set(inspect(engine).get_table_names()) & tables
@@ -674,7 +679,15 @@ def test_0022_adds_the_publish_tables_and_downgrades(db_url, fresh_schema):
         with engine.connect() as conn:
             assert set(conn.execute(policies).scalars()) == tables
             assert set(conn.execute(secured).scalars()) == tables
-            assert all(conn.execute(may, {"t": t}).scalar_one() for t in tables)
+            for table in sorted(tables):
+                for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                    granted = conn.execute(may, {"t": table, "p": privilege}).scalar_one()
+                    assert granted is True, (table, privilege)
+            # A folder belongs to one Parquet target of a workspace.
+            definition = conn.execute(folder_index).scalar_one()
+            assert definition.startswith("CREATE UNIQUE INDEX")
+            assert "workspace_id" in definition and "config ->> 'folder'" in definition
+            assert "WHERE (type = 'parquet'::text)" in definition
         indexes = {i["name"] for i in inspect(engine).get_indexes("publications")}
         assert "ix_publications_series_id_created_at" in indexes
         key = inspect(engine).get_pk_constraint("published_samples")["constrained_columns"]

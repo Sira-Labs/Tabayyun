@@ -156,7 +156,10 @@ class Settings(BaseSettings):
     # Publish targets and downloads (spec 038).
     publish_root: str = Field(
         default="./data/published",
-        description="Folder Parquet publish targets write under, one folder per workspace (spec 038).",
+        description=(
+            "Folder Parquet publish targets write under: one folder per workspace, in it the "
+            "targets' folders, one `{series id}.parquet` per series (spec 038)."
+        ),
     )
     publish_max_rows: int = Field(
         default=5_000_000, ge=1, description="Rows of one series a publication writes (spec 038)."

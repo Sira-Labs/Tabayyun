@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from tabayyun.services import publish_files as files
+from tabayyun.services import publishing
 from tabayyun.services.publishing import TargetError, validate_config, validate_name
 from tabayyun.settings import Settings
 
@@ -93,8 +97,8 @@ def test_slug_and_names():
     assert files.slug("Île/Zähler №7") == "-le-z-hler--7"
     assert files.slug("a" * 80) == "a" * 60
     assert files.slug("") == files.slug("---") == files.slug("../..") == "series"
-    assert files.file_name("Feeder F-12", SERIES) == "feeder-f-12-5e7a1c2b.parquet"
-    assert files.file_name("../../etc/passwd", SERIES) == "------etc-passwd-5e7a1c2b.parquet"
+    # A published file is named by the whole series id alone: a new name keeps the file.
+    assert files.file_name(SERIES) == files.file_name(str(SERIES)) == f"{SERIES}.parquet"
     assert files.download_name("Feeder F-12", "corrected@v3", "csv") == "feeder-f-12-corrected-v3.csv"
     assert files.download_name("Feeder F-12", "raw", "parquet") == "feeder-f-12-raw.parquet"
     assert files.layer_name(None) == "raw" and files.layer_name(3) == "corrected@v3"
@@ -121,6 +125,105 @@ def test_path_stays_under_the_workspace_folder(tmp_path: Path):
         files.target_path(root, WORKSPACE, "escape/deeper", "f.parquet")
     assert issubclass(files.OutsideRootError, OSError)
     assert not list(outside.iterdir())
+
+
+def test_a_redirected_workspace_folder_is_refused(tmp_path: Path):
+    """A workspace's folder that is a link to somewhere else is refused, also when it points
+    into the root (another workspace's folder); nothing is written through it."""
+    root = tmp_path / "published"
+    root.mkdir()
+    other = uuid.UUID("00000000-0000-0000-0000-000000000009")
+    for aim in (tmp_path / "outside", root / str(other)):
+        aim.mkdir()
+        (root / str(WORKSPACE)).symlink_to(aim, target_is_directory=True)
+        for folder in ("billing", "a/b"):
+            with pytest.raises(files.OutsideRootError):
+                files.target_path(root, WORKSPACE, folder, "f.parquet")
+        assert not list(aim.iterdir())
+        (root / str(WORKSPACE)).unlink()
+    # The other workspace's own folder is as good as ever.
+    assert files.target_path(root, other, "billing", "f.parquet") == (
+        root.resolve() / str(other) / "billing" / "f.parquet"
+    )
+
+
+def test_links_inside_the_workspace_folder_and_a_linked_root(tmp_path: Path):
+    """A folder that is a link is fine while it stays inside the workspace's folder and
+    refused when it leaves; a root that is itself a link is followed."""
+    real = tmp_path / "volume"
+    home = real / str(WORKSPACE)
+    (home / "real" / "deep").mkdir(parents=True)
+    root = tmp_path / "published"
+    root.symlink_to(real, target_is_directory=True)
+    assert files.target_path(root, WORKSPACE, "billing", "f.parquet") == (
+        real.resolve() / str(WORKSPACE) / "billing" / "f.parquet"
+    )
+    assert files.target_path(root, WORKSPACE, "a/b/c/d", "f.parquet").parent == (
+        real.resolve() / str(WORKSPACE) / "a" / "b" / "c" / "d"
+    )
+    (home / "alias").symlink_to(home / "real", target_is_directory=True)
+    assert files.target_path(root, WORKSPACE, "alias/deep", "f.parquet") == (
+        real.resolve() / str(WORKSPACE) / "real" / "deep" / "f.parquet"
+    )
+    (home / "up").symlink_to(real, target_is_directory=True)
+    (home / "away").symlink_to(tmp_path, target_is_directory=True)
+    for folder in ("up", "up/x", "away", "away/x"):
+        with pytest.raises(files.OutsideRootError):
+            files.target_path(root, WORKSPACE, folder, "f.parquet")
+    # A link to the workspace's folder itself stays inside it.
+    (home / "self").symlink_to(home, target_is_directory=True)
+    assert files.target_path(root, WORKSPACE, "self", "f.parquet") == home.resolve() / "f.parquet"
+
+
+async def test_a_cancelled_publication_waits_for_its_writer(tmp_path: Path, monkeypatch):
+    """Cancelling the task that publishes does not leave the write behind: the cancellation
+    surfaces only after the writer's thread has returned, so the lock of the transaction
+    still covers the rename."""
+    started, release = threading.Event(), threading.Event()
+    seen: list[str] = []
+
+    def slow(path: Path, table: pa.Table) -> None:
+        started.set()
+        assert release.wait(10)
+        seen.append(f"written {path.name} {table.num_rows}")
+
+    monkeypatch.setattr(files, "write_parquet", slow)
+    series = SimpleNamespace(
+        id=SERIES, external_id="F-12", name="Feeder F-12", unit=None, workspace_id=WORKSPACE
+    )
+    target = SimpleNamespace(type="parquet", config={"folder": "billing"})
+    deps = publishing.Deps(cache=None, root=tmp_path, max_rows=10)  # type: ignore[arg-type]
+
+    async def write() -> tuple[int, str]:
+        try:
+            return await publishing._write(None, deps, target, series, batch([(0, 1.0, 0)]), 3)  # type: ignore[arg-type]
+        finally:
+            seen.append("left")
+
+    task = asyncio.create_task(write())
+    assert await asyncio.to_thread(started.wait, 10)
+    task.cancel()
+    for _ in range(5):  # the cancellation is delivered, and a second one too
+        await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    assert not task.done() and seen == []
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert seen == [f"written {SERIES}.parquet 1", "left"]
+
+    # Uncancelled, the write answers with the rows and the place; a writer's error is raised.
+    seen.clear()
+    assert await write() == (1, f"{WORKSPACE}/billing/{SERIES}.parquet")
+    assert seen == [f"written {SERIES}.parquet 1", "left"]
+
+    def broken(path: Path, table: pa.Table) -> None:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(files, "write_parquet", broken)
+    with pytest.raises(PermissionError):
+        await write()
 
 
 def test_parquet_file_and_csv(tmp_path: Path):

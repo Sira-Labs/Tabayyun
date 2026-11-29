@@ -5,7 +5,7 @@ import { ApiError } from "../api";
 import { fileNameOf } from "../download";
 import { downloadErrorText, exportUrl, failureWords, outcomeSentence, publicationPolling, shouldPoll } from "../publishing";
 import { WORKSPACE_HEADER } from "../workspace";
-import { H, SID, T0, END, TARGET_ID, backend, correction, publication, target, type Fake } from "./correctionsFake";
+import { H, SID, T0, END, TARGET_ID, backend, chart, correction, publication, series, target, type Fake } from "./correctionsFake";
 import { json, renderApp } from "./helpers";
 
 // jsdom has no canvas: the uPlot wrapper is replaced.
@@ -91,6 +91,45 @@ describe("series.publish", () => {
     expect(Object.fromEntries(fake.exports[1]!)).toEqual({ from: String(T0 + 24 * H), to: String(T0 + 48 * H), format: "parquet" });
   });
 
+  it("downloads the layer of the chart on screen while another layer loads or fails", async () => {
+    const fake = backend({ role: "viewer", corrections: [APPROVED] });
+    const saved = downloads();
+    const { user, section } = await page(fake, `/series/${SID}?layer=corrected@latest`);
+    await waitFor(() => expect(screen.getByTestId("chart-layer").textContent).toBe("Corrected layer, version 3"));
+    // The raw chart does not arrive: the corrected one stays on screen.
+    let arrive: (answer: unknown) => void = () => undefined;
+    fake.onChart = (q) => (q.get("layer") ? chart(q) : new Promise((resolve) => (arrive = resolve)));
+    await user.click(screen.getByRole("button", { name: "Raw" }));
+    await waitFor(() => expect(fake.charts.at(-1)!.get("layer")).toBeNull());
+    expect(screen.getByTestId("chart-layer").textContent).toBe("Corrected layer, version 3");
+    const button = within(section).getByRole("button", { name: "Download" });
+    expect(button.getAttribute("title")).toBe("The corrected layer, in the range the chart shows");
+    await user.click(button);
+    expect(within(section).getByRole("menuitem", { name: "CSV" }).getAttribute("href")).toContain("layer=corrected%40latest");
+    await user.click(within(section).getByRole("menuitem", { name: "CSV" }));
+    await waitFor(() => expect(saved).toEqual(["f-12-corrected-v3.csv"]));
+    expect(fake.exports[0]!.get("layer")).toBe("corrected@latest");
+
+    // It fails: still the corrected chart, and still its download.
+    arrive(json({ detail: "cache_unavailable" }, 503));
+    expect(await screen.findByText(/Could not load the chart/)).toBeTruthy();
+    expect(screen.getByTestId("chart-layer").textContent).toBe("Corrected layer, version 3");
+    await user.click(button);
+    await user.click(within(section).getByRole("menuitem", { name: "Parquet" }));
+    await waitFor(() => expect(saved).toEqual(["f-12-corrected-v3.csv", "f-12-corrected-v3.parquet"]));
+    expect(fake.exports[1]!.get("layer")).toBe("corrected@latest");
+
+    // Once the raw chart is there, the download is of it.
+    fake.onChart = undefined;
+    await user.click(screen.getByRole("button", { name: "Corrected" }));
+    await user.click(screen.getByRole("button", { name: "Raw" }));
+    await waitFor(() => expect(screen.getByTestId("chart-layer").textContent).toBe("Raw layer"));
+    await user.click(button);
+    await user.click(within(section).getByRole("menuitem", { name: "Parquet" }));
+    await waitFor(() => expect(saved).toHaveLength(3));
+    expect(fake.exports[2]!.get("layer")).toBeNull();
+  });
+
   it("says in words why a download failed", async () => {
     const fake = backend({ role: "viewer" });
     const saved = downloads();
@@ -134,7 +173,7 @@ describe("series.publish", () => {
     expect(second!.textContent).toContain("1,234 rows");
     expect(second!.textContent).toContain("2026-01-04 12:00:02 UTC+03:00");
     expect(second!.textContent).toContain("after an approval");
-    expect(second!.textContent).toContain("w1/billing/f-12-5e7a1c2b.parquet");
+    expect(second!.textContent).toContain(`w1/billing/${SID}.parquet`);
     // A viewer reads and downloads, and publishes nothing.
     expect(within(section).queryByRole("button", { name: "Publish now" })).toBeNull();
     expect(within(section).queryByRole("combobox", { name: "Target" })).toBeNull();
@@ -190,6 +229,15 @@ describe("series.publish", () => {
     const third = await page(empty);
     expect(await within(third.section).findByText("This workspace has no publish target. An admin adds one under Admin, Publish targets.")).toBeTruthy();
     expect(within(third.section).queryByRole("button", { name: "Publish now" })).toBeNull();
+  });
+
+  it("offers Publish now for a series with a corrected score whose approvals are beyond the list", async () => {
+    // The list holds the newest corrections only: here none of them is approved.
+    const fake = backend({ corrections: [correction({ status: "rejected" })], targets: [target()] });
+    fake.series = series({ corrected_score: { overall: 80, computed_at: "2026-01-04T00:00:00Z", version: 240, raw: { overall: 61 } } });
+    const { user, section } = await page(fake);
+    await user.click(await within(section).findByRole("button", { name: "Publish now" }));
+    await waitFor(() => expect(fake.publishes).toEqual([{ target_id: TARGET_ID }]));
   });
 
   it("looks for the publications an approval's job makes", async () => {

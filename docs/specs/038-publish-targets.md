@@ -19,7 +19,8 @@ corrected, as a Parquet or CSV file. The source system is never written.
 ## User story
 
 As a metering analyst, I approve the correction of feeder F-12. A minute later the file
-`billing/feeder-f-12-5e7a1c2b.parquet` holds the whole corrected series, and the series'
+`billing/5e7a1c2b-0000-4000-8000-000000000001.parquet` (the series' id) holds the whole
+corrected series, and the series'
 page says "Published to Billing export, version 3, 14:02". The billing job reads that file
 instead of the historian.
 
@@ -40,10 +41,11 @@ instead of the historian.
   (`parquet` | `sql_table`), `config` JSONB, `enabled` bool, `created_by`, `created_at`,
   `updated_at`.
   - `parquet` config: `{"folder": "billing"}`: one to four segments of `[A-Za-z0-9._-]`
-    separated by `/`, no segment `.` or `..`. Files are
-    `{root}/{workspace_id}/{folder}/{slug}-{first 8 of series id}.parquet`, `slug` being
-    the series' name in lower case with everything outside `[a-z0-9]` as `-` (at most 60
-    characters; `series` when nothing is left).
+    separated by `/`, no segment `.` or `..`; a folder belongs to one target of its
+    workspace (a unique index). Files are
+    `{root}/{workspace_id}/{folder}/{series_id}.parquet`: the whole series id and nothing
+    of its name, so a renamed series keeps its file and two series never share one. The
+    series' name is in the file's metadata.
   - `sql_table` config: `{}`. Rows go to `published_samples` in Tabayyun's database.
 - `publications`: `id`, `target_id` (cascade), `series_id` (cascade), `correction_id`
   (set null; the approval that caused it, null for one by hand), `version` (the corrected
@@ -71,7 +73,8 @@ renames it, so a reader never sees half a file.
   /api/publish-targets/{id}` (`name`, `config`, `enabled`); `DELETE
   /api/publish-targets/{id}` → 204 (its publications and published samples go with it;
   files stay). 422 with a code as `detail`: `invalid_folder`, `unknown_type`,
-  `name_taken`. Each change is audited (`publish_target.create|update|delete`).
+  `name_taken`, `folder_taken` (another target of the workspace has the folder). Each
+  change is audited (`publish_target.create|update|delete`).
 - `POST /api/series/{series_id}/publish` (editor) `{target_id}` → 202 with the
   publication (`queued`; with inline jobs it is already `published` or `failed`). 422
   `not_corrected` when the series has no approved correction, `target_disabled` for a
@@ -81,8 +84,9 @@ renames it, so a reader never sees half a file.
 - `GET /api/series/{series_id}/export?layer=&from=&to=&format=` (viewer): `layer` as in
   spec 036 (default `raw`), `from`/`to` in ns (default: the series' extent), `format`
   `parquet` (default) or `csv` (`ts` as ISO 8601 UTC with nanoseconds, `value`,
-  `quality` in words). `Content-Disposition: attachment` with the slug, layer and format
-  in the name. 422 `window_too_large` above `TABAYYUN_EXPORT_MAX_ROWS`, 404 `no_data` for
+  `quality` in words). `Content-Disposition: attachment` with the slug (the series' name
+  in lower case with everything outside `[a-z0-9]` as `-`, at most 60 characters; `series`
+  when nothing is left), layer and format in the name. 422 `window_too_large` above `TABAYYUN_EXPORT_MAX_ROWS`, 404 `no_data` for
   an empty window, 503 `cache_unavailable`.
 
 ### Job
@@ -109,7 +113,11 @@ publication (the route above).
 1. **What is published** is always the whole series at `corrected@latest` when the job
    runs: the raw rows of the series' extent with every approved correction laid over
    them. A publication replaces the target's earlier copy of that series (the file, or
-   the series' rows of that target in one transaction).
+   the series' rows of that target in one transaction). Whether a given correction is in
+   a publication is answered by time, not by version: a `published` publication whose
+   `finished_at` is after the correction's `decided_at` contains it. Corrections of
+   disjoint windows can be approved out of version order, so a publication with version 2
+   need not contain version 1.
 2. **The source is never written.** Targets are a folder under the publish root or
    Tabayyun's own table; there is no target type that names a source.
 3. **A correction's status does not change** by publishing: what was published where is
@@ -122,8 +130,13 @@ publication (the route above).
    the target and series), and each writes the layer as it is when it runs, so the last
    one to finish has the newest.
 6. **Tenancy.** Files are under the workspace's own folder; rows carry `org_id` and
-   `workspace_id` under RLS. A target of another workspace is 404.
-7. **Reading `published_samples` from outside** needs a database role of its own with
+   `workspace_id` under RLS. A target of another workspace is 404. A workspace folder
+   that is a link to somewhere else is refused (`write_failed`); the root itself may be
+   a link.
+7. **A folder belongs to one target.** Creating or changing a Parquet target to a folder
+   that another target of the same workspace has is 422 `folder_taken`; another workspace
+   may use the same folder name, since it lies under its own folder.
+8. **Reading `published_samples` from outside** needs a database role of its own with
    `SELECT` and a policy; `deploy/README.md` says how. Tabayyun does not create it.
 
 ## Acceptance criteria
@@ -141,20 +154,23 @@ publication (the route above).
 
 ## Test cases
 
-- **API, database** (`api/tests/db/test_publish.py`): `targets_crud_roles_validation`,
+- **API, database** (`api/tests/db/test_publish.py`): `targets_crud_roles_validation`
+  (with `folder_taken` on create and patch), `a_folder_belongs_to_one_target_in_the_database`,
   `approval_publishes_to_parquet` (file content, metadata, replaced on the next
-  approval), `approval_publishes_to_sql_table`, `publish_by_hand_and_queue` (queued mode:
+  approval), `a_renamed_series_keeps_its_file`, `approval_publishes_to_sql_table`, `publish_by_hand_and_queue` (queued mode:
   the job row, then the service), `failures_are_recorded` (too large, unwritable folder,
   not corrected, disabled target), `one_target_failing_does_not_stop_the_others`,
   `tenancy` (other workspace 404, files under the workspace folder);
   `api/tests/db/test_export.py`: `export_parquet_and_csv`, `export_layers`,
   `export_limits_and_empty`.
-- **Unit** (`api/tests/test_publish_paths.py`): folder validation, slug, path stays under
-  the root.
-- **Guards**: `test_rls.py` (tables, routes), `test_migrations.py` (tables, 0022 up and
-  down), `test_jobs.py` (task names).
+- **Unit** (`api/tests/test_publish_paths.py`): folder validation, slug, file name, path
+  stays under the root (links inside the workspace's folder, a redirected workspace folder,
+  a linked root), a cancelled publication waits for its writer.
+- **Guards**: `test_rls.py` (tables, routes), `test_migrations.py` (tables, each DML privilege, the folder index, 0022 up
+  and down), `test_jobs.py` (task names).
 - **Web** (Vitest): `series.publish` (download menu, publications, publish now, polling,
-  viewer), `admin.publishTargets` (list, add with a 422, disable, delete).
+  viewer, the layer on screen, a corrected score beyond the list), `admin.publishTargets`
+  (list, add with a 422, `folder_taken` at the folder, disable, delete).
 
 ## Implementation notes
 
@@ -172,10 +188,17 @@ publication (the route above).
     `corrected@latest` is `corrected-v3` in the file name and `corrected@v3` in the metadata,
     and for a series without an approved correction it is `raw`, because those are its rows.
 - **`location`** is the path under the publish root, so it starts with the workspace id:
-  `{workspace_id}/{folder}/{slug}-{id8}.parquet`.
+  `{workspace_id}/{folder}/{series_id}.parquet`.
 - **The lock** is a Postgres advisory transaction lock on (target, series), taken before the
-  layer is read and held until the file is renamed or the rows are committed. For a table
-  target the rows and the publication's `published` state commit together.
+  layer is read and held until the file is renamed or the rows are committed. The file is
+  written in a thread; a publication that is cancelled meanwhile waits for that thread
+  before it gives way, so the lock is never released while the rename can still happen. For
+  a table target the rows and the publication's `published` state commit together.
+- **Changed after review** (same PR): the file was `{slug}-{first 8 of the id}.parquet`, so a
+  rename moved a series to a new file and left the old one, and two series could meet in one
+  name; it is the whole id now. Two targets could name one folder and replace each other's
+  files; `folder_taken` and a unique index prevent it. "Is this correction published" was
+  read from the version; it is read from the times (behaviour 1).
 - **Rows go in with `INSERT … SELECT FROM unnest(arrays)`**, 20 000 at a time: `COPY` is
   refused on a table with row-level security.
 - **`published_samples` keeps one row per instant** (its key). Of samples that share a

@@ -622,7 +622,8 @@ container and that the consumers can read:
    - With `TABAYYUN_INLINE_JOBS=true` the api writes instead: give `tabayyun-api` the same two.
 3. **Target.** As a workspace admin, Admin → Publish targets → add a target of type "Parquet
    files in a folder". Its folder is relative to the workspace's own folder under the root:
-   `billing` writes `/srv/tabayyun/published/<workspace id>/billing/<series>-<id>.parquet`.
+   `billing` writes `/srv/tabayyun/published/<workspace id>/billing/<series id>.parquet`. A
+   folder belongs to one target of a workspace.
 
 Without step 2 a Parquet publication ends as `failed` with `write_failed` (the worker logs
 `publish.write_failed` with the path); approvals, table targets and downloads are unaffected.

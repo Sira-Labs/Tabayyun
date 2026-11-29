@@ -116,7 +116,7 @@ async def create_target(
     body: TargetCreate, request: Request, session: SessionDep, principal: ActorDep, scope: ManageScope
 ) -> dict[str, Any]:
     """Name a target. 422 with a code: `invalid_name`, `unknown_type`, `invalid_folder`,
-    `invalid_config`, `name_taken`."""
+    `invalid_config`, `name_taken`, `folder_taken`."""
     try:
         target = await service.create_target(
             session,
