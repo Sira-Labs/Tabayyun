@@ -20,12 +20,16 @@ every approved correction laid over the raw rows.
 - Publishing is recorded in `publications`: one row per target, series and attempt, with
   the corrected version that was written, its state (`queued`, `published`, `failed`), the
   rows, the location and, where an approval caused it, the correction.
-- A publication writes the layer as it is when it runs: every correction approved by then.
-  "Is this correction published?" is therefore answered by time: a `published` publication
-  of its series that finished (`finished_at`) after the correction was approved
-  (`decided_at`) contains it. Versions are not compared: corrections of disjoint windows can
-  be approved out of version order, so a publication with version 2 need not contain
-  version 1.
+- A publication writes the layer as it is when it reads it. It records the highest approved
+  version it read, not the set of corrections that were in it, and nothing infers that set:
+  not from versions (corrections of disjoint windows can be approved out of version order,
+  so a publication with version 2 need not contain version 1) and not from times (a
+  correction approved while a publication runs has an earlier `decided_at` than the
+  publication's `finished_at` and may still be missing from it).
+- What holds instead: every approval causes its own publication to every enabled target,
+  which is linked to the correction (`correction_id`) and reads the layer after the
+  approval is committed, so it contains that correction. "Is this correction published to
+  this target?" is answered by that record.
 - Everything else in ADR-0010 holds: publishing goes to separate destinations and never to
   the source, and every read names its layer.
 

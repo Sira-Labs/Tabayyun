@@ -113,11 +113,10 @@ publication (the route above).
 1. **What is published** is always the whole series at `corrected@latest` when the job
    runs: the raw rows of the series' extent with every approved correction laid over
    them. A publication replaces the target's earlier copy of that series (the file, or
-   the series' rows of that target in one transaction). Whether a given correction is in
-   a publication is answered by time, not by version: a `published` publication whose
-   `finished_at` is after the correction's `decided_at` contains it. Corrections of
-   disjoint windows can be approved out of version order, so a publication with version 2
-   need not contain version 1.
+   the series' rows of that target in one transaction). A publication records the
+   version it read, not which corrections were in it; neither versions nor times say that
+   (ADR-0019). The publication an approval causes carries its `correction_id` and reads
+   the layer after the approval is committed, so it contains that correction.
 2. **The source is never written.** Targets are a folder under the publish root or
    Tabayyun's own table; there is no target type that names a source.
 3. **A correction's status does not change** by publishing: what was published where is
