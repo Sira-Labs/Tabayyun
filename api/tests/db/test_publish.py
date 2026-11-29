@@ -4,12 +4,15 @@ targets, the publication an approval causes, publishing by hand, recorded failur
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from admin_support import ADAM, BOB, MIA, NED, ORG_B
 from db.test_corrections_api import ESTIMATED, H0, HOUR, HOURS, MISSING, RAW, Lab, at, rows_of
@@ -342,6 +345,50 @@ async def test_a_folder_belongs_to_one_target_in_the_database(lab):
         await publishing._flush_named(session, new("Table 2", "sql_table", None))
         await publishing._flush_named(session, new("Third", folder="third"))
     assert lab.env.scalar("SELECT count(*) FROM publish_targets") == 4
+
+
+async def test_a_target_cannot_change_while_it_is_written(lab, monkeypatch):
+    """A publication holds its target shared until the file is renamed: a change of the
+    folder waits for it, so the folder cannot go to another target under a write."""
+    async with lab.client() as owner:
+        target = uuid.UUID(await lab.target(owner, "Billing export"))
+    async with lab.client(inline_jobs=False) as c:
+        made = await lab.propose(c, "mask", 20, 22, expect="proposed")
+        await corrections.compute(lab.factory, uuid.UUID(made["id"]), lab.app.state.run_cache, 1000)
+        assert (await c.post(f"/api/corrections/{made['id']}/approve")).status_code == 200
+        queued = await c.post(f"/api/series/{lab.sid}/publish", json={"target_id": str(target)})
+        assert queued.status_code == 202, queued.text
+    writing, go_on = threading.Event(), threading.Event()
+    write = publishing.publish_files.write_parquet
+
+    def slow(path, table):
+        writing.set()
+        assert go_on.wait(30)
+        write(path, table)
+
+    monkeypatch.setattr(publishing.publish_files, "write_parquet", slow)
+    scope = publishing.Scope(org_id=DEFAULT_ORG_ID, workspace_id=DEFAULT_WORKSPACE_ID)
+
+    async def move(folder: str) -> None:
+        async with lab.factory() as session, session.begin():
+            await session.execute(text("SET LOCAL lock_timeout = '300ms'"))
+            row = await session.get(PublishTarget, target)
+            await publishing.change_target(session, scope, row, {"config": {"folder": folder}})
+
+    job = asyncio.create_task(
+        publishing.publish(lab.factory, uuid.UUID(queued.json()["id"]), deps_of(lab.app.state))
+    )
+    try:
+        assert await asyncio.to_thread(writing.wait, 30)
+        with pytest.raises(DBAPIError, match="lock timeout"):
+            await move("elsewhere")
+        assert not lab.file().exists()
+    finally:
+        go_on.set()
+    assert await job == "published"
+    assert lab.file().exists() and not lab.file("elsewhere").exists()
+    await move("elsewhere")
+    assert lab.env.scalar("SELECT config ->> 'folder' FROM publish_targets") == "elsewhere"
 
 
 async def test_approval_publishes_to_sql_table(lab):

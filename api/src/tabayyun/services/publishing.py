@@ -509,7 +509,11 @@ async def _attempt(session: AsyncSession, publication_id: uuid.UUID, deps: Deps)
     await session.refresh(publication, with_for_update=True)
     if publication.status != "queued":
         return None
-    target = await session.get(PublishTarget, publication.target_id)
+    # A shared lock on the target until this transaction ends: a change of its folder (or its
+    # removal) waits for the write, so the folder a file goes to is this target's throughout.
+    target = await session.get(
+        PublishTarget, publication.target_id, with_for_update={"read": True}, populate_existing=True
+    )
     series = await session.get(Series, publication.series_id)
     if target is None or series is None:
         return None
