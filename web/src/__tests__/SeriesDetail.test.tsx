@@ -121,6 +121,7 @@ function backend(chartFor: (q: URLSearchParams) => unknown = (q) => (q.get("from
     }
     if (path === `/api/series/${SID}/profile`) return PROFILE;
     if (path === `/api/series/${SID}/baselines`) return { items: [], next_cursor: null };
+    if (path === `/api/series/${SID}/corrections`) return { items: [], next_cursor: null };
     if (path === "/api/findings") {
       asked.findings.push(q);
       return { items: [FINDING], next_cursor: null };

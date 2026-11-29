@@ -87,6 +87,12 @@ class AlreadyDecidedError(CorrectionError):
     code = "already_decided"
 
 
+class WindowTooLargeError(CorrectionError):
+    """A preview would read more rows than a correction may."""
+
+    code = "window_too_large"
+
+
 class _FailedError(Exception):
     """A computation that ends as `failed`; `str()` is the line stored on the correction."""
 
@@ -241,6 +247,27 @@ def decode_cursor(cursor: str) -> int:
 # Validation
 
 
+def _parse_operation(
+    method: str, params: Mapping[str, Any], from_: object, to: object
+) -> tuple[dict[str, Any], int, int]:
+    """The parameters as stored and the window in ns; raises InvalidCorrectionError."""
+    if not method or len(method) > MAX_METHOD:
+        raise InvalidCorrectionError("method is required")
+    stored = params_in(params)
+    start_ns, end_ns = parse_ns(from_, "from"), parse_ns(to, "to")
+    if end_ns <= start_ns:
+        raise InvalidCorrectionError("to must be later than from")
+    return stored, start_ns, end_ns
+
+
+def _check_operation(series: Series, method: str, stored: Mapping[str, Any]) -> None:
+    """Ask the core whether it takes the operation; raises InvalidCorrectionError with its message."""
+    try:
+        tabayyun_core.validate_repair(series_meta(series), operation(method, stored))
+    except (ValueError, TypeError) as exc:
+        raise InvalidCorrectionError(first_line(exc)) from exc
+
+
 def validate(
     series: Series,
     *,
@@ -257,22 +284,28 @@ def validate(
         InvalidCorrectionError: with the core's message for a refused operation, or which
             field is wrong.
     """
-    if not method or len(method) > MAX_METHOD:
-        raise InvalidCorrectionError("method is required")
-    stored = params_in(params)
-    start_ns, end_ns = parse_ns(from_, "from"), parse_ns(to, "to")
-    if end_ns <= start_ns:
-        raise InvalidCorrectionError("to must be later than from")
+    stored, start_ns, end_ns = _parse_operation(method, params, from_, to)
     trimmed = reason.strip()
     if not 1 <= len(trimmed) <= MAX_REASON:
         raise InvalidCorrectionError(f"reason must have 1 to {MAX_REASON} characters")
-    try:
-        tabayyun_core.validate_repair(series_meta(series), operation(method, stored))
-    except (ValueError, TypeError) as exc:
-        raise InvalidCorrectionError(first_line(exc)) from exc
+    _check_operation(series, method, stored)
     return Proposal(
         method=method, params=stored, start_ns=start_ns, end_ns=end_ns, reason=trimmed, finding_id=finding_id
     )
+
+
+def validate_preview(
+    series: Series, *, method: str, params: Mapping[str, Any], from_: object, to: object
+) -> Proposal:
+    """Check a preview's operation and window as `validate` does a proposal's (spec 037); a
+    preview has no reason and no finding.
+
+    Raises:
+        InvalidCorrectionError: as `validate`.
+    """
+    stored, start_ns, end_ns = _parse_operation(method, params, from_, to)
+    _check_operation(series, method, stored)
+    return Proposal(method=method, params=stored, start_ns=start_ns, end_ns=end_ns, reason="")
 
 
 # Reads
@@ -500,17 +533,22 @@ async def _db_now(session: AsyncSession) -> datetime:
     return now
 
 
-async def _inputs(session: AsyncSession, correction_id: uuid.UUID, max_rows: int) -> _Inputs | str | None:
-    """The computation's inputs; None when there is nothing to compute, a line when it fails."""
-    correction = await session.get(Correction, correction_id)
-    if correction is None or correction.status != "proposed":
-        return None
-    series = await session.get(Series, correction.series_id)
-    if series is None:
-        return None
-    margin = context_margin_ns(correction.method, correction.params, series.expected_interval_ns)
-    read_start = to_core_ns(correction.window_start_ns - margin)
-    read_end = to_core_ns(correction.window_end_ns + margin)
+async def _plan(
+    session: AsyncSession,
+    series: Series,
+    *,
+    method: str,
+    params: Mapping[str, Any],
+    version: int,
+    start_ns: int,
+    end_ns: int,
+    max_rows: int,
+) -> _Inputs | str:
+    """What computing the operation on the series' corrected layer reads: the window with the
+    operation's margin, on the highest approved version. A line when that is too much."""
+    margin = context_margin_ns(method, params, series.expected_interval_ns)
+    read_start = to_core_ns(start_ns - margin)
+    read_end = to_core_ns(end_ns + margin)
     ext = await series_chart.extent(session, series.id)
     try:
         series_chart.check_size(ext, read_start, read_end, max_rows)
@@ -522,19 +560,40 @@ async def _inputs(session: AsyncSession, correction_id: uuid.UUID, max_rows: int
         if base_version is None
         else await approved_layers(session, series.id, base_version, read_start, read_end)
     )
-    session.expunge(series)
     return _Inputs(
         series=series,
-        method=correction.method,
-        params=dict(correction.params),
-        version=correction.version,
-        start_ns=correction.window_start_ns,
-        end_ns=correction.window_end_ns,
+        method=method,
+        params=dict(params),
+        version=version,
+        start_ns=start_ns,
+        end_ns=end_ns,
         read_start_ns=read_start,
         read_end_ns=read_end,
         base_version=base_version,
         layers=layers,
     )
+
+
+async def _inputs(session: AsyncSession, correction_id: uuid.UUID, max_rows: int) -> _Inputs | str | None:
+    """The computation's inputs; None when there is nothing to compute, a line when it fails."""
+    correction = await session.get(Correction, correction_id)
+    if correction is None or correction.status != "proposed":
+        return None
+    series = await session.get(Series, correction.series_id)
+    if series is None:
+        return None
+    planned = await _plan(
+        session,
+        series,
+        method=correction.method,
+        params=correction.params,
+        version=correction.version,
+        start_ns=correction.window_start_ns,
+        end_ns=correction.window_end_ns,
+        max_rows=max_rows,
+    )
+    session.expunge(series)
+    return planned
 
 
 def _repair(inputs: _Inputs, base: pa.RecordBatch | None) -> dict[str, Any]:
@@ -560,6 +619,29 @@ def _empty_batch() -> pa.RecordBatch:
     return pa.RecordBatch.from_pylist([], schema=schema)
 
 
+async def _repaired(inputs: _Inputs, base: pa.RecordBatch | None, max_rows: int) -> dict[str, Any]:
+    """The core's answer for the base rows of `[read_start_ns, read_end_ns)`.
+
+    Raises:
+        _FailedError: the base holds too many rows, or the core refused.
+    """
+    # Coverage spreads a range's rows evenly; the limit is on what is read.
+    if base is not None and base.num_rows > max_rows:
+        raise _FailedError(WINDOW_TOO_LARGE)
+    try:
+        out: dict[str, Any] = await asyncio.to_thread(_repair, inputs, base)
+    # The core refuses with ValueError; any other ordinary error of it (a panic surfacing as
+    # RuntimeError) must fail this correction, not the worker's job.
+    except Exception as exc:  # noqa: BLE001
+        raise _FailedError(first_line(exc)) from exc
+    return out
+
+
+def _result(out: Mapping[str, Any]) -> _Result:
+    stats = {name: int(out[name]) for name in ("rows", "changed", "added", "removed", "unrepaired")}
+    return _Result(stats=stats, ranges=[{k: int(v) for k, v in r.items()} for r in out["ranges"]])
+
+
 async def _run(cache: RunCache, inputs: _Inputs, max_rows: int) -> _Result:
     """Read the base, repair it and write the window's rows to the version's layer.
 
@@ -568,15 +650,7 @@ async def _run(cache: RunCache, inputs: _Inputs, max_rows: int) -> _Result:
         _FailedError: the base holds too many rows, or the core refused.
     """
     base = await read_composed(cache, inputs.series, inputs.layers, inputs.read_start_ns, inputs.read_end_ns)
-    # Coverage spreads a range's rows evenly; the limit is on what is read.
-    if base is not None and base.num_rows > max_rows:
-        raise _FailedError(WINDOW_TOO_LARGE)
-    try:
-        out = await asyncio.to_thread(_repair, inputs, base)
-    # The core refuses with ValueError; any other ordinary error of it (a panic surfacing as
-    # RuntimeError) must fail this correction, not the worker's job.
-    except Exception as exc:  # noqa: BLE001
-        raise _FailedError(first_line(exc)) from exc
+    out = await _repaired(inputs, base, max_rows)
     window: pa.RecordBatch = out["window"]
     if window.num_rows > 0:
         await asyncio.to_thread(
@@ -586,8 +660,7 @@ async def _run(cache: RunCache, inputs: _Inputs, max_rows: int) -> _Result:
             series_id=str(inputs.series.id),
             batch=window,
         )
-    stats = {name: int(out[name]) for name in ("rows", "changed", "added", "removed", "unrepaired")}
-    return _Result(stats=stats, ranges=[{k: int(v) for k, v in r.items()} for r in out["ranges"]])
+    return _result(out)
 
 
 async def _store(
@@ -659,6 +732,103 @@ async def compute(
         await _fail(factory, correction_id, BASE_CHANGED)
         return
     log.info("correction.computed", correction_id=str(correction_id), version=inputs.version)
+
+
+# Preview (spec 037)
+
+
+@dataclass(frozen=True)
+class Preview:
+    """What an operation would do, with nothing stored: the counts, the ranges and the rows
+    of `[shown_start_ns, shown_end_ns)` before and after."""
+
+    start_ns: int
+    end_ns: int
+    shown_start_ns: int
+    shown_end_ns: int
+    base_version: int | None
+    stats: dict[str, int]
+    ranges: list[dict[str, int]]
+    before: pa.RecordBatch | None
+    after: pa.RecordBatch | None
+
+
+def _between(batch: pa.RecordBatch | None, start_ns: int, end_ns: int) -> pa.RecordBatch | None:
+    """The batch's rows of `[start_ns, end_ns)`; None for no rows."""
+    table = _plain(batch)
+    if table is None:
+        return None
+    ts = table.column("ts")
+    kept = table.filter(
+        pc.and_(pc.greater_equal(ts, _ts_scalar(table, start_ns)), pc.less(ts, _ts_scalar(table, end_ns)))
+    )
+    return kept.combine_chunks().to_batches()[0] if kept.num_rows else None
+
+
+async def preview(
+    session: AsyncSession, cache: RunCache, series: Series, proposal: Proposal, max_rows: int
+) -> Preview:
+    """Run the operation as `compute` would, on the corrected layer at its highest approved
+    version, and store nothing: no row, no cache layer.
+
+    The repair gets the rows `compute` reads (the window with the operation's margin), and
+    the preview is refused when the computation would fail. The curves cover the window
+    widened by a quarter of its length on each side: the read is widened for them where the
+    margin is narrower, unless that would pass `max_rows`; they then end where the read does.
+
+    Raises:
+        WindowTooLargeError: the computation would read more than `max_rows` rows.
+        InvalidCorrectionError: the core refused the operation on these rows.
+        CacheError: the store cannot be opened or read.
+    """
+    inputs = await _plan(
+        session,
+        series,
+        method=proposal.method,
+        params=proposal.params,
+        version=0,  # no version is allocated: nothing is written
+        start_ns=proposal.start_ns,
+        end_ns=proposal.end_ns,
+        max_rows=max_rows,
+    )
+    if isinstance(inputs, str):
+        raise WindowTooLargeError
+    pad = (proposal.end_ns - proposal.start_ns) // 4
+    shown_start, shown_end = to_core_ns(proposal.start_ns - pad), to_core_ns(proposal.end_ns + pad)
+    narrow = (inputs.read_start_ns, inputs.read_end_ns)
+    wide = (min(narrow[0], shown_start), max(narrow[1], shown_end))
+    layers = inputs.layers
+    if wide != narrow:
+        try:
+            series_chart.check_size(await series_chart.extent(session, series.id), *wide, max_rows)
+        except series_chart.WindowTooLargeError:
+            wide = narrow
+        else:
+            if inputs.base_version is not None:
+                layers = await approved_layers(session, series.id, inputs.base_version, *wide)
+    read = await read_composed(cache, series, layers, *wide)
+    if wide != narrow and read is not None and read.num_rows > max_rows:
+        wide = narrow
+    shown_start, shown_end = max(shown_start, wide[0]), min(shown_end, wide[1])
+    try:
+        out = await _repaired(inputs, _between(read, *narrow), max_rows)
+    except _FailedError as exc:
+        if str(exc) == WINDOW_TOO_LARGE:
+            raise WindowTooLargeError from exc
+        raise InvalidCorrectionError(str(exc)) from exc
+    result = _result(out)
+    before = _between(read, shown_start, shown_end)
+    return Preview(
+        start_ns=proposal.start_ns,
+        end_ns=proposal.end_ns,
+        shown_start_ns=shown_start,
+        shown_end_ns=shown_end,
+        base_version=inputs.base_version,
+        stats=result.stats,
+        ranges=result.ranges,
+        before=before,
+        after=overlay(before, [(proposal.start_ns, proposal.end_ns, out["window"])]),
+    )
 
 
 # Decide

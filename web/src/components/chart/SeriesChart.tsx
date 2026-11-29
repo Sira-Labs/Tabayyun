@@ -17,13 +17,23 @@ const SEVERITY_FILL: Record<string, string> = {
 const BAND_FILL = "rgba(14, 165, 233, 0.10)";
 const BAND_EDGE = "rgba(14, 165, 233, 0.55)";
 const LIMIT_STROKE = "rgba(220, 38, 38, 0.8)";
+// The window marked for a correction: violet, apart from the severities and the band.
+const MARK_FILL = "rgba(139, 92, 246, 0.16)";
+const MARK_EDGE = "rgba(139, 92, 246, 0.9)";
 const LINE = "#0284c7";
 const AXIS = "#64748b";
 const GRID = "rgba(100, 116, 139, 0.15)";
 
 
 /** What the chart draws besides the line; read through a ref so drawing never re-creates it. */
-type Overlay = { rects: Rect[]; selected?: string; band: Band | null; limits: { min: number | null; max: number | null } };
+type Overlay = {
+  rects: Rect[];
+  selected?: string;
+  band: Band | null;
+  limits: { min: number | null; max: number | null };
+  /** The window marked for a correction (spec 037), drawn as a band. */
+  mark?: Range | null;
+};
 
 type Props = {
   chart: ChartResponse;
@@ -37,6 +47,8 @@ type Props = {
   onBack: () => void;
   /** A key on the focused chart: a new range or the whole extent. */
   onKey: (next: Range | "all") => void;
+  /** What a drag does, for the chart's description: zoom (the default) or mark a window. */
+  dragMarks?: boolean;
 };
 
 /** Fill `[x0, x1]` of the plot area between y values (null: the full height). */
@@ -93,12 +105,17 @@ function drawOverlay(u: Plot, overlay: Overlay) {
   for (const r of overlay.rects) {
     fillX(u, r.from, r.to, SEVERITY_FILL[r.severity] ?? SEVERITY_FILL.low!, r.id === overlay.selected ? AXIS : undefined);
   }
+  if (overlay.mark) {
+    ctx.setLineDash([5, 3]);
+    fillX(u, overlay.mark.from, overlay.mark.to, MARK_FILL, MARK_EDGE);
+    ctx.setLineDash([]);
+  }
   ctx.restore();
 }
 
 /** The series line with findings shaded, band and limits, a quality rug, drag-zoom and keys.
  * The default export, so the page can load it (and uPlot) lazily. */
-export default function SeriesChart({ chart, range, label, unit, overlay, onSelect, onBack, onKey }: Props) {
+export default function SeriesChart({ chart, range, label, unit, overlay, onSelect, onBack, onKey, dragMarks = false }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const plot = useRef<Plot | null>(null);
   // Handlers and overlay change every render; uPlot's hooks read them through refs.
@@ -184,7 +201,7 @@ export default function SeriesChart({ chart, range, label, unit, overlay, onSele
         ref={host}
         tabIndex={0}
         role="figure"
-        aria-label={`Chart of ${label}. Drag to zoom, double-click to go back; arrow keys pan, plus and minus zoom, Home shows all.`}
+        aria-label={`Chart of ${label}. Drag to ${dragMarks ? "mark the window to correct" : "zoom"}, double-click to go back; arrow keys pan, plus and minus zoom, Home shows all.`}
         onKeyDown={onKeyDown}
         className="w-full rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-600"
         data-testid="series-chart"

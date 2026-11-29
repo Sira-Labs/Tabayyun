@@ -5,22 +5,28 @@ import { ApiError, api } from "../api";
 import { compareSearchOfFinding } from "../compare/findings";
 import { MAX_SERIES, searchOfState } from "../compare/url";
 import { SeverityBadge } from "../components/Badges";
+import { emptyForm, formOfCorrection, rescorePolling, scoreIncludes, windowOf, withWindow, type Awaited, type Correction, type CorrectionForm } from "../corrections";
+import { atLeast, useWorkspaceRole } from "../hooks/useWorkspaceRole";
 import { buttonClass } from "../components/Brand";
 import { RUG_CLASS } from "../components/chart/rug";
 import { formatDuration, formatLocalTime, formatNumber } from "../format";
 import {
+  CORRECTED,
   PRESETS,
   aroundFinding,
   atLeastMin,
   chartApi,
   findingRects,
+  layerOfSearch,
   presetRange,
   rangeOfSearch,
   requestWidth,
+  searchOfLayer,
   searchOfRange,
   validateSeriesPageSearch,
   type Band,
   type ChartResponse,
+  type Layer,
   type ProfileResponse,
   type Range,
 } from "../seriesChart";
@@ -30,6 +36,8 @@ import type { Finding, Series } from "../types";
 import { ErrorLine, inputClass, linkButtonClass, panelClass } from "./admin/ui";
 import { SeriesPicker } from "./compare/SeriesPicker";
 import { BaselinePanel } from "./series/BaselinePanel";
+import { Corrections, useCorrections } from "./series/Corrections";
+import { LayerSwitch } from "./series/LayerSwitch";
 
 // uPlot loads with the series page, not with the app; the page starts the download as it
 // mounts, alongside its API requests, instead of after the chart data arrives.
@@ -73,19 +81,51 @@ export function useRequestWidth() {
   return { ref, width };
 }
 
-/** `/series/$seriesId`: values with findings, quality, band and limits; profile and metadata (spec 025). */
+/** What the page keeps about the correction being written (spec 037); it starts afresh with another series. */
+type Draft = {
+  seriesId: string;
+  form: CorrectionForm;
+  open: boolean;
+  /** Whether a drag on the chart marks the window instead of zooming. */
+  selecting: boolean;
+  /** Counts up when the form is filled from a finding or a correction, so it takes the focus. */
+  focusKey: number;
+  /** The approved version whose score the page is waiting for, and since when. */
+  rescore: Awaited | null;
+};
+
+const newDraft = (seriesId: string): Draft => ({ seriesId, form: emptyForm(), open: false, selecting: false, focusKey: 0, rescore: null });
+
+/** `/series/$seriesId`: values with findings, quality, band and limits; profile and metadata
+ * (spec 025); the layer switch, the score pair and the corrections (spec 037). */
 export function SeriesDetail() {
   const { seriesId } = useParams({ from: "/_app/series/$seriesId" });
   // The router merges the root's raw search into this route's: keep the known keys only.
   const search = validateSeriesPageSearch(useSearch({ from: "/_app/series/$seriesId" }) as Record<string, unknown>);
   const navigate = useNavigate({ from: "/series/$seriesId" });
   const urlRange = rangeOfSearch(search);
+  const layer = layerOfSearch(search);
+  const canWrite = atLeast(useWorkspaceRole(), "editor");
   const { ref: sizer, width } = useRequestWidth();
+  const [stored, setDraft] = useState<Draft>(() => newDraft(seriesId));
+  const draft = stored.seriesId === seriesId ? stored : newDraft(seriesId);
+  if (draft !== stored) setDraft(draft);
+  const patchDraft = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }));
   useEffect(() => {
     void loadChart();
   }, []);
 
-  const series = useQuery({ queryKey: ["series", seriesId], queryFn: () => api.getSeries(seriesId) });
+  const series = useQuery({
+    queryKey: ["series", seriesId],
+    queryFn: () => api.getSeries(seriesId),
+    // After an approval the corrected layer is scored by a job: look for its score for a while.
+    refetchInterval: (q) => {
+      const waiting = draft.rescore;
+      if (!waiting || scoreIncludes(q.state.data?.corrected_score, waiting)) return false;
+      return Date.now() - waiting.since < rescorePolling.timeoutMs ? rescorePolling.intervalMs : false;
+    },
+  });
+  const corrections = useCorrections(seriesId);
   const sourceId = series.data?.source_id;
   const source = useQuery({
     queryKey: ["sources", sourceId],
@@ -93,12 +133,16 @@ export function SeriesDetail() {
     enabled: !!sourceId,
   });
   const chart = useQuery({
-    queryKey: ["series", seriesId, "chart", urlRange?.from, urlRange?.to, width],
-    queryFn: () => chartApi.chart(seriesId, urlRange, width!),
+    queryKey: ["series", seriesId, "chart", urlRange?.from, urlRange?.to, width, layer],
+    queryFn: () => chartApi.chart(seriesId, urlRange, width!, layer),
     enabled: width !== null,
     placeholderData: keepPreviousData,
   });
-  const profile = useQuery({ queryKey: ["series", seriesId, "profile"], queryFn: () => chartApi.profile(seriesId) });
+  const profile = useQuery({
+    queryKey: ["series", seriesId, "profile", layer],
+    queryFn: () => chartApi.profile(seriesId, layer),
+    placeholderData: keepPreviousData,
+  });
 
   // The last chart that arrived stays on screen while the next loads or when it fails.
   const [shown, setShown] = useState<ChartResponse | null>(null);
@@ -118,14 +162,19 @@ export function SeriesDetail() {
     const target = next === "all" ? extent : atLeastMin(next);
     if (!target) return;
     if (range) setBackStack((s) => [...s.slice(-(BACK_DEPTH - 1)), range]);
-    void navigate({ search: { ...searchOfRange(target), ...(finding ? { finding } : {}) } });
+    void navigate({ search: { ...searchOfRange(target), ...(finding ? { finding } : {}), ...searchOfLayer(layer) } });
   };
   const back = () => {
     const previous = backStack.at(-1);
     if (!previous) return;
     setBackStack((s) => s.slice(0, -1));
-    void navigate({ search: searchOfRange(previous) });
+    void navigate({ search: { ...searchOfRange(previous), ...searchOfLayer(layer) } });
   };
+  // The layer is part of the URL and stays across zoom and pan; the range and finding stay too.
+  const setLayer = (next: Layer) =>
+    void navigate({
+      search: { ...(urlRange ? searchOfRange(urlRange) : {}), ...(search.finding ? { finding: search.finding } : {}), ...searchOfLayer(next) },
+    });
 
   const tooLarge = chart.error instanceof ApiError && chart.error.status === 422 && chart.error.message === "window_too_large";
   const items = findings.data?.items ?? [];
@@ -138,6 +187,20 @@ export function SeriesDetail() {
   if (series.error instanceof ApiError && series.error.status === 404) return <p className="p-6">Series not found.</p>;
   const s = series.data;
   const band = profile.data?.band ?? null;
+  // The switch is there once there is a corrected layer to read (or the URL already names it).
+  const hasCorrected =
+    !!s?.corrected_score || layer === CORRECTED || (corrections.data?.items.some((c) => c.status === "approved") ?? false);
+  const marked = canWrite && draft.open ? windowOf(draft.form) : null;
+  const selecting = canWrite && draft.open && draft.selecting;
+  const mark = (window: Range) => patchDraft({ form: withWindow(draft.form, window) });
+  const correctFinding = (f: Finding) =>
+    patchDraft({
+      form: { ...withWindow(draft.form, { from: f.window.start, to: f.window.end }), findingId: f.id },
+      open: true,
+      focusKey: draft.focusKey + 1,
+    });
+  const proposeAgain = (c: Correction) => patchDraft({ form: formOfCorrection(c), open: true, focusKey: draft.focusKey + 1 });
+  const draftFinding = draft.form.findingId ? items.find((f) => f.id === draft.form.findingId) : undefined;
 
   return (
     <section aria-labelledby="series-heading" className="space-y-4">
@@ -153,6 +216,7 @@ export function SeriesDetail() {
             </p>
           )}
           {!tooLarge && <ErrorLine error={chart.error} prefix="Could not load the chart" />}
+          {hasCorrected && <LayerSwitch layer={layer} onLayer={setLayer} />}
           <div ref={sizer} className={`${panelClass} min-h-24`} aria-busy={chart.isFetching}>
             {shown && range && extent && s ? (
               <>
@@ -167,13 +231,15 @@ export function SeriesDetail() {
                       selected,
                       band,
                       limits: { min: s.physical_min, max: s.physical_max },
+                      mark: marked,
                     }}
-                    onSelect={(r) => go(r)}
+                    onSelect={(r) => (selecting ? mark(r) : go(r))}
                     onBack={back}
                     onKey={(next) => go(next)}
+                    dragMarks={selecting}
                   />
                 </Suspense>
-                <ChartLegend chart={shown} band={band} series={s} />
+                <ChartLegend chart={shown} band={band} series={s} marked={marked !== null} />
               </>
             ) : shown && !shown.extent ? (
               <EmptyState sourceId={sourceId} sourceType={source.data?.type} />
@@ -181,12 +247,34 @@ export function SeriesDetail() {
               <p className="text-sm text-slate-600 dark:text-slate-400">Loading the chart…</p>
             )}
           </div>
+          {s && (
+            <Corrections
+              seriesId={seriesId}
+              label={s.name}
+              unit={s.unit}
+              canWrite={canWrite}
+              form={draft.form}
+              onForm={(form) => patchDraft({ form })}
+              formOpen={draft.open}
+              onFormOpen={(open) => patchDraft(open ? { open } : { open, selecting: false })}
+              selecting={draft.selecting}
+              onSelecting={(on) => patchDraft({ selecting: on })}
+              visible={range}
+              width={width}
+              findingSummary={draftFinding?.summary ?? null}
+              focusKey={draft.focusKey}
+              onProposeAgain={proposeAgain}
+              onApproved={(c) => patchDraft({ rescore: { version: c.version, decidedAt: c.decided_at, since: Date.now() } })}
+              onProposed={() => patchDraft({ form: emptyForm(), selecting: false })}
+            />
+          )}
           {range && (
             <FindingsList
               findings={items}
               selected={selected}
               loading={findings.isPending}
               onPick={(f) => go(aroundFinding(f.window), f.id)}
+              onCorrect={canWrite ? correctFinding : undefined}
             />
           )}
         </div>
@@ -266,7 +354,9 @@ function SeriesHeader({ series, sourceName }: { series: Series | undefined; sour
           </div>
           <div className="flex gap-1">
             <dt className="text-slate-600 dark:text-slate-400">Score</dt>
-            <dd className="tabular-nums">{series.latest_score ? series.latest_score.overall.toFixed(1) : "—"}</dd>
+            <dd className="tabular-nums">
+              <ScorePair series={series} />
+            </dd>
           </div>
           <div className="flex gap-1">
             <dt className="text-slate-600 dark:text-slate-400">Open findings</dt>
@@ -279,6 +369,19 @@ function SeriesHeader({ series, sourceName }: { series: Series | undefined; sour
         </dl>
       )}
     </header>
+  );
+}
+
+/** The score: "61.0", or "61.0 → 94.0 corrected" once the corrected layer is scored. Both
+ * numbers of the pair come from the same scoring, so they compare. */
+function ScorePair({ series }: { series: Series }) {
+  const corrected = series.corrected_score;
+  if (!corrected) return <>{series.latest_score ? series.latest_score.overall.toFixed(1) : "—"}</>;
+  return (
+    <span title={`Raw and corrected layer scored with the same checks, version ${corrected.version}`}>
+      {corrected.raw.overall.toFixed(1)} <span aria-hidden>→</span>
+      <span className="sr-only">to</span> {corrected.overall.toFixed(1)} corrected
+    </span>
   );
 }
 
@@ -349,10 +452,22 @@ function RangeBar({ range, extent, onRange, onBack, canGoBack }: RangeBarProps) 
   );
 }
 
-function ChartLegend({ chart, band, series }: { chart: ChartResponse; band: Band | null; series: Series }) {
+/** Which layer the chart shows, in words. */
+function layerWords(chart: ChartResponse): string {
+  // The answer's own layer: a chart kept while another layer loads (or fails) keeps its name.
+  if (chart.layer !== CORRECTED) return "Raw layer";
+  return chart.layer_version ? `Corrected layer, version ${chart.layer_version}` : "Corrected layer: no correction is approved yet, so this is the raw data";
+}
+
+type LegendProps = { chart: ChartResponse; band: Band | null; series: Series; marked: boolean };
+
+function ChartLegend({ chart, band, series, marked }: LegendProps) {
   const limits = series.physical_min !== null || series.physical_max !== null;
   return (
     <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
+      <span data-testid="chart-layer" className="font-medium text-slate-900 dark:text-slate-100">
+        {layerWords(chart)}
+      </span>
       <span>
         {formatNumber(chart.n_raw)} samples, {formatNumber(chart.ts.length)} drawn
       </span>
@@ -367,6 +482,12 @@ function ChartLegend({ chart, band, series }: { chart: ChartResponse; band: Band
         <span>
           <span aria-hidden className="mr-1 inline-block w-3 border-t-2 border-dashed border-red-600 align-middle" />
           Physical limits
+        </span>
+      )}
+      {marked && (
+        <span>
+          <span aria-hidden className="mr-1 inline-block h-2 w-3 border border-dashed border-violet-500 bg-violet-500/20 align-middle" />
+          Window to correct
         </span>
       )}
       <span>
@@ -404,9 +525,11 @@ type FindingsListProps = {
   selected: string | undefined;
   loading: boolean;
   onPick: (finding: Finding) => void;
+  /** Editors: start a correction of the selected finding's window. */
+  onCorrect?: (finding: Finding) => void;
 };
 
-function FindingsList({ findings, selected, loading, onPick }: FindingsListProps) {
+function FindingsList({ findings, selected, loading, onPick, onCorrect }: FindingsListProps) {
   return (
     <section aria-labelledby="window-findings" className={panelClass}>
       <h2 id="window-findings" className="mb-2 text-base font-semibold">
@@ -438,6 +561,11 @@ function FindingsList({ findings, selected, loading, onPick }: FindingsListProps
                 </span>
                 <span>{f.summary}</span>
               </button>
+              {onCorrect && f.id === selected && (
+                <button type="button" className={`${linkButtonClass} mb-2 ml-2`} onClick={() => onCorrect(f)}>
+                  Correct this window
+                </button>
+              )}
               <CompareLink finding={f} />
             </li>
           ))}
@@ -507,6 +635,7 @@ function ProfilePanel({ profile, error }: { profile: ProfileResponse | undefined
       <ErrorLine error={error} prefix="Could not load the profile" />
       {window && (
         <p className="mb-2 text-xs text-slate-600 dark:text-slate-400">
+          {profile?.layer === CORRECTED ? "Corrected layer, " : ""}
           {formatLocalTime(window.from)} to {formatLocalTime(window.to)}, without bad-quality samples
         </p>
       )}

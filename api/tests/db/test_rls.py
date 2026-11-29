@@ -497,6 +497,13 @@ ROUTES = [
     ("GET", "/api/corrections/{correction_id}", "correction", None),
     ("POST", "/api/corrections/{correction_id}/approve", "correction", None),
     ("POST", "/api/corrections/{correction_id}/reject", "correction", None),
+    # Spec 037: the preview of a correction.
+    (
+        "POST",
+        "/api/series/{series_id}/corrections/preview",
+        "series",
+        {"method": "mask", "from": "0", "to": "1"},
+    ),
 ]
 READ_BACK = {
     "run": "/api/runs/{}",

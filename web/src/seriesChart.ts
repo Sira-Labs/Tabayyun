@@ -14,6 +14,9 @@ export type ChartResponse = {
   window: { from: string; to: string } | null;
   extent: { start: string; end: string } | null;
   layer: string;
+  /** The version of the corrected layer that was read (null: none approved yet, so raw);
+   * only in the answer to a request that names a layer. */
+  layer_version?: number | null;
   width_px: number;
   n_raw: number;
   ts: string[];
@@ -46,6 +49,8 @@ export type ProfileResponse = {
   profile: Profile | null;
   quality_counts: Record<"good" | "uncertain" | "bad" | "estimated", number>;
   band: Band | null;
+  layer?: string;
+  layer_version?: number | null;
 };
 
 /** A threshold a check learns from the baseline; `value` is null when there is nothing to learn it from. */
@@ -176,8 +181,23 @@ export function rangeOfSearch(search: { from?: string; to?: string }): Range | n
   return Number.isFinite(from) && Number.isFinite(to) && to > from ? { from, to } : null;
 }
 
-/** Validated URL search of `/series/$seriesId`: unknown keys and malformed values are dropped. */
-export type SeriesPageSearch = { from?: string; to?: string; finding?: string };
+/** The layer the series page reads: raw, or the corrected layer at its highest approved version (spec 037). */
+export type Layer = "raw" | "corrected@latest";
+export const CORRECTED = "corrected@latest" as const;
+
+/** Validated URL search of `/series/$seriesId`: unknown keys and malformed values are dropped.
+ * `layer` is only there for the corrected layer; raw is the page without it. */
+export type SeriesPageSearch = { from?: string; to?: string; finding?: string; layer?: "corrected@latest" };
+
+/** The layer a URL search names; raw without one. */
+export function layerOfSearch(search: { layer?: string }): Layer {
+  return search.layer === CORRECTED ? CORRECTED : "raw";
+}
+
+/** A layer as URL search values: nothing for raw. */
+export function searchOfLayer(layer: Layer): { layer?: "corrected@latest" } {
+  return layer === CORRECTED ? { layer: CORRECTED } : {};
+}
 
 const NS_RE = /^-?\d{1,19}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -192,6 +212,7 @@ export function validateSeriesPageSearch(search: Record<string, unknown>): Serie
     out.to = to;
   }
   if (typeof search.finding === "string" && UUID_RE.test(search.finding)) out.finding = search.finding;
+  if (search.layer === CORRECTED) out.layer = CORRECTED;
   return out;
 }
 
@@ -207,11 +228,15 @@ function q(params: Record<string, string | number | undefined>): string {
 }
 
 export const chartApi = {
-  chart: (seriesId: string, range: Range | null, widthPx: number) =>
+  /** Points of a range of a layer; a raw request names no layer, as before spec 036. */
+  chart: (seriesId: string, range: Range | null, widthPx: number, layer: Layer = "raw") =>
     apiGet<ChartResponse>(
-      `/api/series/${encodeURIComponent(seriesId)}/chart?${q({ ...(range ? searchOfRange(range) : {}), width_px: widthPx })}`,
+      `/api/series/${encodeURIComponent(seriesId)}/chart?${q({ ...(range ? searchOfRange(range) : {}), width_px: widthPx, ...searchOfLayer(layer) })}`,
     ),
-  profile: (seriesId: string) => apiGet<ProfileResponse>(`/api/series/${encodeURIComponent(seriesId)}/profile`),
+  profile: (seriesId: string, layer: Layer = "raw") => {
+    const query = q(searchOfLayer(layer));
+    return apiGet<ProfileResponse>(`/api/series/${encodeURIComponent(seriesId)}/profile${query ? `?${query}` : ""}`);
+  },
   /** The newest `limit` baselines, newest first; the first is the current one. */
   baselines: (seriesId: string, limit = 2) =>
     apiGet<Page<Baseline>>(`/api/series/${encodeURIComponent(seriesId)}/baselines?${q({ limit })}`),

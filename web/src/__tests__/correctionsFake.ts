@@ -1,0 +1,211 @@
+// A fake backend of the series page with corrections (spec 037), shared by its tests.
+import type { Correction, PreviewResponse } from "../corrections";
+import type { ChartResponse, ProfileResponse } from "../seriesChart";
+import type { Finding, Series } from "../types";
+import { json, stubFetch } from "./helpers";
+import { PI_ID, asRole, detail } from "./sourcesFake";
+
+export const SID = "5e7a1c2b-0000-4000-8000-000000000001";
+export const H = 3600e9;
+export const T0 = 1_767_225_600_000_000_000;
+export const END = T0 + 72 * H;
+export const FINDING_ID = "f0000000-0000-4000-8000-000000000001";
+
+export function series(overrides: Partial<Series> = {}): Series {
+  return {
+    id: SID,
+    source_id: PI_ID,
+    external_id: "feeder-12",
+    name: "F-12",
+    unit: "kW",
+    kind: "measurement",
+    physical_min: 0,
+    physical_max: 200,
+    operational_min: null,
+    operational_max: null,
+    expected_interval_ns: H,
+    metadata: {},
+    latest_score: { overall: 61, computed_at: "2026-01-04T00:00:00Z" },
+    corrected_score: null,
+    open_findings: 1,
+    n_runs: 3,
+    last_run_at: "2026-01-04T00:00:00Z",
+    ...overrides,
+  };
+}
+
+export function chart(q: URLSearchParams): ChartResponse {
+  const from = Number(q.get("from") ?? T0);
+  const to = Number(q.get("to") ?? END);
+  const layer = q.get("layer");
+  return {
+    window: { from: String(from), to: String(to) },
+    extent: { start: String(T0), end: String(END) },
+    layer: layer ?? "raw",
+    ...(layer ? { layer_version: 3 } : {}),
+    width_px: 1200,
+    n_raw: 72,
+    ts: [String(from), String(from + H)],
+    values: layer ? [60, 61] : [50, 51],
+    quality: [],
+  };
+}
+
+export const PROFILE: ProfileResponse = {
+  window: { from: String(T0), to: String(END) },
+  profile: null,
+  quality_counts: { good: 62, uncertain: 0, bad: 10, estimated: 0 },
+  band: null,
+};
+
+export const FINDING: Finding = {
+  id: FINDING_ID,
+  check_id: "tby.gap",
+  series_id: SID,
+  dimension: "completeness",
+  severity: "high",
+  window: { start: T0 + 30 * H, end: T0 + 33 * H },
+  score_impact: 1,
+  summary: "gap of 3 h",
+  evidence: {},
+  status: "open",
+  status_reason: null,
+  first_run_id: null,
+  last_run_id: null,
+  occurrences: 1,
+  created_at: "",
+  updated_at: "",
+};
+
+export function correction(overrides: Partial<Correction> = {}): Correction {
+  return {
+    id: "c0000000-0000-4000-8000-000000000001",
+    series_id: SID,
+    version: 1,
+    status: "computed",
+    method: "impute.linear",
+    params: { max_gap_ns: String(6 * H) },
+    window: { from: String(T0 + 30 * H), to: String(T0 + 33 * H) },
+    reason: "modem down, see ticket 4711",
+    finding_id: null,
+    base_version: null,
+    stats: { rows: 3, changed: 0, added: 3, removed: 0, unrepaired: 0 },
+    error: null,
+    proposed_by: { id: "u1", name: "Ana" },
+    decided_by: null,
+    decision_note: null,
+    created_at: "2026-01-04T08:00:00Z",
+    computed_at: "2026-01-04T08:00:01Z",
+    decided_at: null,
+    ...overrides,
+  };
+}
+
+export function preview(body: { from: string; to: string }): PreviewResponse {
+  const from = Number(body.from);
+  const to = Number(body.to);
+  const pad = Math.floor((to - from) / 4);
+  return {
+    window: { from: String(from), to: String(to) },
+    shown: { from: String(from - pad), to: String(to + pad) },
+    base_version: null,
+    stats: { rows: 3, changed: 0, added: 12, removed: 0, unrepaired: 0 },
+    ranges: [{ from: String(from), to: String(to), changed: 0, added: 12, removed: 0 }],
+    before: { ts: [String(from - pad), String(to)], values: [1, 4], n_raw: 2 },
+    after: { ts: [String(from - pad), String(from), String(to)], values: [1, 2, 4], n_raw: 3 },
+  };
+}
+
+type Body = Record<string, unknown>;
+
+export type Fake = {
+  /** The corrections the API holds, newest first; tests change them between reads. */
+  corrections: Correction[];
+  series: Series;
+  charts: URLSearchParams[];
+  profiles: URLSearchParams[];
+  seriesReads: number;
+  lists: number;
+  previews: Body[];
+  proposals: Body[];
+  decisions: { id: string; action: string; body: Body }[];
+  /** Answers that replace the default ones, each used for every request while set. */
+  onPreview?: (body: Body) => unknown;
+  onPropose?: (body: Body) => unknown;
+  onDecide?: (id: string, action: string) => unknown;
+};
+
+/** The series page's backend; `role` is the caller's role in the workspace. */
+export function backend({ role = "editor", corrections = [] }: { role?: "viewer" | "editor" | "admin"; corrections?: Correction[] } = {}): Fake {
+  const fake: Fake = { corrections, series: series(), charts: [], profiles: [], seriesReads: 0, lists: 0, previews: [], proposals: [], decisions: [] };
+  const bodyOf = (init?: RequestInit) => JSON.parse(String(init?.body ?? "{}")) as Body;
+  stubFetch((url, init) => {
+    const [path = "", query = ""] = url.split("?");
+    const q = new URLSearchParams(query);
+    const method = init?.method ?? "GET";
+    if (path === `/api/series/${SID}`) {
+      fake.seriesReads += 1;
+      return fake.series;
+    }
+    if (path === `/api/sources/${PI_ID}`) return detail();
+    if (path === `/api/series/${SID}/chart`) {
+      fake.charts.push(q);
+      return chart(q);
+    }
+    if (path === `/api/series/${SID}/profile`) {
+      fake.profiles.push(q);
+      return q.get("layer") ? { ...PROFILE, layer: q.get("layer"), layer_version: 3 } : PROFILE;
+    }
+    if (path === `/api/series/${SID}/baselines`) return { items: [], next_cursor: null };
+    if (path === "/api/findings") return { items: [FINDING], next_cursor: null };
+    if (path === `/api/series/${SID}/corrections/preview` && method === "POST") {
+      const body = bodyOf(init);
+      fake.previews.push(body);
+      return fake.onPreview ? fake.onPreview(body) : preview(body as { from: string; to: string });
+    }
+    if (path === `/api/series/${SID}/corrections` && method === "POST") {
+      const body = bodyOf(init);
+      fake.proposals.push(body);
+      if (fake.onPropose) return fake.onPropose(body);
+      const made = correction({
+        id: `c0000000-0000-4000-8000-00000000000${fake.corrections.length + 2}`,
+        version: fake.corrections.length + 1,
+        status: "proposed",
+        method: String(body.method),
+        params: body.params as Correction["params"],
+        window: { from: String(body.from), to: String(body.to) },
+        reason: String(body.reason),
+        finding_id: (body.finding_id as string | null) ?? null,
+        stats: null,
+        computed_at: null,
+      });
+      fake.corrections = [made, ...fake.corrections];
+      return json(made, 201);
+    }
+    if (path === `/api/series/${SID}/corrections`) {
+      fake.lists += 1;
+      return { items: fake.corrections, next_cursor: null };
+    }
+    const one = /^\/api\/corrections\/([^/]+)(?:\/(approve|reject))?$/.exec(path);
+    if (one) {
+      const [, id = "", action] = one;
+      const found = fake.corrections.find((c) => c.id === id);
+      if (!found) return json({ detail: "not found" }, 404);
+      const ranges = [{ from: found.window.from, to: found.window.to, changed: 0, added: 3, removed: 0 }];
+      if (!action) return { ...found, ranges };
+      fake.decisions.push({ id, action, body: bodyOf(init) });
+      if (fake.onDecide) return fake.onDecide(id, action);
+      const decided: Correction = {
+        ...found,
+        status: action === "approve" ? "approved" : "rejected",
+        decided_by: { id: "u1", name: "Ana" },
+        decision_note: (bodyOf(init).note as string | null) ?? null,
+        decided_at: "2026-01-04T09:00:00Z",
+      };
+      fake.corrections = fake.corrections.map((c) => (c.id === id ? decided : c));
+      return { ...decided, ranges };
+    }
+    throw new Error(`unexpected ${method} ${url}`);
+  }, asRole(role));
+  return fake;
+}

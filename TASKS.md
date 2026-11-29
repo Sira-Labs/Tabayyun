@@ -683,6 +683,19 @@ starts; the plan is the backlog until then.
         previous score), because a corrected score is newer and has the same run.
       - Extents, default windows and the row estimate of a corrected read are the raw
         layer's coverage; a correction that adds samples beyond it is read but not counted.
+- [x] **037 Corrections in the browser** — `docs/specs/037-corrections-web.md` (S11-4,
+      28 Nov). Every criterion is met; the flow was driven in Chromium against a local api.
+      - The score pair's left number is the raw layer scored like the corrected one
+        (`corrected_score.raw`), not the last run's score, so the pair compares.
+      - The preview reads a quarter of the window on each side for context, and falls back to
+        the computation's own read where that would pass the row limit.
+      - Viewers get no preview in a correction's detail: the route computes, so it is the
+        editor's.
+      - Approve and reject sit in the opened correction, beside its preview and the note.
+      - After an approval the page reads the series again until the corrected score has
+        the approved version, because re-scoring is a job.
+      - The list reads the first 200 corrections of a series; paging comes with a
+        workspace-wide page (after R1).
 - [ ] **Corrections, loose ends** (found with 035): a correction whose worker dies while
       computing stays `proposed` (it can be rejected and proposed again; a reaper like the
       runs' fits with the publish job, S11-5); the cache returns one row per timestamp, so

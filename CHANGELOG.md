@@ -25,6 +25,13 @@ All notable changes to this project are documented here. The format follows
   corrected layer with the checks of its last run, and its raw layer the same way. The
   series answers both (`corrected_score` with `raw`), and `GET /api/series/{id}/scores`
   filters by `layer`.
+- Corrections in the browser (spec 037): on a series' page an editor marks a window on the
+  chart (by drag, by typing or from a finding), chooses a repair, previews the curve before
+  and after with the counts, and proposes it with a reason; the corrections are listed with
+  their state, and an editor approves or rejects a computed one. Everybody can switch the
+  chart and the profile to the corrected layer and sees the score pair, "61.0 → 94.0
+  corrected". `POST /api/series/{id}/corrections/preview` computes a repair without
+  storing anything.
 
 ### Changed
 - Procrastinate 3.12 with migration 0019, which runs its three "pre" schema migrations: jobs
