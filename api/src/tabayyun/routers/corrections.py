@@ -19,8 +19,9 @@ from tabayyun.auth.deps import client_ip
 from tabayyun.authz import Principal, ReadScope, Scope, WriteScope, get_principal, get_session
 from tabayyun.db import for_org
 from tabayyun.db.models import Correction, Series
+from tabayyun.routers.publishing import deps_of as publish_deps
 from tabayyun.services import corrections as service
-from tabayyun.services import rescoring, series_chart
+from tabayyun.services import publishing, rescoring, series_chart
 from tabayyun.services import series as series_service
 from tabayyun.services.admin import audit
 from tabayyun.services.cache import CacheError
@@ -271,8 +272,8 @@ async def _decide(
     scope: Scope,
 ) -> dict[str, Any]:
     """Approve or reject, with the audit event; a refusal is 409 with its code. An approval
-    also has the series' corrected layer scored (spec 036): queued with it, or run after it
-    with inline jobs."""
+    also has the series' corrected layer scored (spec 036) and published to the workspace's
+    targets (spec 038): queued with it, or run after it with inline jobs."""
     correction, series = await _correction(session, scope, correction_id)
     decide = service.approve if action == "approved" else service.reject
     try:
@@ -293,11 +294,13 @@ async def _decide(
         return out
     if not request.app.state.settings.inline_jobs:
         await rescoring.enqueue(session, series.id, scope.org_id)
+        await publishing.enqueue_correction(session, correction.id, scope.org_id)
         return out
-    # The re-scoring runs in its own transactions and must see the approval.
-    series_id = series.id
+    # The re-scoring and the publication run in their own transactions and must see the approval.
+    series_id, approved_id = series.id, correction.id
     await session.commit()
     await _rescore_inline(request.app.state, scope.org_id, series_id)
+    await _publish_inline(request.app.state, scope.org_id, approved_id)
     return out
 
 
@@ -313,6 +316,18 @@ async def _rescore_inline(state: Any, org_id: uuid.UUID, series_id: uuid.UUID) -
         )
     except SQLAlchemyError:
         log.exception("rescore.failed", series_id=str(series_id))
+
+
+async def _publish_inline(state: Any, org_id: uuid.UUID, correction_id: uuid.UUID) -> None:
+    """Publish the series to the workspace's targets after the approval committed (inline
+    jobs, spec 038). The approval stands whatever happens here: a publication that fails is
+    recorded as failed, and a database error is logged, as a failed job would be."""
+    try:
+        await publishing.publish_correction(
+            for_org(state.session_factory, org_id), correction_id, publish_deps(state)
+        )
+    except SQLAlchemyError:
+        log.exception("publish.error", correction_id=str(correction_id))
 
 
 @router.post("/corrections/{correction_id}/approve")

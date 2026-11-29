@@ -31,6 +31,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     PrimaryKeyConstraint,
+    SmallInteger,
     Text,
     UniqueConstraint,
     func,
@@ -418,6 +419,92 @@ class CorrectedRange(TenantMixin, Base):
     changed: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     added: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     removed: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+
+
+PUBLISH_TARGET_TYPES = ("parquet", "sql_table")
+PUBLICATION_STATUSES = ("queued", "published", "failed")
+
+
+class PublishTarget(TenantMixin, Base):
+    """Where a workspace's corrected series are copied to (spec 038): a folder of Parquet
+    files under the publish root, or the `published_samples` table."""
+
+    __tablename__ = "publish_targets"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "name"),
+        CheckConstraint(_in("type", PUBLISH_TARGET_TYPES), name="type"),
+        CheckConstraint("char_length(name) BETWEEN 1 AND 100", name="name"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    type: Mapped[str] = mapped_column(Text, nullable=False)
+    # `parquet`: `{"folder": "billing"}`; `sql_table`: `{}`.
+    config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Publication(TenantMixin, Base):
+    """One attempt to write a series' corrected layer to a target (spec 038, ADR-0019)."""
+
+    __tablename__ = "publications"
+    __table_args__ = (
+        CheckConstraint(_in("status", PUBLICATION_STATUSES), name="status"),
+        # A series' publications, newest first.
+        Index("ix_publications_series_id_created_at", "series_id", text("created_at DESC")),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    target_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("publish_targets.id", ondelete="CASCADE"), nullable=False
+    )
+    series_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("series.id", ondelete="CASCADE"), nullable=False
+    )
+    # The approval that caused it; null for a publication by hand.
+    correction_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("corrections.id", ondelete="SET NULL")
+    )
+    # The corrected version that was written; null before it is known.
+    version: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default="queued")
+    rows: Mapped[int | None] = mapped_column(BigInteger)
+    # The file's path relative to the publish root, or `published_samples`.
+    location: Mapped[str | None] = mapped_column(Text)
+    # A code: too_large, no_data, cache_unavailable, write_failed, not_corrected, target_disabled.
+    error: Mapped[str | None] = mapped_column(Text)
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PublishedSample(TenantMixin, Base):
+    """One sample of a series' corrected layer as a `sql_table` target holds it (spec 038)."""
+
+    __tablename__ = "published_samples"
+
+    target_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("publish_targets.id", ondelete="CASCADE"), primary_key=True
+    )
+    series_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("series.id", ondelete="CASCADE"), primary_key=True
+    )
+    ts_ns: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # The same instant, rounded down to the microsecond.
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    value: Mapped[float | None] = mapped_column(Double)
+    # 0 good, 1 uncertain, 2 bad, 3 estimated.
+    quality: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class Dataset(TenantMixin, Base):

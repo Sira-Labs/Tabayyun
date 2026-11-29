@@ -199,15 +199,18 @@ async def test_second_approval_scores_again(lab):  # noqa: F811
     async with lab.client(inline_jobs=False) as queued:
         answer = await queued.post(f"/api/corrections/{made['id']}/approve")
         assert (answer.status_code, answer.json()["status"]) == (200, "approved")
-        [job] = lab.env.sql("SELECT queue_name, task_name, args FROM procrastinate_jobs")
+        # The publication of the series is queued after it (spec 038).
+        job, publish = lab.env.sql("SELECT queue_name, task_name, args FROM procrastinate_jobs ORDER BY id")
         assert (job.queue_name, job.task_name) == ("runs", "tabayyun.rescore_corrected")
         assert job.args == {"series_id": lab.sid, "org_id": str(DEFAULT_ORG_ID)}
+        assert (publish.queue_name, publish.task_name) == ("runs", "tabayyun.publish_correction")
+        assert publish.args == {"correction_id": made["id"], "org_id": str(DEFAULT_ORG_ID)}
         assert len(corrected_rows(lab)) == 2
         # A rejection queues nothing.
         other = await lab.propose(queued, "mask", 40, 42, expect="proposed")
         assert (await queued.post(f"/api/corrections/{other['id']}/reject")).status_code == 200
         tasks = [t for (t,) in lab.env.sql("SELECT task_name FROM procrastinate_jobs ORDER BY id")]
-        assert tasks == ["tabayyun.rescore_corrected", "tabayyun.apply_repair"]
+        assert tasks == ["tabayyun.rescore_corrected", "tabayyun.publish_correction", "tabayyun.apply_repair"]
         outcome = await rescore(lab)
         assert (outcome.status, outcome.version) == ("scored", 3)
         assert (await queued.get(f"/api/series/{lab.sid}")).json()["corrected_score"]["version"] == 3

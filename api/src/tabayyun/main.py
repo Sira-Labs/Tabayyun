@@ -41,6 +41,7 @@ from tabayyun.routers import (
     groups,
     invitations,
     overview,
+    publishing,
     runs,
     series,
     sources,
@@ -130,6 +131,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         alerts,
         overview,
         corrections,
+        publishing,
     ):
         app.include_router(router.router, dependencies=signed_in)
     app.include_router(findings.filters_router, dependencies=signed_in)

@@ -1,6 +1,7 @@
 """Procrastinate tasks: run execution and the stale-run reaper (spec 002), invitation email
-(spec 014), connector fetches, checks, polling and their pruning (spec 021), and scans of
-file-drop sources (spec 026)."""
+(spec 014), connector fetches, checks, polling and their pruning (spec 021), scans of
+file-drop sources (spec 026), and corrections with their re-scoring and publication (specs
+035, 036, 038)."""
 
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ from tabayyun.jobs.names import (
     PROFILE_SERIES_TASK,
     PRUNE_RATE_LIMITS_TASK,
     PRUNE_SOURCE_FETCHES_TASK,
+    PUBLISH_CORRECTION_TASK,
+    PUBLISH_SERIES_TASK,
     REAP_STALE_RUNS_TASK,
     REFRESH_BASELINES_TASK,
     REOPEN_EXPIRED_MUTES_TASK,
@@ -43,6 +46,7 @@ from tabayyun.services import (
     execution,
     fetches,
     ingest,
+    publishing,
     rate_limits,
     rescoring,
     suites,
@@ -271,4 +275,25 @@ async def rescore_corrected(series_id: str, org_id: str) -> None:
         uuid.UUID(series_id),
         runtime.run_cache(),
         get_settings().correction_max_rows,
+    )
+
+
+@app.task(queue=RUNS_QUEUE, name=PUBLISH_CORRECTION_TASK, retry=False)
+async def publish_correction(correction_id: str, org_id: str) -> None:
+    """After an approval, write the series' corrected layer to every enabled publish target
+    of its workspace (spec 038); a failure is recorded on its publication, never retried."""
+    await publishing.publish_correction(
+        for_org(runtime.session_factory(), uuid.UUID(org_id)),
+        uuid.UUID(correction_id),
+        runtime.publish_deps(),
+    )
+
+
+@app.task(queue=RUNS_QUEUE, name=PUBLISH_SERIES_TASK, retry=False)
+async def publish_series(publication_id: str, org_id: str) -> None:
+    """Do one publication queued by hand (spec 038); a failure is recorded on it, never retried."""
+    await publishing.publish(
+        for_org(runtime.session_factory(), uuid.UUID(org_id)),
+        uuid.UUID(publication_id),
+        runtime.publish_deps(),
     )

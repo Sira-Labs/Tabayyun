@@ -129,6 +129,19 @@ async def _seed_org(app: Any, prefix: str) -> dict[str, str]:
             json={"method": "mask", "from": extent["start"], "to": extent["end"], "reason": "seed"},
         )
         assert correction.status_code == 201 and correction.json()["status"] == "computed", correction.text
+        # Spec 038: a table target, and an approved correction of the second series, which
+        # publishes its rows there.
+        target = await c.post("/api/publish-targets", json={"name": f"{prefix}-table", "type": "sql_table"})
+        assert target.status_code == 201, target.text
+        published = await c.post(
+            f"/api/series/{s2}/corrections",
+            json={"method": "mask", "from": extent["start"], "to": extent["end"], "reason": "seed"},
+        )
+        assert published.status_code == 201 and published.json()["status"] == "computed", published.text
+        approved = await c.post(f"/api/corrections/{published.json()['id']}/approve")
+        assert approved.status_code == 200, approved.text
+        publications = (await c.get(f"/api/series/{s2}/publications")).json()["items"]
+        assert [p["status"] for p in publications] == ["published"], publications
     return {
         "source": source.json()["id"],
         "run": run["id"],
@@ -140,6 +153,7 @@ async def _seed_org(app: Any, prefix: str) -> dict[str, str]:
         "filter": saved.json()["id"],
         "alert": alert.json()["id"],
         "correction": correction.json()["id"],
+        "publish_target": target.json()["id"],
     }
 
 
@@ -504,6 +518,13 @@ ROUTES = [
         "series",
         {"method": "mask", "from": "0", "to": "1"},
     ),
+    # Spec 038: publish targets, publications and downloads.
+    ("GET", "/api/publish-targets/{target_id}", "publish_target", None),
+    ("PATCH", "/api/publish-targets/{target_id}", "publish_target", {"enabled": False}),
+    ("DELETE", "/api/publish-targets/{target_id}", "publish_target", None),
+    ("POST", "/api/series/{series_id}/publish", "series", {"target_id": str(uuid.uuid4())}),
+    ("GET", "/api/series/{series_id}/publications", "series", None),
+    ("GET", "/api/series/{series_id}/export", "series", None),
 ]
 READ_BACK = {
     "run": "/api/runs/{}",
@@ -515,6 +536,7 @@ READ_BACK = {
     "suite": "/api/suites/{}",
     "alert": "/api/alerts/{}",
     "correction": "/api/corrections/{}",
+    "publish_target": "/api/publish-targets/{}",
 }
 # Scoped to the signed-in user, not to a tenant: `test_auth_flow.py` checks that another user's
 # session gives 404 (spec 013).
@@ -557,6 +579,7 @@ LISTS = [
     "/api/datasets",
     "/api/suites",
     "/api/alerts",
+    "/api/publish-targets",
 ]
 
 
@@ -641,7 +664,8 @@ async def test_other_org_gets_404_for_every_admin_route(seed, app_for, method, t
             # Only the seeded events: the refused request wrote none in org B.
             seeded = (
                 "('org.renamed', 'source.created', 'suite.created', 'series.baseline_refresh_requested', "
-                "'alert_rule.created', 'alert_rule.tested', 'correction.proposed')"
+                "'alert_rule.created', 'alert_rule.tested', 'correction.proposed', "
+                "'correction.approved', 'publish_target.create')"
             )
             assert (
                 conn.execute(

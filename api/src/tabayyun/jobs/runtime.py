@@ -8,6 +8,7 @@ from tabayyun.alerts import delivery as alert_delivery
 from tabayyun.connectors import NetPolicy
 from tabayyun.db import make_engine, make_session_factory
 from tabayyun.secrets import Keyring
+from tabayyun.services import publishing
 from tabayyun.services.cache import RunCache
 from tabayyun.services.dataset_runs import RunFetch
 from tabayyun.services.fetches import FetchDeps
@@ -65,6 +66,13 @@ def alert_deps() -> alert_delivery.Deps:
     return alert_delivery.Deps.from_settings(
         settings, net=NetPolicy.from_settings(settings), keyring=Keyring.from_settings(settings)
     )
+
+
+def publish_deps() -> publishing.Deps:
+    """What publications need in the worker: the cache, the publish root and the row limit
+    (spec 038)."""
+    settings = get_settings()
+    return publishing.Deps(cache=run_cache(), root=settings.publish_path, max_rows=settings.publish_max_rows)
 
 
 async def dispose() -> None:
