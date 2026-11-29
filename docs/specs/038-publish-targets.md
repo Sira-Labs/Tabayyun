@@ -1,0 +1,172 @@
+# Spec 038 — Publish targets: Parquet export and SQL table
+
+Sprint 11, story S11-5. Depends on:
+- spec 035 (corrections, the corrected layer), spec 036 (reads name a layer);
+- spec 006 (the cache), spec 007 (workspace roles), spec 008 (audit);
+- ADR-0010 (corrections as versioned layers), ADR-0019 (publications, in this PR).
+
+Packages: `api/src/tabayyun/` (settings, models, migration 0022, services, routers, jobs),
+`web/src/` (series page, workspace admin), `deploy/`, `docs/`.
+
+## Goal
+
+A corrected series leaves Tabayyun as a copy that other tools can read: a Parquet file in
+a folder, or rows in a SQL table. A workspace names its publish targets once; every
+approval then publishes the series' corrected layer to them, and an editor can publish a
+series by hand. Anybody who can read a series can also download a window of it, raw or
+corrected, as a Parquet or CSV file. The source system is never written.
+
+## User story
+
+As a metering analyst, I approve the correction of feeder F-12. A minute later the file
+`billing/feeder-f-12-5e7a1c2b.parquet` holds the whole corrected series, and the series'
+page says "Published to Billing export, version 3, 14:02". The billing job reads that file
+instead of the historian.
+
+## Interface
+
+### Settings
+
+- `TABAYYUN_PUBLISH_ROOT` (default `./data/published`): the folder Parquet targets write
+  under. A local path; it must be on a volume that the worker (and, with inline jobs, the
+  api) can write and that the consumers can read.
+- `TABAYYUN_PUBLISH_MAX_ROWS` (default 5 000 000): the most rows of one series a
+  publication writes.
+- `TABAYYUN_EXPORT_MAX_ROWS` (default 2 000 000): the most rows one download returns.
+
+### Tables (migration 0022; all tenant tables with RLS as in 0020)
+
+- `publish_targets`: `id`, `name` (unique per workspace, 1 to 100 characters), `type`
+  (`parquet` | `sql_table`), `config` JSONB, `enabled` bool, `created_by`, `created_at`,
+  `updated_at`.
+  - `parquet` config: `{"folder": "billing"}`: one to four segments of `[A-Za-z0-9._-]`
+    separated by `/`, no segment `.` or `..`. Files are
+    `{root}/{workspace_id}/{folder}/{slug}-{first 8 of series id}.parquet`, `slug` being
+    the series' name in lower case with everything outside `[a-z0-9]` as `-` (at most 60
+    characters; `series` when nothing is left).
+  - `sql_table` config: `{}`. Rows go to `published_samples` in Tabayyun's database.
+- `publications`: `id`, `target_id` (cascade), `series_id` (cascade), `correction_id`
+  (set null; the approval that caused it, null for one by hand), `version` (the corrected
+  version that was written, null before it is known), `status` (`queued` | `published` |
+  `failed`), `rows`, `location` (the file path relative to the root, or
+  `published_samples`), `error` (a code), `requested_by`, `created_at`, `finished_at`.
+  Index on (`series_id`, `created_at` desc).
+- `published_samples`: `target_id` (cascade), `series_id` (cascade), `ts_ns` bigint,
+  `ts` timestamptz (the same instant, to the microsecond), `value` double precision null,
+  `quality` smallint (0 good, 1 uncertain, 2 bad, 3 estimated), `version` int; primary key
+  (`target_id`, `series_id`, `ts_ns`).
+
+### The Parquet file (publication and download)
+
+Columns `ts` timestamp[ns, UTC], `value` float64 (null where there is none), `quality`
+uint8; zstd. File metadata: `tabayyun.series_id`, `tabayyun.external_id`,
+`tabayyun.name`, `tabayyun.unit`, `tabayyun.layer` (`raw` or `corrected@v3`),
+`tabayyun.written_at`. A publication writes to a temporary name in the same folder and
+renames it, so a reader never sees half a file.
+
+### API
+
+- `GET /api/publish-targets` (viewer) → `{"items": [...]}`; `POST /api/publish-targets`
+  (workspace admin) `{name, type, config, enabled?}` → 201; `PATCH
+  /api/publish-targets/{id}` (`name`, `config`, `enabled`); `DELETE
+  /api/publish-targets/{id}` → 204 (its publications and published samples go with it;
+  files stay). 422 with a code as `detail`: `invalid_folder`, `unknown_type`,
+  `name_taken`. Each change is audited (`publish_target.create|update|delete`).
+- `POST /api/series/{series_id}/publish` (editor) `{target_id}` → 202 with the
+  publication (`queued`; with inline jobs it is already `published` or `failed`). 422
+  `not_corrected` when the series has no approved correction, `target_disabled` for a
+  disabled target. Audited (`series.publish`).
+- `GET /api/series/{series_id}/publications?limit=` (viewer) → newest first, each with
+  the target's name and type.
+- `GET /api/series/{series_id}/export?layer=&from=&to=&format=` (viewer): `layer` as in
+  spec 036 (default `raw`), `from`/`to` in ns (default: the series' extent), `format`
+  `parquet` (default) or `csv` (`ts` as ISO 8601 UTC with nanoseconds, `value`,
+  `quality` in words). `Content-Disposition: attachment` with the slug, layer and format
+  in the name. 422 `window_too_large` above `TABAYYUN_EXPORT_MAX_ROWS`, 404 `no_data` for
+  an empty window, 503 `cache_unavailable`.
+
+### Job
+
+`tabayyun.publish_correction(correction_id, org_id)` on the runs queue, deferred by the
+approval in its transaction (run inline after the commit with `TABAYYUN_INLINE_JOBS`).
+For every enabled target of the correction's workspace it creates a publication and
+writes the series. `tabayyun.publish_series(publication_id, org_id)` does one queued
+publication (the route above).
+
+### Web
+
+- Series page, section "Corrections": "Download" (a small menu: Parquet or CSV, of the
+  layer and range the chart shows), for everybody. Under the list, "Published": the
+  series' last publications (target, version, rows, when, state, the error in words).
+  Editors get "Publish now" with a select of the enabled targets, when the series has a
+  corrected layer and the workspace has a target. A queued publication is polled every
+  two seconds.
+- Workspace admin: a page "Publish targets": list, add (name, type, folder), enable or
+  disable, delete with a confirmation.
+
+## Behaviour
+
+1. **What is published** is always the whole series at `corrected@latest` when the job
+   runs: the raw rows of the series' extent with every approved correction laid over
+   them. A publication replaces the target's earlier copy of that series (the file, or
+   the series' rows of that target in one transaction).
+2. **The source is never written.** Targets are a folder under the publish root or
+   Tabayyun's own table; there is no target type that names a source.
+3. **A correction's status does not change** by publishing: what was published where is
+   the `publications` record (ADR-0019).
+4. **Failures are recorded, not raised**: `too_large` (more rows than the limit),
+   `no_data`, `cache_unavailable`, `write_failed` (the folder cannot be written; the
+   detail goes to the log), `not_corrected`. One target failing does not stop the others.
+   The job never fails the approval.
+5. **Two publications of one series to one target** run one after the other (a lock on
+   the target and series), and each writes the layer as it is when it runs, so the last
+   one to finish has the newest.
+6. **Tenancy.** Files are under the workspace's own folder; rows carry `org_id` and
+   `workspace_id` under RLS. A target of another workspace is 404.
+7. **Reading `published_samples` from outside** needs a database role of its own with
+   `SELECT` and a policy; `deploy/README.md` says how. Tabayyun does not create it.
+
+## Acceptance criteria
+
+- [ ] Approving a correction with an enabled Parquet target leaves a Parquet file with
+      the corrected series; raw is untouched and the file is replaced on the next approval.
+- [ ] A `sql_table` target holds the series' corrected rows, replaced on the next
+      publication.
+- [ ] Targets: create, list, change, disable, delete, with roles, validation and audit.
+- [ ] Publish by hand, the publications list, and every failure as a recorded state.
+- [ ] Download of a window as Parquet and CSV for raw and corrected layers, with limits.
+- [ ] The series page shows the download, the publications and "Publish now"; the admin
+      page manages targets.
+- [ ] The architecture and domain documents say what a publication is (ADR-0019).
+
+## Test cases
+
+- **API, database** (`api/tests/db/test_publish.py`): `targets_crud_roles_validation`,
+  `approval_publishes_to_parquet` (file content, metadata, replaced on the next
+  approval), `approval_publishes_to_sql_table`, `publish_by_hand_and_queue` (queued mode:
+  the job row, then the service), `failures_are_recorded` (too large, unwritable folder,
+  not corrected, disabled target), `one_target_failing_does_not_stop_the_others`,
+  `tenancy` (other workspace 404, files under the workspace folder);
+  `api/tests/db/test_export.py`: `export_parquet_and_csv`, `export_layers`,
+  `export_limits_and_empty`.
+- **Unit** (`api/tests/test_publish_paths.py`): folder validation, slug, path stays under
+  the root.
+- **Guards**: `test_rls.py` (tables, routes), `test_migrations.py` (tables, 0022 up and
+  down), `test_jobs.py` (task names).
+- **Web** (Vitest): `series.publish` (download menu, publications, publish now, polling,
+  viewer), `admin.publishTargets` (list, add with a 422, disable, delete).
+
+## Implementation notes
+
+(filled in when done)
+
+## Out of scope
+
+- Targets outside Tabayyun: an S3 bucket, an external SQL database, PI and OPC write-back
+  to a separate tag (S18-2). They need a writer in the core's object store, or drivers and
+  the connectors' credentials and network rules.
+- A default layer per target, tag-name mapping, a schedule, and publishing on other
+  events than an approval: with RepairFlows (R2).
+- Retention of old corrected versions: nothing reads them for publishing, so it stays
+  with the cache's own upkeep.
+- A reaper for a correction stuck in `proposed` (`TASKS.md`, corrections' loose ends).
