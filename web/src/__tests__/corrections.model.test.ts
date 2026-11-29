@@ -9,6 +9,7 @@ import {
   countsSentence,
   decisionErrorText,
   durationText,
+  scoreIncludes,
   emptyForm,
   formErrors,
   formOfCorrection,
@@ -257,5 +258,22 @@ describe("corrections.model: words and errors", () => {
       [1, null, null, null, 5, undefined, 7],
       [1, undefined, 3, 4, 5, 6, undefined],
     ]);
+  });
+});
+
+describe("the score after an approval", () => {
+  const waiting = { version: 2, decidedAt: "2026-01-04T09:00:00.123900+00:00", since: 0 };
+  const score = (computed_at: string, version = 3) => ({ version, computed_at });
+
+  it("counts only a score computed after the decision, to the microsecond", () => {
+    expect(scoreIncludes(null, waiting)).toBe(false);
+    expect(scoreIncludes(score("2026-01-04T09:00:01Z", 1), waiting)).toBe(false);
+    expect(scoreIncludes(score("2026-01-04T08:59:59Z"), waiting)).toBe(false);
+    // The same millisecond: 100 µs is before 900 µs, and the decision's own instant is not after it.
+    expect(scoreIncludes(score("2026-01-04T09:00:00.123100Z"), waiting)).toBe(false);
+    expect(scoreIncludes(score("2026-01-04T09:00:00.123900Z"), waiting)).toBe(false);
+    expect(scoreIncludes(score("2026-01-04T09:00:00.123901Z"), waiting)).toBe(true);
+    expect(scoreIncludes(score("2026-01-04T09:00:00.124Z"), waiting)).toBe(true);
+    expect(scoreIncludes(score("2026-01-04T08:00:00Z"), { ...waiting, decidedAt: null })).toBe(true);
   });
 });

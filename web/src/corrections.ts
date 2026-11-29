@@ -102,7 +102,21 @@ export type Awaited = { version: number; decidedAt: string | null; since: number
 export function scoreIncludes(score: { version: number | null; computed_at: string } | null | undefined, waiting: Awaited): boolean {
   if (!score || (score.version ?? 0) < waiting.version) return false;
   if (!waiting.decidedAt) return true;
-  return Date.parse(score.computed_at) >= Date.parse(waiting.decidedAt);
+  return isLater(score.computed_at, waiting.decidedAt);
+}
+
+/** An ISO timestamp as ms since the epoch and the ns within that ms: the API's timestamps
+ * carry microseconds, which `Date.parse` drops. */
+function instant(text: string): [number, number] {
+  const fraction = /\.(\d+)/.exec(text)?.[1] ?? "";
+  return [Date.parse(text), Number(fraction.slice(3, 9).padEnd(6, "0"))];
+}
+
+/** Whether timestamp `a` is strictly after `b`, to the precision they are written in. */
+export function isLater(a: string, b: string): boolean {
+  const [aMs, aNs] = instant(a);
+  const [bMs, bNs] = instant(b);
+  return aMs > bMs || (aMs === bMs && aNs > bNs);
 }
 
 // ---- durations ----
