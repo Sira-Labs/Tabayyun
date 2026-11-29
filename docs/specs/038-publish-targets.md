@@ -198,7 +198,8 @@ publication (the route above).
   rename moved a series to a new file and left the old one, and two series could meet in one
   name; it is the whole id now. Two targets could name one folder and replace each other's
   files; `folder_taken` and a unique index prevent it. "Is this correction published" was
-  read from the version; it is read from the times (behaviour 1).
+  read from the version; nothing infers it now, neither versions nor times, and
+  `correction_id` only names what caused an attempt (behaviour 1, ADR-0019).
 - **Rows go in with `INSERT … SELECT FROM unnest(arrays)`**, 20 000 at a time: `COPY` is
   refused on a table with row-level security.
 - **`published_samples` keeps one row per instant** (its key). Of samples that share a

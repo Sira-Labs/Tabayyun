@@ -185,8 +185,8 @@ flowchart LR
 4. The UI shows raw vs corrected with a diff; the corrected layer is re-scored so the user
    sees the quality gain. Per the workspace approval policy, an editor approves or the flow
    auto-approves.
-5. On approval, `publish_correction` writes the whole series as it then is (every
-   correction approved by then) to every enabled PublishTarget of the workspace: a Parquet
+5. On approval, `publish_correction` writes the whole series as composed when the
+   job reads it to every enabled PublishTarget of the workspace: a Parquet
    file named by the series' id in the target's folder under
    `TABAYYUN_PUBLISH_ROOT`, or rows in Tabayyun's own `published_samples` table (spec 038;
    PI/OPC write-back to a *separate* tag and targets outside Tabayyun come later). Each
