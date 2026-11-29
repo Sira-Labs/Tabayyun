@@ -21,6 +21,7 @@ import {
   operationWords,
   paramsOf,
   parseDuration,
+  parseDurationNs,
   previewPlotData,
   proposalBody,
   windowOf,
@@ -117,6 +118,13 @@ describe("corrections.model: durations", () => {
     expect(durationText(250e6)).toBe("250ms");
     expect(parseDuration("250ms")).toBe(250e6);
     expect(parseDuration(durationText(1e9 + 1))).toBe(1e9 + 1);
+    // Beyond 2^53 ns too: the digits go through as they are, up to what the API holds.
+    const long = formOfCorrection({ method: "impute.linear", params: { max_gap_ns: "9007199254740993" }, window: { from: "0", to: "1000" }, reason: "r", finding_id: null });
+    expect(long.maxGap).toBe("104d 5h 59m 59s 254ms 740us 993ns");
+    expect(paramsOf(long)).toEqual({ max_gap_ns: "9007199254740993" });
+    expect(parseDurationNs("106751d")).toBe("9223286400000000000");
+    expect(parseDurationNs("106752d")).toBeNull();
+    expect(durationText("9223372036854775808")).toBe("");
     expect(durationText(0)).toBe("");
     expect(durationText(1.5)).toBe("");
     expect(formOfCorrection({ method: "impute.linear", params: { max_gap_ns: "500000000" }, window: { from: "0", to: "1000" }, reason: "r", finding_id: null }).maxGap).toBe("500ms");

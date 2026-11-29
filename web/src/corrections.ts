@@ -121,41 +121,50 @@ export function isLater(a: string, b: string): boolean {
 
 // ---- durations ----
 
+// Durations are counted in whole ns as BigInt, up to what the API takes (a signed 64-bit
+// number), so that every stored duration is shown and sent back as it is: a correction
+// proposed through the API may carry a gap below a second or beyond 2^53 ns (104 days).
+const UNIT_NS = { d: 86_400_000_000_000n, h: 3_600_000_000_000n, m: 60_000_000_000n, s: 1_000_000_000n, ms: 1_000_000n, us: 1_000n, ns: 1n } as const;
 const NS_PER_S = 1e9;
-// The small units are there so that every stored duration can be shown and sent back as it
-// is: a correction proposed through the API may carry a gap or a grid below a second.
-const UNIT_NS = { d: 86_400 * NS_PER_S, h: 3600 * NS_PER_S, m: 60 * NS_PER_S, s: NS_PER_S, ms: 1e6, us: 1e3, ns: 1 } as const;
 const UNITS = ["d", "h", "m", "s", "ms", "us", "ns"] as const;
 const PIECE = /(\d+)\s*(ms|us|ns|s|m|h|d)/gy;
-// 2^53: beyond it a number of ns is no longer exact, and no duration here is that long (104 days).
-const MAX_DURATION_NS = Number.MAX_SAFE_INTEGER;
+const MAX_DURATION_NS = 2n ** 63n - 1n;
 
-/** A duration typed as `15m`, `1h`, `1d` or `1h 30m` in ns; null for anything else, and for zero. */
-export function parseDuration(text: string): number | null {
+/** A duration typed as `15m`, `1h`, `1d` or `1h 30m` in ns, as the digits the API takes;
+ * null for anything else, for zero and for more than the API holds. */
+export function parseDurationNs(text: string): string | null {
   const s = text.trim().toLowerCase();
   if (!s) return null;
-  let total = 0;
+  let total = 0n;
   let at = 0;
   while (at < s.length) {
     PIECE.lastIndex = at;
     const m = PIECE.exec(s);
     if (!m) return null;
-    total += Number(m[1]) * UNIT_NS[m[2] as keyof typeof UNIT_NS];
+    total += BigInt(m[1]!) * UNIT_NS[m[2] as keyof typeof UNIT_NS];
     at = PIECE.lastIndex;
     while (s[at] === " ") at++;
   }
-  return total > 0 && total <= MAX_DURATION_NS ? total : null;
+  return total > 0n && total <= MAX_DURATION_NS ? total.toString() : null;
+}
+
+/** `parseDurationNs` as a number; null also beyond 2^53, where a number is no longer exact. */
+export function parseDuration(text: string): number | null {
+  const ns = parseDurationNs(text);
+  return ns !== null && BigInt(ns) <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(ns) : null;
 }
 
 /** A duration in ns as it is typed, exactly: `90m` reads `1h 30m`, 1500 ns `1us 500ns`.
- * Empty for what is no duration (zero, a fraction of a ns, beyond what a number holds). */
-export function durationText(ns: number): string {
-  if (!Number.isSafeInteger(ns) || ns <= 0) return "";
+ * Takes a number or the API's digits. Empty for what is no duration (zero, a fraction, a
+ * number that is no longer exact, more than the API holds). */
+export function durationText(ns: number | string): string {
+  if (typeof ns === "number" ? !Number.isSafeInteger(ns) : !/^\d+$/.test(ns)) return "";
+  let rest = BigInt(ns);
+  if (rest <= 0n || rest > MAX_DURATION_NS) return "";
   const parts: string[] = [];
-  let rest = ns;
   for (const unit of UNITS) {
-    const n = Math.floor(rest / UNIT_NS[unit]);
-    if (n > 0) parts.push(`${n}${unit}`);
+    const n = rest / UNIT_NS[unit];
+    if (n > 0n) parts.push(`${n}${unit}`);
     rest -= n * UNIT_NS[unit];
   }
   return parts.join(" ");
@@ -322,7 +331,7 @@ export function operationErrors(form: CorrectionForm): FormErrors {
       break;
     }
     case "impute.linear":
-      if (form.maxGap.trim() && parseDuration(form.maxGap) === null) out.maxGap = DURATION_HINT;
+      if (form.maxGap.trim() && parseDurationNs(form.maxGap) === null) out.maxGap = DURATION_HINT;
       break;
     case "impute.like_day": {
       const days = number(form.days);
@@ -330,7 +339,7 @@ export function operationErrors(form: CorrectionForm): FormErrors {
       break;
     }
     case "align.resample":
-      if (parseDuration(form.grid) === null) out.grid = DURATION_HINT;
+      if (parseDurationNs(form.grid) === null) out.grid = DURATION_HINT;
       break;
     case "transform.affine": {
       const scale = number(form.scale);
@@ -368,13 +377,13 @@ export function paramsOf(form: CorrectionForm): Params {
     case "dedupe":
       return { keep: form.keep };
     case "impute.linear": {
-      const gap = parseDuration(form.maxGap);
-      return gap === null ? {} : { max_gap_ns: String(gap) };
+      const gap = parseDurationNs(form.maxGap);
+      return gap === null ? {} : { max_gap_ns: gap };
     }
     case "impute.like_day":
       return { days: Number(form.days), same_weekday: form.sameWeekday };
     case "align.resample":
-      return { grid_ns: String(parseDuration(form.grid) ?? 0) };
+      return { grid_ns: parseDurationNs(form.grid) ?? "0" };
     case "transform.affine":
       return { scale: Number(form.scale), offset: Number(form.offset) };
     default:
@@ -400,7 +409,8 @@ export function proposalBody(form: CorrectionForm): ProposalBody | null {
 export function formOfCorrection(c: Pick<Correction, "method" | "params" | "window" | "reason" | "finding_id">): CorrectionForm {
   const p = c.params;
   const text = (v: unknown, fallback: string) => (typeof v === "number" || typeof v === "string" ? String(v) : fallback);
-  const duration = (v: unknown) => (v === null || v === undefined ? "" : durationText(Number(v)));
+  // The stored digits as they are: a number would round a duration beyond 2^53 ns.
+  const duration = (v: unknown) => (typeof v === "string" || typeof v === "number" ? durationText(v) : "");
   const base = emptyForm();
   const form: CorrectionForm = {
     ...base,
@@ -452,7 +462,7 @@ export function operationWords(method: string, params: Params): string {
       notes.push(`keep the ${typeof params.keep === "string" ? params.keep : "first"}`);
       break;
     case "impute.linear":
-      if (has("max_gap_ns")) notes.push(`gaps up to ${durationText(Number(params.max_gap_ns)) || `${String(params.max_gap_ns)} ns`}`);
+      if (has("max_gap_ns")) notes.push(`gaps up to ${durationText(String(params.max_gap_ns)) || `${String(params.max_gap_ns)} ns`}`);
       break;
     case "impute.like_day": {
       const days = typeof params.days === "number" ? params.days : LIKE_DAY_DEFAULT_DAYS;
@@ -460,7 +470,7 @@ export function operationWords(method: string, params: Params): string {
       break;
     }
     case "align.resample":
-      if (has("grid_ns")) notes.push(`every ${durationText(Number(params.grid_ns)) || `${String(params.grid_ns)} ns`}`);
+      if (has("grid_ns")) notes.push(`every ${durationText(String(params.grid_ns)) || `${String(params.grid_ns)} ns`}`);
       break;
     case "transform.affine":
       notes.push(`× ${num(params.scale ?? 1)}, + ${num(params.offset ?? 0)}`);
