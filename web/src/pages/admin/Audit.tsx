@@ -12,6 +12,11 @@ const AREAS = [
   { value: "team.", label: "Teams" },
   { value: "workspace.", label: "Workspaces" },
   { value: "org.", label: "Organisation" },
+  { value: "correction.", label: "Corrections" },
+  { value: "finding.", label: "Findings" },
+  { value: "suite.", label: "Suites" },
+  { value: "publish_target.", label: "Publish targets" },
+  { value: "threshold_suggestion.", label: "Suggestions" },
 ];
 
 /** `details` as short text: names first, then before → after. */

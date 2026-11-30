@@ -171,6 +171,20 @@ grant and the policy belong to the table: after a downgrade below revision 0022 
 upgrade they have to be created again. Join `series` only through a view of your own; the
 role above sees no other table.
 
+## Threshold suggestions
+
+Once a day (03:23 UTC) the worker's `suggest_thresholds` job counts what people decided about
+findings (spec 039): findings marked as a false positive, and rejected or approved corrections
+that answer a finding. Where a check on a series is contradicted often enough, the series
+page says so; an editor dismisses the notice. No threshold is changed.
+
+| Setting | Default | What it is |
+|---|---|---|
+| `TABAYYUN_SUGGESTION_WINDOW_DAYS` | `90` | How many days back the decisions count. |
+| `TABAYYUN_SUGGESTION_MIN_SIGNALS` | `3` | How many false positives and rejected corrections of one check on one series make a suggestion (they must also outnumber its approved corrections). |
+
+Set both on the worker: it runs the job.
+
 ## Worker
 
 Runs execute in a separate process. The compose bundle starts one `worker` service from the

@@ -26,6 +26,7 @@ from tabayyun.authz import Principal, get_principal, get_workspace_id, visible_w
 from tabayyun.db import Base, for_org, make_engine, make_session_factory, migrate
 from tabayyun.db.models import BOOTSTRAP_USER_ID, DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID
 from tabayyun.main import create_app
+from tabayyun.services import suggestions
 from tenancy import app_settings, app_url
 
 ORG_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
@@ -71,7 +72,7 @@ async def _upload(client: AsyncClient, series: str, csv: bytes) -> dict[str, Any
     return (await client.get(f"/api/runs/{r.json()['id']}")).json()
 
 
-async def _seed_org(app: Any, prefix: str) -> dict[str, str]:
+async def _seed_org(app: Any, prefix: str, org_id: uuid.UUID) -> dict[str, str]:
     """Series, runs, findings, metrics, scores, coverage, a group and a dataset through the API."""
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test", headers={"X-Tabayyun-Request": "1"}
@@ -142,6 +143,29 @@ async def _seed_org(app: Any, prefix: str) -> dict[str, str]:
         assert approved.status_code == 200, approved.text
         publications = (await c.get(f"/api/series/{s2}/publications")).json()["items"]
         assert [p["status"] for p in publications] == ["published"], publications
+        # Spec 039: a rejected correction that answers the first series' finding, and the
+        # suggestion the job makes of it (one signal is enough here).
+        answered = await c.post(
+            f"/api/series/{s1}/corrections",
+            json={
+                "method": "mask",
+                "from": extent["start"],
+                "to": extent["end"],
+                "reason": "seed",
+                "finding_id": finding,
+            },
+        )
+        assert answered.status_code == 201, answered.text
+        assert (await c.post(f"/api/corrections/{answered.json()['id']}/reject")).status_code == 200
+        refreshed = await suggestions.refresh(
+            for_org(app.state.session_factory, org_id),
+            datetime.now(UTC) + timedelta(minutes=1),
+            window_days=90,
+            min_signals=1,
+        )
+        assert refreshed["inserted"] == 1, refreshed
+        suggested = (await c.get(f"/api/series/{s1}/threshold-suggestions")).json()["items"]
+        assert len(suggested) == 1, suggested
     return {
         "source": source.json()["id"],
         "run": run["id"],
@@ -154,6 +178,7 @@ async def _seed_org(app: Any, prefix: str) -> dict[str, str]:
         "alert": alert.json()["id"],
         "correction": correction.json()["id"],
         "publish_target": target.json()["id"],
+        "threshold_suggestion": suggested[0]["id"],
     }
 
 
@@ -294,8 +319,8 @@ async def _seed(owner_url: str, cache_dir: str) -> Seed:
     )
     queued = create_app(app_settings(owner_url, inline_jobs=False))
     try:
-        seed.a = await _seed_org(app_a, "a")
-        seed.b = await _seed_org(app_b, "b")
+        seed.a = await _seed_org(app_a, "a", DEFAULT_ORG_ID)
+        seed.b = await _seed_org(app_b, "b", ORG_B)
         _seed_connector_rows(owner_url)
         # A queued run keeps its upload row (and its job): the uploads table gets a row.
         async with AsyncClient(
@@ -525,6 +550,9 @@ ROUTES = [
     ("POST", "/api/series/{series_id}/publish", "series", {"target_id": str(uuid.uuid4())}),
     ("GET", "/api/series/{series_id}/publications", "series", None),
     ("GET", "/api/series/{series_id}/export", "series", None),
+    # Spec 039: threshold suggestions.
+    ("GET", "/api/series/{series_id}/threshold-suggestions", "series", None),
+    ("POST", "/api/threshold-suggestions/{suggestion_id}/dismiss", "threshold_suggestion", {"note": "x"}),
 ]
 READ_BACK = {
     "run": "/api/runs/{}",
@@ -537,6 +565,8 @@ READ_BACK = {
     "alert": "/api/alerts/{}",
     "correction": "/api/corrections/{}",
     "publish_target": "/api/publish-targets/{}",
+    # A suggestion is read through its series (a named key of the seed).
+    "threshold_suggestion": "/api/series/{series}/threshold-suggestions",
 }
 # Scoped to the signed-in user, not to a tenant: `test_auth_flow.py` checks that another user's
 # session gives 404 (spec 013).
@@ -632,7 +662,7 @@ async def test_other_org_gets_404_for_every_route(seed, app_for, method, templat
     r = await _call(b, method, _url(template, seed.a[kind]), body)
     assert r.status_code == 404, (method, template, r.text)
     owner_a = app_for(BOOTSTRAP_USER_ID)
-    assert (await _call(owner_a, "GET", READ_BACK[kind].format(seed.a[kind]))).status_code == 200
+    assert (await _call(owner_a, "GET", READ_BACK[kind].format(seed.a[kind], **seed.a))).status_code == 200
 
 
 async def test_other_org_cannot_compare_series_by_id(seed, app_for):
@@ -665,7 +695,7 @@ async def test_other_org_gets_404_for_every_admin_route(seed, app_for, method, t
             seeded = (
                 "('org.renamed', 'source.created', 'suite.created', 'series.baseline_refresh_requested', "
                 "'alert_rule.created', 'alert_rule.tested', 'correction.proposed', "
-                "'correction.approved', 'publish_target.create')"
+                "'correction.approved', 'correction.rejected', 'publish_target.create')"
             )
             assert (
                 conn.execute(
@@ -711,6 +741,20 @@ async def test_other_org_cannot_touch_findings_in_bulk_or_filters(seed, app_for)
         text_ = (await _call(b, "GET", path)).text
         assert seed.a["series"] not in text_ and str(BOOTSTRAP_USER_ID) not in text_, path
     assert seed.a["finding"] not in (await _call(b, "GET", "/api/findings/export?status=all")).text
+
+
+async def test_other_org_neither_sees_nor_dismisses_a_suggestion(seed, app_for):
+    """Spec 039: org B lists only its own suggestion, and org A's stays open whatever B sends."""
+    b = app_for(USER_B, ORG_B, WORKSPACE_B)
+    url = "/api/series/{}/threshold-suggestions?status=all"
+    assert (await _call(b, "GET", url.format(seed.a["series"]))).status_code == 404
+    mine = (await _call(b, "GET", url.format(seed.b["series"]))).json()["items"]
+    assert [s["id"] for s in mine] == [seed.b["threshold_suggestion"]]
+    r = await _call(b, "POST", f"/api/threshold-suggestions/{seed.a['threshold_suggestion']}/dismiss")
+    assert r.status_code == 404, r.text
+    owner_a = app_for(BOOTSTRAP_USER_ID)
+    theirs = (await _call(owner_a, "GET", url.format(seed.a["series"]))).json()["items"]
+    assert [(s["id"], s["status"]) for s in theirs] == [(seed.a["threshold_suggestion"], "open")]
 
 
 async def test_dataset_run_of_another_org_is_not_found(seed, app_for):

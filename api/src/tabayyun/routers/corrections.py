@@ -157,7 +157,7 @@ async def propose_correction(
         "correction",
         correction.id,
         workspace_id=scope.workspace_id,
-        details=service.audit_details(correction, series),
+        details=await service.audit_details(session, correction, series),
     )
     if inline:
         # The computation runs in its own transactions and must see the proposal.
@@ -287,7 +287,7 @@ async def _decide(
         "correction",
         correction.id,
         workspace_id=scope.workspace_id,
-        details=service.audit_details(correction, series),
+        details=await service.audit_details(session, correction, series, decision=True),
     )
     out = await _out(session, correction)
     if action != "approved":

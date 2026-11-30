@@ -78,7 +78,7 @@ golden fixture; every kernel has a criterion benchmark.
 | `repairs` | Repair flows, corrections, approval, corrected-layer versions, publish targets and write-back jobs. |
 | `audit` | Append-only audit events. |
 | `plugins` | Manifest loading, sandboxed execution of Python checks. |
-| `jobs` | Procrastinate tasks: `fetch_window`, `profile_series`, `run_suite`, `compute_scores`, `deliver_alert`, `expire_shares`, `publish_correction` (after an approval) and `publish_series` (a publication by hand; spec 038). |
+| `jobs` | Procrastinate tasks: `fetch_window`, `profile_series`, `run_suite`, `compute_scores`, `deliver_alert`, `expire_shares`, `publish_correction` (after an approval) and `publish_series` (a publication by hand; spec 038), `suggest_thresholds` (once a day, org by org; spec 039). |
 
 ### 3. Frontend (TypeScript)
 
@@ -193,7 +193,16 @@ flowchart LR
    attempt is a `publications` row (`queued`, `published`, `failed` with a code); a failure
    never fails the approval, and the correction's status does not change (ADR-0019).
    Publishing to the original source tag is never done.
-6. Accepted and rejected corrections are audit-logged and feed the threshold-suggestion job.
+6. Accepted and rejected corrections are audit-logged with the finding they answer, its
+   check, the reason and the decision's note. Once a day the `suggest_thresholds` job (spec
+   039) reads, org by org and inside each org's row-level security, the decisions of the
+   last `TABAYYUN_SUGGESTION_WINDOW_DAYS` days: findings marked as a false positive, and
+   rejected or approved corrections that answer a finding. Where a check on a series has at
+   least `TABAYYUN_SUGGESTION_MIN_SIGNALS` contradicting signals (false positives and
+   rejections) and more of them than approvals, it writes one open `threshold_suggestions`
+   row with the counts, keeps the counts current, and deletes the row when it no longer
+   holds. It reads no samples and changes no suite; the series page shows the open
+   suggestions and an editor dismisses one (audit-logged).
 
 ## Storage layout
 
@@ -201,7 +210,7 @@ flowchart LR
   `datasets`, `series_groups`, `checks`, `check_configs`, `suites`, `runs`, `findings` (hypertable on
   `window_start`), `metrics` (hypertable), `scores` (hypertable), `alert_rules`,
   `notifications`, `shares`, `audit_events`, `corrections`, `corrected_ranges`, `publish_targets`,
-  `publications`, `published_samples`, `procrastinate_*`.
+  `publications`, `published_samples`, `threshold_suggestions`, `procrastinate_*`.
 - **Parquet cache:** `cache/{layer}/{source_id}/{tag_bucket}/{year}/{month}/part-*.parquet` where `layer` is `raw` or `corrected/v{n}`, columns
   `series_id, ts, value_f64, value_i64, value_bool, value_str, quality`, sorted by
   `(series_id, ts)`, row groups ~1M rows, zstd. A `coverage` table in Postgres records which

@@ -123,6 +123,7 @@ function backend(chartFor: (q: URLSearchParams) => unknown = (q) => (q.get("from
     if (path === `/api/series/${SID}/baselines`) return { items: [], next_cursor: null };
     if (path === `/api/series/${SID}/corrections`) return { items: [], next_cursor: null };
     if (path === `/api/series/${SID}/publications` || path === "/api/publish-targets") return { items: [] };
+    if (path === `/api/series/${SID}/threshold-suggestions`) return { items: [] };
     if (path === "/api/findings") {
       asked.findings.push(q);
       return { items: [FINDING], next_cursor: null };

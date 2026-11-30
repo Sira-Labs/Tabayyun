@@ -26,6 +26,7 @@ from tabayyun.jobs.names import (
     REQUEUE_STUCK_ALERTS_TASK,
     RUN_CHECKS_TASK,
     RUN_DUE_SUITES_TASK,
+    SUGGEST_THRESHOLDS_TASK,
 )
 from tabayyun.main import create_app
 from tabayyun.services import runs as runs_service
@@ -100,6 +101,13 @@ def test_tasks_registered_on_the_app():
     )
     assert jobs_app.tasks[PUBLISH_CORRECTION_TASK].queue == "runs"
     assert jobs_app.tasks[PUBLISH_SERIES_TASK].queue == "runs"
+    # Threshold suggestions (spec 039): once a day, on the maintenance queue, never retried.
+    assert SUGGEST_THRESHOLDS_TASK == "tabayyun.suggest_thresholds"
+    suggest = jobs_app.tasks[SUGGEST_THRESHOLDS_TASK]
+    assert (suggest.queue, suggest.retry_strategy) == ("maintenance", None)
+    periodic = {p.task.name: p.cron for p in jobs_app.periodic_registry.periodic_tasks.values()}
+    assert periodic[SUGGEST_THRESHOLDS_TASK] == "23 3 * * *"
+    assert REAP_STALE_RUNS_TASK in periodic
 
 
 def test_libpq_conninfo_strips_the_sqlalchemy_driver():

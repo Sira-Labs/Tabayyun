@@ -1,14 +1,16 @@
 """Procrastinate tasks: run execution and the stale-run reaper (spec 002), invitation email
 (spec 014), connector fetches, checks, polling and their pruning (spec 021), scans of
 file-drop sources (spec 026), and corrections with their re-scoring and publication (specs
-035, 036, 038)."""
+035, 036, 038), and threshold suggestions (spec 039)."""
 
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 
 import structlog
 from procrastinate import JobContext, RetryStrategy
+from sqlalchemy.exc import SQLAlchemyError
 
 from tabayyun.alerts import delivery as alert_delivery
 from tabayyun.db import for_org
@@ -38,6 +40,7 @@ from tabayyun.jobs.names import (
     RUN_DUE_SUITES_TASK,
     RUNS_QUEUE,
     SEND_INVITATION_TASK,
+    SUGGEST_THRESHOLDS_TASK,
 )
 from tabayyun.mail import MailError, SmtpConfig
 from tabayyun.services import (
@@ -49,6 +52,7 @@ from tabayyun.services import (
     publishing,
     rate_limits,
     rescoring,
+    suggestions,
     suites,
     triage,
 )
@@ -297,3 +301,31 @@ async def publish_series(publication_id: str, org_id: str) -> None:
         uuid.UUID(publication_id),
         runtime.publish_deps(),
     )
+
+
+@app.periodic(cron="23 3 * * *")
+@app.task(queue=MAINTENANCE_QUEUE, name=SUGGEST_THRESHOLDS_TASK, retry=False)
+async def suggest_thresholds(timestamp: int) -> None:
+    """Once a day: bring each org's threshold suggestions in line with what people decided
+    about its findings (spec 039). Each org is done inside its own row-level security; one
+    that fails is logged and the others still run. Not retried: tomorrow's run counts again."""
+    settings = get_settings()
+    now = runs_service.utc_now()
+    plain = runtime.session_factory()
+    window_days = settings.suggestion_window_days
+    orgs = await suggestions.orgs_with_feedback(plain, now - timedelta(days=window_days))
+    totals = {"inserted": 0, "updated": 0, "deleted": 0}
+    failed = 0
+    for org in orgs:
+        try:
+            counts = await suggestions.refresh(
+                for_org(plain, org), now, window_days=window_days, min_signals=settings.suggestion_min_signals
+            )
+        except (SQLAlchemyError, OSError):
+            failed += 1
+            log.exception("suggestions.refresh_failed", org_id=str(org), tick=timestamp)
+            continue
+        for key in totals:
+            totals[key] += counts[key]
+    if failed or any(totals.values()):
+        log.info("suggestions.done", orgs=len(orgs), failed=failed, tick=timestamp, **totals)

@@ -237,3 +237,19 @@ def test_the_file_sources_root_is_absolute_or_unset(monkeypatch):
     monkeypatch.setenv("TABAYYUN_FILE_SOURCES_ROOT", "data/files")
     with pytest.raises(ValidationError, match="absolute path"):
         Settings()
+
+
+def test_suggestion_settings(monkeypatch):
+    """Threshold suggestions (spec 039) count 90 days back and need three signals; the env
+    vars override, and neither can be less than one."""
+    for name in ("TABAYYUN_SUGGESTION_WINDOW_DAYS", "TABAYYUN_SUGGESTION_MIN_SIGNALS"):
+        monkeypatch.delenv(name, raising=False)
+    s = Settings()
+    assert (s.suggestion_window_days, s.suggestion_min_signals) == (90, 3)
+    monkeypatch.setenv("TABAYYUN_SUGGESTION_WINDOW_DAYS", "30")
+    monkeypatch.setenv("TABAYYUN_SUGGESTION_MIN_SIGNALS", "5")
+    s = Settings()
+    assert (s.suggestion_window_days, s.suggestion_min_signals) == (30, 5)
+    for bad in ({"suggestion_window_days": 0}, {"suggestion_min_signals": 0}):
+        with pytest.raises(ValidationError):
+            Settings(**bad)

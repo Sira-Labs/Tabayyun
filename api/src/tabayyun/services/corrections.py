@@ -956,12 +956,33 @@ def to_dict(
     return out
 
 
-def audit_details(correction: Correction, series: Series) -> dict[str, Any]:
-    """What an audit event says about a correction: series, version, method and window."""
-    return {
+async def audit_details(
+    session: AsyncSession, correction: Correction, series: Series, *, decision: bool = False
+) -> dict[str, Any]:
+    """What an audit event says about a correction: series, version, method and window, the
+    finding it answers with that finding's check, and the proposer's reason; with `decision`
+    also the decision's note (spec 039).
+
+    The check is read now, when the event is written: a finding that no longer exists gives
+    `check_id: null` and keeps `finding_id`.
+    """
+    check_id: str | None = None
+    if correction.finding_id is not None:
+        check_id = await session.scalar(
+            select(Finding.check_id)
+            .where(Finding.id == correction.finding_id, Finding.series_id == series.id)
+            .limit(1)
+        )
+    details: dict[str, Any] = {
         "series_id": str(series.id),
         "series": series.name,
         "version": correction.version,
         "method": correction.method,
         "window": {"from": str(correction.window_start_ns), "to": str(correction.window_end_ns)},
+        "finding_id": None if correction.finding_id is None else str(correction.finding_id),
+        "check_id": check_id,
+        "reason": correction.reason,
     }
+    if decision:
+        details["note"] = correction.decision_note
+    return details

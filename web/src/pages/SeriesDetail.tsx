@@ -38,6 +38,7 @@ import { SeriesPicker } from "./compare/SeriesPicker";
 import { BaselinePanel } from "./series/BaselinePanel";
 import { Corrections, useCorrections } from "./series/Corrections";
 import { LayerSwitch } from "./series/LayerSwitch";
+import { Suggestions } from "./series/Suggestions";
 
 // uPlot loads with the series page, not with the app; the page starts the download as it
 // mounts, alongside its API requests, instead of after the chart data arrives.
@@ -272,6 +273,7 @@ export function SeriesDetail() {
               onProposed={() => patchDraft({ form: emptyForm(), selecting: false })}
             />
           )}
+          <Suggestions key={seriesId} seriesId={seriesId} canWrite={canWrite} />
           {range && (
             <FindingsList
               findings={items}

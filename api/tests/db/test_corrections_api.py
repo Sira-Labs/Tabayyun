@@ -428,39 +428,87 @@ async def test_roles_and_tenancy(lab):
 
 
 async def test_audit_events(lab):
-    """Proposing, approving and rejecting each write one event with actor, series, version
-    and method; a refused request writes none."""
+    """Proposing, approving and rejecting each write one event with actor, series, version,
+    method, the finding it answers with that finding's check, the reason and (decisions) the
+    note (spec 039); a refused request writes none."""
+    finding = str(uuid.uuid4())
+    lab.env.sql(
+        "INSERT INTO findings (org_id, workspace_id, id, series_id, check_id, dimension, severity, "
+        "window_start, window_end, summary) VALUES (:org, :ws, :id, :series, 'tby.gap', 'completeness', "
+        "'high', :start, :end, 'gap of 3 h')",
+        org=DEFAULT_ORG_ID,
+        ws=DEFAULT_WORKSPACE_ID,
+        id=finding,
+        series=lab.sid,
+        start=HOUR0 + timedelta(hours=10),
+        end=HOUR0 + timedelta(hours=13),
+    )
     async with lab.client(ADAM) as c:
         first = await lab.propose(c, "mask", 0, 2)
-        second = await lab.propose(c, "impute.linear", 8, 16)
+        r = await c.post(
+            f"/api/series/{lab.sid}/corrections",
+            json={
+                "method": "impute.linear",
+                "from": at(8),
+                "to": at(16),
+                "reason": " modem down ",
+                "finding_id": finding,
+            },
+        )
+        assert r.status_code == 201, r.text
+        second = r.json()
+        third = await lab.propose(c, "mask", 20, 22)
         await c.post(f"/api/corrections/{first['id']}/approve")
-        await c.post(f"/api/corrections/{second['id']}/reject")
+        await c.post(f"/api/corrections/{second['id']}/reject", json={"note": " not a gap "})
         assert (await c.post(f"/api/corrections/{second['id']}/approve")).status_code == 409
         assert (
             await c.post(f"/api/series/{lab.sid}/corrections", json={"method": "nope"})
         ).status_code == 422
+        # The finding is gone when the third one is decided: its id stays, the check is unknown.
+        lab.env.sql("UPDATE corrections SET finding_id = :f WHERE id = :c", f=finding, c=third["id"])
+        lab.env.sql("DELETE FROM findings WHERE id = :f", f=finding)
+        await c.post(f"/api/corrections/{third['id']}/approve", json={"note": "fine"})
     events = [e for e in lab.env.events() if e.action.startswith("correction.")]
     assert [(e.action, e.target_id) for e in events] == [
         ("correction.proposed", first["id"]),
         ("correction.proposed", second["id"]),
+        ("correction.proposed", third["id"]),
         ("correction.approved", first["id"]),
         ("correction.rejected", second["id"]),
+        ("correction.approved", third["id"]),
     ]
     assert all(
         (e.actor_user_id, e.target_type, e.workspace_id) == (ADAM, "correction", DEFAULT_WORKSPACE_ID)
         for e in events
     )
-    assert events[0].details == {
+    mask = {
         "series_id": lab.sid,
         "series": "flow",
         "version": 1,
         "method": "mask",
         "window": {"from": at(0), "to": at(2)},
+        "finding_id": None,
+        "check_id": None,
+        "reason": "test",
     }
-    assert [(e.details["version"], e.details["method"]) for e in events[1:]] == [
-        (2, "impute.linear"),
-        (1, "mask"),
-        (2, "impute.linear"),
+    linear = {
+        "series_id": lab.sid,
+        "series": "flow",
+        "version": 2,
+        "method": "impute.linear",
+        "window": {"from": at(8), "to": at(16)},
+        "finding_id": finding,
+        "check_id": "tby.gap",
+        "reason": "modem down",
+    }
+    late = mask | {"version": 3, "window": {"from": at(20), "to": at(22)}}
+    assert [e.details for e in events] == [
+        mask,  # no `note` on a proposal
+        linear,
+        late,
+        mask | {"note": None},
+        linear | {"note": "not a gap"},
+        late | {"finding_id": finding, "note": "fine"},
     ]
 
 

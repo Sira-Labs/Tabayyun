@@ -1,8 +1,9 @@
 // A fake backend of the series page with corrections (spec 037), publications and downloads
-// (spec 038), shared by its tests.
+// (spec 038) and threshold suggestions (spec 039), shared by its tests.
 import type { Correction, PreviewResponse } from "../corrections";
 import type { Publication, PublishTarget } from "../publishing";
 import type { ChartResponse, ProfileResponse } from "../seriesChart";
+import type { ThresholdSuggestion } from "../suggestions";
 import type { Finding, Series } from "../types";
 import { json, stubFetch } from "./helpers";
 import { PI_ID, asRole, detail } from "./sourcesFake";
@@ -151,6 +152,26 @@ export function publication(overrides: Partial<Publication> = {}): Publication {
   };
 }
 
+export function suggestion(overrides: Partial<ThresholdSuggestion> = {}): ThresholdSuggestion {
+  return {
+    id: "d0000000-0000-4000-8000-000000000001",
+    series_id: SID,
+    check_id: "tby.flatline",
+    direction: "loosen",
+    status: "open",
+    evidence: { window_days: 90, false_positives: 3, rejected_corrections: 1, approved_corrections: 0, last_signal_at: "2026-01-03T10:00:00+00:00" },
+    param: null,
+    current_value: null,
+    suggested_value: null,
+    created_at: "2026-01-04T03:23:00Z",
+    updated_at: "2026-01-04T03:23:00Z",
+    decided_by: null,
+    decided_at: null,
+    decision_note: null,
+    ...overrides,
+  };
+}
+
 type Body = Record<string, unknown>;
 
 export type Fake = {
@@ -170,6 +191,11 @@ export type Fake = {
   publicationReads: number;
   publishes: Body[];
   exports: URLSearchParams[];
+  /** The series' open threshold suggestions, and the dismissals sent. */
+  suggestions: ThresholdSuggestion[];
+  suggestionReads: number;
+  dismissals: { id: string; body: Body }[];
+  onDismiss?: (id: string) => unknown;
   /** Answers that replace the default ones, each used for every request while set. */
   onChart?: (q: URLSearchParams) => unknown;
   onPreview?: (body: Body) => unknown;
@@ -185,7 +211,14 @@ export function backend({
   corrections = [],
   targets = [],
   publications = [],
-}: { role?: "viewer" | "editor" | "admin"; corrections?: Correction[]; targets?: PublishTarget[]; publications?: Publication[] } = {}): Fake {
+  suggestions = [],
+}: {
+  role?: "viewer" | "editor" | "admin";
+  corrections?: Correction[];
+  targets?: PublishTarget[];
+  publications?: Publication[];
+  suggestions?: ThresholdSuggestion[];
+} = {}): Fake {
   const fake: Fake = {
     corrections,
     series: series(),
@@ -201,6 +234,9 @@ export function backend({
     publicationReads: 0,
     publishes: [],
     exports: [],
+    suggestions,
+    suggestionReads: 0,
+    dismissals: [],
   };
   const bodyOf = (init?: RequestInit) => JSON.parse(String(init?.body ?? "{}")) as Body;
   stubFetch((url, init) => {
@@ -279,6 +315,27 @@ export function backend({
       const format = q.get("format") ?? "parquet";
       const layer = q.get("layer") ? "corrected-v3" : "raw";
       return new Response("file", { headers: { "Content-Disposition": `attachment; filename="f-12-${layer}.${format}"` } });
+    }
+    if (path === `/api/series/${SID}/threshold-suggestions`) {
+      fake.suggestionReads += 1;
+      return { items: fake.suggestions };
+    }
+    const dismissed = /^\/api\/threshold-suggestions\/([^/]+)\/dismiss$/.exec(path);
+    if (dismissed && method === "POST") {
+      const [, id = ""] = dismissed;
+      const body = bodyOf(init);
+      fake.dismissals.push({ id, body });
+      if (fake.onDismiss) return fake.onDismiss(id);
+      const found = fake.suggestions.find((s) => s.id === id);
+      if (!found) return json({ detail: "not found" }, 404);
+      fake.suggestions = fake.suggestions.filter((s) => s.id !== id);
+      return {
+        ...found,
+        status: "dismissed",
+        decided_by: { id: "u1", name: "Ana" },
+        decided_at: "2026-01-04T09:00:00Z",
+        decision_note: (body.note as string | null) ?? null,
+      };
     }
     const one = /^\/api\/corrections\/([^/]+)(?:\/(approve|reject))?$/.exec(path);
     if (one) {
