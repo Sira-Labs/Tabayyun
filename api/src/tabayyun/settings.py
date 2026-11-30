@@ -167,6 +167,16 @@ class Settings(BaseSettings):
     export_max_rows: int = Field(
         default=2_000_000, ge=1, description="Rows one download of a series returns (spec 038)."
     )
+    suggestion_window_days: int = Field(
+        default=90,
+        ge=1,
+        description="Days back the feedback behind a threshold suggestion counts (spec 039).",
+    )
+    suggestion_min_signals: int = Field(
+        default=3,
+        ge=1,
+        description="False positives and rejected corrections a threshold suggestion needs (spec 039).",
+    )
 
     @field_validator("session_idle", "session_absolute", "passkey_fresh", "invitation_ttl", mode="before")
     @classmethod

@@ -60,6 +60,8 @@ EXPECTED_TABLES = {
     "publish_targets",
     "publications",
     "published_samples",
+    # Spec 039.
+    "threshold_suggestions",
 }
 HYPERTABLES = {"findings", "metrics", "scores"}
 
@@ -701,6 +703,88 @@ def test_0022_adds_the_publish_tables_and_downgrades(db_url, fresh_schema):
         assert present() == tables
         with engine.connect() as conn:
             assert set(conn.execute(policies).scalars()) == tables
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
+def test_0023_adds_threshold_suggestions_and_downgrades(db_url, fresh_schema):
+    """0023 brings `threshold_suggestions` with the tenant policy, each of the app role's four
+    DML privileges, the unique index of open suggestions and the workspace index, and the
+    function that names the orgs with feedback, which only the app role may call; its
+    downgrade removes the table and the function and nothing else."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    table = "threshold_suggestions"
+    signature = "tabayyun_orgs_with_feedback(timestamptz)"
+    function = text(
+        "SELECT prosecdef, proretset, proconfig FROM pg_proc WHERE proname = 'tabayyun_orgs_with_feedback'"
+    )
+    policies = text("SELECT policyname FROM pg_policies WHERE tablename = 'threshold_suggestions'")
+    secured = text("SELECT relrowsecurity FROM pg_class WHERE relname = 'threshold_suggestions'")
+    # One privilege at a time: a list is true when the role has any of them.
+    may = text("SELECT has_table_privilege('tabayyun_app', :t, :p)")
+    may_call = text("SELECT has_function_privilege(:role, :f, 'EXECUTE')")
+    open_index = text(
+        "SELECT indexdef FROM pg_indexes WHERE indexname = 'uq_threshold_suggestions_series_id_check_id_open'"
+    )
+
+    def present() -> bool:
+        return table in inspect(engine).get_table_names()
+
+    try:
+        with engine.connect() as conn:
+            assert conn.execute(policies).scalars().all() == ["tenant"]
+            assert conn.execute(secured).scalar_one() is True
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                assert conn.execute(may, {"t": table, "p": privilege}).scalar_one() is True, privilege
+            # One open suggestion per series and check.
+            definition = conn.execute(open_index).scalar_one()
+            assert definition.startswith("CREATE UNIQUE INDEX")
+            assert "(series_id, check_id)" in definition and "WHERE (status = 'open'::text)" in definition
+            # The function runs as its owner with a fixed search path, and returns a set.
+            [(definer, returns_set, config)] = conn.execute(function).all()
+            assert (definer, returns_set, config) == (True, True, ["search_path=public, pg_temp"])
+            assert conn.execute(may_call, {"role": "tabayyun_app", "f": signature}).scalar_one() is True
+            assert conn.execute(may_call, {"role": "public", "f": signature}).scalar_one() is False
+            assert conn.execute(text("SELECT count(*) FROM tabayyun_orgs_with_feedback(now())")).scalar() == 0
+        indexes = {i["name"]: i["column_names"] for i in inspect(engine).get_indexes(table)}
+        assert indexes["ix_threshold_suggestions_workspace_id_status_created_at"] == [
+            "workspace_id",
+            "status",
+            "created_at",
+        ]
+        columns = {c["name"]: c["nullable"] for c in inspect(engine).get_columns(table)}
+        assert {name for name, nullable in columns.items() if nullable} == {
+            "param",
+            "current_value",
+            "suggested_value",
+            "decided_by",
+            "decided_at",
+            "decision_note",
+        }
+        checks = {c["name"] for c in inspect(engine).get_check_constraints(table)}
+        assert checks == {"ck_threshold_suggestions_direction", "ck_threshold_suggestions_status"}
+        cascades = {
+            fk["constrained_columns"][0]: fk["options"].get("ondelete")
+            for fk in inspect(engine).get_foreign_keys(table)
+        }
+        assert cascades == {
+            "org_id": None,
+            "workspace_id": None,
+            "series_id": "CASCADE",
+            "decided_by": "SET NULL",
+        }
+        migrate.downgrade(db_url, "0022")
+        assert _current_revision(db_url) == "0022" and not present()
+        with engine.connect() as conn:
+            assert conn.execute(function).all() == []
+        assert "publish_targets" in inspect(engine).get_table_names()
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert present()
+        with engine.connect() as conn:
+            assert conn.execute(policies).scalars().all() == ["tenant"]
+            assert len(conn.execute(function).all()) == 1
     finally:
         engine.dispose()
         fresh_schema("auto")

@@ -516,6 +516,59 @@ class PublishedSample(TenantMixin, Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
+SUGGESTION_DIRECTIONS = ("loosen",)
+SUGGESTION_STATUSES = ("open", "dismissed")
+
+
+class ThresholdSuggestion(TenantMixin, Base):
+    """A check that people contradict often enough on one series (spec 039): "this check looks
+    too sensitive here", with the counts behind it. Written by the `suggest_thresholds` job;
+    a person dismisses it. A new value and "accept" come with S18-3."""
+
+    __tablename__ = "threshold_suggestions"
+    __table_args__ = (
+        CheckConstraint(_in("direction", SUGGESTION_DIRECTIONS), name="direction"),
+        CheckConstraint(_in("status", SUGGESTION_STATUSES), name="status"),
+        # One open suggestion per series and check; dismissed ones stay beside it.
+        Index(
+            "uq_threshold_suggestions_series_id_check_id_open",
+            "series_id",
+            "check_id",
+            unique=True,
+            postgresql_where=text("status = 'open'"),
+        ),
+        Index(
+            "ix_threshold_suggestions_workspace_id_status_created_at", "workspace_id", "status", "created_at"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    series_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("series.id", ondelete="CASCADE"), nullable=False
+    )
+    # The catalogue's id of the check.
+    check_id: Mapped[str] = mapped_column(Text, nullable=False)
+    direction: Mapped[str] = mapped_column(Text, nullable=False, server_default="loosen")
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default="open")
+    # `{"window_days", "false_positives", "rejected_corrections", "approved_corrections",
+    # "last_signal_at"}` as the job last counted them.
+    evidence: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    # Null in spec 039; S18-3 fills the parameter and its values.
+    param: Mapped[str | None] = mapped_column(Text)
+    current_value: Mapped[Any | None] = mapped_column(JSONB)
+    suggested_value: Mapped[Any | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+    # Who dismissed it, when and with which note.
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_note: Mapped[str | None] = mapped_column(Text)
+
+
 class Dataset(TenantMixin, Base):
     __tablename__ = "datasets"
 
