@@ -40,6 +40,22 @@ describe("Admin: audit log", () => {
     await user.click(screen.getByRole("button", { name: "Load more" }));
     await waitFor(() => expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(4));
 
+    // The areas: the admin's own, and what editors decide in a workspace (spec 039).
+    const areas = within(screen.getByRole("combobox", { name: "Area" })).getAllByRole("option") as HTMLOptionElement[];
+    expect(areas.map((o) => [o.value, o.textContent])).toEqual([
+      ["", "All changes"],
+      ["member.", "Members"],
+      ["invitation.", "Invitations"],
+      ["team.", "Teams"],
+      ["workspace.", "Workspaces"],
+      ["org.", "Organisation"],
+      ["correction.", "Corrections"],
+      ["finding.", "Findings"],
+      ["suite.", "Suites"],
+      ["publish_target.", "Publish targets"],
+      ["threshold_suggestion.", "Suggestions"],
+    ]);
+
     await user.selectOptions(screen.getByRole("combobox", { name: "Area" }), "team.");
     await waitFor(() => expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(2));
     expect(screen.getByRole("table").textContent).toContain("team.created");
