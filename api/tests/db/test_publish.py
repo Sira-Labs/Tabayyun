@@ -402,12 +402,23 @@ async def queued_publication(lab, target: uuid.UUID) -> uuid.UUID:
         return uuid.UUID(queued.json()["id"])
 
 
-async def lock_waiters(lab, at_least: int = 1, seconds: float = 20.0) -> int:
-    """Wait (bounded) until that many sessions wait for an advisory lock; how many do."""
+WAITERS_SQL = (
+    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 "
+    "AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(:key, 0)"
+)
+
+
+def file_key(lab, folder: str) -> str:
+    """The key of the lock a publication takes for the file in that folder, as resolved."""
+    return f"publish-file:{lab.file(folder).resolve()}"
+
+
+async def lock_waiters(lab, key: str, seconds: float = 20.0) -> int:
+    """Wait (bounded) until a session waits for the advisory lock of that key; how many do."""
     count = 0
     for _ in range(int(seconds / 0.05)):
-        count = lab.env.scalar("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
-        if count >= at_least:
+        count = lab.env.scalar(WAITERS_SQL, key=key)
+        if count:
             break
         await asyncio.sleep(0.05)
     return count
@@ -425,7 +436,7 @@ async def test_a_publication_cancelled_while_it_waits_for_its_lock_still_ends(la
         await holder.execute(publishing.LOCK_SQL, {"key": f"publish:{target}:{series}"})
         job = asyncio.create_task(publishing.publish(lab.factory, pid, deps_of(lab.app.state)))
         try:
-            assert await lock_waiters(lab) == 1
+            assert await lock_waiters(lab, f"publish:{target}:{series}") == 1
             job.cancel()
             await asyncio.sleep(0.1)
             job.cancel()
@@ -522,9 +533,9 @@ async def test_two_folders_that_are_one_place_write_one_after_the_other(lab, mon
     try:
         assert await asyncio.to_thread(writing.wait, 30)
         b = asyncio.create_task(publishing.publish(lab.factory, second, deps))
-        # The second publication is seen waiting for the lock of the resolved file (its own
-        # target-and-series lock is free) before the first writer may go on.
-        assert await lock_waiters(lab) == 1
+        # The second publication is seen waiting for the lock of the resolved file, and for
+        # no other, before the first writer may go on.
+        assert await lock_waiters(lab, file_key(lab, "real")) == 1
         assert order == ["start"] and not b.done()
     finally:
         go_on.set()
