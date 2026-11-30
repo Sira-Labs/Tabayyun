@@ -199,10 +199,11 @@ publication (the route above).
   publication that has begun runs to its end: a caller cancelled meanwhile (waiting for a
   lock, in the write, while the outcome is stored) is cancelled only after that, so no
   cancellation keeps the outcome from being committed. The outcome is stored only when that
-  commit succeeds: if the database refuses it or the process dies after the file was
-  replaced, the file stays replaced and the publication stays `queued`; if the connection
-  is lost during the commit, which of the two it is shows only when the publication is read
-  again ("Publish now" makes a new one; a reaper is not built).
+  commit succeeds: if the database refuses it, or the process dies after the file was
+  replaced and before the commit, the file stays replaced and the publication stays
+  `queued`; if the connection is lost or the process dies during the commit, which of the
+  two it is shows only when the publication is read again ("Publish now" makes a new one;
+  a reaper is not built).
 - **Changed after review** (same PR): the file was `{slug}-{first 8 of the id}.parquet`, so a
   rename moved a series to a new file and left the old one, and two series could meet in one
   name; it is the whole id now. Two targets could name one folder and replace each other's
