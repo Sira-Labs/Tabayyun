@@ -622,7 +622,32 @@ async def publish(
 
     Returns `published`, the failure's code, or None when there was nothing to do. For a
     table target the rows and the publication's state commit together.
+
+    A publication that has begun runs to its end. A caller that is cancelled meanwhile
+    (waiting for a lock, in the write, or while the outcome is stored; once or again) waits
+    for it and is cancelled after that, so the outcome is stored whenever the database
+    answers. Only when it does not (or the process dies) can a replaced file be left with a
+    publication that still reads `queued`; "Publish now" makes a new one.
+
+    Raises:
+        asyncio.CancelledError: the caller was cancelled; the publication is over.
     """
+    work = asyncio.ensure_future(_publish(factory, publication_id, deps))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        while not work.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait([work])
+        if not work.cancelled() and work.exception() is not None:
+            log.warning("publish.error_after_cancel", publication_id=str(publication_id))
+        raise
+
+
+async def _publish(
+    factory: async_sessionmaker[AsyncSession], publication_id: uuid.UUID, deps: Deps
+) -> str | None:
+    """`publish` without its guard against the caller's cancellation."""
     run_log = log.bind(publication_id=str(publication_id))
     held = _Held()
     outcome: str | None
@@ -637,7 +662,8 @@ async def publish(
         if outcome is not None:
             run_log.info("publish.published")
     if held.cancelled is not None:
-        # Cancelled while the file was written: the outcome is stored, now give way.
+        # This task itself was cancelled (the loop is closing) while the file was written:
+        # the outcome is stored, now give way.
         raise held.cancelled
     return outcome
 

@@ -402,6 +402,45 @@ async def queued_publication(lab, target: uuid.UUID) -> uuid.UUID:
         return uuid.UUID(queued.json()["id"])
 
 
+async def lock_waiters(lab, at_least: int = 1, seconds: float = 20.0) -> int:
+    """Wait (bounded) until that many sessions wait for an advisory lock; how many do."""
+    count = 0
+    for _ in range(int(seconds / 0.05)):
+        count = lab.env.scalar("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+        if count >= at_least:
+            break
+        await asyncio.sleep(0.05)
+    return count
+
+
+async def test_a_publication_cancelled_while_it_waits_for_its_lock_still_ends(lab):
+    """Cancelled before its write, while another publication of the same series and target
+    holds the lock: it is not left `queued`. It runs once the lock is free, its outcome is
+    stored, and then the caller is cancelled."""
+    async with lab.client() as owner:
+        target = uuid.UUID(await lab.target(owner, "Billing export"))
+    pid = await queued_publication(lab, target)
+    series = uuid.UUID(lab.sid)
+    async with lab.factory() as holder, holder.begin():
+        await holder.execute(publishing.LOCK_SQL, {"key": f"publish:{target}:{series}"})
+        job = asyncio.create_task(publishing.publish(lab.factory, pid, deps_of(lab.app.state)))
+        try:
+            assert await lock_waiters(lab) == 1
+            job.cancel()
+            await asyncio.sleep(0.1)
+            job.cancel()
+            await asyncio.sleep(0.1)
+            assert not job.done()
+            assert lab.env.scalar("SELECT status FROM publications WHERE id = :i", i=pid) == "queued"
+        except BaseException:
+            job.cancel()
+            raise
+    with pytest.raises(asyncio.CancelledError):
+        await job
+    assert lab.env.scalar("SELECT status FROM publications WHERE id = :i", i=pid) == "published"
+    assert lab.file().exists()
+
+
 async def test_a_publication_cancelled_in_its_write_is_still_stored(lab, monkeypatch):
     """Cancelled while the file is written: the write ends, the publication is `published`
     (not left `queued` beside a replaced file), and only then the cancellation is raised."""
@@ -419,10 +458,18 @@ async def test_a_publication_cancelled_in_its_write_is_still_stored(lab, monkeyp
     monkeypatch.setattr(publishing.publish_files, "write_parquet", slow)
     job = asyncio.create_task(publishing.publish(lab.factory, pid, deps_of(lab.app.state)))
     assert await asyncio.to_thread(writing.wait, 30)
-    job.cancel()
-    await asyncio.sleep(0.05)
-    assert not job.done()
-    go_on.set()
+    try:
+        job.cancel()
+        await asyncio.sleep(0.05)
+        assert not job.done()
+    finally:
+        go_on.set()
+    # Again and again while the outcome is stored: none of them can undo it.
+    for _ in range(50):
+        if job.done():
+            break
+        job.cancel()
+        await asyncio.sleep(0)
     with pytest.raises(asyncio.CancelledError):
         await job
     assert lab.file().exists()
@@ -458,12 +505,17 @@ async def test_two_folders_that_are_one_place_write_one_after_the_other(lab, mon
     monkeypatch.setattr(publishing.publish_files, "write_parquet", slow)
     deps = deps_of(lab.app.state)
     a = asyncio.create_task(publishing.publish(lab.factory, first, deps))
-    assert await asyncio.to_thread(writing.wait, 30)
-    b = asyncio.create_task(publishing.publish(lab.factory, second, deps))
-    await asyncio.sleep(0.5)
-    assert order == ["start"] and not b.done()
-    go_on.set()
-    assert await a == "published" and await b == "published"
+    b: asyncio.Task | None = None
+    try:
+        assert await asyncio.to_thread(writing.wait, 30)
+        b = asyncio.create_task(publishing.publish(lab.factory, second, deps))
+        # The second publication is seen waiting for the lock of the resolved file (its own
+        # target-and-series lock is free) before the first writer may go on.
+        assert await lock_waiters(lab) == 1
+        assert order == ["start"] and not b.done()
+    finally:
+        go_on.set()
+    assert await a == "published" and b is not None and await b == "published"
     assert order == ["start", "end", "start", "end"]
     assert lab.file("real").exists()
 
