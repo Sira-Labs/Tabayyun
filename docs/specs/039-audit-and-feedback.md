@@ -122,8 +122,10 @@ one org failing is logged and does not stop the others.
    dismissed one stays.
 5. An open suggestion whose pair no longer qualifies (signals left the window, or
    approvals caught up) is deleted by the job: nobody decided about it.
-6. The job runs inside the org's row-level security; two runs at once do not make two open
-   suggestions (the unique index; the loser's insert is skipped).
+6. The job runs inside the org's row-level security, one refresh of an org at a time (an
+   advisory lock held until its transaction ends), so a refresh never inserts from signals
+   it read before another's suggestion was made and dismissed. The unique index stays as
+   the guard against two open suggestions.
 7. The job writes no audit event (no user acted, as with expired mutes in spec 029).
    Dismissing does.
 8. The audit details of a correction are taken when the event is written; a finding that

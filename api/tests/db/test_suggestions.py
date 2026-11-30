@@ -244,6 +244,29 @@ async def test_the_job_is_idempotent(lab):
     assert lab.rows() == [row]
 
 
+async def test_two_refreshes_of_an_org_run_one_after_the_other(lab):
+    """A refresh waits for another of its org to end, so it never inserts from signals it
+    read before the other's suggestion was made and dismissed."""
+    lab.marks(3)
+    async with lab.factory() as holder, holder.begin():
+        await holder.execute(suggestions.REFRESH_LOCK_SQL)
+        job = asyncio.create_task(lab.run())
+        try:
+            waiting = 0
+            for _ in range(400):
+                waiting = lab.env.scalar(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                )
+                if waiting:
+                    break
+                await asyncio.sleep(0.05)
+            assert waiting == 1 and not job.done() and lab.rows() == []
+        except BaseException:
+            job.cancel()
+            raise
+    assert await job == NOTHING | {"inserted": 1}
+
+
 async def test_counts_follow_new_signals(lab):
     """A new signal updates the open suggestion's counts and `updated_at`; it stays one row."""
     lab.marks(3, at=ago(2))

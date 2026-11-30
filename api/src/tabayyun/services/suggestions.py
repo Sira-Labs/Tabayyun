@@ -31,6 +31,13 @@ log = structlog.get_logger()
 MAX_NOTE = 500
 ORGS_SQL = text("SELECT tabayyun_orgs_with_feedback(:since)")
 OPEN_ONLY = text("status = 'open'")
+# One refresh of an org at a time, until its transaction ends. Two that overlap could
+# otherwise bring a suggestion back: the first reads, the second inserts, somebody dismisses
+# it, and the first inserts again from what it read.
+REFRESH_LOCK_SQL = text(
+    "SELECT pg_advisory_xact_lock(hashtextextended("
+    "'suggestions:' || coalesce(current_setting('app.org_id', true), ''), 0))"
+)
 
 SignalKind = Literal["false_positive", "rejected", "approved"]
 StatusFilter = Literal["open", "dismissed", "all"]
@@ -223,7 +230,8 @@ async def refresh(
     factory: async_sessionmaker[AsyncSession], now: datetime, *, window_days: int, min_signals: int
 ) -> dict[str, int]:
     """Make the open suggestions of the factory's org agree with the signals of the
-    `window_days` before `now`, in one transaction: insert one for each qualifying series and
+    `window_days` before `now`, in one transaction and one refresh of the org at a time
+    (an advisory lock held to its end): insert one for each qualifying series and
     check without it, update the counts that changed, delete the open ones that no longer
     qualify. Dismissed suggestions stay as they are. Writes no audit event: no user acted.
 
@@ -232,6 +240,7 @@ async def refresh(
     since = now - timedelta(days=window_days)
     counts = {"inserted": 0, "updated": 0, "deleted": 0}
     async with factory() as session, session.begin():
+        await session.execute(REFRESH_LOCK_SQL)
         tallies = tally(await _signals(session, since, now))
         # The open suggestions are read before the dismissals. A dismissal committed between
         # the two reads is then still seen as open here (nothing is inserted, and the guarded
