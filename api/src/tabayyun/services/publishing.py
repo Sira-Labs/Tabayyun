@@ -625,9 +625,11 @@ async def publish(
 
     A publication that has begun runs to its end. A caller that is cancelled meanwhile
     (waiting for a lock, in the write, or while the outcome is stored; once or again) waits
-    for it and is cancelled after that, so the outcome is stored whenever the database
-    answers. Only when it does not (or the process dies) can a replaced file be left with a
-    publication that still reads `queued`; "Publish now" makes a new one.
+    for it and is cancelled after that, so no cancellation keeps the outcome from being
+    committed. It is stored only when that commit succeeds: if the database refuses it or the
+    process dies, a replaced file is left with a publication that still reads `queued`, and
+    after a connection lost during the commit only reading the publication again tells which
+    it is; "Publish now" makes a new one.
 
     Raises:
         asyncio.CancelledError: the caller was cancelled; the publication is over.
