@@ -233,12 +233,11 @@ async def refresh(
     counts = {"inserted": 0, "updated": 0, "deleted": 0}
     async with factory() as session, session.begin():
         tallies = tally(await _signals(session, since, now))
-        dismissed = await _last_dismissals(session)
-        wanted = {
-            pair: evidence_of(counted, window_days)
-            for pair, counted in tallies.items()
-            if qualifies(counted, min_signals, dismissed.get(pair))
-        }
+        # The open suggestions are read before the dismissals. A dismissal committed between
+        # the two reads is then still seen as open here (nothing is inserted, and the guarded
+        # statements below leave it alone); read the other way round it would be seen as
+        # neither, and the pair would get a new suggestion from the signals it was dismissed
+        # with.
         rows = await session.execute(
             select(
                 ThresholdSuggestion.id,
@@ -249,6 +248,12 @@ async def refresh(
         )
         existing = {
             (series_id, check_id): (id_, evidence) for id_, series_id, check_id, evidence in rows.all()
+        }
+        dismissed = await _last_dismissals(session)
+        wanted = {
+            pair: evidence_of(counted, window_days)
+            for pair, counted in tallies.items()
+            if qualifies(counted, min_signals, dismissed.get(pair))
         }
         # The statements name `status = 'open'` again: a suggestion somebody dismissed since
         # the read is theirs.

@@ -14,7 +14,12 @@ function SuggestionLine({ suggestion: s, canWrite, onDismissed }: LineProps) {
     mutationFn: () => suggestionsApi.dismiss(s.id, note.trim() || null),
     onSuccess: (done) => {
       onDismissed(done);
-      void queryClient.invalidateQueries({ queryKey: suggestionKeys.open(s.series_id) });
+      // It leaves the list at once, whatever the read that follows does; the mutation stays
+      // pending until that read is over.
+      queryClient.setQueryData<{ items: ThresholdSuggestion[] }>(suggestionKeys.open(s.series_id), (old) =>
+        old ? { ...old, items: old.items.filter((item) => item.id !== done.id) } : old,
+      );
+      return queryClient.invalidateQueries({ queryKey: suggestionKeys.open(s.series_id) });
     },
     // A refusal means the list is out of date.
     onError: () => void queryClient.invalidateQueries({ queryKey: suggestionKeys.open(s.series_id) }),
