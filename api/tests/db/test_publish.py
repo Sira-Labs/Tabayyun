@@ -391,6 +391,83 @@ async def test_a_target_cannot_change_while_it_is_written(lab, monkeypatch):
     assert lab.env.scalar("SELECT config ->> 'folder' FROM publish_targets") == "elsewhere"
 
 
+async def queued_publication(lab, target: uuid.UUID) -> uuid.UUID:
+    """A queued publication of the lab's series to `target`, after an approved correction."""
+    async with lab.client(inline_jobs=False) as c:
+        made = await lab.propose(c, "mask", 20, 22, expect="proposed")
+        await corrections.compute(lab.factory, uuid.UUID(made["id"]), lab.app.state.run_cache, 1000)
+        assert (await c.post(f"/api/corrections/{made['id']}/approve")).status_code == 200
+        queued = await c.post(f"/api/series/{lab.sid}/publish", json={"target_id": str(target)})
+        assert queued.status_code == 202, queued.text
+        return uuid.UUID(queued.json()["id"])
+
+
+async def test_a_publication_cancelled_in_its_write_is_still_stored(lab, monkeypatch):
+    """Cancelled while the file is written: the write ends, the publication is `published`
+    (not left `queued` beside a replaced file), and only then the cancellation is raised."""
+    async with lab.client() as owner:
+        target = uuid.UUID(await lab.target(owner, "Billing export"))
+    pid = await queued_publication(lab, target)
+    writing, go_on = threading.Event(), threading.Event()
+    write = publishing.publish_files.write_parquet
+
+    def slow(path, table):
+        writing.set()
+        assert go_on.wait(30)
+        write(path, table)
+
+    monkeypatch.setattr(publishing.publish_files, "write_parquet", slow)
+    job = asyncio.create_task(publishing.publish(lab.factory, pid, deps_of(lab.app.state)))
+    assert await asyncio.to_thread(writing.wait, 30)
+    job.cancel()
+    await asyncio.sleep(0.05)
+    assert not job.done()
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+    assert lab.file().exists()
+    row = lab.env.sql("SELECT status, version, rows FROM publications WHERE id = :i", i=pid)[0]
+    assert (row.status, row.version) == ("published", 1) and row.rows == pq.read_table(lab.file()).num_rows
+
+
+async def test_two_folders_that_are_one_place_write_one_after_the_other(lab, monkeypatch):
+    """A link inside the workspace's folder makes two targets' folders one directory: their
+    publications of a series take the lock of the resolved file, so the second waits."""
+    async with lab.client() as owner:
+        real = uuid.UUID(await lab.target(owner, "Real", folder="real"))
+        alias = uuid.UUID(await lab.target(owner, "Alias", folder="alias"))
+    home = lab.root / WS
+    (home / "real").mkdir(parents=True)
+    (home / "alias").symlink_to(home / "real", target_is_directory=True)
+    first = await queued_publication(lab, real)
+    async with lab.client(inline_jobs=False) as c:
+        queued = await c.post(f"/api/series/{lab.sid}/publish", json={"target_id": str(alias)})
+        assert queued.status_code == 202, queued.text
+        second = uuid.UUID(queued.json()["id"])
+    writing, go_on = threading.Event(), threading.Event()
+    write = publishing.publish_files.write_parquet
+    order: list[str] = []
+
+    def slow(path, table):
+        order.append("start")
+        writing.set()
+        assert go_on.wait(30)
+        write(path, table)
+        order.append("end")
+
+    monkeypatch.setattr(publishing.publish_files, "write_parquet", slow)
+    deps = deps_of(lab.app.state)
+    a = asyncio.create_task(publishing.publish(lab.factory, first, deps))
+    assert await asyncio.to_thread(writing.wait, 30)
+    b = asyncio.create_task(publishing.publish(lab.factory, second, deps))
+    await asyncio.sleep(0.5)
+    assert order == ["start"] and not b.done()
+    go_on.set()
+    assert await a == "published" and await b == "published"
+    assert order == ["start", "end", "start", "end"]
+    assert lab.file("real").exists()
+
+
 async def test_approval_publishes_to_sql_table(lab):
     """A table target holds the series' corrected rows with both forms of the time; the next
     publication replaces them; deleting the target takes rows and publications with it."""

@@ -194,6 +194,10 @@ publication (the route above).
   written in a thread; a publication that is cancelled meanwhile waits for that thread
   before it gives way, so the lock is never released while the rename can still happen. For
   a table target the rows and the publication's `published` state commit together.
+- **A second lock by the resolved file** (Parquet targets), taken before the version is
+  read: a link inside the workspace's folder can make two targets' folders one place. And
+  a cancellation that arrives while the file is written is held back until the
+  publication's outcome is stored, so a replaced file never leaves its publication `queued`.
 - **Changed after review** (same PR): the file was `{slug}-{first 8 of the id}.parquet`, so a
   rename moved a series to a new file and left the old one, and two series could meet in one
   name; it is the whole id now. Two targets could name one folder and replace each other's

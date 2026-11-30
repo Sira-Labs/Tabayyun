@@ -438,25 +438,34 @@ async def _replace_samples(
     return int(batch.num_rows)
 
 
-async def _to_the_end(work: Callable[[], None]) -> None:
-    """Run blocking `work` in a thread and wait for it even when the caller is cancelled: the
-    cancellation leaves only after the thread has returned. The caller's transaction holds
-    the lock of the publication, and it must not be released while the thread can still
-    rename its file over a newer one.
+@dataclass
+class _Held:
+    """A cancellation that arrived while a file was being written. It is kept until the
+    publication's outcome is stored, and raised then: the file is already replaced, so the
+    publication must not stay `queued`."""
+
+    cancelled: asyncio.CancelledError | None = None
+
+
+async def _to_the_end(work: Callable[[], None], held: _Held) -> None:
+    """Run blocking `work` in a thread and wait for it even when the caller is cancelled. The
+    caller's transaction holds the lock of the publication, and it must not be released
+    while the thread can still rename its file over a newer one. A cancellation that arrives
+    meanwhile is put into `held` for the caller to raise once the outcome is stored.
 
     Raises:
-        asyncio.CancelledError: the caller was cancelled; the work is over all the same.
+        Exception: whatever the work raised, also when the caller was cancelled.
     """
     writer = asyncio.get_running_loop().run_in_executor(None, work)
     try:
         await asyncio.shield(writer)
-    except asyncio.CancelledError:
-        while not writer.done():
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait([writer])
-        if not writer.cancelled():
-            writer.exception()  # looked at, so that the loop does not report it as lost
-        raise
+        return
+    except asyncio.CancelledError as exc:
+        held.cancelled = exc
+    while not writer.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait([writer])
+    writer.result()
 
 
 async def _write(
@@ -466,8 +475,11 @@ async def _write(
     series: Series,
     batch: pa.RecordBatch,
     version: int,
+    path: Path | None,
+    held: _Held,
 ) -> tuple[int, str]:
-    """Write the rows to the target; the rows written and where.
+    """Write the rows to the target (a Parquet target's file is `path`); the rows written
+    and where.
 
     Raises:
         OSError: the target's folder cannot be written.
@@ -483,17 +495,29 @@ async def _write(
     table = publish_files.to_table(batch, meta)
     if target.type == SQL_TABLE:
         return await _replace_samples(session, target, series, table, version), SQL_LOCATION
+    if path is None:
+        raise OSError("a Parquet target without a destination")
+    await _to_the_end(lambda: publish_files.write_parquet(path, table), held)
     folder = str(target.config.get("folder", ""))
-    name = publish_files.file_name(series.id)
+    return int(table.num_rows), publish_files.location(series.workspace_id, folder, path.name)
+
+
+def _destination(deps: Deps, target: PublishTarget, series: Series) -> Path:
+    """The resolved file of a Parquet target for a series.
+
+    Raises:
+        OSError: the folder is not a valid one, or the path leaves the workspace's folder.
+    """
+    folder = str(target.config.get("folder", ""))
     try:
-        path = publish_files.target_path(deps.root, series.workspace_id, folder, name)
+        return publish_files.target_path(
+            deps.root, series.workspace_id, folder, publish_files.file_name(series.id)
+        )
     except publish_files.FolderError as exc:
         raise OSError(str(exc)) from exc
-    await _to_the_end(lambda: publish_files.write_parquet(path, table))
-    return int(table.num_rows), publish_files.location(series.workspace_id, folder, name)
 
 
-async def _attempt(session: AsyncSession, publication_id: uuid.UUID, deps: Deps) -> str | None:
+async def _attempt(session: AsyncSession, publication_id: uuid.UUID, deps: Deps, held: _Held) -> str | None:
     """Do one queued publication in the caller's transaction; `published`, or None when there
     is nothing to do (it is gone, or not queued any more).
 
@@ -519,6 +543,21 @@ async def _attempt(session: AsyncSession, publication_id: uuid.UUID, deps: Deps)
         return None
     if not target.enabled:
         raise _FailedError(TARGET_DISABLED)
+    path: Path | None = None
+    if target.type != SQL_TABLE:
+        try:
+            path = _destination(deps, target, series)
+        except OSError as exc:
+            log.warning(
+                "publish.write_failed",
+                publication_id=str(publication_id),
+                target_type=target.type,
+                error=corrections.first_line(exc),
+            )
+            raise _FailedError(WRITE_FAILED) from exc
+        # Also by the file itself, as resolved: two folders that a link makes one place take
+        # different target locks, and must still write one after the other.
+        await session.execute(LOCK_SQL, {"key": f"publish-file:{path}"})
     # The layer as it is now, read under the lock: the last publication to finish has the newest.
     version = await corrections.latest_approved(session, series.id)
     if version is None:
@@ -542,7 +581,7 @@ async def _attempt(session: AsyncSession, publication_id: uuid.UUID, deps: Deps)
     if batch.num_rows > deps.max_rows:
         raise _FailedError(TOO_LARGE, version)
     try:
-        rows, where = await _write(session, deps, target, series, batch, version)
+        rows, where = await _write(session, deps, target, series, batch, version, path, held)
     except (OSError, SQLAlchemyError) as exc:
         # The detail (a path, a database message) goes to the log only.
         log.warning(
@@ -585,15 +624,21 @@ async def publish(
     table target the rows and the publication's state commit together.
     """
     run_log = log.bind(publication_id=str(publication_id))
+    held = _Held()
+    outcome: str | None
     try:
         async with factory() as session, session.begin():
-            outcome = await _attempt(session, publication_id, deps)
+            outcome = await _attempt(session, publication_id, deps, held)
     except _FailedError as exc:
         await _fail(factory, publication_id, exc.code, exc.version)
         run_log.warning("publish.failed", error=exc.code, version=exc.version)
-        return exc.code
-    if outcome is not None:
-        run_log.info("publish.published")
+        outcome = exc.code
+    else:
+        if outcome is not None:
+            run_log.info("publish.published")
+    if held.cancelled is not None:
+        # Cancelled while the file was written: the outcome is stored, now give way.
+        raise held.cancelled
     return outcome
 
 

@@ -176,9 +176,9 @@ def test_links_inside_the_workspace_folder_and_a_linked_root(tmp_path: Path):
 
 
 async def test_a_cancelled_publication_waits_for_its_writer(tmp_path: Path, monkeypatch):
-    """Cancelling the task that publishes does not leave the write behind: the cancellation
-    surfaces only after the writer's thread has returned, so the lock of the transaction
-    still covers the rename."""
+    """Cancelling the task that publishes does not leave the write behind: the write is
+    waited for, so the lock of the transaction still covers the rename, and the cancellation
+    is kept for the caller to raise once the outcome is stored."""
     started, release = threading.Event(), threading.Event()
     seen: list[str] = []
 
@@ -193,14 +193,17 @@ async def test_a_cancelled_publication_waits_for_its_writer(tmp_path: Path, monk
     )
     target = SimpleNamespace(type="parquet", config={"folder": "billing"})
     deps = publishing.Deps(cache=None, root=tmp_path, max_rows=10)  # type: ignore[arg-type]
+    path = publishing._destination(deps, target, series)  # type: ignore[arg-type]
+    assert path.parts[-3:] == (str(WORKSPACE), "billing", f"{SERIES}.parquet")
 
-    async def write() -> tuple[int, str]:
+    async def write(held: publishing._Held) -> tuple[int, str]:
         try:
-            return await publishing._write(None, deps, target, series, batch([(0, 1.0, 0)]), 3)  # type: ignore[arg-type]
+            return await publishing._write(None, deps, target, series, batch([(0, 1.0, 0)]), 3, path, held)  # type: ignore[arg-type]
         finally:
             seen.append("left")
 
-    task = asyncio.create_task(write())
+    held = publishing._Held()
+    task = asyncio.create_task(write(held))
     assert await asyncio.to_thread(started.wait, 10)
     task.cancel()
     for _ in range(5):  # the cancellation is delivered, and a second one too
@@ -209,21 +212,38 @@ async def test_a_cancelled_publication_waits_for_its_writer(tmp_path: Path, monk
     await asyncio.sleep(0.01)
     assert not task.done() and seen == []
     release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    assert await task == (1, f"{WORKSPACE}/billing/{SERIES}.parquet")
     assert seen == [f"written {SERIES}.parquet 1", "left"]
+    assert isinstance(held.cancelled, asyncio.CancelledError)
 
-    # Uncancelled, the write answers with the rows and the place; a writer's error is raised.
+    # Uncancelled, the write answers with the rows and the place and holds nothing back.
     seen.clear()
-    assert await write() == (1, f"{WORKSPACE}/billing/{SERIES}.parquet")
-    assert seen == [f"written {SERIES}.parquet 1", "left"]
+    held = publishing._Held()
+    assert await write(held) == (1, f"{WORKSPACE}/billing/{SERIES}.parquet")
+    assert seen == [f"written {SERIES}.parquet 1", "left"] and held.cancelled is None
 
+    # A writer's error is raised, also when the caller was cancelled meanwhile.
     def broken(path: Path, table: pa.Table) -> None:
+        started.set()
+        assert release.wait(10)
         raise PermissionError("read-only")
 
     monkeypatch.setattr(files, "write_parquet", broken)
     with pytest.raises(PermissionError):
-        await write()
+        await write(publishing._Held())
+    started.clear()
+    release.clear()
+    held = publishing._Held()
+    task = asyncio.create_task(write(held))
+    assert await asyncio.to_thread(started.wait, 10)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    release.set()
+    with pytest.raises(PermissionError):
+        await task
+    assert isinstance(held.cancelled, asyncio.CancelledError)
+    with pytest.raises(OSError, match="destination"):
+        await publishing._write(None, deps, target, series, batch([(0, 1.0, 0)]), 3, None, held)  # type: ignore[arg-type]
 
 
 def test_parquet_file_and_csv(tmp_path: Path):
