@@ -696,6 +696,31 @@ starts; the plan is the backlog until then.
         the approved version, because re-scoring is a job.
       - The list reads the first 200 corrections of a series; paging comes with a
         workspace-wide page (after R1).
+- [x] **038 Publish targets** — `docs/specs/038-publish-targets.md` (S11-5, 29 Nov). Every
+      criterion is met; the flow was driven in Chromium against a local api and the
+      published file read back with pyarrow.
+      - A publication is a record per target and attempt, not a status of the correction
+        (ADR-0019): several targets, failures per target and publishing again by hand.
+      - What is published is the whole series at its highest approved version; a
+        publication replaces the target's earlier copy.
+      - "SQL table" is `published_samples` in Tabayyun's own database; targets outside
+        (S3, an external database, PI/OPC tags) need writers and credentials (S18-2).
+      - Parquet files are written with pyarrow under a local root, not through the cache:
+        the core's object store has no writer for single files.
+      - Rows go in by `INSERT … SELECT FROM unnest`, since `COPY` is refused under RLS;
+        the table keeps one row per instant.
+      - After review: a published file is `{series id}.parquet` (a rename keeps it, no two
+        series share one); a folder belongs to one target of a workspace (`folder_taken`,
+        unique index); a cancelled publication waits for its writer thread, so the lock
+        covers the rename; a workspace folder that is a link elsewhere is refused.
+      - A publication records the version it read, not which corrections were in it;
+        neither versions nor times infer that. `correction_id` names what caused an
+        attempt, not what the copy contains.
+      - Not done: a reaper for a publication left `queued` by a lost worker.
+- [ ] Owner, optional: give `tabayyun-worker` on staging a persistent directory at
+      `/data/published` and set `TABAYYUN_PUBLISH_ROOT=/data/published`
+      (`deploy/caprover.md`, "Publish targets"). Blocks Parquet targets on staging only;
+      until then they end as `failed` (`write_failed`), table targets and downloads work.
 - [ ] **Corrections, loose ends** (found with 035): a correction whose worker dies while
       computing stays `proposed` (it can be rejected and proposed again; a reaper like the
       runs' fits with the publish job, S11-5); the cache returns one row per timestamp, so

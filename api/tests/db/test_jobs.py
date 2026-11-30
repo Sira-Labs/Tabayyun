@@ -18,6 +18,8 @@ from tabayyun.jobs import libpq_conninfo, make_app, tasks, worker_application_na
 from tabayyun.jobs.names import (
     DELIVER_ALERT_TASK,
     PROFILE_SERIES_TASK,
+    PUBLISH_CORRECTION_TASK,
+    PUBLISH_SERIES_TASK,
     REAP_STALE_RUNS_TASK,
     REFRESH_BASELINES_TASK,
     REOPEN_EXPIRED_MUTES_TASK,
@@ -91,6 +93,13 @@ def test_tasks_registered_on_the_app():
     assert jobs_app.tasks[RUN_CHECKS_TASK].queue == "runs"
     assert jobs_app.tasks[DELIVER_ALERT_TASK].queue == "mail"  # alert delivery (spec 031)
     assert jobs_app.tasks[REQUEUE_STUCK_ALERTS_TASK].queue == "maintenance"
+    # Publications after an approval and by hand (spec 038).
+    assert (PUBLISH_CORRECTION_TASK, PUBLISH_SERIES_TASK) == (
+        "tabayyun.publish_correction",
+        "tabayyun.publish_series",
+    )
+    assert jobs_app.tasks[PUBLISH_CORRECTION_TASK].queue == "runs"
+    assert jobs_app.tasks[PUBLISH_SERIES_TASK].queue == "runs"
 
 
 def test_libpq_conninfo_strips_the_sqlalchemy_driver():

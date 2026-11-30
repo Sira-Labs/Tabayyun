@@ -30,7 +30,7 @@ RUN uv export --no-dev --no-emit-project --no-emit-package tabayyun-core --froze
  && uv pip install --no-cache --no-deps . \
  && rm -rf /wheels
 RUN useradd --system --uid 10001 --create-home tabayyun \
- && mkdir -p /data/cache && chown -R tabayyun /data
+ && mkdir -p /data/cache /data/published && chown -R tabayyun /data
 USER tabayyun
 ENV TABAYYUN_ENV=prod TABAYYUN_CACHE_URL=/data/cache
 # The commit this image was built from, reported by /api/version; declared last so a new

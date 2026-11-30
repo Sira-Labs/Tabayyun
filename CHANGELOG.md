@@ -32,6 +32,13 @@ All notable changes to this project are documented here. The format follows
   chart and the profile to the corrected layer and sees the score pair, "61.0 → 94.0
   corrected". `POST /api/series/{id}/corrections/preview` computes a repair without
   storing anything.
+- Publish targets (spec 038): a workspace names where corrected series are published, as
+  a Parquet file per series in a folder under `TABAYYUN_PUBLISH_ROOT` or as rows in the
+  `published_samples` table. Every approval publishes the series' corrected layer to the
+  enabled targets, an editor can publish a series by hand, and each attempt is recorded
+  with its state. The source is never written. Admin → Publish targets manages them.
+- Download of a series (spec 038): `GET /api/series/{id}/export` returns a window of the
+  raw or corrected layer as Parquet or CSV; the series page has a "Download" menu.
 
 ### Changed
 - Procrastinate 3.12 with migration 0019, which runs its three "pre" schema migrations: jobs

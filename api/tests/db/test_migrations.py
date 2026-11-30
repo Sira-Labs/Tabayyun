@@ -56,6 +56,10 @@ EXPECTED_TABLES = {
     # Spec 035.
     "corrections",
     "corrected_ranges",
+    # Spec 038.
+    "publish_targets",
+    "publications",
+    "published_samples",
 }
 HYPERTABLES = {"findings", "metrics", "scores"}
 
@@ -645,6 +649,58 @@ def test_0018_adds_score_days_filled_from_scores_and_downgrades(db_url, fresh_sc
         migrate.upgrade(db_url, "head", timescale="auto")
         with engine.connect() as conn:
             assert conn.execute(text("SELECT count(*) FROM score_days")).scalar_one() == 2
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
+def test_0022_adds_the_publish_tables_and_downgrades(db_url, fresh_schema):
+    """0022 brings `publish_targets`, `publications` and `published_samples`, each with the
+    tenant policy and each of the app role's four DML privileges, the unique folder of a
+    Parquet target, the publications' index and the samples' key; its
+    downgrade removes the three and nothing else."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tables = {"publish_targets", "publications", "published_samples"}
+    policies = text(
+        "SELECT tablename FROM pg_policies WHERE policyname = 'tenant' AND tablename LIKE 'publi%'"
+    )
+    secured = text("SELECT relname FROM pg_class WHERE relrowsecurity AND relname LIKE 'publi%'")
+    # One privilege at a time: a list is true when the role has any of them.
+    may = text("SELECT has_table_privilege('tabayyun_app', :t, :p)")
+    folder_index = text(
+        "SELECT indexdef FROM pg_indexes WHERE indexname = 'uq_publish_targets_workspace_id_folder'"
+    )
+
+    def present() -> set[str]:
+        return set(inspect(engine).get_table_names()) & tables
+
+    try:
+        with engine.connect() as conn:
+            assert set(conn.execute(policies).scalars()) == tables
+            assert set(conn.execute(secured).scalars()) == tables
+            for table in sorted(tables):
+                for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                    granted = conn.execute(may, {"t": table, "p": privilege}).scalar_one()
+                    assert granted is True, (table, privilege)
+            # A folder belongs to one Parquet target of a workspace.
+            definition = conn.execute(folder_index).scalar_one()
+            assert definition.startswith("CREATE UNIQUE INDEX")
+            assert "workspace_id" in definition and "config ->> 'folder'" in definition
+            assert "WHERE (type = 'parquet'::text)" in definition
+        indexes = {i["name"] for i in inspect(engine).get_indexes("publications")}
+        assert "ix_publications_series_id_created_at" in indexes
+        key = inspect(engine).get_pk_constraint("published_samples")["constrained_columns"]
+        assert key == ["target_id", "series_id", "ts_ns"]
+        unique = inspect(engine).get_unique_constraints("publish_targets")
+        assert [u["column_names"] for u in unique] == [["workspace_id", "name"]]
+        migrate.downgrade(db_url, "0021")
+        assert _current_revision(db_url) == "0021" and present() == set()
+        assert "corrections" in inspect(engine).get_table_names()
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert present() == tables
+        with engine.connect() as conn:
+            assert set(conn.execute(policies).scalars()) == tables
     finally:
         engine.dispose()
         fresh_schema("auto")

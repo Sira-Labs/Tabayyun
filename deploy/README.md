@@ -118,6 +118,59 @@ Successful upload runs are written to the Parquet cache (spec 006), configured b
 endpoint, `TABAYYUN_S3_ALLOW_HTTP=true`. The cache holds only copies of source data and can
 be rebuilt; CapRover setup with RustFS is in `caprover.md` section 3a.
 
+## Publish targets and downloads
+
+A workspace's admins name publish targets (Admin → Publish targets, spec 038). Every approved
+correction then writes the series' corrected layer to the enabled ones, and an editor can
+publish a series by hand. The source system is never written.
+
+| Setting | Default | What it is |
+|---|---|---|
+| `TABAYYUN_PUBLISH_ROOT` | `./data/published` | The folder Parquet targets write under: `{root}/{workspace id}/{target folder}/{series id}.parquet` (the name is the series' id, so it stays when the series is renamed; a folder belongs to one target). A local path that the worker (and the api, with `TABAYYUN_INLINE_JOBS`) can write and the consumers can read. |
+| `TABAYYUN_PUBLISH_MAX_ROWS` | `5000000` | The most rows of one series a publication writes; a longer series fails with `too_large`. |
+| `TABAYYUN_EXPORT_MAX_ROWS` | `2000000` | The most rows one download (`GET /api/series/{id}/export`) returns. |
+
+- **Compose bundle:** `compose.yaml` sets `TABAYYUN_PUBLISH_ROOT=/data/published` for the api
+  and the worker and mounts the `published` volume there. To hand the files to other tools,
+  set `TABAYYUN_PUBLISH_DIR` in `.env` to a host folder instead and let the containers' user
+  write it: `mkdir -p <folder> && chown 10001 <folder>`.
+- **Elsewhere (CapRover, your own orchestration):** set `TABAYYUN_PUBLISH_ROOT` on the worker
+  to a folder on a persistent volume that it may write (`caprover.md`, "Publish targets").
+  Without it the default folder is used; when that cannot be written, a Parquet publication
+  ends as `failed` with `write_failed` and the reason is in the worker's log
+  (`publish.write_failed`). Nothing else is affected, and table targets need no setting.
+- A file is written under a temporary name (`.{name}.{random}.tmp`) in its folder and renamed,
+  so a reader sees the old file or the new one. Deleting a target leaves its files.
+- Files hold `ts` (timestamp, ns, UTC), `value` (float64, null where there is none) and
+  `quality` (uint8: 0 good, 1 uncertain, 2 bad, 3 estimated), with the series and the layer
+  in the file metadata (`tabayyun.series_id`, `tabayyun.layer`, …).
+
+### Reading `published_samples` from outside
+
+A **table** target writes to `published_samples` in Tabayyun's own database: one row per
+sample with `target_id`, `series_id`, `ts_ns`, `ts` (the same instant as `timestamptz`, to the
+microsecond), `value`, `quality` and the corrected `version`. A publication replaces the rows
+of its target and series in one transaction, so a reader never sees half a series.
+
+The table has row-level security like every tenant table, so a consumer needs a login of its
+own with `SELECT` and a policy; Tabayyun creates neither. As the table owner (the migration
+login), once:
+
+```sql
+CREATE ROLE billing_reader LOGIN PASSWORD '...';   -- generate one; keep it out of files
+GRANT USAGE ON SCHEMA public TO billing_reader;
+GRANT SELECT ON published_samples TO billing_reader;
+-- Rows of one target only (its `id` in GET /api/publish-targets). Use
+-- `USING (org_id = '<org id>')` instead for every target of an org.
+CREATE POLICY billing_reader ON published_samples FOR SELECT TO billing_reader
+  USING (target_id = '<target id>');
+```
+
+Do not make the consumer a member of `tabayyun_app`, and never give it `BYPASSRLS`. The
+grant and the policy belong to the table: after a downgrade below revision 0022 and a new
+upgrade they have to be created again. Join `series` only through a view of your own; the
+role above sees no other table.
+
 ## Worker
 
 Runs execute in a separate process. The compose bundle starts one `worker` service from the

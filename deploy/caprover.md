@@ -605,6 +605,29 @@ Files are read once they have not changed for `settle_s` (60 s). Hidden files an
 names (`*.part`, `*.tmp`, `~$*`) are skipped, so copy to a temporary name and rename. A changed
 file is read again and its values win; a file that failed is read again only once it changes.
 
+## Publish targets
+
+Table targets (spec 038) write to `published_samples` in the database and need no setting;
+`README.md`, "Reading `published_samples` from outside", has the read role for consumers.
+
+Parquet targets write files, so the app that runs the jobs needs a folder that outlives its
+container and that the consumers can read:
+
+1. **Folder.** On the server, create it, for example `/srv/tabayyun/published`, and let the
+   container's user write it: `chown 10001 /srv/tabayyun/published`.
+2. **Worker.** `tabayyun-worker` → App Configs:
+   - Persistent Directories: path in app `/data/published`, "Set specific host path"
+     `/srv/tabayyun/published`.
+   - Environment variable `TABAYYUN_PUBLISH_ROOT=/data/published`. Save & Update.
+   - With `TABAYYUN_INLINE_JOBS=true` the api writes instead: give `tabayyun-api` the same two.
+3. **Target.** As a workspace admin, Admin → Publish targets → add a target of type "Parquet
+   files in a folder". Its folder is relative to the workspace's own folder under the root:
+   `billing` writes `/srv/tabayyun/published/<workspace id>/billing/<series id>.parquet`. A
+   folder belongs to one target of a workspace.
+
+Without step 2 a Parquet publication ends as `failed` with `write_failed` (the worker logs
+`publish.write_failed` with the path); approvals, table targets and downloads are unaffected.
+
 ## Connector credentials: rotating the master key
 
 Connector credentials (spec 021) are encrypted under `TABAYYUN_MASTER_KEY`. To rotate it:

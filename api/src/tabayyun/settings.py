@@ -153,6 +153,20 @@ class Settings(BaseSettings):
         default=None,
         description="Folder `csv_dir` sources read under (spec 026); unset turns them off.",
     )
+    # Publish targets and downloads (spec 038).
+    publish_root: str = Field(
+        default="./data/published",
+        description=(
+            "Folder Parquet publish targets write under: one folder per workspace, in it the "
+            "targets' folders, one `{series id}.parquet` per series (spec 038)."
+        ),
+    )
+    publish_max_rows: int = Field(
+        default=5_000_000, ge=1, description="Rows of one series a publication writes (spec 038)."
+    )
+    export_max_rows: int = Field(
+        default=2_000_000, ge=1, description="Rows one download of a series returns (spec 038)."
+    )
 
     @field_validator("session_idle", "session_absolute", "passkey_fresh", "invitation_ttl", mode="before")
     @classmethod
@@ -222,6 +236,19 @@ class Settings(BaseSettings):
     def files_root(self) -> Path | None:
         """`file_sources_root` resolved (it need not exist yet), or None when unset."""
         return None if self.file_sources_root is None else Path(self.file_sources_root).resolve()
+
+    @field_validator("publish_root", mode="before")
+    @classmethod
+    def _publish_root(cls, value: object) -> object:
+        """Trimmed; empty is the default folder."""
+        if not isinstance(value, str):
+            return value
+        return value.strip() or "./data/published"
+
+    @property
+    def publish_path(self) -> Path:
+        """`publish_root` resolved; it need not exist yet, a publication creates it."""
+        return Path(self.publish_root).resolve()
 
     @field_validator("sign_in_methods")
     @classmethod

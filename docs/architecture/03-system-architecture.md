@@ -78,7 +78,7 @@ golden fixture; every kernel has a criterion benchmark.
 | `repairs` | Repair flows, corrections, approval, corrected-layer versions, publish targets and write-back jobs. |
 | `audit` | Append-only audit events. |
 | `plugins` | Manifest loading, sandboxed execution of Python checks. |
-| `jobs` | Procrastinate tasks: `fetch_window`, `profile_series`, `run_suite`, `compute_scores`, `deliver_alert`, `expire_shares`. |
+| `jobs` | Procrastinate tasks: `fetch_window`, `profile_series`, `run_suite`, `compute_scores`, `deliver_alert`, `expire_shares`, `publish_correction` (after an approval) and `publish_series` (a publication by hand; spec 038). |
 
 ### 3. Frontend (TypeScript)
 
@@ -144,19 +144,35 @@ sequenceDiagram
 
 ## Data flow of a correction
 
-The stages of one correction (the status names settle with corrections v1 in sprint 11; only
-*proposed* is fixed so far):
+The stages of one correction. Its statuses are `proposed`, `computed`, `failed`, `approved`
+and `rejected`; publishing is not one of them (ADR-0019): it is a separate step after an
+approval, recorded as one `publications` row per target and attempt.
 
 ```mermaid
 stateDiagram-v2
     direction LR
     [*] --> Proposed: window on a chart or a finding,<br/>or a RepairFlow after a suite run
-    Proposed --> Computed: apply_repair writes corrected layer vN<br/>and lineage; raw stays untouched
+    Proposed --> Computed: apply_repair writes corrected layer vN<br/>and lineage, raw stays untouched
+    Proposed --> Failed: the repair is refused<br/>or the window is too large
+    Proposed --> Rejected: editor rejects
     Computed --> Approved: editor approves,<br/>or the flow auto-approves
     Computed --> Rejected: editor rejects
-    Approved --> Published: publish_correction to PublishTargets<br/>(never the original source tag)
+    Failed --> [*]
+    Approved --> [*]
     Rejected --> [*]
-    Published --> [*]
+```
+
+After an approval, and whenever an editor asks for it, the series' corrected layer is
+published (spec 038):
+
+```mermaid
+flowchart LR
+    A["Correction approved"] -->|publish_correction job| P{"each enabled PublishTarget<br/>of the workspace"}
+    H["Editor: Publish now"] -->|publish_series job| P
+    P -->|parquet| F["Parquet file under the publish root,<br/>one per series in the target's folder"]
+    P -->|sql_table| T["Rows in published_samples"]
+    F --> R["publications row: published or failed,<br/>with the version and the rows"]
+    T --> R
 ```
 
 1. A user selects a window on a series chart (or a finding's window) and picks an operation,
@@ -169,9 +185,14 @@ stateDiagram-v2
 4. The UI shows raw vs corrected with a diff; the corrected layer is re-scored so the user
    sees the quality gain. Per the workspace approval policy, an editor approves or the flow
    auto-approves.
-5. On approval, `publish_correction` delivers the corrected series to configured
-   PublishTargets (Parquet/SQL export, PI/OPC write-back to a *separate* tag, API). Publishing
-   to the original source tag is never done.
+5. On approval, `publish_correction` writes the whole series as composed when the
+   job reads it to every enabled PublishTarget of the workspace: a Parquet
+   file named by the series' id in the target's folder under
+   `TABAYYUN_PUBLISH_ROOT`, or rows in Tabayyun's own `published_samples` table (spec 038;
+   PI/OPC write-back to a *separate* tag and targets outside Tabayyun come later). Each
+   attempt is a `publications` row (`queued`, `published`, `failed` with a code); a failure
+   never fails the approval, and the correction's status does not change (ADR-0019).
+   Publishing to the original source tag is never done.
 6. Accepted and rejected corrections are audit-logged and feed the threshold-suggestion job.
 
 ## Storage layout
@@ -179,7 +200,8 @@ stateDiagram-v2
 - **Postgres:** `orgs`, `workspaces`, `users`, `memberships`, `teams`, `sources`, `series`,
   `datasets`, `series_groups`, `checks`, `check_configs`, `suites`, `runs`, `findings` (hypertable on
   `window_start`), `metrics` (hypertable), `scores` (hypertable), `alert_rules`,
-  `notifications`, `shares`, `audit_events`, `procrastinate_*`.
+  `notifications`, `shares`, `audit_events`, `corrections`, `corrected_ranges`, `publish_targets`,
+  `publications`, `published_samples`, `procrastinate_*`.
 - **Parquet cache:** `cache/{layer}/{source_id}/{tag_bucket}/{year}/{month}/part-*.parquet` where `layer` is `raw` or `corrected/v{n}`, columns
   `series_id, ts, value_f64, value_i64, value_bool, value_str, quality`, sorted by
   `(series_id, ts)`, row groups ~1M rows, zstd. A `coverage` table in Postgres records which
