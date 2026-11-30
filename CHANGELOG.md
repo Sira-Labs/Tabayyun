@@ -6,7 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
+Sprint 11: corrections v1. A window of a series can be repaired as a versioned layer above
+the raw data, approved, re-scored, published and learned from. The patch releases v0.4.1 to
+v0.4.10 carried these changes to staging as they merged.
+
 ### Added
+- Threshold suggestions (spec 039): a daily job counts, per series and check, the findings
+  marked as false positives and the rejected corrections of the last 90 days against the
+  approved ones and, from three contradicting decisions on, records that the check looks too
+  sensitive there. The series page shows the open suggestions with their counts; an editor
+  can dismiss one. No value is suggested and no suite is changed yet.
+  `TABAYYUN_SUGGESTION_WINDOW_DAYS` and `TABAYYUN_SUGGESTION_MIN_SIGNALS` set the rule.
+- The audit events of a correction name the finding and check it answered, the proposer's
+  reason and the decision's note; the audit log filters by corrections, findings, suites,
+  publish targets and suggestions.
 - Repair operations in the core (spec 034): `tabayyun_core::repair` applies `mask`, `clamp`,
   `dedupe`, `impute.linear`, `impute.like_day`, `align.resample` or `transform.affine` to a
   window of a series and returns a new frame plus a lineage with one row per sample that
@@ -360,7 +375,8 @@ Sprint 8: sign-in, tenants and the first security baseline pass.
 - A dataset window lying wholly outside 1677–2262, fixed or resolved at a run's `now`, is a
   422 instead of a run that fails in the worker.
 
-[Unreleased]: https://github.com/Sira-Labs/Tabayyun/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Sira-Labs/Tabayyun/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Sira-Labs/Tabayyun/releases/tag/v0.2.0

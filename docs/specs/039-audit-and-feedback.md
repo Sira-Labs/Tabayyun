@@ -73,9 +73,9 @@ series and check); `(workspace_id, status, created_at)`.
 ### Job
 
 `tabayyun.suggest_thresholds` on the maintenance queue, periodic at `23 3 * * *` (once a
-day). It asks the database which orgs have a signal in the window (a `SECURITY DEFINER`
-function `tabayyun_orgs_with_feedback(since timestamptz)`, as the other cross-org jobs do)
-and runs `suggestions.refresh(factory_for_org, now, window_days, min_signals)` for each;
+day). It asks the database which orgs have a signal in the window or an open suggestion (a
+`SECURITY DEFINER` function `tabayyun_orgs_with_feedback(since timestamptz)`, as the other
+cross-org jobs do) and runs `suggestions.refresh(factory_for_org, now, window_days, min_signals)` for each;
 one org failing is logged and does not stop the others.
 
 ### API
@@ -131,19 +131,19 @@ one org failing is logged and does not stop the others.
 
 ## Acceptance criteria
 
-- [ ] Audit events of proposed, approved and rejected corrections carry `finding_id`,
+- [x] Audit events of proposed, approved and rejected corrections carry `finding_id`,
       `check_id`, `reason` and (decisions) `note`.
-- [ ] Three false-positive marks on one check of one series make the job write one open
+- [x] Three false-positive marks on one check of one series make the job write one open
       suggestion row with the counts; running it again writes nothing new.
-- [ ] Rejected corrections count as contradicting signals, approved ones against them.
-- [ ] A dismissed suggestion returns only after `min_signals` newer signals.
-- [ ] An open suggestion that no longer qualifies is removed.
-- [ ] The series route lists suggestions; dismissing needs an editor, is audited and
+- [x] Rejected corrections count as contradicting signals, approved ones against them.
+- [x] A dismissed suggestion returns only after `min_signals` newer signals.
+- [x] An open suggestion that no longer qualifies is removed.
+- [x] The series route lists suggestions; dismissing needs an editor, is audited and
       refuses a suggestion that is not open.
-- [ ] Another org sees and changes nothing (RLS test, route list).
-- [ ] Migration 0023 goes up and down; the job is registered and periodic.
-- [ ] The series page shows open suggestions with their counts and lets an editor dismiss.
-- [ ] The audit log filter offers the new areas.
+- [x] Another org sees and changes nothing (RLS test, route list).
+- [x] Migration 0023 goes up and down; the job is registered and periodic.
+- [x] The series page shows open suggestions with their counts and lets an editor dismiss.
+- [x] The audit log filter offers the new areas.
 
 ## Test cases
 
@@ -159,6 +159,24 @@ audit`, `orgs_with_feedback_spans_orgs`, `the_task_runs_every_org_and_survives_o
 
 Web (`web/src/__tests__/series.suggestions.test.tsx`): notice with counts, no notice
 without suggestions, dismiss as editor, no button as viewer; `admin.audit` filter areas.
+
+## Implementation notes
+
+- **The org list includes orgs with an open suggestion**, not only those with a signal in
+  the window: otherwise an org whose signals all left the window would never be visited and
+  its open suggestion never removed (Behaviour 5).
+- **The window is closed at both ends**, `[now - window_days, now]`.
+- **A suggestion opened after a dismissal stores the whole window's counts**, not only the
+  signals newer than the dismissal: it is what a reader of the series would count.
+- **`decided_by` is `{"id", "name"}` or null**, as a correction's is.
+- **The check of a correction is read through its finding** when the audit event is written
+  and when the job counts; `corrections.finding_id` is no foreign key (`findings` is a
+  hypertable), so a finding that is gone gives no check and no signal.
+- **The series page shows nothing when the suggestions cannot be read** (the notice is an
+  aside); an error of a dismissal is shown. The notice names the check by its id, as the
+  findings table does.
+- **A dismissal and the job at once:** the job's update and delete name `status = 'open'`
+  again, so a suggestion dismissed after the job read it stays the person's.
 
 ## Out of scope
 

@@ -721,6 +721,24 @@ starts; the plan is the backlog until then.
       `/data/published` and set `TABAYYUN_PUBLISH_ROOT=/data/published`
       (`deploy/caprover.md`, "Publish targets"). Blocks Parquet targets on staging only;
       until then they end as `failed` (`write_failed`), table targets and downloads work.
+- [x] **039 Audit and feedback** — `docs/specs/039-audit-and-feedback.md` (S11-6, 30 Nov;
+      closes sprint 11, v0.5.0). Every criterion is met.
+      - A suggestion is a row per series and check ("looks too sensitive here") with the
+        counts behind it; it names no parameter and no value, and accepting one into a
+        suite is S18-3. Thresholds live in a suite's `checks`, so there is no config row
+        a suggestion could point at yet.
+      - Signals are false-positive marks and rejected corrections that answer a finding;
+        approved corrections count against them. Three in 90 days, both settable.
+      - A dismissed suggestion returns only after as many newer signals; an open one that
+        no longer qualifies is deleted by the job, since nobody decided about it.
+      - The job writes no audit event (no user acted, as with expired mutes); a dismissal
+        does.
+      - The job visits the orgs with a signal or an open suggestion, found by a
+        `SECURITY DEFINER` function, and works inside each org's row-level security.
+- [ ] Dependabot's rebase command cannot be posted from the nightly run (the comment is
+      defused by the session's GitHub filter, seen 30 Nov). A Dependabot PR that is green
+      and has no conflict is merged as it is; one with a conflict is redone on an own
+      branch, as for bumps that need code.
 - [ ] **Corrections, loose ends** (found with 035): a correction whose worker dies while
       computing stays `proposed` (it can be rejected and proposed again; a reaper like the
       runs' fits with the publish job, S11-5); the cache returns one row per timestamp, so
