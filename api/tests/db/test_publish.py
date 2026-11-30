@@ -442,37 +442,50 @@ async def test_a_publication_cancelled_while_it_waits_for_its_lock_still_ends(la
 
 
 async def test_a_publication_cancelled_in_its_write_is_still_stored(lab, monkeypatch):
-    """Cancelled while the file is written: the write ends, the publication is `published`
-    (not left `queued` beside a replaced file), and only then the cancellation is raised."""
+    """Cancelled while the file is written, and again after the file was replaced and before
+    the outcome is stored: the publication is `published` (not left `queued` beside a replaced
+    file), and only then the cancellation is raised."""
     async with lab.client() as owner:
         target = uuid.UUID(await lab.target(owner, "Billing export"))
     pid = await queued_publication(lab, target)
     writing, go_on = threading.Event(), threading.Event()
-    write = publishing.publish_files.write_parquet
+    written, store = asyncio.Event(), asyncio.Event()
+    write_file, write = publishing.publish_files.write_parquet, publishing._write
 
     def slow(path, table):
         writing.set()
         assert go_on.wait(30)
-        write(path, table)
+        write_file(path, table)
+
+    async def held_after(*args):
+        # The file is replaced and nothing is stored yet: the attempt stops here until told.
+        done = await write(*args)
+        written.set()
+        await store.wait()
+        return done
+
+    def status():
+        return lab.env.sql("SELECT status FROM publications WHERE id = :i", i=pid)[0].status
 
     monkeypatch.setattr(publishing.publish_files, "write_parquet", slow)
+    monkeypatch.setattr(publishing, "_write", held_after)
     job = asyncio.create_task(publishing.publish(lab.factory, pid, deps_of(lab.app.state)))
-    assert await asyncio.to_thread(writing.wait, 30)
     try:
+        assert await asyncio.to_thread(writing.wait, 30)
         job.cancel()
         await asyncio.sleep(0.05)
         assert not job.done()
+        go_on.set()
+        await asyncio.wait_for(written.wait(), 30)
+        assert lab.file().exists() and status() == "queued"
+        job.cancel()
+        await asyncio.sleep(0.05)
+        assert not job.done() and status() == "queued"
     finally:
         go_on.set()
-    # Again and again while the outcome is stored: none of them can undo it.
-    for _ in range(50):
-        if job.done():
-            break
-        job.cancel()
-        await asyncio.sleep(0)
+        store.set()
     with pytest.raises(asyncio.CancelledError):
         await job
-    assert lab.file().exists()
     row = lab.env.sql("SELECT status, version, rows FROM publications WHERE id = :i", i=pid)[0]
     assert (row.status, row.version) == ("published", 1) and row.rows == pq.read_table(lab.file()).num_rows
 
