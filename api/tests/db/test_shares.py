@@ -9,6 +9,7 @@ the token lets it in.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -16,6 +17,7 @@ import json
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -690,13 +692,24 @@ async def test_password_required_wrong_right(lab):
     # There is no unlock state: the next request without the header is refused again.
     assert (await lab.get(token))[0] == 401
     assert lab.row(created["id"]).view_count == 1
+    # The header carries percent-encoded UTF-8, so any printable password can be presented.
+    odd = "größer 100 % sicher"
+    other = (await lab.link(password=odd))["token"]
+    assert (await lab.get(other, headers={PASSWORD_HEADER: quote(odd)}))[0] == 200
+    assert await lab.get(other, headers={PASSWORD_HEADER: "gr%FC%DFer"}) == (
+        401,
+        {"detail": "password_wrong"},
+    )
+    body = {"resource_type": "series", "resource_id": lab.series["pump"], "subject": {"type": "link"}}
+    r = await lab.alice.post("/api/shares", json=body | {"password": "1234\n5678"})
+    assert (r.status_code, r.json()["detail"]) == (422, "invalid_password")
     # A link without a password ignores the header.
     assert (await lab.get((await lab.link())["token"], headers={PASSWORD_HEADER: "anything"}))[0] == 200
 
 
 async def test_password_attempts_are_rate_limited(lab):
-    """Ten wrong or missing passwords a minute per link and address; then 429 before the
-    password is looked at, so the right one does not get through either."""
+    """Ten wrong or missing passwords a minute per link and address; then 429 whatever is
+    presented, so the right one does not get through either."""
     token = (await lab.link(password=PASSWORD))["token"]
     other = (await lab.link(password=PASSWORD))["token"]
     minute = datetime(2026, 12, 1, 9, 41, 5, tzinfo=UTC)
@@ -719,19 +732,41 @@ async def test_password_attempts_are_rate_limited(lab):
     assert (
         await anon.get(f"/api/share/{other}", headers=here | {PASSWORD_HEADER: PASSWORD})
     ).status_code == 200
-    # Right passwords are not counted.
+    # Right passwords cost nothing: each is counted before it is checked and taken back.
     for _ in range(12):
         r = await anon.get(
             f"/api/share/{token}/series", headers={"X-Real-IP": "203.0.113.8", PASSWORD_HEADER: PASSWORD}
         )
         assert r.status_code == 200
     counted = lab.env.sql("SELECT key, hits FROM rate_limits WHERE bucket = 'share.password' ORDER BY key")
-    assert [(k.split(":", 1)[1], h) for k, h in counted] == [("203.0.113.7", 10)]
+    assert sorted((k.split(":", 1)[1], h) for k, h in counted) == [
+        ("203.0.113.7", 0),  # the other link, read with the right password
+        ("203.0.113.7", 13),  # ten failures and the three refused attempts
+        ("203.0.113.8", 0),
+    ]
     # The next minute the address may try again.
     app.state.clock = lambda: minute + timedelta(minutes=1)
     assert (
         await anon.get(f"/api/share/{token}", headers=here | {PASSWORD_HEADER: PASSWORD})
     ).status_code == 200
+    await anon.aclose()
+
+
+async def test_password_attempts_made_at_once_cannot_pass_the_limit_together(lab):
+    """Nine failures are counted; of five wrong guesses sent at once, one is still looked at
+    and four are refused: an attempt is counted before its password is checked."""
+    token = (await lab.link(password=PASSWORD))["token"]
+    minute = datetime(2026, 12, 1, 9, 41, 5, tzinfo=UTC)
+    app, anon = lab.limited()
+    app.state.clock = lambda: minute
+    here = {"X-Real-IP": "203.0.113.7"}
+    for attempt in range(9):
+        r = await anon.get(f"/api/share/{token}", headers=here | {PASSWORD_HEADER: f"wrong-{attempt}"})
+        assert r.status_code == 401, attempt
+    answers = await asyncio.gather(
+        *(anon.get(f"/api/share/{token}", headers=here | {PASSWORD_HEADER: f"guess-{n}"}) for n in range(5))
+    )
+    assert sorted(r.status_code for r in answers) == [401, 429, 429, 429, 429]
     await anon.aclose()
 
 

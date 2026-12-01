@@ -18,6 +18,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 SIGN_IN_METHODS = ("google", "github", "passkey")
 
 
+# The longest `TABAYYUN_SHARE_LINK_MAX_TTL` (spec 040).
+SHARE_LINK_TTL_CEILING = timedelta(days=3650)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="TABAYYUN_", env_file=".env", extra="ignore")
 
@@ -210,6 +214,9 @@ class Settings(BaseSettings):
             raise ValueError("share_link_ttl must be positive")
         if self.share_link_max_ttl < self.share_link_ttl:
             raise ValueError("share_link_max_ttl must be at least share_link_ttl")
+        if self.share_link_max_ttl > SHARE_LINK_TTL_CEILING:
+            # Far beyond any use, and an expiry computed from it could leave the calendar.
+            raise ValueError(f"share_link_max_ttl must be at most {SHARE_LINK_TTL_CEILING.days} days")
         return self
 
     @field_validator("cache_url", "s3_endpoint", "s3_region", "s3_access_key_id", mode="before")

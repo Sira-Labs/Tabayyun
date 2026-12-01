@@ -197,7 +197,10 @@ def _checked_password(password: str) -> str:
         raise InvalidShareError(
             "invalid_password",
             field="password",
-            message=f"{share_secrets.PASSWORD_MIN} to {share_secrets.PASSWORD_MAX} characters",
+            message=(
+                f"{share_secrets.PASSWORD_MIN} to {share_secrets.PASSWORD_MAX} characters, "
+                "no control characters"
+            ),
         )
     return password
 

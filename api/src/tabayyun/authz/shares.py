@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
+from urllib.parse import unquote
 
 import structlog
 from sqlalchemy import select, text
@@ -178,6 +179,9 @@ def _text(value: object, field: str, limit: int) -> str:
     cleaned = value.strip()
     if len(cleaned) > limit:
         raise ScopeError(field, f"must have at most {limit} characters")
+    if not cleaned.isprintable():
+        # Control characters; a NUL could not even be stored in the scope's JSON.
+        raise ScopeError(field, "must not contain control characters")
     return cleaned
 
 
@@ -488,7 +492,8 @@ async def resolve_link(
 
 
 async def check_password(stored: str | None, presented: str | None) -> None:
-    """Pass a link without a password, or one whose password was presented.
+    """Pass a link without a password, or one whose password was presented (as its header
+    carries it: percent-encoded UTF-8, which plain ASCII without `%` already is).
 
     Raises:
         PasswordRequiredError: the link has a password and none was presented.
@@ -498,7 +503,12 @@ async def check_password(stored: str | None, presented: str | None) -> None:
         return
     if presented is None or presented == "":
         raise PasswordRequiredError
-    if not await share_secrets.verify_password(stored, presented):
+    try:
+        # A header carries ASCII: the password is sent as percent-encoded UTF-8.
+        password = unquote(presented, errors="strict")
+    except UnicodeDecodeError:
+        raise PasswordWrongError from None
+    if not await share_secrets.verify_password(stored, password):
         raise PasswordWrongError
 
 

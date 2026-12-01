@@ -133,7 +133,9 @@ Two doors to the same read-only routes; `{door}` is `/api/share/{token}` (no log
 "resource_name", "workspace", "scope", "role", "expires_at", "via": "user" | "team",
 "team"?: name}]}`: the caller's live grants, directly or through a team.
 
-A link with a password is read with the header `X-Tabayyun-Share-Password`.
+A link with a password is read with the header `X-Tabayyun-Share-Password`, whose value
+is the password as percent-encoded UTF-8 (`encodeURIComponent`); a password of plain ASCII
+without `%` is its own encoding.
 
 ### Job
 
@@ -158,7 +160,8 @@ A link with a password is read with the header `X-Tabayyun-Share-Password`.
    an `expires_at` in the past or beyond `TABAYYUN_SHARE_LINK_MAX_TTL` is a `422`. A grant
    may have no expiry. A second live grant for the same subject and resource is a `409`
    `already_shared`. A link in a workspace with `public_links = false` is a `409`
-   `links_disabled`. A password has 8 to 200 characters (`422`).
+   `links_disabled`. A password has 8 to 200 characters, none of them a control character
+   (`422`).
 2. **The token** is 32 bytes from the OS random source, base64url. The table holds
    `HMAC-SHA256(TABAYYUN_SESSION_SECRET, token)`; the token itself is in the `201` response
    and nowhere else, not in logs and not in audit events.
@@ -257,9 +260,12 @@ test), `test_jobs.py`, `test_rate_limit_rules.py`.
   be extended again and again, each time by an admin and in the audit log. `PATCH` on a
   share past its expiry is `409 ended` even before the job has run. A new grant ends an
   expired predecessor that the job has not ended yet, instead of `already_shared`.
-- **Password attempts.** Before a password is looked at, the door asks whether the share
-  and address have used up `share.password`; then even the right password is a 429 until
-  the minute is over. Counting only failures would let guessing go on.
+- **Password attempts.** Every attempt is counted in `share.password` before the password
+  is looked at, and the right one is taken back: attempts made at once cannot pass the
+  limit together, and a right password costs nothing. Over the limit even the right
+  password is a 429 until the minute is over; otherwise guessing could go on.
+- **`TABAYYUN_SHARE_LINK_MAX_TTL` is at most 3650 days**; scope text has no control
+  characters.
 - **The link door resolves the share twice**: once in a short session, then the per-share
   limit and the password check (which take other connections and time) with no session
   open, then again in the session that reads. A password changed in between is a 401.

@@ -56,8 +56,9 @@ def link_token_hash(secret: str, token: str) -> bytes:
 
 
 def password_acceptable(password: str) -> bool:
-    """Whether a new password has 8 to 200 characters."""
-    return PASSWORD_MIN <= len(password) <= PASSWORD_MAX
+    """Whether a new password has 8 to 200 characters, none of them a control character (a
+    line break could not travel in the header a reader sends it in)."""
+    return PASSWORD_MIN <= len(password) <= PASSWORD_MAX and password.isprintable()
 
 
 def _b64(raw: bytes) -> str:

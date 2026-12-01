@@ -92,25 +92,27 @@ async def _count(request: Request, bucket: str, key: str) -> None:
 
 
 async def _password_gate(request: Request, share_id: uuid.UUID, stored: str, presented: str | None) -> None:
-    """The password of a link: 401 `password_required` or `password_wrong`, each counted per
-    share and address; once that count is used up, 429 before the password is even looked
-    at, so a limited client cannot keep guessing."""
+    """The password of a link: 401 `password_required` or `password_wrong`, counted per share
+    and address. Every attempt is counted before the password is looked at and the right one
+    is taken back, so attempts made at once cannot pass the limit together; over the limit
+    it is a 429 whatever was presented, so a limited client cannot keep guessing."""
     limited = settings_of(request).rate_limits
     clock: Callable[[], datetime] = getattr(request.app.state, "clock", rate_limits.utc_now)
     rule = rate_limits.RULES["share.password"]
     key = f"{share_id}:{client_ip(request) or 'unknown'}"
+    counted_at = clock()
     if limited:
-        spent = await rate_limits.exhausted(factory_of(request), rule, key, clock())
-        if not spent.allowed:
-            raise RateLimitedError(rule.bucket, spent.retry_after, html=False)
+        reserved = await rate_limits.hit(factory_of(request), rule, key, counted_at)
+        if not reserved.allowed:
+            raise RateLimitedError(rule.bucket, reserved.retry_after, html=False)
     try:
         await access.check_password(stored, presented)
     except (access.PasswordRequiredError, access.PasswordWrongError) as exc:
-        if limited:
-            await _count(request, rule.bucket, key)
         required = isinstance(exc, access.PasswordRequiredError)
         detail = "password_required" if required else "password_wrong"
         raise HTTPException(status_code=401, detail=detail) from exc
+    if limited:
+        await rate_limits.refund(factory_of(request), rule, key, counted_at)
 
 
 async def link_reader(
@@ -143,6 +145,8 @@ async def link_reader(
     if password_hash is not None:
         await _password_gate(request, share.share_id, password_hash, password)
     async with in_org() as session, session.begin():
+        # The limit and the password took time: a link that ran out meanwhile is over.
+        now = datetime.now(UTC)
         try:
             share, current_hash = await access.resolve_link(session, ref, now=now)
         except access.ShareNotFoundError as exc:

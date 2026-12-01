@@ -156,9 +156,19 @@ def test_the_comparison_is_constant_time(monkeypatch):
 
 @pytest.mark.parametrize(
     ("password", "ok"),
-    [("", False), ("1234567", False), ("12345678", True), ("x" * 200, True), ("x" * 201, False)],
+    [
+        ("", False),
+        ("1234567", False),
+        ("12345678", True),
+        ("x" * 200, True),
+        ("x" * 201, False),
+        ("größer 100 %", True),
+        ("1234\n5678", False),
+        ("1234\x005678", False),
+        ("1234\t5678", False),
+    ],
 )
-def test_a_password_has_8_to_200_characters(password, ok):
+def test_a_password_has_8_to_200_characters_and_no_control_character(password, ok):
     assert secrets_.password_acceptable(password) is ok
 
 

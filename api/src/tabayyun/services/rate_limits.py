@@ -111,35 +111,27 @@ async def hit(factory: async_sessionmaker[AsyncSession], rule: Rule, key: str, n
     return Decision(allowed=allowed, hits=hits, retry_after=0 if allowed else seconds_left(now, rule.window))
 
 
-PEEK_SQL = text(
-    "SELECT hits FROM rate_limits WHERE bucket = :bucket AND key = :key AND window_start = :start"
+REFUND_SQL = text(
+    "UPDATE rate_limits SET hits = greatest(hits - 1, 0) "
+    "WHERE bucket = :bucket AND key = :key AND window_start = :start"
 )
 
 
-async def exhausted(
-    factory: async_sessionmaker[AsyncSession], rule: Rule, key: str, now: datetime
-) -> Decision:
-    """Whether `key` has used up `rule`'s current window, without counting this request.
+async def refund(factory: async_sessionmaker[AsyncSession], rule: Rule, key: str, now: datetime) -> None:
+    """Take back one counted request of `key` in `rule`'s window holding `now`.
 
-    For a bucket that counts failures only (spec 040, wrong passwords): the next attempt is
-    refused before it is even checked, so a limited client cannot keep guessing. Not allowed
-    once the window holds `limit` hits. A database error allows the request, as `hit` does.
+    For a bucket that counts failures only (spec 040, wrong passwords): every attempt is
+    counted with `hit` before it is checked, so that attempts made at once cannot pass the
+    limit together, and the one that succeeds is taken back. `now` is the instant its `hit`
+    was counted at. A database error is logged and leaves the count as it is.
     """
     try:
         async with factory() as session, session.begin():
-            found = (
-                await session.execute(
-                    PEEK_SQL, {"bucket": rule.bucket, "key": key, "start": window_start(now, rule.window)}
-                )
-            ).scalar_one_or_none()
+            await session.execute(
+                REFUND_SQL, {"bucket": rule.bucket, "key": key, "start": window_start(now, rule.window)}
+            )
     except (SQLAlchemyError, OSError) as exc:
         log.warning("rate.unavailable", bucket=rule.bucket, error=type(exc).__name__)
-        return Decision(allowed=True, hits=0, retry_after=0)
-    hits = int(found or 0)
-    allowed = hits < rule.limit
-    if not allowed:
-        log.info("rate.limited", bucket=rule.bucket, key=key, hits=hits)
-    return Decision(allowed=allowed, hits=hits, retry_after=0 if allowed else seconds_left(now, rule.window))
 
 
 async def prune(factory: async_sessionmaker[AsyncSession], now: datetime | None = None) -> int:

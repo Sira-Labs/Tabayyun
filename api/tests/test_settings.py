@@ -257,7 +257,12 @@ def test_suggestion_settings(monkeypatch):
 
 def test_share_link_durations(monkeypatch):
     """Spec 040: a link without an expiry gets 30 days, none may have more than 365; both
-    take the duration forms, and the longest is at least the default."""
+    take the duration forms, and the longest is at least the default and at most ten years."""
+    monkeypatch.delenv("TABAYYUN_SHARE_LINK_TTL", raising=False)
+    monkeypatch.delenv("TABAYYUN_SHARE_LINK_MAX_TTL", raising=False)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, share_link_max_ttl="3651d")
+    assert Settings(_env_file=None, share_link_max_ttl="3650d").share_link_max_ttl.days == 3650
     s = Settings(_env_file=None)
     assert (s.share_link_ttl.days, s.share_link_max_ttl.days) == (30, 365)
     monkeypatch.setenv("TABAYYUN_SHARE_LINK_TTL", "12h")

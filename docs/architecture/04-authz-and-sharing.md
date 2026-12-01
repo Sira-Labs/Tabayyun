@@ -28,9 +28,11 @@ it gives no role in the workspace and opens only its own routes, see "Sharing".
 
 ## Enforcement
 
-1. **Single choke point.** `authz.authorize(principal, action, resource)` in the API; route
-   handlers never inline permission logic. `authz.visible_ids()` produces the filter for
-   list endpoints.
+1. **Two entry points, no third.** Workspace routes go through
+   `authz.authorize(principal, action, workspace)`; route handlers never inline permission
+   logic, and `authz.visible_workspaces()` produces the filter for lists. Reading through a
+   share goes through `authz/shares.py` (`resolve_link`, `resolve_grant`) and not through
+   `authorize()`: see "Shares are read through their own door" below.
 2. **Postgres RLS as a safety net.** Every tenant table has `org_id`; policies compare
    against `current_setting('app.org_id')`, set per request/job with `SET LOCAL`. The API
    role is *not* table owner. Background jobs set the context explicitly.
@@ -111,8 +113,9 @@ resource.
 - **Per-workspace switch**: `workspaces.public_links`; switched off, every link of the
   workspace answers 404 and none can be made, grants are untouched. Not yet per org.
 - Rate limited per IP, per share, and per share and IP for wrong passwords. Creation, change,
-  revocation and every link view (`share.viewed`, without an actor) are audit events; no
-  event, log line or response carries a token or a hash. The door's answers are `no-store`,
+  revocation and every link view (`share.viewed`, without an actor) are audit events; the
+  token is in the response that creates the link and nowhere else: no other response, no
+  event and no log line carries a token or a hash. The door's answers are `no-store`,
   `no-referrer` and `noindex`, and the access log names its path without the token.
 
 ### Embeds (later)
