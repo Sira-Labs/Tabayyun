@@ -72,8 +72,9 @@ async def _upload(client: AsyncClient, series: str, csv: bytes) -> dict[str, Any
     return (await client.get(f"/api/runs/{r.json()['id']}")).json()
 
 
-async def _seed_org(app: Any, prefix: str, org_id: uuid.UUID) -> dict[str, str]:
-    """Series, runs, findings, metrics, scores, coverage, a group and a dataset through the API."""
+async def _seed_org(app: Any, prefix: str, org_id: uuid.UUID, grantee: uuid.UUID) -> dict[str, str]:
+    """Series, runs, findings, metrics, scores, coverage, a group and a dataset through the API;
+    `grantee` is a member of the org who gets a share of the first series."""
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test", headers={"X-Tabayyun-Request": "1"}
     ) as c:
@@ -166,6 +167,17 @@ async def _seed_org(app: Any, prefix: str, org_id: uuid.UUID) -> dict[str, str]:
         assert refreshed["inserted"] == 1, refreshed
         suggested = (await c.get(f"/api/series/{s1}/threshold-suggestions")).json()["items"]
         assert len(suggested) == 1, suggested
+        # Spec 040: a grant of the first series to a member of the org.
+        share = await c.post(
+            "/api/shares",
+            json={
+                "resource_type": "series",
+                "resource_id": s1,
+                "subject": {"type": "user", "id": str(grantee)},
+                "label": f"{prefix}-share",
+            },
+        )
+        assert share.status_code == 201, share.text
     return {
         "source": source.json()["id"],
         "run": run["id"],
@@ -179,6 +191,7 @@ async def _seed_org(app: Any, prefix: str, org_id: uuid.UUID) -> dict[str, str]:
         "correction": correction.json()["id"],
         "publish_target": target.json()["id"],
         "threshold_suggestion": suggested[0]["id"],
+        "share": share.json()["id"],
     }
 
 
@@ -319,8 +332,8 @@ async def _seed(owner_url: str, cache_dir: str) -> Seed:
     )
     queued = create_app(app_settings(owner_url, inline_jobs=False))
     try:
-        seed.a = await _seed_org(app_a, "a", DEFAULT_ORG_ID)
-        seed.b = await _seed_org(app_b, "b", ORG_B)
+        seed.a = await _seed_org(app_a, "a", DEFAULT_ORG_ID, BYSTANDER)
+        seed.b = await _seed_org(app_b, "b", ORG_B, USER_B)
         _seed_connector_rows(owner_url)
         # A queued run keeps its upload row (and its job): the uploads table gets a row.
         async with AsyncClient(
@@ -553,6 +566,10 @@ ROUTES = [
     # Spec 039: threshold suggestions.
     ("GET", "/api/series/{series_id}/threshold-suggestions", "series", None),
     ("POST", "/api/threshold-suggestions/{suggestion_id}/dismiss", "threshold_suggestion", {"note": "x"}),
+    # Spec 040: the management routes of shares.
+    ("GET", "/api/shares/{share_id}", "share", None),
+    ("PATCH", "/api/shares/{share_id}", "share", {"label": "taken over"}),
+    ("DELETE", "/api/shares/{share_id}", "share", None),
 ]
 READ_BACK = {
     "run": "/api/runs/{}",
@@ -567,6 +584,7 @@ READ_BACK = {
     "publish_target": "/api/publish-targets/{}",
     # A suggestion is read through its series (a named key of the seed).
     "threshold_suggestion": "/api/series/{series}/threshold-suggestions",
+    "share": "/api/shares/{}",
 }
 # Scoped to the signed-in user, not to a tenant: `test_auth_flow.py` checks that another user's
 # session gives 404 (spec 013).
@@ -575,6 +593,19 @@ USER_SCOPED_ROUTES = {
     ("DELETE", "/api/auth/sessions/{session_id}"),
     ("DELETE", "/api/finding-filters/{filter_id}"),
 }
+# The two doors of a share (spec 040, ADR-0020) are not workspace routes: the caller needs no
+# role in the share's workspace, so "org B's owner gets 404 and org A's owner reads it back"
+# does not describe them. The link door (`/api/share/{token}`) has no caller at all and finds
+# its org through the token's hash; the grant door (`/api/shared/{share_id}`) opens for the
+# share's user or team. The tests after `test_other_org_cannot_manage_shares` cover both
+# across orgs; `tests/db/test_shares.py` covers who gets in within an org.
+SHARE_DOOR_READS = ("", "/series", "/chart", "/profile", "/findings", "/overview")
+SHARE_DOOR_ROUTES = {
+    ("GET", door + path)
+    for door in ("/api/share/{token}", "/api/shared/{share_id}")
+    for path in SHARE_DOOR_READS
+}
+SHARE_SECRET = "test-session-secret-0123456789abcdef"
 # Admin routes (spec 014) with ids of org A: placeholders are filled by name, and org B's owner
 # (an org admin of B) must get 404 from each, leaving org A unchanged.
 ADMIN_ROUTES = [
@@ -610,6 +641,7 @@ LISTS = [
     "/api/suites",
     "/api/alerts",
     "/api/publish-targets",
+    "/api/shares",
 ]
 
 
@@ -652,7 +684,12 @@ def test_every_route_with_a_path_id_is_covered():
         for method in operations
     }
     covered = {(m, p) for m, p, _, _ in ROUTES} | {(m, p) for m, p, _ in ADMIN_ROUTES}
-    assert found - USER_SCOPED_ROUTES == covered
+    assert found - USER_SCOPED_ROUTES - SHARE_DOOR_ROUTES == covered
+    # The exemption names real routes only, and every route under the two doors: a new one
+    # joins `SHARE_DOOR_READS` and with it the cross-org tests of the doors.
+    assert SHARE_DOOR_ROUTES <= found
+    doors = {(m, p) for m, p in found if p.startswith(("/api/share/", "/api/shared/"))}
+    assert doors == SHARE_DOOR_ROUTES
 
 
 @pytest.mark.parametrize(("method", "template", "kind", "body"), ROUTES)
@@ -695,7 +732,8 @@ async def test_other_org_gets_404_for_every_admin_route(seed, app_for, method, t
             seeded = (
                 "('org.renamed', 'source.created', 'suite.created', 'series.baseline_refresh_requested', "
                 "'alert_rule.created', 'alert_rule.tested', 'correction.proposed', "
-                "'correction.approved', 'correction.rejected', 'publish_target.create')"
+                "'correction.approved', 'correction.rejected', 'publish_target.create', "
+                "'share.created', 'share.viewed')"
             )
             assert (
                 conn.execute(
@@ -755,6 +793,149 @@ async def test_other_org_neither_sees_nor_dismisses_a_suggestion(seed, app_for):
     owner_a = app_for(BOOTSTRAP_USER_ID)
     theirs = (await _call(owner_a, "GET", url.format(seed.a["series"]))).json()["items"]
     assert [(s["id"], s["status"]) for s in theirs] == [(seed.a["threshold_suggestion"], "open")]
+
+
+async def test_other_org_cannot_manage_shares(seed, app_for):
+    """Spec 040: org B neither lists, changes nor ends org A's share, cannot share org A's
+    series, and cannot name org A's users or teams as the subject of its own shares."""
+    b = app_for(USER_B, ORG_B, WORKSPACE_B)
+    owner_a = app_for(BOOTSTRAP_USER_ID)
+    before = (await _call(owner_a, "GET", f"/api/shares/{seed.a['share']}")).json()
+    assert (before["state"], before["label"], before["subject"]["id"]) == (
+        "active",
+        "a-share",
+        str(BYSTANDER),
+    )
+    for state in ("active", "ended", "all"):
+        listed = (await _call(b, "GET", f"/api/shares?state={state}")).json()["items"]
+        assert seed.a["share"] not in {s["id"] for s in listed}
+    assert (await _call(b, "PATCH", f"/api/shares/{seed.a['share']}", {"label": "x"})).status_code == 404
+    assert (await _call(b, "DELETE", f"/api/shares/{seed.a['share']}")).status_code == 404
+    # Naming org A's workspace does not help: it does not exist for org B.
+    named = app_for(USER_B, ORG_B, DEFAULT_WORKSPACE_ID)
+    assert (await _call(named, "GET", "/api/shares")).status_code == 404
+    assert (await _call(named, "DELETE", f"/api/shares/{seed.a['share']}")).status_code == 404
+    theirs = {"resource_type": "series", "resource_id": seed.a["series"], "subject": {"type": "link"}}
+    assert (await _call(b, "POST", "/api/shares", theirs)).status_code == 404
+    assert (await _call(named, "POST", "/api/shares", theirs)).status_code == 404
+    mine = {"resource_type": "series", "resource_id": seed.b["series"]}
+    for subject in (
+        {"type": "user", "id": str(VIEWER)},
+        {"type": "user", "id": str(BOOTSTRAP_USER_ID)},
+        {"type": "team", "id": str(TEAM_A)},
+    ):
+        r = await _call(b, "POST", "/api/shares", mine | {"subject": subject})
+        assert (r.status_code, r.json()) == (422, {"detail": "unknown_subject"}), subject
+    scoped = {"resource_type": "findings", "subject": {"type": "user", "id": str(USER_B)}}
+    for scope in ({"filter": {"series_id": seed.a["series"]}}, {"filter": {"source": seed.a["source"]}}):
+        r = await _call(b, "POST", "/api/shares", scoped | {"scope": scope})
+        assert (r.status_code, r.json()["detail"]) == (422, "invalid_scope"), scope
+    assert (await _call(owner_a, "GET", f"/api/shares/{seed.a['share']}")).json() == before
+    assert _as_app(seed, ORG_B, "SELECT count(*) FROM shares WHERE id = :i", i=seed.a["share"]) == 0
+
+
+async def test_other_org_cannot_read_a_grant_by_id(seed, app_for):
+    """Spec 040: the grant door opens for the share's user in the share's org. Org B's owner
+    gets 404 for org A's grant with its id in hand, on every route of the door; so does a
+    user of org A acting in org B."""
+    grantee = app_for(BYSTANDER)
+    summary = await _call(grantee, "GET", f"/api/shared/{seed.a['share']}")
+    assert summary.status_code == 200 and summary.json()["resource_name"] == "a-1"
+    assert (await _call(grantee, "GET", f"/api/shared/{seed.a['share']}/series")).json()["id"] == seed.a[
+        "series"
+    ]
+    for intruder in (
+        app_for(USER_B, ORG_B, WORKSPACE_B),
+        app_for(USER_B, ORG_B, DEFAULT_WORKSPACE_ID),
+        app_for(BYSTANDER, ORG_B, WORKSPACE_B),
+        app_for(USER_B, DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID),
+    ):
+        for path in SHARE_DOOR_READS:
+            r = await _call(intruder, "GET", f"/api/shared/{seed.a['share']}{path}")
+            assert (r.status_code, r.json()) == (404, {"detail": "share not found"}), path
+        listed = (await _call(intruder, "GET", "/api/shared-with-me")).json()["items"]
+        assert seed.a["share"] not in {item["id"] for item in listed}
+    # Org B's owner reads his own grant, and only it is listed for him.
+    mine = app_for(USER_B, ORG_B, WORKSPACE_B)
+    assert (await _call(mine, "GET", f"/api/shared/{seed.b['share']}/series")).json()["id"] == seed.b[
+        "series"
+    ]
+    listed = (await _call(mine, "GET", "/api/shared-with-me")).json()["items"]
+    assert [item["id"] for item in listed] == [seed.b["share"]]
+    # The grantee of org A cannot read org B's.
+    for path in SHARE_DOOR_READS:
+        assert (await _call(grantee, "GET", f"/api/shared/{seed.b['share']}{path}")).status_code == 404
+
+
+async def test_a_link_token_resolves_only_its_own_share(seed, tmp_path):
+    """Spec 040: the link door has no caller and no org of its own; the token's keyed hash
+    names one share, and the door answers from that share's org and workspace only, whichever
+    app or org the request otherwise looks like."""
+    apps = {
+        org: _as(
+            create_app(
+                app_settings(
+                    seed.owner_url, inline_jobs=True, session_secret=SHARE_SECRET, cache_url=str(tmp_path)
+                )
+            ),
+            user,
+            org,
+            workspace,
+        )
+        for org, user, workspace in (
+            (DEFAULT_ORG_ID, BOOTSTRAP_USER_ID, DEFAULT_WORKSPACE_ID),
+            (ORG_B, USER_B, WORKSPACE_B),
+        )
+    }
+    try:
+        tokens, ids = {}, {}
+        for org, side in ((DEFAULT_ORG_ID, seed.a), (ORG_B, seed.b)):
+            created = await _call(
+                apps[org],
+                "POST",
+                "/api/shares",
+                {"resource_type": "series", "resource_id": side["series"], "subject": {"type": "link"}},
+            )
+            assert created.status_code == 201, created.text
+            tokens[org], ids[org] = created.json()["token"], created.json()["id"]
+        assert tokens[DEFAULT_ORG_ID] != tokens[ORG_B]
+        for org, side, name, other in (
+            (DEFAULT_ORG_ID, seed.a, "a-1", seed.b),
+            (ORG_B, seed.b, "b-1", seed.a),
+        ):
+            # Through the app that acts as the other org's owner, and through its own.
+            for app in apps.values():
+                summary = await _call(app, "GET", f"/api/share/{tokens[org]}")
+                assert summary.status_code == 200 and summary.json()["resource_name"] == name
+                series = await _call(app, "GET", f"/api/share/{tokens[org]}/series")
+                assert series.json()["id"] == side["series"]
+                findings = (await _call(app, "GET", f"/api/share/{tokens[org]}/findings")).json()["items"]
+                assert {f["series_id"] for f in findings} <= {side["series"]}
+                for path in ("", "/series", "/chart", "/profile", "/findings"):
+                    text_ = (await _call(app, "GET", f"/api/share/{tokens[org]}{path}")).text
+                    assert not {v for v in other.values() if v in text_}, path
+            # The lookup names the share and its org; the row is its own org's only.
+            other_org = ORG_B if org == DEFAULT_ORG_ID else DEFAULT_ORG_ID
+            assert _as_app(seed, org, "SELECT count(*) FROM shares WHERE id = :i", i=ids[org]) == 1
+            assert _as_app(seed, other_org, "SELECT count(*) FROM shares WHERE id = :i", i=ids[org]) == 0
+            assert _as_app(seed, None, "SELECT count(*) FROM shares WHERE id = :i", i=ids[org]) == 0
+        # The other org can neither end the link nor see it; ended by its own, the token is dead.
+        b = apps[ORG_B]
+        assert (await _call(b, "DELETE", f"/api/shares/{ids[DEFAULT_ORG_ID]}")).status_code == 404
+        assert (await _call(b, "GET", f"/api/share/{tokens[DEFAULT_ORG_ID]}")).status_code == 200
+        assert (
+            await _call(apps[DEFAULT_ORG_ID], "DELETE", f"/api/shares/{ids[DEFAULT_ORG_ID]}")
+        ).status_code == 204
+        for app in apps.values():
+            r = await _call(app, "GET", f"/api/share/{tokens[DEFAULT_ORG_ID]}")
+            assert (r.status_code, r.json()) == (404, {"detail": "share not found"})
+            assert (await _call(app, "GET", f"/api/share/{tokens[ORG_B]}")).status_code == 200
+        # A link's id is nobody's grant, in either org.
+        for app in apps.values():
+            assert (await _call(app, "GET", f"/api/shared/{ids[ORG_B]}")).status_code == 404
+    finally:
+        for app in apps.values():
+            await app.state.engine.dispose()
 
 
 async def test_dataset_run_of_another_org_is_not_found(seed, app_for):

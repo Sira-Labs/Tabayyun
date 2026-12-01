@@ -44,6 +44,10 @@ def test_the_bucket_table_matches_the_spec():
         "admin.invite": (50, HOUR),
         "source.write": (60, MINUTE),
         "source.fetch": (30, MINUTE),
+        "share.view": (120, MINUTE),
+        "share.token": (600, MINUTE),
+        "share.password": (10, MINUTE),
+        "share.write": (60, MINUTE),
     }
 
 

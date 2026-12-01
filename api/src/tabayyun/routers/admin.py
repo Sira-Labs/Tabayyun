@@ -204,6 +204,8 @@ class AdminWorkspaceOut(BaseModel):
     timezone: str
     created_at: datetime
     role: WorkspaceRole
+    # Whether link shares work in the workspace (spec 040).
+    public_links: bool
 
 
 class WorkspaceIn(BaseModel):
@@ -214,6 +216,7 @@ class WorkspaceIn(BaseModel):
 class WorkspacePatch(BaseModel):
     name: str | None = Field(default=None, max_length=500)
     timezone: str | None = Field(default=None, max_length=100)
+    public_links: bool | None = None
 
 
 class AccessMember(Person):
@@ -373,7 +376,14 @@ async def remove_team_member(team_id: uuid.UUID, user_id: uuid.UUID, caller: Org
 async def list_admin_workspaces(caller: AnyAdmin) -> list[AdminWorkspaceOut]:
     """The workspaces the caller administers; 403 when there are none."""
     administered = [
-        AdminWorkspaceOut(id=str(w.id), name=w.name, timezone=w.timezone, created_at=w.created_at, role=role)
+        AdminWorkspaceOut(
+            id=str(w.id),
+            name=w.name,
+            timezone=w.timezone,
+            created_at=w.created_at,
+            role=role,
+            public_links=w.public_links,
+        )
         for w, role in await workspace_roles(caller.session, caller.principal)
         if role is WorkspaceRole.ADMIN
     ]
@@ -384,7 +394,12 @@ async def list_admin_workspaces(caller: AnyAdmin) -> list[AdminWorkspaceOut]:
 
 def _workspace_out(w: Any) -> AdminWorkspaceOut:
     return AdminWorkspaceOut(
-        id=str(w.id), name=w.name, timezone=w.timezone, created_at=w.created_at, role=WorkspaceRole.ADMIN
+        id=str(w.id),
+        name=w.name,
+        timezone=w.timezone,
+        created_at=w.created_at,
+        role=WorkspaceRole.ADMIN,
+        public_links=w.public_links,
     )
 
 
@@ -400,7 +415,12 @@ async def update_workspace(
     workspace_id: uuid.UUID, body: WorkspacePatch, caller: WorkspaceAdmin
 ) -> AdminWorkspaceOut:
     updated = await workspaces.update_workspace(
-        caller.session, caller.actor, workspace_id, name=body.name, timezone=body.timezone
+        caller.session,
+        caller.actor,
+        workspace_id,
+        name=body.name,
+        timezone=body.timezone,
+        public_links=body.public_links,
     )
     return _workspace_out(updated)
 

@@ -9,10 +9,10 @@ import re
 from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SIGN_IN_METHODS = ("google", "github", "passkey")
@@ -178,7 +178,23 @@ class Settings(BaseSettings):
         description="False positives and rejected corrections a threshold suggestion needs (spec 039).",
     )
 
-    @field_validator("session_idle", "session_absolute", "passkey_fresh", "invitation_ttl", mode="before")
+    # Shares (spec 040).
+    share_link_ttl: timedelta = Field(
+        default=timedelta(days=30), description="Expiry of a share link made without one, e.g. 30d."
+    )
+    share_link_max_ttl: timedelta = Field(
+        default=timedelta(days=365), description="The longest expiry a share link may have, e.g. 365d."
+    )
+
+    @field_validator(
+        "session_idle",
+        "session_absolute",
+        "passkey_fresh",
+        "invitation_ttl",
+        "share_link_ttl",
+        "share_link_max_ttl",
+        mode="before",
+    )
     @classmethod
     def _duration(cls, value: object) -> object:
         """Accept `30s`, `15m`, `12h` and `30d` besides pydantic's own duration forms."""
@@ -186,6 +202,15 @@ class Settings(BaseSettings):
             unit = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}[m.group(2)]
             return timedelta(**{unit: int(m.group(1))})
         return value
+
+    @model_validator(mode="after")
+    def _share_ttls(self) -> Self:
+        """Both share durations positive, and the default expiry within the longest one."""
+        if self.share_link_ttl <= timedelta(0):
+            raise ValueError("share_link_ttl must be positive")
+        if self.share_link_max_ttl < self.share_link_ttl:
+            raise ValueError("share_link_max_ttl must be at least share_link_ttl")
+        return self
 
     @field_validator("cache_url", "s3_endpoint", "s3_region", "s3_access_key_id", mode="before")
     @classmethod

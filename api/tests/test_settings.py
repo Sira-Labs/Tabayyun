@@ -253,3 +253,24 @@ def test_suggestion_settings(monkeypatch):
     for bad in ({"suggestion_window_days": 0}, {"suggestion_min_signals": 0}):
         with pytest.raises(ValidationError):
             Settings(**bad)
+
+
+def test_share_link_durations(monkeypatch):
+    """Spec 040: a link without an expiry gets 30 days, none may have more than 365; both
+    take the duration forms, and the longest is at least the default."""
+    s = Settings(_env_file=None)
+    assert (s.share_link_ttl.days, s.share_link_max_ttl.days) == (30, 365)
+    monkeypatch.setenv("TABAYYUN_SHARE_LINK_TTL", "12h")
+    monkeypatch.setenv("TABAYYUN_SHARE_LINK_MAX_TTL", "7d")
+    s = Settings(_env_file=None)
+    assert (s.share_link_ttl.total_seconds(), s.share_link_max_ttl.days) == (12 * 3600, 7)
+    for bad in (
+        {"share_link_ttl": "8d", "share_link_max_ttl": "7d"},
+        {"share_link_ttl": "0s"},
+        {"share_link_max_ttl": "1h"},
+    ):
+        monkeypatch.delenv("TABAYYUN_SHARE_LINK_TTL", raising=False)
+        monkeypatch.delenv("TABAYYUN_SHARE_LINK_MAX_TTL", raising=False)
+        with pytest.raises(ValueError):
+            Settings(_env_file=None, **bad)
+    assert Settings(_env_file=None, share_link_ttl="7d", share_link_max_ttl="7d").share_link_ttl.days == 7

@@ -27,6 +27,17 @@ class Actor:
     user_agent: str | None = None
 
 
+@dataclass(frozen=True)
+class Nobody:
+    """An event without an actor (spec 040: a link share was viewed without login): the org
+    it happened in and where the request came from. `actor_user_id` stays null."""
+
+    org_id: uuid.UUID
+    ip_address: str | None = None
+    user_agent: str | None = None
+    user_id: None = None
+
+
 def change(before: Any, after: Any) -> dict[str, Any]:
     """The `details` shape of an update."""
     return {"before": before, "after": after}
@@ -34,7 +45,7 @@ def change(before: Any, after: Any) -> dict[str, Any]:
 
 async def record(
     session: AsyncSession,
-    actor: Actor,
+    actor: Actor | Nobody,
     action: str,
     target_type: str,
     target_id: uuid.UUID | str,

@@ -52,6 +52,12 @@ RULES: dict[str, Rule] = {
         Rule("admin.invite", 50, HOUR),
         Rule("source.write", 60, MINUTE),
         Rule("source.fetch", 30, MINUTE),
+        # Shares (spec 040): the link door per IP and per share, wrong or missing passwords
+        # per share and IP, and changes per user.
+        Rule("share.view", 120, MINUTE),
+        Rule("share.token", 600, MINUTE),
+        Rule("share.password", 10, MINUTE),
+        Rule("share.write", 60, MINUTE),
     )
 }
 
@@ -100,6 +106,37 @@ async def hit(factory: async_sessionmaker[AsyncSession], rule: Rule, key: str, n
         log.warning("rate.unavailable", bucket=rule.bucket, error=type(exc).__name__)
         return Decision(allowed=True, hits=0, retry_after=0)
     allowed = hits <= rule.limit
+    if not allowed:
+        log.info("rate.limited", bucket=rule.bucket, key=key, hits=hits)
+    return Decision(allowed=allowed, hits=hits, retry_after=0 if allowed else seconds_left(now, rule.window))
+
+
+PEEK_SQL = text(
+    "SELECT hits FROM rate_limits WHERE bucket = :bucket AND key = :key AND window_start = :start"
+)
+
+
+async def exhausted(
+    factory: async_sessionmaker[AsyncSession], rule: Rule, key: str, now: datetime
+) -> Decision:
+    """Whether `key` has used up `rule`'s current window, without counting this request.
+
+    For a bucket that counts failures only (spec 040, wrong passwords): the next attempt is
+    refused before it is even checked, so a limited client cannot keep guessing. Not allowed
+    once the window holds `limit` hits. A database error allows the request, as `hit` does.
+    """
+    try:
+        async with factory() as session, session.begin():
+            found = (
+                await session.execute(
+                    PEEK_SQL, {"bucket": rule.bucket, "key": key, "start": window_start(now, rule.window)}
+                )
+            ).scalar_one_or_none()
+    except (SQLAlchemyError, OSError) as exc:
+        log.warning("rate.unavailable", bucket=rule.bucket, error=type(exc).__name__)
+        return Decision(allowed=True, hits=0, retry_after=0)
+    hits = int(found or 0)
+    allowed = hits < rule.limit
     if not allowed:
         log.info("rate.limited", bucket=rule.bucket, key=key, hits=hits)
     return Decision(allowed=allowed, hits=hits, retry_after=0 if allowed else seconds_left(now, rule.window))

@@ -1,7 +1,7 @@
 """Procrastinate tasks: run execution and the stale-run reaper (spec 002), invitation email
 (spec 014), connector fetches, checks, polling and their pruning (spec 021), scans of
 file-drop sources (spec 026), and corrections with their re-scoring and publication (specs
-035, 036, 038), and threshold suggestions (spec 039)."""
+035, 036, 038), threshold suggestions (spec 039), and the end of expired shares (spec 040)."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from tabayyun.jobs.names import (
     APPLY_REPAIR_TASK,
     CHECK_SOURCE_TASK,
     DELIVER_ALERT_TASK,
+    EXPIRE_SHARES_TASK,
     FETCH_QUEUE,
     FETCH_WINDOW_TASK,
     INGEST_SOURCE_TASK,
@@ -52,6 +53,7 @@ from tabayyun.services import (
     publishing,
     rate_limits,
     rescoring,
+    shares,
     suggestions,
     suites,
     triage,
@@ -194,6 +196,16 @@ async def reopen_expired_mutes(timestamp: int) -> None:
     reopened = await triage.reopen_expired_mutes(runtime.session_factory(), runs_service.utc_now())
     if reopened:
         log.info("findings.mutes_expired", count=reopened, tick=timestamp)
+
+
+@app.periodic(cron="*/15 * * * *")
+@app.task(queue=MAINTENANCE_QUEUE, name=EXPIRE_SHARES_TASK, retry=False)
+async def expire_shares(timestamp: int) -> None:
+    """Every 15 minutes: end the shares that have expired and those whose series is gone, and
+    clear their hashes (spec 040). The doors refuse an expired share before this has run."""
+    ended = await shares.expire_shares(runtime.session_factory(), runs_service.utc_now())
+    if ended:
+        log.info("shares.expired", count=ended, tick=timestamp)
 
 
 @app.periodic(cron="37 * * * *")

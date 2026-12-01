@@ -113,6 +113,8 @@ class Workspace(Base):
     org_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("orgs.id"), nullable=False)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     timezone: Mapped[str] = mapped_column(Text, nullable=False, server_default="UTC")
+    # Whether link shares work in the workspace (spec 040); grants do not depend on it.
+    public_links: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -567,6 +569,97 @@ class ThresholdSuggestion(TenantMixin, Base):
     )
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decision_note: Mapped[str | None] = mapped_column(Text)
+
+
+SHARE_RESOURCE_TYPES = ("series", "findings", "overview")
+SHARE_SUBJECT_TYPES = ("user", "team", "link")
+SHARE_ROLES = ("viewer", "editor")
+SHARE_ENDED_REASONS = ("revoked", "expired", "resource_deleted")
+SHARE_LABEL_MAX = 120
+
+
+class Share(TenantMixin, Base):
+    """A grant to read one thing without a role in its workspace (spec 040, ADR-0020): to a
+    user or a team of the org, or to whoever holds a link's token. The scope is fixed at
+    creation. Of a link's token and password only hashes are stored, and an ended share has
+    neither. `resource_id` has no foreign key (the resource type names the table): a share
+    whose series is gone is ended by `tabayyun_expire_shares`."""
+
+    __tablename__ = "shares"
+    __table_args__ = (
+        CheckConstraint(_in("resource_type", SHARE_RESOURCE_TYPES), name="resource_type"),
+        CheckConstraint("(resource_type = 'series') = (resource_id IS NOT NULL)", name="resource"),
+        CheckConstraint(_in("subject_type", SHARE_SUBJECT_TYPES), name="subject_type"),
+        CheckConstraint("(subject_type = 'link') = (subject_id IS NULL)", name="subject"),
+        CheckConstraint(_in("role", SHARE_ROLES), name="role"),
+        CheckConstraint(f"label IS NULL OR char_length(label) <= {SHARE_LABEL_MAX}", name="label"),
+        CheckConstraint("subject_type <> 'link' OR expires_at IS NOT NULL", name="link_expires"),
+        CheckConstraint(
+            f"ended_reason IS NULL OR {_in('ended_reason', SHARE_ENDED_REASONS)}", name="ended_reason"
+        ),
+        CheckConstraint("(ended_at IS NULL) = (ended_reason IS NULL)", name="ended"),
+        # Hashes belong to live links only, and a live link has its token's hash.
+        CheckConstraint(
+            "(token_hash IS NULL AND password_hash IS NULL) OR (subject_type = 'link' AND ended_at IS NULL)",
+            name="hashes",
+        ),
+        CheckConstraint(
+            "subject_type <> 'link' OR ended_at IS NOT NULL OR token_hash IS NOT NULL", name="link_token"
+        ),
+        Index(
+            "uq_shares_token_hash",
+            "token_hash",
+            unique=True,
+            postgresql_where=text("token_hash IS NOT NULL"),
+        ),
+        # One live grant per subject and resource; a null resource id (findings, overview)
+        # counts as a value.
+        Index(
+            "uq_shares_live_grant",
+            "workspace_id",
+            "resource_type",
+            "resource_id",
+            "subject_type",
+            "subject_id",
+            unique=True,
+            postgresql_where=text("ended_at IS NULL AND subject_type <> 'link'"),
+            postgresql_nulls_not_distinct=True,
+        ),
+        Index("ix_shares_workspace_id_created_at", "workspace_id", "created_at"),
+        Index(
+            "ix_shares_subject_type_subject_id",
+            "subject_type",
+            "subject_id",
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    resource_type: Mapped[str] = mapped_column(Text, nullable=False)
+    resource_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    subject_type: Mapped[str] = mapped_column(Text, nullable=False)
+    subject_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    role: Mapped[str] = mapped_column(Text, nullable=False, server_default="viewer")
+    # What the share shows (`authz/shares.py` parses it); never changed after creation.
+    scope: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    label: Mapped[str | None] = mapped_column(Text)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # HMAC-SHA256 of the link's token under the session secret; null when the share ended.
+    token_hash: Mapped[bytes | None] = mapped_column(LargeBinary)
+    # `scrypt$n$r$p$salt$hash`; null without a password and when the share ended.
+    password_hash: Mapped[str | None] = mapped_column(Text)
+    view_count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    last_viewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    # Set by the service on a change of the share; a view does not touch it.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_reason: Mapped[str | None] = mapped_column(Text)
 
 
 class Dataset(TenantMixin, Base):

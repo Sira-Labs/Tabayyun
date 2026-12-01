@@ -17,6 +17,8 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from tabayyun.headers import loggable_path
+
 log = structlog.get_logger()
 
 CSRF_HEADER = "x-tabayyun-request"
@@ -60,7 +62,9 @@ class CsrfMiddleware:
             ):
                 reason = "origin"
             if reason is not None:
-                log.info("auth.rejected", reason=f"csrf_{reason}", method=scope["method"], path=scope["path"])
+                # A share link's token is in its path (spec 040): logged without it.
+                path = loggable_path(scope["path"])
+                log.info("auth.rejected", reason=f"csrf_{reason}", method=scope["method"], path=path)
                 await JSONResponse(status_code=403, content={"detail": "csrf"})(scope, receive, send)
                 return
         await self.app(scope, receive, send)

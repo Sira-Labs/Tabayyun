@@ -24,6 +24,7 @@ from tabayyun.services import series as series_service
 from tabayyun.services import series_chart
 from tabayyun.services.admin import audit
 from tabayyun.services.cache import CacheError
+from tabayyun.services.layers import LayerRef
 from tabayyun.services.timeconv import datetime_to_ns, parse_time
 
 router = APIRouter(prefix="/api/series", tags=["series"])
@@ -130,7 +131,7 @@ def _summary_fields(series: Series, stats: series_service.SeriesStats) -> dict[s
     }
 
 
-def _series_out(series: Series, stats: series_service.SeriesStats) -> SeriesOut:
+def series_out(series: Series, stats: series_service.SeriesStats) -> SeriesOut:
     """The full record of one series."""
     return SeriesOut(
         **_summary_fields(series, stats),
@@ -226,7 +227,7 @@ async def get_series(
     if series is None:
         raise HTTPException(status_code=404, detail="series not found")
     stats = await series_service.series_stats(session, [series.id])
-    return _series_out(series, stats[series.id])
+    return series_out(series, stats[series.id])
 
 
 @router.patch("/{series_id}", response_model=SeriesOut)
@@ -250,7 +251,7 @@ async def patch_series(
     if series is None:
         raise HTTPException(status_code=404, detail="series not found")
     stats = await series_service.series_stats(session, [series.id])
-    return _series_out(series, stats[series.id])
+    return series_out(series, stats[series.id])
 
 
 class MetricPoint(BaseModel):
@@ -460,6 +461,71 @@ def _window_out(window: tuple[int, int] | None) -> TimeWindow | None:
     return TimeWindow.model_validate({"from": str(window[0]), "to": str(window[1])}) if window else None
 
 
+def size_or_422(request: Request, ext: series_chart.Extent | None, window: tuple[int, int] | None) -> None:
+    """422 `window_too_large` when the window holds more rows than a chart may read."""
+    if window is None:
+        return
+    try:
+        series_chart.check_size(ext, *window, request.app.state.settings.chart_max_rows)
+    except series_chart.WindowTooLargeError as exc:
+        raise HTTPException(status_code=422, detail="window_too_large") from exc
+
+
+async def chart_out(
+    request: Request,
+    session: AsyncSession,
+    series: Series,
+    ref: LayerRef,
+    window: tuple[int, int] | None,
+    extent: tuple[int, int] | None,
+    read_version: int | None,
+    width_px: int,
+) -> ChartOut:
+    """The chart of `window` on the layer `ref` names, read at `read_version`, naming
+    `extent` as what the cache holds: the answer of the series chart, shared with the routes
+    of a share (spec 040)."""
+    batch = await read_layer_or_503(request.app.state.run_cache, session, series, window, read_version)
+    points = (
+        await series_chart.chart_points(batch, *window, width_px, series.expected_interval_ns)
+        if window
+        else series_chart.ChartPoints(ts=[], values=[], quality=[], n_raw=0)
+    )
+    return ChartOut(
+        **({} if ref.is_raw else {"layer_version": read_version}),
+        window=_window_out(window),
+        extent=ExtentOut(start=str(extent[0]), end=str(extent[1])) if extent else None,
+        layer=ref.name,
+        width_px=width_px,
+        n_raw=points.n_raw,
+        ts=[str(t) for t in points.ts],
+        values=points.values,
+        quality=[QualityRunOut(start=str(s), end=str(e), quality=q) for s, e, q in points.quality],
+    )
+
+
+async def profile_out(
+    request: Request,
+    session: AsyncSession,
+    series: Series,
+    ref: LayerRef,
+    window: tuple[int, int] | None,
+    read_version: int | None,
+) -> ProfileOut:
+    """The profile of `window` on the layer `ref` names, read at `read_version`: the answer
+    of the series profile, shared with the routes of a share (spec 040)."""
+    batch = await read_layer_or_503(request.app.state.run_cache, session, series, window, read_version)
+    profile = await series_chart.window_profile(batch, str(series.id))
+    band = series_chart.band(series, profile)
+    named: dict[str, Any] = {} if ref.is_raw else {"layer": ref.name, "layer_version": read_version}
+    return ProfileOut(
+        **named,
+        window=_window_out(window),
+        profile=profile,
+        quality_counts=series_chart.quality_counts(batch),
+        band=BandOut(**band) if band else None,
+    )
+
+
 @router.get("/{series_id}/chart", response_model=ChartOut, response_model_exclude_unset=True)
 async def get_chart(
     series_id: str,
@@ -485,11 +551,7 @@ async def get_chart(
     # Windows, the extent and the row limit are the raw layer's coverage for every layer.
     ext = await series_chart.extent(session, series.id)
     window = requested or (series_chart.default_chart_window(ext) if ext else None)
-    if window is not None:
-        try:
-            series_chart.check_size(ext, *window, request.app.state.settings.chart_max_rows)
-        except series_chart.WindowTooLargeError as exc:
-            raise HTTPException(status_code=422, detail="window_too_large") from exc
+    size_or_422(request, ext, window)
     version = ext.version if ext else None
     # A raw answer's tag is what it always was; another layer's also names the version read
     # and the state of the layer up to it, so an approval changes it.
@@ -500,24 +562,10 @@ async def get_chart(
     headers = {"ETag": tag, "Cache-Control": "private, no-cache"}
     if request.headers.get("if-none-match") == tag:
         return Response(status_code=304, headers=headers)
-    batch = await read_layer_or_503(request.app.state.run_cache, session, series, window, read_version)
-    points = (
-        await series_chart.chart_points(batch, *window, width_px, series.expected_interval_ns)
-        if window
-        else series_chart.ChartPoints(ts=[], values=[], quality=[], n_raw=0)
-    )
+    held = (ext.start_ns, ext.end_ns) if ext else None
+    out = await chart_out(request, session, series, ref, window, held, read_version, width_px)
     response.headers.update(headers)
-    return ChartOut(
-        **({} if ref.is_raw else {"layer_version": read_version}),
-        window=_window_out(window),
-        extent=ExtentOut(start=str(ext.start_ns), end=str(ext.end_ns)) if ext else None,
-        layer=ref.name,
-        width_px=width_px,
-        n_raw=points.n_raw,
-        ts=[str(t) for t in points.ts],
-        values=points.values,
-        quality=[QualityRunOut(start=str(s), end=str(e), quality=q) for s, e, q in points.quality],
-    )
+    return out
 
 
 @router.get("/{series_id}/profile", response_model=ProfileOut, response_model_exclude_unset=True)
@@ -538,22 +586,8 @@ async def get_profile(
     read_version, _ = await version_or_422(session, series, ref)
     ext = await series_chart.extent(session, series.id)
     window = requested or (series_chart.default_profile_window(ext) if ext else None)
-    if window is not None:
-        try:
-            series_chart.check_size(ext, *window, request.app.state.settings.chart_max_rows)
-        except series_chart.WindowTooLargeError as exc:
-            raise HTTPException(status_code=422, detail="window_too_large") from exc
-    batch = await read_layer_or_503(request.app.state.run_cache, session, series, window, read_version)
-    profile = await series_chart.window_profile(batch, str(series.id))
-    band = series_chart.band(series, profile)
-    named: dict[str, Any] = {} if ref.is_raw else {"layer": ref.name, "layer_version": read_version}
-    return ProfileOut(
-        **named,
-        window=_window_out(window),
-        profile=profile,
-        quality_counts=series_chart.quality_counts(batch),
-        band=BandOut(**band) if band else None,
-    )
+    size_or_422(request, ext, window)
+    return await profile_out(request, session, series, ref, window, read_version)
 
 
 # Baselines (spec 028)

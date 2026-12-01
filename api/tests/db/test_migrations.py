@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import pytest
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import create_engine, inspect, text
@@ -62,6 +64,8 @@ EXPECTED_TABLES = {
     "published_samples",
     # Spec 039.
     "threshold_suggestions",
+    # Spec 040.
+    "shares",
 }
 HYPERTABLES = {"findings", "metrics", "scores"}
 
@@ -785,6 +789,203 @@ def test_0023_adds_threshold_suggestions_and_downgrades(db_url, fresh_schema):
         with engine.connect() as conn:
             assert conn.execute(policies).scalars().all() == ["tenant"]
             assert len(conn.execute(function).all()) == 1
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
+def test_0024_adds_shares_and_downgrades(db_url, fresh_schema):
+    """0024 brings `shares` with the tenant policy, each of the app role's four DML privileges,
+    its checks and indexes (the live-grant index with nulls not distinct), the workspace switch
+    for links, and the two functions, which run as their owner with a fixed search path and
+    which only the app role may call; its downgrade removes all of it and nothing else."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    table = "shares"
+    signatures = {
+        "tabayyun_share_by_token": "tabayyun_share_by_token(bytea)",
+        "tabayyun_expire_shares": "tabayyun_expire_shares(timestamptz)",
+    }
+    functions = text(
+        "SELECT proname, prosecdef, proretset, provolatile, proconfig FROM pg_proc "
+        "WHERE proname IN ('tabayyun_share_by_token', 'tabayyun_expire_shares') ORDER BY proname"
+    )
+    policies = text("SELECT policyname, cmd, qual, with_check FROM pg_policies WHERE tablename = 'shares'")
+    secured = text("SELECT relrowsecurity FROM pg_class WHERE relname = 'shares'")
+    # One privilege at a time: a list is true when the role has any of them.
+    may = text("SELECT has_table_privilege('tabayyun_app', :t, :p)")
+    may_call = text("SELECT has_function_privilege(:role, :f, 'EXECUTE')")
+    index_of = text("SELECT indexdef FROM pg_indexes WHERE indexname = :name")
+    switch = text(
+        "SELECT is_nullable, column_default, data_type FROM information_schema.columns "
+        "WHERE table_name = 'workspaces' AND column_name = 'public_links'"
+    )
+
+    def present() -> bool:
+        return table in inspect(engine).get_table_names()
+
+    try:
+        with engine.connect() as conn:
+            [(name, command, using, check)] = conn.execute(policies).all()
+            assert (name, command) == ("tenant", "ALL")
+            assert "org_id" in using and "app.org_id" in using and using == check
+            assert conn.execute(secured).scalar_one() is True
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                assert conn.execute(may, {"t": table, "p": privilege}).scalar_one() is True, privilege
+            # A token hash names one share.
+            by_hash = conn.execute(index_of, {"name": "uq_shares_token_hash"}).scalar_one()
+            assert by_hash.startswith("CREATE UNIQUE INDEX")
+            assert "(token_hash)" in by_hash and "WHERE (token_hash IS NOT NULL)" in by_hash
+            # One live grant per subject and resource of a workspace; a null resource id (a
+            # findings or overview share) counts as a value.
+            live = conn.execute(index_of, {"name": "uq_shares_live_grant"}).scalar_one()
+            assert live.startswith("CREATE UNIQUE INDEX")
+            assert "(workspace_id, resource_type, resource_id, subject_type, subject_id)" in live
+            assert "NULLS NOT DISTINCT" in live
+            assert "WHERE ((ended_at IS NULL) AND (subject_type <> 'link'::text))" in live
+            by_subject = conn.execute(index_of, {"name": "ix_shares_subject_type_subject_id"}).scalar_one()
+            assert "(subject_type, subject_id)" in by_subject and "WHERE (ended_at IS NULL)" in by_subject
+            assert "UNIQUE" not in by_subject
+            # Both functions run as their owner with a fixed search path; the lookup returns
+            # a set and does not write, the job's function writes.
+            assert conn.execute(functions).all() == [
+                ("tabayyun_expire_shares", True, False, "v", ["search_path=public, pg_temp"]),
+                ("tabayyun_share_by_token", True, True, "s", ["search_path=public, pg_temp"]),
+            ]
+            for signature in signatures.values():
+                assert conn.execute(may_call, {"role": "tabayyun_app", "f": signature}).scalar_one() is True
+                assert conn.execute(may_call, {"role": "public", "f": signature}).scalar_one() is False
+            columns = conn.execute(text("SELECT * FROM tabayyun_share_by_token(:h)"), {"h": b"\x00" * 32})
+            assert list(columns.keys()) == ["id", "org_id"] and columns.all() == []
+            assert conn.execute(text("SELECT tabayyun_expire_shares(now())")).scalar() == 0
+            # Links are on in every workspace that existed.
+            assert conn.execute(switch).all() == [("NO", "true", "boolean")]
+            assert conn.execute(text("SELECT public_links FROM workspaces")).scalars().all() == [True]
+        indexes = {i["name"]: i["column_names"] for i in inspect(engine).get_indexes(table)}
+        assert indexes["ix_shares_workspace_id_created_at"] == ["workspace_id", "created_at"]
+        assert set(indexes) == {
+            "uq_shares_token_hash",
+            "uq_shares_live_grant",
+            "ix_shares_workspace_id_created_at",
+            "ix_shares_subject_type_subject_id",
+        }
+        columns = {c["name"]: c["nullable"] for c in inspect(engine).get_columns(table)}
+        assert {name for name, nullable in columns.items() if nullable} == {
+            "resource_id",
+            "subject_id",
+            "label",
+            "expires_at",
+            "token_hash",
+            "password_hash",
+            "last_viewed_at",
+            "created_by",
+            "ended_at",
+            "ended_reason",
+        }
+        assert set(columns) - {name for name, nullable in columns.items() if nullable} == {
+            "id",
+            "org_id",
+            "workspace_id",
+            "resource_type",
+            "subject_type",
+            "role",
+            "scope",
+            "view_count",
+            "created_at",
+            "updated_at",
+        }
+        checks = {c["name"] for c in inspect(engine).get_check_constraints(table)}
+        assert checks == {
+            "ck_shares_resource_type",
+            "ck_shares_resource",
+            "ck_shares_subject_type",
+            "ck_shares_subject",
+            "ck_shares_role",
+            "ck_shares_label",
+            "ck_shares_link_expires",
+            "ck_shares_ended_reason",
+            "ck_shares_ended",
+            "ck_shares_hashes",
+            "ck_shares_link_token",
+        }
+        cascades = {
+            fk["constrained_columns"][0]: fk["options"].get("ondelete")
+            for fk in inspect(engine).get_foreign_keys(table)
+        }
+        assert cascades == {"org_id": None, "workspace_id": None, "created_by": "SET NULL"}
+        # The checks hold what the code relies on: rows the service would never write.
+        base = {
+            "id": None,
+            "org": DEFAULT_ORG_ID,
+            "ws": DEFAULT_WORKSPACE_ID,
+            "resource_type": "overview",
+            "resource_id": None,
+            "subject_type": "link",
+            "subject_id": None,
+            "role": "viewer",
+            "label": None,
+            "expires_at": datetime(2030, 1, 1, tzinfo=UTC),
+            "token_hash": b"\x01" * 32,
+            "password_hash": None,
+            "ended_at": None,
+            "ended_reason": None,
+        }
+        insert = text(
+            "INSERT INTO shares (id, org_id, workspace_id, resource_type, resource_id, subject_type, "
+            "subject_id, role, label, expires_at, token_hash, password_hash, ended_at, ended_reason) "
+            "VALUES (gen_random_uuid(), :org, :ws, :resource_type, :resource_id, :subject_type, "
+            ":subject_id, :role, :label, :expires_at, :token_hash, :password_hash, :ended_at, :ended_reason)"
+        )
+        some_id = DEFAULT_WORKSPACE_ID
+        ended = {"ended_at": datetime(2026, 1, 1, tzinfo=UTC), "ended_reason": "revoked"}
+        refused = {
+            "ck_shares_resource_type": {"resource_type": "dataset"},
+            "ck_shares_resource": {"resource_id": some_id},
+            "ck_shares_subject_type": {"subject_type": "org", "subject_id": some_id, "token_hash": None},
+            "ck_shares_subject": {"subject_id": some_id},
+            "ck_shares_role": {"role": "admin"},
+            "ck_shares_label": {"label": "x" * 121},
+            "ck_shares_link_expires": {"expires_at": None},
+            "ck_shares_ended_reason": {**ended, "ended_reason": "deleted", "token_hash": None},
+            "ck_shares_ended": {"ended_at": ended["ended_at"], "token_hash": None},
+            # An ended share keeps no hash, a grant has none, a live link has its token's.
+            "ck_shares_hashes": ended,
+            "ck_shares_link_token": {"token_hash": None},
+            "uq_shares_token_hash": {},
+        }
+        with engine.connect() as conn:
+            conn.execute(insert, base)
+            conn.commit()
+            for constraint, changes in refused.items():
+                with pytest.raises(IntegrityError, match=constraint):
+                    conn.execute(insert, base | changes)
+                conn.rollback()
+            for changes in (
+                {**ended, "token_hash": None, "password_hash": "scrypt$x"},
+                {"subject_type": "user", "subject_id": some_id, "expires_at": None},
+                {"subject_type": "user", "subject_id": some_id, "token_hash": None, "password_hash": "x"},
+            ):
+                with pytest.raises(IntegrityError, match="ck_shares_hashes"):
+                    conn.execute(insert, base | changes)
+                conn.rollback()
+            # Two live grants of one subject for the overview: the null resource id is a value.
+            grant = base | {"subject_type": "user", "subject_id": some_id, "token_hash": None}
+            conn.execute(insert, grant | {"expires_at": None})
+            with pytest.raises(IntegrityError, match="uq_shares_live_grant"):
+                conn.execute(insert, grant)
+            conn.rollback()
+        migrate.downgrade(db_url, "0023")
+        assert _current_revision(db_url) == "0023" and not present()
+        with engine.connect() as conn:
+            assert conn.execute(functions).all() == []
+            assert conn.execute(switch).all() == []
+        assert "threshold_suggestions" in inspect(engine).get_table_names()
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert present()
+        with engine.connect() as conn:
+            assert [p[0] for p in conn.execute(policies).all()] == ["tenant"]
+            assert len(conn.execute(functions).all()) == 2
+            assert conn.execute(switch).all() == [("NO", "true", "boolean")]
     finally:
         engine.dispose()
         fresh_schema("auto")
