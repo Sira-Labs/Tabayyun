@@ -735,6 +735,22 @@ starts; the plan is the backlog until then.
         does.
       - The job visits the orgs with a signal or an open suggestion, found by a
         `SECURITY DEFINER` function, and works inside each org's row-level security.
+- [x] **040 Shares** — `docs/specs/040-shares.md`, ADR-0020 (S12-1, 1 Dec). Every criterion
+      is met, API only; nothing in the web uses it yet (S12-2).
+      - A share opens its own read-only routes (`/api/share/{token}`, `/api/shared/{id}`)
+        and no workspace route; `authorize()` does not read shares (ADR-0020). The
+        architecture sketch had the link reader as a principal on the workspace routes.
+      - Grants are `viewer` and go to users and teams of the org; somebody outside gets a
+        link. `editor` waits for a share route that writes.
+      - Link tokens are stored as HMAC-SHA256 under the session secret, passwords with
+        scrypt from the standard library, sent in a header with each request.
+      - An ended share loses both hashes; every refusal of a link is the same 404.
+      - A share shows less than the workspace route: no source id and metadata of a series,
+        no assignee, triage note and run ids of a finding.
+      - Links can be switched off per workspace (`workspaces.public_links`), not per org.
+      - The token is cut out of the api's own logs; a proxy's access log still has it.
+      - Not built: a workspace with findings or overview shares cannot be deleted (foreign
+        key, as with suites); no mail to a grantee.
 - [ ] Dependabot's rebase command cannot be posted from the nightly run (the comment is
       defused by the session's GitHub filter, seen 30 Nov). A Dependabot PR that is green
       and has no conflict is merged as it is; one with a conflict is redone on an own

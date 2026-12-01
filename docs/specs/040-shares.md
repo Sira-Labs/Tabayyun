@@ -122,7 +122,8 @@ Two doors to the same read-only routes; `{door}` is `/api/share/{token}` (no log
 - `GET {door}` → `{"resource_type", "resource_name", "scope", "role", "expires_at",
   "workspace": name, "window": {"from_ns", "to_ns"} | null}` (`window` is the scope's,
   resolved now). For a link this call counts as the view.
-- `series` shares: `GET {door}/series` (as `GET /api/series/{id}`), `GET {door}/chart?
+- `series` shares: `GET {door}/series` (as `GET /api/series/{id}`, without `source_id`
+  and `metadata`), `GET {door}/chart?
   from=&to=&width_px=` (as the series chart, on the scope's layer), `GET {door}/profile`,
   `GET {door}/findings?cursor=&limit=`.
 - `findings` shares: `GET {door}/findings?cursor=&limit=`.
@@ -198,22 +199,22 @@ A link with a password is read with the header `X-Tabayyun-Share-Password`.
 
 ## Acceptance criteria
 
-- [ ] A workspace admin makes a link to a series; the token is shown once; the table holds
+- [x] A workspace admin makes a link to a series; the token is shown once; the table holds
       only its keyed hash.
-- [ ] Without login, the link's routes show the series' summary, chart, profile and
+- [x] Without login, the link's routes show the series' summary, chart, profile and
       findings inside the scope, on the scope's layer, and nothing else: other series, a
       wider window, other resource types and every `/api/...` route outside the door refuse.
-- [ ] An unknown, revoked, expired or switched-off link, and one whose series is gone, all
+- [x] An unknown, revoked, expired or switched-off link, and one whose series is gone, all
       answer the same `404`.
-- [ ] A password-protected link needs the header; wrong passwords are rate limited.
-- [ ] A user and a team member read a grant through `/api/shared/{id}` and see it in
+- [x] A password-protected link needs the header; wrong passwords are rate limited.
+- [x] A user and a team member read a grant through `/api/shared/{id}` and see it in
       `/api/shared-with-me` without a role in the workspace; others get `404`.
-- [ ] `findings` and `overview` shares show exactly their stored filter and parameters.
-- [ ] Editors and viewers cannot manage shares; another org sees none (RLS, route list).
-- [ ] Creation, change, revocation and every link view are audit events without secrets.
-- [ ] `expire_shares` ends expired shares and those of deleted series and clears their
+- [x] `findings` and `overview` shares show exactly their stored filter and parameters.
+- [x] Editors and viewers cannot manage shares; another org sees none (RLS, route list).
+- [x] Creation, change, revocation and every link view are audit events without secrets.
+- [x] `expire_shares` ends expired shares and those of deleted series and clears their
       hashes; it is registered and periodic.
-- [ ] Migration 0024 goes up and down.
+- [x] Migration 0024 goes up and down.
 
 ## Test cases
 
@@ -232,6 +233,48 @@ disabled`, `patch_label_expiry_password`, `revoke_is_idempotent_and_clears_hashe
 `expire_job_ends_expired_and_orphaned`, `public_links_switch`.
 `test_migrations.py::test_0024_…`, `test_rls.py` (seed rows, routes, the link door's own
 test), `test_jobs.py`, `test_rate_limit_rules.py`.
+
+## Implementation notes
+
+- **The unique index of live grants starts with `workspace_id`** and uses `NULLS NOT
+  DISTINCT` (PostgreSQL 15+; the images are 17): `resource_id` is null for findings and
+  overview shares, so without the workspace a user could hold one such grant in all.
+- **Two more CHECKs**: hashes only on live links, and a live link has its token hash. An
+  ended share cannot keep or regain a hash.
+- **What a share leaves out.** The series summary has no `source_id` and no `metadata`
+  (free form). Findings have no `assignee`, `status_reason`, `first_run_id` and
+  `last_run_id`: people, triage notes and runs were not shared. `evidence` stays; it is the
+  finding. A `series` share lists the series' findings of every status; a `findings` share
+  without a `status` stores `["open", "acked"]`, so that its meaning cannot move with a
+  later default.
+- **Chart and profile through a share.** The chart's `extent` is named only as far as the
+  scope's window reaches; without `from`/`to` the chart shows that part (its latest week
+  when it is large), the profile its trailing 28 days.
+- **`resource_name` is null** for findings and overview shares.
+- **More `detail` codes for 422**: `invalid_scope`, `invalid_expiry`, `invalid_password`,
+  `invalid_label`, `invalid_resource`, `invalid_subject`, each with `errors`.
+- **The longest expiry counts from the moment of the request**, also on `PATCH`: a link can
+  be extended again and again, each time by an admin and in the audit log. `PATCH` on a
+  share past its expiry is `409 ended` even before the job has run. A new grant ends an
+  expired predecessor that the job has not ended yet, instead of `already_shared`.
+- **Password attempts.** Before a password is looked at, the door asks whether the share
+  and address have used up `share.password`; then even the right password is a 429 until
+  the minute is over. Counting only failures would let guessing go on.
+- **The link door resolves the share twice**: once in a short session, then the per-share
+  limit and the password check (which take other connections and time) with no session
+  open, then again in the session that reads. A password changed in between is a 401.
+- **Without `TABAYYUN_SESSION_SECRET`** (dev mode) a link cannot be made (`409
+  links_unavailable`) and the link door answers its 404; grants work.
+- **The token in logs.** The token is part of the URL, so the access log of the api and
+  the two log lines that name a path write `/api/share/[token]` instead. A proxy in front
+  that keeps its own access log still records it; `deploy/README.md` says so.
+- **The link door's headers** are set by path, so they are also on its 401, 404, 422 and
+  429.
+- **`share.viewed` has no actor**: `audit.record` takes `audit.Nobody` (org, address, user
+  agent) beside an `Actor`. `share.created` names the subject flat (`subject_type`,
+  `subject_id`, `subject_name`).
+- **Not built:** deleting a workspace that still has findings or overview shares fails on
+  the foreign key, as it does for suites and alert rules.
 
 ## Out of scope
 

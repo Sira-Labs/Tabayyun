@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Shares (spec 040, ADR-0020): a workspace admin lets a user or a team of the org, or
+  anybody with a link, see one series, one fixed findings list or the overview, without
+  making them a member of the workspace. What a share shows is fixed when it is made
+  (window, layer, filter) and cannot be widened. A link works without login, always
+  expires (`TABAYYUN_SHARE_LINK_TTL`, at most `TABAYYUN_SHARE_LINK_MAX_TTL`), can have a
+  password and can be revoked; only a keyed hash of its token is stored. Links can be
+  switched off per workspace. Creation, change, revocation and every link view are in the
+  audit log; the `expire_shares` job closes shares that have run out. API only: the share
+  dialog and the link page follow.
+
 ## [0.5.0] - 2026-12-01
 
 Sprint 11: corrections v1. A window of a series can be repaired as a versioned layer above
