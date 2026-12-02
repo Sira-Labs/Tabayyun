@@ -170,6 +170,7 @@ def test_the_comparison_is_constant_time(monkeypatch):
         ("1234\u00a05678", True),  # a no-break space
         ("1234\x7f5678", False),
         ("1234\x855678", False),
+        ("1234\ud8005678", False),  # a lone surrogate
     ],
 )
 def test_a_password_has_8_to_200_characters_and_no_control_character(password, ok):

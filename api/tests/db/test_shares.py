@@ -707,6 +707,10 @@ async def test_password_required_wrong_right(lab):
     body = {"resource_type": "series", "resource_id": lab.series["pump"], "subject": {"type": "link"}}
     r = await lab.alice.post("/api/shares", json=body | {"password": "1234\n5678"})
     assert (r.status_code, r.json()["detail"]) == (422, "invalid_password")
+    # A lone surrogate arrives as a JSON escape; it is refused, not hashed.
+    raw = json.dumps(body | {"password": "PLACEHOLDER-12345"}).replace("PLACEHOLDER", "\\ud800")
+    r = await lab.alice.post("/api/shares", content=raw, headers={"Content-Type": "application/json"})
+    assert r.status_code == 422, r.text
     # A link without a password ignores the header.
     assert (await lab.get((await lab.link())["token"], headers={PASSWORD_HEADER: "anything"}))[0] == 200
 

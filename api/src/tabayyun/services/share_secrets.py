@@ -61,7 +61,8 @@ def password_acceptable(password: str) -> bool:
     line break could not travel in the header a reader sends it in)."""
     if not PASSWORD_MIN <= len(password) <= PASSWORD_MAX:
         return False
-    return not any(unicodedata.category(char) == "Cc" for char in password)
+    # Control characters, and lone surrogates: those cannot be encoded for hashing.
+    return not any(unicodedata.category(char) in ("Cc", "Cs") for char in password)
 
 
 def _b64(raw: bytes) -> str:
