@@ -700,6 +700,10 @@ async def test_password_required_wrong_right(lab):
         401,
         {"detail": "password_wrong"},
     )
+    # The longest password of the widest characters still fits its header.
+    longest = "\U0001f512" * 200
+    third = (await lab.link(password=longest))["token"]
+    assert (await lab.get(third, headers={PASSWORD_HEADER: quote(longest)}))[0] == 200
     body = {"resource_type": "series", "resource_id": lab.series["pump"], "subject": {"type": "link"}}
     r = await lab.alice.post("/api/shares", json=body | {"password": "1234\n5678"})
     assert (r.status_code, r.json()["detail"]) == (422, "invalid_password")

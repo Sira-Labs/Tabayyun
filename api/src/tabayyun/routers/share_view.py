@@ -46,7 +46,7 @@ from tabayyun.routers.series import (
 )
 from tabayyun.routers.windows import version_or_422, window_or_422
 from tabayyun.services import findings as findings_service
-from tabayyun.services import layers, rate_limits, series_chart
+from tabayyun.services import layers, rate_limits, series_chart, share_secrets
 from tabayyun.services import overview as overview_service
 from tabayyun.services import series as series_service
 from tabayyun.services import shares as service
@@ -55,6 +55,9 @@ from tabayyun.services.timeconv import datetime_to_ns, ns_to_datetime, ns_to_dat
 
 NOT_FOUND = "share not found"
 PASSWORD_HEADER = "X-Tabayyun-Share-Password"  # noqa: S105  (the header's name, not a password)
+# The longest password, percent-encoded: a character is at most four bytes of UTF-8, each
+# byte three characters of the header.
+PASSWORD_HEADER_MAX = share_secrets.PASSWORD_MAX * 12
 
 # Every request of the link door counts against its client's address first (spec 040).
 link_router = APIRouter(
@@ -118,7 +121,7 @@ async def _password_gate(request: Request, share_id: uuid.UUID, stored: str, pre
 async def link_reader(
     request: Request,
     token: str,
-    password: Annotated[str | None, Header(alias=PASSWORD_HEADER, max_length=1000)] = None,
+    password: Annotated[str | None, Header(alias=PASSWORD_HEADER, max_length=PASSWORD_HEADER_MAX)] = None,
 ) -> AsyncIterator[Reader]:
     """The reader of a link, in this order: the token's shape; its keyed hash looked up
     without a tenant context; the share read in its org's session and checked (live, links

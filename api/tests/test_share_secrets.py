@@ -166,6 +166,10 @@ def test_the_comparison_is_constant_time(monkeypatch):
         ("1234\n5678", False),
         ("1234\x005678", False),
         ("1234\t5678", False),
+        ("1234\u200d5678", True),  # a zero-width joiner, as in emoji sequences
+        ("1234\u00a05678", True),  # a no-break space
+        ("1234\x7f5678", False),
+        ("1234\x855678", False),
     ],
 )
 def test_a_password_has_8_to_200_characters_and_no_control_character(password, ok):
