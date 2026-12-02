@@ -17,6 +17,7 @@ const AREAS = [
   { value: "suite.", label: "Suites" },
   { value: "publish_target.", label: "Publish targets" },
   { value: "threshold_suggestion.", label: "Suggestions" },
+  { value: "share.", label: "Shares" },
 ];
 
 /** `details` as short text: names first, then before → after. */

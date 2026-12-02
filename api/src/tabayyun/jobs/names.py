@@ -24,6 +24,7 @@ RESCORE_CORRECTED_TASK = "tabayyun.rescore_corrected"
 PUBLISH_CORRECTION_TASK = "tabayyun.publish_correction"
 PUBLISH_SERIES_TASK = "tabayyun.publish_series"
 SUGGEST_THRESHOLDS_TASK = "tabayyun.suggest_thresholds"
+EXPIRE_SHARES_TASK = "tabayyun.expire_shares"
 # Postgres application_name prefix of the worker's connections; the suffix after "/" is the
 # commit it runs, which /api/version lists (see `worker_application_name`).
 WORKER_APPLICATION_NAME = "tabayyun-worker"

@@ -52,6 +52,12 @@ RULES: dict[str, Rule] = {
         Rule("admin.invite", 50, HOUR),
         Rule("source.write", 60, MINUTE),
         Rule("source.fetch", 30, MINUTE),
+        # Shares (spec 040): the link door per IP and per share, wrong or missing passwords
+        # per share and IP, and changes per user.
+        Rule("share.view", 120, MINUTE),
+        Rule("share.token", 600, MINUTE),
+        Rule("share.password", 10, MINUTE),
+        Rule("share.write", 60, MINUTE),
     )
 }
 
@@ -103,6 +109,29 @@ async def hit(factory: async_sessionmaker[AsyncSession], rule: Rule, key: str, n
     if not allowed:
         log.info("rate.limited", bucket=rule.bucket, key=key, hits=hits)
     return Decision(allowed=allowed, hits=hits, retry_after=0 if allowed else seconds_left(now, rule.window))
+
+
+REFUND_SQL = text(
+    "UPDATE rate_limits SET hits = greatest(hits - 1, 0) "
+    "WHERE bucket = :bucket AND key = :key AND window_start = :start"
+)
+
+
+async def refund(factory: async_sessionmaker[AsyncSession], rule: Rule, key: str, now: datetime) -> None:
+    """Take back one counted request of `key` in `rule`'s window holding `now`.
+
+    For a bucket that counts failures only (spec 040, wrong passwords): every attempt is
+    counted with `hit` before it is checked, so that attempts made at once cannot pass the
+    limit together, and the one that succeeds is taken back. `now` is the instant its `hit`
+    was counted at. A database error is logged and leaves the count as it is.
+    """
+    try:
+        async with factory() as session, session.begin():
+            await session.execute(
+                REFUND_SQL, {"bucket": rule.bucket, "key": key, "start": window_start(now, rule.window)}
+            )
+    except (SQLAlchemyError, OSError) as exc:
+        log.warning("rate.unavailable", bucket=rule.bucket, error=type(exc).__name__)
 
 
 async def prune(factory: async_sessionmaker[AsyncSession], now: datetime | None = None) -> int:

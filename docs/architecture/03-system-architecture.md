@@ -68,17 +68,17 @@ golden fixture; every kernel has a criterion benchmark.
 | Package | Responsibility |
 |---|---|
 | `auth` | OIDC Authorization Code + PKCE client against the IdP, server-side session store, `__Host-` cookie, CSRF header check, back-channel logout. |
-| `authz` | `authorize(principal, action, resource)`, `visible_ids(principal, resource_type)`, role hierarchy, share resolution, RLS context (`SET LOCAL app.org_id`). |
+| `authz` | `authorize(principal, action, resource)`, `visible_ids(principal, resource_type)`, role hierarchy, RLS context (`SET LOCAL app.org_id`). Share resolution (`authz/shares.py`: who reads through a link or a grant, and in which locked scope) stands beside `authorize()`, not inside it (ADR-0020). |
 | `orgs`, `workspaces`, `members`, `teams`, `invitations` | Tenant model and admin panel APIs. |
 | `sources`, `series`, `datasets` | Connector configuration, series catalogue, metadata import (PI AF, OPC UA address space, CSV). |
 | `connectors` | Plugin-style connector framework; each connector yields Arrow batches; runs in the job worker, never in the request path. Built in: `synthetic` (spec 021), `pi_web_api` (spec 022) and `opc_ua` (spec 023, asyncua per ADR-0018), with point search and metadata import as worker jobs. |
 | `checks`, `suites`, `runs`, `findings`, `scores` | Check registry (built-in from core + plugin manifests), suite scheduling, run execution, results persistence. |
 | `alerts` | Rules, channels (email, webhook, Slack/Teams), throttling. |
-| `shares` | Share grants and link tokens. |
+| `shares` | Share grants and link tokens (spec 040): the management API for workspace admins, and the two read-only doors, `/api/share/{token}` without login and `/api/shared/{share_id}` for the grantee. |
 | `repairs` | Repair flows, corrections, approval, corrected-layer versions, publish targets and write-back jobs. |
 | `audit` | Append-only audit events. |
 | `plugins` | Manifest loading, sandboxed execution of Python checks. |
-| `jobs` | Procrastinate tasks: `fetch_window`, `profile_series`, `run_suite`, `compute_scores`, `deliver_alert`, `expire_shares`, `publish_correction` (after an approval) and `publish_series` (a publication by hand; spec 038), `suggest_thresholds` (once a day, org by org; spec 039). |
+| `jobs` | Procrastinate tasks: `fetch_window`, `profile_series`, `run_suite`, `compute_scores`, `deliver_alert`, `expire_shares` (every 15 minutes, across orgs through a `SECURITY DEFINER` function: ends the shares that have expired and those whose series is gone, and clears their hashes; spec 040), `publish_correction` (after an approval) and `publish_series` (a publication by hand; spec 038), `suggest_thresholds` (once a day, org by org; spec 039). |
 
 ### 3. Frontend (TypeScript)
 

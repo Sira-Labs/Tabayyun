@@ -39,7 +39,15 @@ export type Team = {
   workspaces: { workspace_id: string; name: string; role: WorkspaceRole }[];
 };
 
-export type AdminWorkspace = { id: string; name: string; timezone: string; created_at: string; role: WorkspaceRole };
+export type AdminWorkspace = {
+  id: string;
+  name: string;
+  timezone: string;
+  created_at: string;
+  role: WorkspaceRole;
+  /** Whether link shares work in the workspace (spec 040). */
+  public_links?: boolean;
+};
 export type Access = {
   members: (Person & { role: WorkspaceRole })[];
   teams: { team_id: string; name: string; role: WorkspaceRole }[];

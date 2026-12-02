@@ -33,7 +33,7 @@ erDiagram
     CORRECTED_RANGE }o--o| FINDING : "motivated by"
     WORKSPACE ||--o{ PUBLISH_TARGET : has
     SERIES ||--o{ THRESHOLD_SUGGESTION : "per check, from feedback"
-    WORKSPACE ||--o{ SHARE : "grants on any resource"
+    WORKSPACE ||--o{ SHARE : "grants on a series, findings list or overview"
 ```
 
 ## Entities
@@ -61,7 +61,7 @@ erDiagram
 | **PublishTarget** | A workspace's destination for corrected series (spec 038): a folder of Parquet files under the publish root (one file per series, named by the series' id; a folder belongs to one target of a workspace), or the `published_samples` table in Tabayyun's database. Never the source. Later: PI/OPC write-back to a separate tag, targets outside Tabayyun, tag-name mapping. | name (unique per workspace), type (`parquet` / `sql_table`), config, enabled |
 | **Publication** | One attempt to write a Series' corrected layer (the whole series as composed when the publication reads it) to one PublishTarget, after an approval or by hand (ADR-0019). It records the version it read, not which corrections were in it, and neither versions nor times are used to infer that; `correction_id` only names the approval that caused the attempt (which may be queued or failed, and whose layer may have that correction's rows covered by a later overlapping one). | target_id, series_id, correction_id?, version, status (queued / published / failed), rows, location, error, requested_by |
 | **ThresholdSuggestion** | "This check looks too sensitive on this series" (spec 039): written by the daily `suggest_thresholds` job where people contradicted a check often enough within the window (findings marked as a false positive, rejected Corrections that answer a Finding; approved ones count against), with the counts behind it. One open suggestion per Series and check; an editor dismisses it, and it returns only after as many newer signals. It changes no suite; the parameter and a suggested value come with S18-3. | series_id, check_id, direction (`loosen`), status (open / dismissed), evidence (window_days, false_positives, rejected_corrections, approved_corrections, last_signal_at), param?, current_value?, suggested_value?, decided_by, decided_at, decision_note |
-| **Share** | Grant of a permission on a resource to a user, team or link. | resource_type, resource_id, principal (user/team/link), role, expires_at, token_hash |
+| **Share** | Lets somebody read one thing of a Workspace without a role in it (spec 040, ADR-0020): a Series, a findings list or the overview, to a user or a team of the org, or to whoever holds a link. What it shows is its scope, fixed at creation. It is read through its own routes and is no part of the effective role. Of a link's token and password only hashes are stored (the token's keyed with the session secret); an ended share keeps its row and loses them. | resource_type (`series` / `findings` / `overview`), resource_id?, subject_type (`user` / `team` / `link`), subject_id?, role (`viewer`), scope, label, expires_at (always for a link), token_hash?, password_hash?, view_count, last_viewed_at, created_by, ended_at, ended_reason (`revoked` / `expired` / `resource_deleted`) |
 | **AuditEvent** | Immutable who/what/when. | actor, action, target, ip, ua, ts |
 
 ## Raw vs corrected layers

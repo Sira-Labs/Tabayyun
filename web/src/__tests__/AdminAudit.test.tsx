@@ -40,7 +40,8 @@ describe("Admin: audit log", () => {
     await user.click(screen.getByRole("button", { name: "Load more" }));
     await waitFor(() => expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(4));
 
-    // The areas: the admin's own, and what editors decide in a workspace (spec 039).
+    // The areas: the admin's own, what editors decide in a workspace (spec 039), and shares
+    // with their link views (spec 040).
     const areas = within(screen.getByRole("combobox", { name: "Area" })).getAllByRole("option") as HTMLOptionElement[];
     expect(areas.map((o) => [o.value, o.textContent])).toEqual([
       ["", "All changes"],
@@ -54,6 +55,7 @@ describe("Admin: audit log", () => {
       ["suite.", "Suites"],
       ["publish_target.", "Publish targets"],
       ["threshold_suggestion.", "Suggestions"],
+      ["share.", "Shares"],
     ]);
 
     await user.selectOptions(screen.getByRole("combobox", { name: "Area" }), "team.");

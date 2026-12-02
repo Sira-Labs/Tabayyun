@@ -49,7 +49,7 @@ review item, or an ops runbook entry.
 - [ ] Data retention configurable per workspace (findings, metrics, cache, audit).
 
 ## Logging, audit, monitoring
-- [ ] Append-only `audit_events` for auth, authz, share, credential and threshold changes, and link views; export to SIEM via webhook/syslog. (Spec 014: the table, append-only for the app login, with every membership, role, team, workspace and invitation change; auth events, shares, credentials, thresholds and the SIEM export later.)
+- [ ] Append-only `audit_events` for auth, authz, share, credential and threshold changes, and link views; export to SIEM via webhook/syslog. (Spec 014: the table, append-only for the app login, with every membership, role, team, workspace and invitation change; auth events, credentials, thresholds and the SIEM export later. Spec 040: share creation, change and revocation, and every link view, the view without an actor; no event carries a token or a hash.)
 - [ ] Structured logs without PII or secrets; request IDs propagated; OpenTelemetry traces.
 - [ ] Alerts on auth failures spike, RLS policy errors, job failures.
 

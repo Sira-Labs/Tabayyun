@@ -105,6 +105,7 @@ Rules:
     | `TABAYYUN_SMTP_PORT`, `TABAYYUN_SMTP_STARTTLS` | optional; defaults `587` and `true` |
     | `TABAYYUN_SMTP_USERNAME`, `TABAYYUN_SMTP_PASSWORD` | optional; the Google Workspace relay admits the server by IP and needs neither |
     | `TABAYYUN_INVITATION_TTL` | optional; how long an invitation stays open, default `14d` |
+    | `TABAYYUN_SHARE_LINK_TTL`, `TABAYYUN_SHARE_LINK_MAX_TTL` | optional; the expiry of a share link made without one and the longest a link may have (spec 040), defaults `30d` and `365d`. Link tokens are hashed with `TABAYYUN_SESSION_SECRET`: rotating it ends every link |
     | `TABAYYUN_MASTER_KEY` | encrypts connector credentials (spec 021): `openssl rand -base64 32`, kept in the password manager; the same value on the worker. Unset: sources work, but credentials cannot be stored |
     | `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` | optional; comma-separated CIDRs of the plant networks connectors may reach, e.g. `10.20.0.0/16`. Private ranges are refused otherwise; loopback and cloud metadata always |
     | `TABAYYUN_CONNECTOR_ALLOW_PUBLIC` | optional, default `true`; `false` keeps connectors on the allowed networks only |

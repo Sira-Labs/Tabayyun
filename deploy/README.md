@@ -185,6 +185,38 @@ page says so; an editor dismisses the notice. No threshold is changed.
 
 Set both on the worker: it runs the job.
 
+## Shares
+
+A workspace admin can let somebody see one series, one findings list or the overview without
+making them a member (spec 040): a user or a team of the organisation, or anybody who has a
+link. A link works without login, shows only what was fixed when it was made, always expires,
+and can have a password. Every creation, change, revocation and link view is in the audit
+log.
+
+| Setting | Default | What it is |
+|---|---|---|
+| `TABAYYUN_SHARE_LINK_TTL` | `30d` | Expiry of a link made without one. |
+| `TABAYYUN_SHARE_LINK_MAX_TTL` | `365d` | The longest expiry a link may have; at least the default. |
+
+Set both on the api. What to know when you run it:
+
+- The database holds a keyed hash of each link's token, under `TABAYYUN_SESSION_SECRET`.
+  **Rotating that secret ends every link**, as it ends every session; the links have to be
+  made again. Without the secret (dev mode) links cannot be made.
+- The token is part of the link's URL (`/share/{token}`, and `/api/share/{token}` behind
+  it). The api keeps it out of its own log lines and out of uvicorn's access log; a proxy
+  in front of Tabayyun that writes an access log would record it, so switch that log off for
+  these two paths or treat it as a secret.
+- Links are limited per client address (120 requests a minute), per link (600) and per link
+  and address for wrong passwords (10). As for sign-in, the limits need the client's real
+  address: `X-Real-IP` from the edge.
+- An org can switch links off for a workspace (admin, workspaces: `public_links`). Every
+  link of the workspace then answers "not found" until it is switched on again; grants to
+  users and teams are not affected.
+- The worker's `expire_shares` job (every 15 minutes) ends expired shares and those whose
+  series is gone, and removes their hashes. An expired link is refused at once, before the
+  job has run.
+
 ## Worker
 
 Runs execute in a separate process. The compose bundle starts one `worker` service from the

@@ -17,6 +17,7 @@ from tabayyun.jobs import app as jobs_app
 from tabayyun.jobs import libpq_conninfo, make_app, tasks, worker_application_name
 from tabayyun.jobs.names import (
     DELIVER_ALERT_TASK,
+    EXPIRE_SHARES_TASK,
     PROFILE_SERIES_TASK,
     PUBLISH_CORRECTION_TASK,
     PUBLISH_SERIES_TASK,
@@ -108,6 +109,12 @@ def test_tasks_registered_on_the_app():
     periodic = {p.task.name: p.cron for p in jobs_app.periodic_registry.periodic_tasks.values()}
     assert periodic[SUGGEST_THRESHOLDS_TASK] == "23 3 * * *"
     assert REAP_STALE_RUNS_TASK in periodic
+    # The end of expired shares (spec 040): every 15 minutes, on the maintenance queue, never
+    # retried (the next tick does the work).
+    assert EXPIRE_SHARES_TASK == "tabayyun.expire_shares"
+    expire = jobs_app.tasks[EXPIRE_SHARES_TASK]
+    assert (expire.queue, expire.retry_strategy) == ("maintenance", None)
+    assert periodic[EXPIRE_SHARES_TASK] == "*/15 * * * *"
 
 
 def test_libpq_conninfo_strips_the_sqlalchemy_driver():

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import delete, exists, select, union_all
 from sqlalchemy.exc import IntegrityError
@@ -101,11 +102,19 @@ async def update_workspace(
     *,
     name: str | None = None,
     timezone: str | None = None,
+    public_links: bool | None = None,
 ) -> Workspace:
-    """Rename or change the timezone; unchanged values write no event."""
+    """Rename, change the timezone, or switch link shares on or off (spec 040); unchanged
+    values write no event."""
     workspace = await get_workspace(session, actor.org_id, workspace_id)
-    before = {"name": workspace.name, "timezone": workspace.timezone}
+    before: dict[str, Any] = {
+        "name": workspace.name,
+        "timezone": workspace.timezone,
+        "public_links": workspace.public_links,
+    }
     after = dict(before)
+    if public_links is not None:
+        after["public_links"] = public_links
     if name is not None:
         after["name"] = clean_name(name)
     if timezone is not None:
@@ -115,6 +124,7 @@ async def update_workspace(
     if after["name"] != before["name"]:
         await _name_free(session, actor.org_id, after["name"], besides=workspace.id)
     workspace.name, workspace.timezone = after["name"], after["timezone"]
+    workspace.public_links = after["public_links"]
     await _flush(session)
     changed = {k: audit.change(before[k], after[k]) for k in before if before[k] != after[k]}
     await audit.record(

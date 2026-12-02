@@ -1,9 +1,10 @@
 """FastAPI application factory.
 
 Exposes health, version, the login (spec 013), stateless check execution, runs, findings and
-series results, the caller's workspaces and the admin API (spec 014), and owns the
-process-wide database engine (spec 001). Every other `/api` router requires a principal;
-routers for corrections are added per `docs/architecture/03-system-architecture.md`.
+series results, the caller's workspaces and the admin API (spec 014), shares with their two
+doors (spec 040), and owns the process-wide database engine (spec 001). Every other `/api`
+router requires a principal, except the link door of a share; routers for corrections are
+added per `docs/architecture/03-system-architecture.md`.
 """
 
 from collections.abc import AsyncIterator
@@ -23,7 +24,7 @@ from tabayyun.db import DB_OK, check_db, guard_schema, make_engine, make_session
 from tabayyun.db.roles import check_login, is_rls_violation
 from tabayyun.events.broker import Broker
 from tabayyun.events.listener import Listener
-from tabayyun.headers import SecurityHeadersMiddleware, server_error
+from tabayyun.headers import SecurityHeadersMiddleware, loggable_path, redact_access_log, server_error
 from tabayyun.jobs import libpq_conninfo
 from tabayyun.jobs.names import WORKER_APPLICATION_NAME
 from tabayyun.limits import RateLimitedError
@@ -44,6 +45,8 @@ from tabayyun.routers import (
     publishing,
     runs,
     series,
+    share_view,
+    shares,
     sources,
     suggestions,
     suites,
@@ -53,6 +56,7 @@ from tabayyun.secrets import Keyring
 from tabayyun.services import runs as runs_service
 from tabayyun.services.admin.errors import AdminError
 from tabayyun.services.cache import RunCache
+from tabayyun.services.shares import ShareError
 from tabayyun.services.sources import SourceError
 from tabayyun.settings import Settings, get_settings
 
@@ -67,6 +71,8 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     settings = settings or get_settings()
     settings.require_secrets_in_prod()
     oidc = oidc or build_oidc(settings)
+    # The link door of a share has its token in the path (spec 040): not in the access log.
+    redact_access_log()
     # Lazy: no connection is opened until the first request or the startup guard.
     engine = make_engine(settings)
 
@@ -115,6 +121,9 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     # Added last, so it is outermost and also covers the CSRF guard's refusals (spec 015).
     app.add_middleware(SecurityHeadersMiddleware)
     app.include_router(auth.router)
+    # The link door of a share (spec 040, ADR-0020) is read without login: it is outside the
+    # signed-in routers below, depends on no principal, and its token opens no other route.
+    app.include_router(share_view.link_router)
     # Everything else needs a principal (spec 013), also routers that do not authorize() a
     # workspace, such as the stateless check run. FastAPI resolves it once per request.
     signed_in = [Depends(get_principal)]
@@ -134,10 +143,13 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         corrections,
         publishing,
         suggestions,
+        shares,
     ):
         app.include_router(router.router, dependencies=signed_in)
     app.include_router(findings.filters_router, dependencies=signed_in)
     app.include_router(events.router, dependencies=signed_in)
+    # A grant is read by its user or a member of its team, signed in (spec 040).
+    app.include_router(share_view.grant_router, dependencies=signed_in)
     # The admin router orders its own gate: session, then passkey freshness (spec 014).
     app.include_router(admin.router)
     app.include_router(invitations.router)
@@ -157,6 +169,15 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
             content["errors"] = exc.errors
         return JSONResponse(status_code=exc.status, content=content)
 
+    @app.exception_handler(ShareError)
+    async def share_refused(request: Request, exc: ShareError) -> JSONResponse:
+        """A refused shares request (spec 040): its status, its code and, for a value that is
+        refused, the field. Never a secret: the errors name fields, not their values."""
+        content: dict[str, Any] = {"detail": exc.code}
+        if exc.errors is not None:
+            content["errors"] = exc.errors
+        return JSONResponse(status_code=exc.status, content=content)
+
     @app.exception_handler(AdminError)
     async def admin_refused(request: Request, exc: AdminError) -> JSONResponse:
         """A refused admin request answers its status with its code; the transaction rolled back."""
@@ -168,7 +189,8 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         007): log it for alerting and answer 500. Other database errors take the default path."""
         if not is_rls_violation(exc):
             raise exc
-        log.error("db.rls_violation", method=request.method, path=request.url.path, error=str(exc.orig))
+        path = loggable_path(request.url.path)
+        log.error("db.rls_violation", method=request.method, path=path, error=str(exc.orig))
         return JSONResponse(status_code=500, content={"detail": "internal error"})
 
     @app.get("/healthz", tags=["ops"])
