@@ -468,6 +468,9 @@ function LinkTab({ body, ready, onChanged, onScopeProblem }: TabProps) {
   // The link's URL, with its token: in this state only. Closing the dialog, "Create another"
   // or leaving the page drops it, and nothing can show it again.
   const [url, setUrl] = useState<string | null>(null);
+  // What the link made shows, from the answer to its creation: the sentence above follows
+  // the form and may have moved on.
+  const [madeText, setMadeText] = useState("");
   const [copied, setCopied] = useState("");
   const [again, setAgain] = useState(false);
   const [unavailable, setUnavailable] = useState<string | null>(null);
@@ -484,7 +487,10 @@ function LinkTab({ body, ready, onChanged, onScopeProblem }: TabProps) {
       setPassword("");
       setVisible(false);
       setNote("");
-      if (made.token) setUrl(`${window.location.origin}/share/${made.token}`);
+      if (made.token) {
+        setUrl(`${window.location.origin}/share/${made.token}`);
+        setMadeText(scopeText(made.resource_type, made.scope));
+      }
       onChanged();
     },
     onError: (error) => {
@@ -541,6 +547,9 @@ function LinkTab({ body, ready, onChanged, onScopeProblem }: TabProps) {
             Copy
           </button>
         </div>
+        <p data-testid="share-made" className="text-sm [overflow-wrap:anywhere]">
+          This link shows: {madeText}
+        </p>
         <p className="text-sm font-medium">This link is shown only now.</p>
         <p role="status" aria-live="polite" className={copied ? "text-sm" : "sr-only"}>
           {copied}
@@ -550,6 +559,7 @@ function LinkTab({ body, ready, onChanged, onScopeProblem }: TabProps) {
           className={linkButtonClass}
           onClick={() => {
             setUrl(null);
+            setMadeText("");
             setCopied("");
             setAgain(true);
           }}

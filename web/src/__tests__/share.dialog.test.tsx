@@ -157,6 +157,12 @@ describe("share.dialog: the series page", () => {
     expect(field.value).toBe(url);
     expect(field.readOnly).toBe(true);
     expect(within(dialog).getByText("This link is shown only now.")).toBeTruthy();
+    // What the link shows stays beside it when the form above moves on.
+    const made = within(dialog).getByTestId("share-made").textContent;
+    expect(made).toBe(`This link shows: ${sentence()}`);
+    await user.click(within(dialog).getByRole("radio", { name: "Everything" }));
+    expect(within(dialog).getByTestId("share-made").textContent).toBe(made);
+    expect(`This link shows: ${sentence()}`).not.toBe(made);
     // The live shares refresh and list the link, without its address.
     await waitFor(() => expect(within(within(dialog).getByRole("list", { name: "Shared now" })).getAllByRole("listitem")).toHaveLength(1));
     expect(within(dialog).getByRole("list", { name: "Shared now" }).textContent).not.toContain(TOKEN);

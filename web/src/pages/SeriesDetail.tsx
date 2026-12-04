@@ -150,6 +150,10 @@ export function SeriesDetail() {
   // The last chart that arrived stays on screen while the next loads or when it fails.
   const [shown, setShown] = useState<ChartResponse | null>(null);
   if (chart.data && chart.data !== shown) setShown(chart.data);
+  // Which series the chart on screen was loaded for: after a change of series the previous
+  // chart stays until the new one arrives, and its window must not go into a share.
+  const [shownFor, setShownFor] = useState<string | null>(null);
+  if (chart.data && !chart.isPlaceholderData && shownFor !== seriesId) setShownFor(seriesId);
   const range = rangeOf(shown?.window ?? null);
   const extent = rangeOf(shown?.extent ?? null);
 
@@ -219,7 +223,7 @@ export function SeriesDetail() {
                 seriesId,
                 name: s.name,
                 layer: layerOfSearch({ layer: shown?.layer ?? layer }) === CORRECTED ? "corrected" : "raw",
-                onScreen: range,
+                onScreen: shownFor === seriesId ? range : null,
               }}
             />
           )

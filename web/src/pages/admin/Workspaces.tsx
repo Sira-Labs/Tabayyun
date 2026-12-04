@@ -80,18 +80,21 @@ function WorkspaceCard({ workspace, canDelete }: { workspace: AdminWorkspace; ca
   const [name, setName] = useState(workspace.name);
   const [timezone, setTimezone] = useState(workspace.timezone);
   // Whether links without login work in the workspace (spec 040); on unless switched off.
-  const [publicLinks, setPublicLinks] = useState(workspace.public_links ?? true);
+  // Null until the checkbox is moved: an untouched one follows the workspace as it is read
+  // again, and a save of the name alone never sends the switch.
+  const [linksChoice, setLinksChoice] = useState<boolean | null>(null);
+  const publicLinks = linksChoice ?? workspace.public_links ?? true;
   const [showAccess, setShowAccess] = useState(false);
   const update = useMutation({
-    // The switch is sent only when it was moved, so that saving a name never touches it.
     mutationFn: () =>
       adminApi.updateWorkspace(workspace.id, {
         name,
         timezone,
-        ...(publicLinks !== (workspace.public_links ?? true) ? { public_links: publicLinks } : {}),
+        ...(linksChoice !== null ? { public_links: linksChoice } : {}),
       }),
     onSuccess: () => {
       setEditing(false);
+      setLinksChoice(null);
       refresh();
     },
   });
@@ -142,7 +145,7 @@ function WorkspaceCard({ workspace, canDelete }: { workspace: AdminWorkspace; ca
             <input required className={inputClass} value={timezone} onChange={(e) => setTimezone(e.target.value)} />
           </label>
           <label className="flex min-h-11 items-center gap-2 text-sm" title="Switched off, every link of this workspace stops working and none can be made; shares with people and teams stay.">
-            <input type="checkbox" checked={publicLinks} onChange={(e) => setPublicLinks(e.target.checked)} />
+            <input type="checkbox" checked={publicLinks} onChange={(e) => setLinksChoice(e.target.checked)} />
             Allow links without login
           </label>
           <button type="submit" className={buttonClass} disabled={update.isPending}>

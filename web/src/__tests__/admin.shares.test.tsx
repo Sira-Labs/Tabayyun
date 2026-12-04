@@ -211,6 +211,17 @@ describe("admin.shares", () => {
     // Opened again, the form shows what is stored.
     await user.click(within(card).getByRole("button", { name: "Edit" }));
     expect((within(card).getByRole("checkbox", { name: "Allow links without login" }) as HTMLInputElement).checked).toBe(false);
+    // Somebody else switches links on again; the list is read again while the form is open.
+    // The untouched checkbox follows, and saving the name does not send the switch.
+    state.workspaces = [{ ...state.workspaces[0]!, public_links: true }];
+    const fresh = screen.getByRole("region", { name: "New workspace" });
+    await user.type(within(fresh).getByRole("textbox", { name: "Name" }), "second");
+    await user.type(within(fresh).getByRole("textbox", { name: "Time zone" }), "UTC");
+    await user.click(within(fresh).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(within(card).queryByText(/links without login are off/)).toBeNull());
+    expect((within(card).getByRole("checkbox", { name: "Allow links without login" }) as HTMLInputElement).checked).toBe(true);
+    await user.click(within(card).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(state.requests.at(-1)!.body).toEqual({ name: "default", timezone: "UTC" }));
     view.unmount();
 
     // With links off the server refuses a link, and the dialog's Link tab says so.

@@ -29,7 +29,7 @@ import {
   subjectWords,
   windowOfChoice,
 } from "../shares";
-import { FROM, T0, TO, TOKEN, share } from "./sharesFake";
+import { FROM, TO, TOKEN, share } from "./sharesFake";
 
 // The suite runs in Asia/Riyadh: local times are three hours ahead of UTC and say so.
 const SERIES = "The raw values of the series with its profile and findings";
@@ -242,13 +242,15 @@ describe("shares.model: the doors", () => {
   });
 
   it("keeps a reader's range inside what is shared", () => {
-    const limit = { from: T0, to: T0 + 100 };
-    expect(clampRange({ from: T0 + 10, to: T0 + 20 }, limit)).toEqual({ from: T0 + 10, to: T0 + 20 });
+    // Small numbers: near the epoch in nanoseconds a step of 100 is below what a number holds.
+    const limit = { from: 1000, to: 1100 };
+    expect(clampRange({ from: 1010, to: 1020 }, limit)).toEqual({ from: 1010, to: 1020 });
     // Sticking out: the width stays and the range moves in.
-    expect(clampRange({ from: T0 - 50, to: T0 }, limit)).toEqual({ from: T0, to: T0 + 50 });
-    expect(clampRange({ from: T0 + 90, to: T0 + 150 }, limit)).toEqual({ from: T0 + 40, to: T0 + 100 });
+    expect(clampRange({ from: 950, to: 1000 }, limit)).toEqual({ from: 1000, to: 1050 });
+    expect(clampRange({ from: 1090, to: 1150 }, limit)).toEqual({ from: 1040, to: 1100 });
+    expect(clampRange({ from: 1500, to: 1560 }, limit)).toEqual({ from: 1040, to: 1100 });
     // As wide as the limit or wider: the limit.
-    expect(clampRange({ from: T0 - 500, to: T0 + 500 }, limit)).toEqual(limit);
-    expect(clampRange({ from: T0 + 500, to: T0 + 600 }, limit)).toEqual(limit);
+    expect(clampRange({ from: 500, to: 1500 }, limit)).toEqual(limit);
+    expect(clampRange({ from: 1500, to: 1600 }, limit)).toEqual(limit);
   });
 });

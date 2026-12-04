@@ -108,6 +108,9 @@ export function ShareBody({ base, password, summary }: DoorProps & { summary: Sh
   return <OverviewShare base={base} password={password} />;
 }
 
+/** A refusal (revoked, wrong password, rate limit) does not get better by asking again. */
+const retryUnlessRefused = (count: number, error: Error) => !(error instanceof ApiError && error.status < 500) && count < 1;
+
 /** The share's findings, 50 at a time. */
 function useSharedFindings({ base, password }: DoorProps) {
   return useInfiniteQuery({
@@ -115,6 +118,7 @@ function useSharedFindings({ base, password }: DoorProps) {
     queryFn: ({ pageParam }) => doorOf(base, password).findings(pageParam),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor,
+    retry: retryUnlessRefused,
   });
 }
 
@@ -195,14 +199,15 @@ function SeriesShare({ base, password }: DoorProps) {
   const { ref: sizer, width } = useRequestWidth();
   const [asked, setAsked] = useState<Range | null>(null);
   const [selected, setSelected] = useState<string | undefined>(undefined);
-  const series = useQuery({ queryKey: [...key, "series"], queryFn: () => doorOf(base, password).series() });
+  const series = useQuery({ queryKey: [...key, "series"], queryFn: () => doorOf(base, password).series(), retry: retryUnlessRefused });
   const chart = useQuery({
     queryKey: [...key, "chart", asked?.from, asked?.to, width],
     queryFn: () => doorOf(base, password).chart(asked, width!),
     enabled: width !== null,
     placeholderData: keepPreviousData,
+    retry: retryUnlessRefused,
   });
-  const profile = useQuery({ queryKey: [...key, "profile"], queryFn: () => doorOf(base, password).profile() });
+  const profile = useQuery({ queryKey: [...key, "profile"], queryFn: () => doorOf(base, password).profile(), retry: retryUnlessRefused });
   const findings = useSharedFindings({ base, password });
 
   // The last chart that arrived stays on screen while the next loads or when it fails.
@@ -320,7 +325,7 @@ function FindingsShare(door: DoorProps) {
 
 /** An overview share: tiles, worst series, findings per day and sources, none of them a link. */
 function OverviewShare({ base, password }: DoorProps) {
-  const overview = useQuery({ queryKey: ["share", doorKey(base), "overview"], queryFn: () => doorOf(base, password).overview() });
+  const overview = useQuery({ queryKey: ["share", doorKey(base), "overview"], queryFn: () => doorOf(base, password).overview(), retry: retryUnlessRefused });
   const data = overview.data;
   return (
     <section aria-label="Shared overview" className="space-y-6">

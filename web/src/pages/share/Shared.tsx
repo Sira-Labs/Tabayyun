@@ -78,7 +78,7 @@ function GrantReader({ shareId }: { shareId: string }) {
           </button>
         </div>
       )}
-      {data && (
+      {data && !refusal && (
         <>
           <ShareBanner summary={data} />
           <ShareBody base={base} password={null} summary={data} />
