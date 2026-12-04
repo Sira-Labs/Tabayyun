@@ -1857,3 +1857,121 @@ async def test_public_links_switch(lab):
     # A new workspace has links on.
     created = await lab.alice.post("/api/admin/workspaces", json={"name": "third"})
     assert created.status_code == 201 and created.json()["public_links"] is True
+
+
+# The subjects of a grant (spec 041)
+
+
+async def test_subjects_search_users_and_teams(lab):
+    lab.team(name="Contractors")
+    lab.team(name="Maintenance 100%", team_id=uuid.uuid4())
+    lab.team(name="b_team", team_id=uuid.uuid4())
+    url = "/api/shares/subjects"
+
+    async def found(q: str | None = None) -> tuple[list[str], list[str]]:
+        r = await lab.alice.get(url, params=None if q is None else {"q": q})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert set(body) == {"users", "teams"}
+        assert all(set(u) == {"id", "name", "email"} for u in body["users"])
+        assert all(set(t) == {"id", "name"} for t in body["teams"])
+        return [u["name"] for u in body["users"]], [t["name"] for t in body["teams"]]
+
+    # Without `q`: the org's members by name, never the bootstrap user or another org's.
+    assert await found() == (["adam", "alice", "mia", "ned"], ["b_team", "Contractors", "Maintenance 100%"])
+    listed = (await lab.alice.get(url)).json()
+    assert [u["id"] for u in listed["users"]] == [str(ADAM), str(ALICE), str(MIA), str(NED)]
+    assert listed["users"][0]["email"] == "adam@example.test"
+    # The name or the email, anywhere in it, whatever the case; trimmed.
+    assert await found("MI") == (["mia"], [])
+    assert await found("  ned@EXAMPLE ") == (["ned"], [])
+    assert await found("a") == (
+        ["adam", "alice", "mia", "ned"],  # every email holds an "a"
+        ["b_team", "Contractors", "Maintenance 100%"],
+    )
+    assert await found("contr") == ([], ["Contractors"])
+    # `%`, `_` and `\` are searched for, not patterns.
+    assert await found("%") == ([], ["Maintenance 100%"])
+    assert await found("_") == ([], ["b_team"])
+    assert await found("\\") == ([], [])
+    assert await found("nobody-of-that-name") == ([], [])
+    assert await found("   ") == await found()
+    # A disabled member is not offered, as `create` would refuse them.
+    lab.env.sql("UPDATE users SET disabled_at = now() WHERE id = :u", u=MIA)
+    assert (await found())[0] == ["adam", "alice", "ned"]
+    assert await found("mia") == ([], [])
+    # At most 100 characters.
+    assert (await lab.alice.get(url, params={"q": "x" * 100})).status_code == 200
+    assert (await lab.alice.get(url, params={"q": "x" * 101})).status_code == 422
+    # At most 20 of each, by name.
+    for i in range(25):
+        user = uuid.uuid4()
+        lab.env.sql(
+            "INSERT INTO users (id, email, display_name) VALUES (:i, :e, :n)",
+            i=user,
+            e=f"zed{i:02d}@example.test",
+            n=f"zed {i:02d}",
+        )
+        lab.env.sql(
+            "INSERT INTO org_memberships (org_id, user_id, role) VALUES (:o, :u, 'member')",
+            o=DEFAULT_ORG_ID,
+            u=user,
+        )
+        lab.team(name=f"zone {i:02d}", team_id=uuid.uuid4())
+    users, teams = await found("z")
+    assert users == [f"zed {i:02d}" for i in range(20)]
+    assert teams == [f"zone {i:02d}" for i in range(20)]
+    assert len((await found())[0]) == 20 and len((await found())[1]) == 20
+    # Who is found can be granted to.
+    picked = (await lab.alice.get(url, params={"q": "ned"})).json()["users"][0]["id"]
+    assert picked == str(NED)
+    assert (await lab.grant(NED))["subject"]["name"] == "ned"
+
+
+async def test_subjects_roles_and_other_org(lab):
+    lab.team(name="contractors")
+    url = "/api/shares/subjects"
+    lab.env.sql(
+        "INSERT INTO workspace_memberships (org_id, workspace_id, user_id, role) "
+        "VALUES (:o, :w, :u, 'editor')",
+        o=DEFAULT_ORG_ID,
+        w=DEFAULT_WORKSPACE_ID,
+        u=NED,
+    )
+    # A viewer and an editor of the workspace learn nothing about who is in the org.
+    for user in (MIA, NED):
+        async with as_user(lab, user) as client:
+            r = await client.get(url, params={"q": "a"})
+            assert (r.status_code, r.json()) == (403, {"detail": "not allowed to manage"}), user
+    # Without a role in the workspace it does not exist.
+    lab.env.sql("DELETE FROM workspace_memberships WHERE user_id = :u", u=NED)
+    async with as_user(lab, NED) as client:
+        assert (await client.get(url)).status_code == 404
+    # An org admin and the workspace's own admin search.
+    lab.env.sql(
+        "INSERT INTO workspace_memberships (org_id, workspace_id, user_id, role) "
+        "VALUES (:o, :w, :u, 'admin')",
+        o=DEFAULT_ORG_ID,
+        w=DEFAULT_WORKSPACE_ID,
+        u=NED,
+    )
+    for user in (ADAM, NED):
+        async with as_user(lab, user) as client:
+            body = (await client.get(url, params={"q": "contr"})).json()
+            assert body == {"users": [], "teams": [{"id": str(TEAM), "name": "contractors"}]}
+    # Another org finds its own people and none of ours, whatever it asks for.
+    async with as_user(lab, BOB, org=ORG_B) as bob:
+        assert (await bob.get(url)).json() == {
+            "users": [{"id": str(BOB), "name": "bob", "email": "bob@example.test"}],
+            "teams": [],
+        }
+        for q in ("alice", "example.test", "contractors", "a"):
+            body = (await bob.get(url, params={"q": q})).json()
+            assert {u["id"] for u in body["users"]} <= {str(BOB)}, q
+            assert body["teams"] == [], q
+        named = {"X-Tabayyun-Workspace": str(DEFAULT_WORKSPACE_ID)}
+        assert (await bob.get(url, headers=named)).status_code == 404
+    # Nobody signed in: no answer.
+    assert (await lab.anon.get(url)).status_code == 401
+    # The search writes nothing.
+    assert lab.share_events() == []

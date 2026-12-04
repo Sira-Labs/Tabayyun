@@ -238,6 +238,41 @@ async def list_shares(
     return ShareList(items=[ShareOut(**_fields(d, now)) for d in described], next=next_cursor)
 
 
+class SubjectUser(BaseModel):
+    id: str
+    name: str
+    email: str
+
+
+class SubjectTeam(BaseModel):
+    id: str
+    name: str
+
+
+class SubjectsOut(BaseModel):
+    """Who a grant can go to: active members and teams of the org."""
+
+    users: list[SubjectUser]
+    teams: list[SubjectTeam]
+
+
+# Declared before `/{share_id}`, which would otherwise take "subjects" for an id.
+@router.get("/subjects", response_model=SubjectsOut)
+async def list_subjects(
+    session: SessionDep,
+    scope: ManageScope,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+) -> SubjectsOut:
+    """Who a grant can go to (spec 041): the org's active members and its teams whose name or
+    email contains `q`, case-insensitively, at most 20 of each by name; without `q` the first
+    20 of each."""
+    found = await service.subjects(session, scope.org_id, q)
+    return SubjectsOut(
+        users=[SubjectUser(id=str(i), name=name, email=email) for i, name, email in found.users],
+        teams=[SubjectTeam(id=str(i), name=name) for i, name in found.teams],
+    )
+
+
 @router.get("/{share_id}", response_model=ShareOut)
 async def get_share(share_id: str, session: SessionDep, scope: ManageScope) -> ShareOut:
     """One share of the workspace."""

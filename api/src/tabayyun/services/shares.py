@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 import structlog
-from sqlalchemy import and_, or_, select, text, tuple_, update
+from sqlalchemy import and_, func, or_, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -42,6 +42,8 @@ from tabayyun.services.pagination import decode_keyset, encode_keyset
 log = structlog.get_logger()
 
 PAGE = 50
+# How many users and how many teams a subject search answers with.
+SUBJECTS_LIMIT = 20
 SUPPORTED_ROLE = "viewer"
 LIVE_GRANT_INDEX = "uq_shares_live_grant"
 StateFilter = Literal["active", "ended", "all"]
@@ -537,6 +539,51 @@ async def describe(session: AsyncSession, shares: Sequence[Share]) -> list[Descr
             )
         )
     return described
+
+
+@dataclass(frozen=True)
+class Subjects:
+    """Who a grant can go to: users `(id, name, email)` and teams `(id, name)` of the org."""
+
+    users: list[tuple[uuid.UUID, str, str]]
+    teams: list[tuple[uuid.UUID, str]]
+
+
+def _contains(q: str) -> str:
+    """`q` as a LIKE pattern that matches it literally anywhere (escape character `\\`)."""
+    escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+async def subjects(session: AsyncSession, org_id: uuid.UUID, q: str | None) -> Subjects:
+    """The org's active members (not disabled, not the bootstrap user) and its teams whose
+    name or email contains `q`, case-insensitively; without `q`, the first of each. By name
+    (whatever its case), at most `SUBJECTS_LIMIT` of each: the same people and teams `create` accepts."""
+    users = (
+        select(User.id, User.display_name, User.email)
+        .join(OrgMembership, OrgMembership.user_id == User.id)
+        .where(
+            OrgMembership.org_id == org_id,
+            User.disabled_at.is_(None),
+            User.id != BOOTSTRAP_USER_ID,
+        )
+    )
+    teams = select(Team.id, Team.name).where(Team.org_id == org_id)
+    wanted = (q or "").strip()
+    if wanted:
+        pattern = _contains(wanted)
+        users = users.where(
+            or_(User.display_name.ilike(pattern, escape="\\"), User.email.ilike(pattern, escape="\\"))
+        )
+        teams = teams.where(Team.name.ilike(pattern, escape="\\"))
+    found_users = await session.execute(
+        users.order_by(func.lower(User.display_name), User.email, User.id).limit(SUBJECTS_LIMIT)
+    )
+    found_teams = await session.execute(teams.order_by(func.lower(Team.name), Team.id).limit(SUBJECTS_LIMIT))
+    return Subjects(
+        users=[(row_id, name, email) for row_id, name, email in found_users],
+        teams=[(row_id, name) for row_id, name in found_teams],
+    )
 
 
 async def change(

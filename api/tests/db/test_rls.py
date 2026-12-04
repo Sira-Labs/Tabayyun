@@ -815,6 +815,12 @@ async def test_other_org_cannot_manage_shares(seed, app_for):
     named = app_for(USER_B, ORG_B, DEFAULT_WORKSPACE_ID)
     assert (await _call(named, "GET", "/api/shares")).status_code == 404
     assert (await _call(named, "DELETE", f"/api/shares/{seed.a['share']}")).status_code == 404
+    # Spec 041: the subject search names org B's own people and teams, none of org A's.
+    subjects = (await _call(b, "GET", "/api/shares/subjects")).json()
+    found = {s["id"] for s in subjects["users"] + subjects["teams"]}
+    assert str(USER_B) in found
+    assert not found & {str(VIEWER), str(BYSTANDER), str(TEAM_A), str(BOOTSTRAP_USER_ID)}
+    assert (await _call(named, "GET", "/api/shares/subjects")).status_code == 404
     theirs = {"resource_type": "series", "resource_id": seed.a["series"], "subject": {"type": "link"}}
     assert (await _call(b, "POST", "/api/shares", theirs)).status_code == 404
     assert (await _call(named, "POST", "/api/shares", theirs)).status_code == 404
