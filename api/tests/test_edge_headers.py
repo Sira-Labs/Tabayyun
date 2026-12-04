@@ -25,10 +25,34 @@ CSP_DIRECTIVES = {
 }
 
 
+# What the page of a share link is served with besides (spec 041): its URL holds the token.
+SHARE_PAGE = {
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex",
+    "Cache-Control": "no-store",
+}
+
+
+def block(opener: str) -> str:
+    """The body of the one block of the Caddyfile that `opener` (e.g. `header {`) opens."""
+    found = re.findall(
+        rf"^\t{re.escape(opener)}\n(.*?)^\t\}}\s*$", CADDYFILE.read_text(), flags=re.MULTILINE | re.DOTALL
+    )
+    assert len(found) == 1, opener
+    return str(found[0])
+
+
+def pairs(body: str) -> list[tuple[str, str]]:
+    """`Name "value"` lines of a header block."""
+    return re.findall(r'^\s+([A-Z][A-Za-z-]+) "([^"]*)"\s*$', body, flags=re.MULTILINE)
+
+
 def headers() -> dict[str, str]:
-    """`Name "value"` lines of the Caddyfile's header block."""
-    text = CADDYFILE.read_text()
-    return dict(re.findall(r'^\s+([A-Z][A-Za-z-]+) "([^"]*)"\s*$', text, flags=re.MULTILINE))
+    """The headers of every page but a share link's: the site's `header` block without a
+    matcher and the one for every path but `/share/*`."""
+    found = pairs(block("header {")) + pairs(block("header @notshare {"))
+    assert len(found) == len(dict(found)), "a header is set twice"
+    return dict(found)
 
 
 def test_required_headers_are_set():
@@ -51,6 +75,25 @@ def test_permissions_policy_denies_device_access():
     policy = headers()["Permissions-Policy"]
     for feature in ("camera", "microphone", "geolocation", "payment", "usb"):
         assert f"{feature}=()" in policy
+
+
+def test_the_share_page_is_not_referred_indexed_or_cached():
+    """`/share/*` (spec 041): the three headers, for that path only. Its `Referrer-Policy`
+    takes the place of the site's, which is set for every other path: two matchers that
+    exclude each other, so the header is never sent twice and no order decides."""
+    text = CADDYFILE.read_text()
+    assert re.search(r"^\t@share path /share/\*\s*$", text, flags=re.MULTILINE)
+    assert re.search(r"^\t@notshare not path /share/\*\s*$", text, flags=re.MULTILINE)
+    share = pairs(block("header @share {"))
+    assert dict(share) == SHARE_PAGE and len(share) == len(SHARE_PAGE)
+    assert pairs(block("header @notshare {")) == [("Referrer-Policy", REQUIRED["Referrer-Policy"])]
+    # Deferred, so that it replaces the api's own value on a proxied response (spec 015).
+    assert re.search(r"^\s+defer\s*$", block("header @notshare {"), flags=re.MULTILINE)
+    # The block without a matcher, which is on every response, sets none of the three.
+    assert not set(SHARE_PAGE) & set(dict(pairs(block("header {"))))
+    # Each matcher is defined once and used once.
+    assert len(re.findall(r"@share\b", text)) == 2
+    assert len(re.findall(r"@notshare\b", text)) == 2
 
 
 def test_server_header_is_removed():

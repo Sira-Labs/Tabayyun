@@ -50,7 +50,7 @@ describe("Admin: workspaces", () => {
     stubFetch(adminRoute(adminState()), { me: { ...ME, role: "member" }, workspaces: [{ id: "w1", name: "default", timezone: "UTC", created_at: "2026-10-01T00:00:00Z", role: "admin" }] });
     renderApp("/admin");
     const nav = await screen.findByRole("navigation", { name: "Admin sections" });
-    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Workspaces", "Publish targets", "Audit log"]);
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Workspaces", "Publish targets", "Shares", "Audit log"]);
     expect(await screen.findByRole("region", { name: /default/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Create" })).toBeNull();
     await waitFor(() => expect(screen.queryByRole("button", { name: "Delete" })).toBeNull());

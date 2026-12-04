@@ -6,6 +6,7 @@ import { ErrorLine } from "../admin/ui";
 import { mutedClass } from "../suites/parts";
 import { FindingsPerDay } from "./FindingsChart";
 import { OverviewFilters } from "./Filters";
+import { ShareButton } from "../share/ShareDialog";
 import { SourcesStrip } from "./Sources";
 import { ScoreTiles } from "./Tiles";
 import { WorstSeries } from "./Worst";
@@ -64,9 +65,12 @@ export function Overview() {
 
   return (
     <section aria-labelledby="overview-heading" className="space-y-6">
-      <h1 id="overview-heading" className="text-lg font-semibold">
-        Overview
-      </h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 id="overview-heading" className="text-lg font-semibold">
+          Overview
+        </h1>
+        <ShareButton target={{ type: "overview", search }} />
+      </div>
       <OverviewFilters search={search} onChange={change} />
       {overview.isPending && <p>Loading the overview…</p>}
       <ErrorLine error={overview.error} prefix="Could not load the overview" />

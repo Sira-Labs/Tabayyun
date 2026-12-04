@@ -11,11 +11,12 @@ export function Brand() {
   );
 }
 
-/** Page frame without navigation, for sign-in and "no access". */
-export function PlainFrame({ children }: { children: React.ReactNode }) {
+/** Page frame without navigation, for sign-in and "no access"; `wide` for the page of a share
+ * link (spec 041), which holds a chart. */
+export function PlainFrame({ children, wide = false }: { children: React.ReactNode; wide?: boolean }) {
   return (
     <div className="min-h-dvh bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <main id="main" className="mx-auto flex max-w-md flex-col gap-6 px-4 py-12">
+      <main id="main" className={`mx-auto flex flex-col gap-6 px-4 ${wide ? "max-w-5xl py-6" : "max-w-md py-12"}`}>
         <Brand />
         {children}
       </main>

@@ -117,12 +117,33 @@ const adminRoute = createRoute({
   component: Admin,
 });
 
+// What was shared with the caller (spec 041): the list and the reader, inside the shell. They
+// load on their first visit, and render for a member without any workspace.
+const sharedRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/shared",
+  component: lazyRouteComponent(() => import("./pages/share/Shared"), "SharedWithMe"),
+});
+const sharedReaderRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/shared/$shareId",
+  component: lazyRouteComponent(() => import("./pages/share/Shared"), "SharedReader"),
+});
+
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/login",
   validateSearch: (search: Record<string, unknown>): { next?: string } =>
     typeof search.next === "string" ? { next: search.next } : {},
   component: Login,
+});
+
+// The page of a share link (spec 041): outside the signed-in layout, as /login is. It asks
+// for no session and shows no navigation; its 401 is a password form, not the login page.
+const shareLinkRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/share/$token",
+  component: lazyRouteComponent(() => import("./pages/share/LinkPage"), "LinkPage"),
 });
 
 export const routeTree = rootRoute.addChildren([
@@ -148,17 +169,21 @@ export const routeTree = rootRoute.addChildren([
     findingsRoute,
     accountRoute,
     adminRoute,
+    sharedRoute,
+    sharedReaderRoute,
   ]),
   loginRoute,
+  shareLinkRoute,
 ]);
 
 /** The app router; tests pass a memory history. A 401 from any API call goes to /login with
- * the current path as `next`. */
+ * the current path as `next`; never from the page of a share link, whose requests are
+ * anonymous and whose address holds a token that must not travel on as `next`. */
 export function makeRouter(history?: RouterHistory) {
   const router = createRouter({ routeTree, history, defaultPreload: "intent" });
   setUnauthorizedHandler(() => {
     const { pathname, href } = router.state.location;
-    if (pathname !== "/login") void router.navigate({ to: "/login", search: { next: href } });
+    if (pathname !== "/login" && !pathname.startsWith("/share/")) void router.navigate({ to: "/login", search: { next: href } });
   });
   return router;
 }
