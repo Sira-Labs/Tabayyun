@@ -11,6 +11,8 @@ RUN pnpm build
 # Caddy serves the static SPA with security headers and proxies /api to the API container.
 FROM caddy:2-alpine AS web
 COPY deploy/caddy/Caddyfile /etc/caddy/Caddyfile
+# A Caddyfile that does not load must fail the build, not the container on a server.
+RUN caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 COPY --from=build /app/dist /srv
 # /version.json names the commit this image was built from; the release workflow reads it to
 # confirm a deploy went live. After the SPA build so a new commit keeps the build cached.

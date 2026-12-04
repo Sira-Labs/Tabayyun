@@ -26,11 +26,28 @@
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
-		Referrer-Policy "strict-origin-when-cross-origin"
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
 		Cross-Origin-Opener-Policy "same-origin"
 		Cross-Origin-Resource-Policy "same-origin"
 		-Server
+	}
+
+	# The page of a share link (spec 041): its URL holds the link's token. The page's own
+	# requests must not send it on as a referrer, a crawler must not index it and no cache may
+	# keep it. The two matchers exclude each other, so one Referrer-Policy is sent whichever
+	# block Caddy runs first.
+	@share path /share/*
+	header @share {
+		Referrer-Policy "no-referrer"
+		X-Robots-Tag "noindex"
+		Cache-Control "no-store"
+	}
+	@notshare not path /share/*
+	header @notshare {
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# Written when the response goes out, as the block above is (its -Server defers it): the
+		# api's own Referrer-Policy is replaced, not sent beside this one (spec 015).
+		defer
 	}
 
 	@api path /api/* /healthz
