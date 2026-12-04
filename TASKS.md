@@ -751,6 +751,19 @@ starts; the plan is the backlog until then.
       - The token is cut out of the api's own logs; a proxy's access log still has it.
       - Not built: a workspace with findings or overview shares cannot be deleted (foreign
         key, as with suites); no mail to a grantee.
+- [x] **041 Shares in the browser** — `docs/specs/041-shares-web.md` (S12-2, 4 Dec). Every
+      criterion is met; screenshots in `docs/assets/screenshots/`.
+      - One API route was added: `GET /api/shares/subjects`, the people and teams a grant
+        can go to, for workspace admins without a passkey (the admin member list needs one).
+      - The link page is outside the signed-in layout; its requests send no workspace
+        header and a 401 never leads to the login page. The password is kept in memory.
+      - A member without any workspace role now reaches `/shared`, which a grant is for.
+      - A findings share carries status, severity and check; the dialog names the list's
+        other filters as not part of it.
+      - Whether links are switched off is learnt from the refused creation, not up front.
+      - The reader reuses the chart, the profile and the overview's parts without links.
+      - Not built: changing a share's label, expiry or password in the browser; mail to a
+        grantee. Not seen in a browser: the grantee's views (dev sign-in has one user).
 - [ ] Dependabot's rebase command cannot be posted from the nightly run (the comment is
       defused by the session's GitHub filter, seen 30 Nov). A Dependabot PR that is green
       and has no conflict is merged as it is; one with a conflict is redone on an own

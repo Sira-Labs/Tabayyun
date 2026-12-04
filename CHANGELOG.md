@@ -14,8 +14,14 @@ All notable changes to this project are documented here. The format follows
   expires (`TABAYYUN_SHARE_LINK_TTL`, at most `TABAYYUN_SHARE_LINK_MAX_TTL`), can have a
   password and can be revoked; only a keyed hash of its token is stored. Links can be
   switched off per workspace. Creation, change, revocation and every link view are in the
-  audit log; the `expire_shares` job closes shares that have run out. API only: the share
-  dialog and the link page follow.
+  audit log; the `expire_shares` job closes shares that have run out.
+- Shares in the browser (spec 041): a "Share" button on a series, on the findings list and
+  on the overview opens a dialog with People and Link; it says what the share will show
+  and shows a new link once, with a copy button. `/share/{token}` is a page without login
+  and without navigation, with a banner naming what is shared, by which workspace and
+  until when. Grantees find their grants under "Shared with me". Admin → Shares lists and
+  revokes a workspace's shares, and a workspace can switch links off. The edge serves
+  `/share/*` with `no-referrer`, `noindex` and `no-store`.
 
 ## [0.5.0] - 2026-12-01
 

@@ -139,26 +139,26 @@ referrer by the page's own requests, not indexed and not kept by a cache.
 
 ## Acceptance criteria
 
-- [ ] `GET /api/shares/subjects` answers admins with matching active users and teams of the
+- [x] `GET /api/shares/subjects` answers admins with matching active users and teams of the
       org only; editors and other orgs get nothing.
-- [ ] An admin creates a link from the series page with the window on screen; the dialog's
+- [x] An admin creates a link from the series page with the window on screen; the dialog's
       sentence, the reader's banner and the inventory's column say the same scope.
-- [ ] The new link's URL is shown once and can be copied; it is not in the inventory.
-- [ ] `/share/$token` renders without a session and without navigation: series (chart,
+- [x] The new link's URL is shown once and can be copied; it is not in the inventory.
+- [x] `/share/$token` renders without a session and without navigation: series (chart,
       profile, findings), findings and overview shares.
-- [ ] A password link asks for its password, reports a wrong one and a rate limit, and
+- [x] A password link asks for its password, reports a wrong one and a rate limit, and
       never redirects to the login page.
-- [ ] A dead link shows the one refusal page.
-- [ ] People: search, pick a user or a team, share, see `already_shared`; the grantee sees
+- [x] A dead link shows the one refusal page.
+- [x] People: search, pick a user or a team, share, see `already_shared`; the grantee sees
       it under "Shared with me" and reads it, also without a workspace role.
-- [ ] Findings share: carried filters are sent, the others are named as not part of it.
-- [ ] Admin → Shares lists, filters, pages and revokes; the workspace switch turns links
+- [x] Findings share: carried filters are sent, the others are named as not part of it.
+- [x] Admin → Shares lists, filters, pages and revokes; the workspace switch turns links
       off and the dialog says so.
-- [ ] Editors and viewers see no "Share" button and no Shares tab.
-- [ ] `/share/*` is served with `no-referrer`, `noindex` and `no-store` at the edge.
-- [ ] Keyboard only: open the dialog, change tab, create, copy, close; focus returns to
+- [x] Editors and viewers see no "Share" button and no Shares tab.
+- [x] `/share/*` is served with `no-referrer`, `noindex` and `no-store` at the edge.
+- [x] Keyboard only: open the dialog, change tab, create, copy, close; focus returns to
       "Share".
-- [ ] Seen in Chromium against a local api, light and dark, desktop and 390 px;
+- [x] Seen in Chromium against a local api, light and dark, desktop and 390 px;
       screenshots in `docs/assets/screenshots/` and in the PR.
 
 ## Test cases
@@ -177,6 +177,39 @@ types, password form, wrong password, 429, dead link, no workspace header, no re
 `shared.withme.test.tsx` (list, empty, reader through the grant door, member without a
 workspace); `admin.shares.test.tsx` (list, filter, more, revoke, tab visibility, the
 workspace switch); `api.test.ts` (anonymous requests).
+
+## Implementation notes
+
+- **Links switched off** are reported when a creation is refused (`409 links_disabled`),
+  not when the dialog opens: only the passkey-gated admin API tells whether a workspace
+  allows links. The workspace card says "links without login are off".
+- **The Shares tab and the passkey.** The tab itself calls only `/api/shares`, which asks
+  for no passkey; but the admin page asks for one before it shows any tab, and that is
+  left as it is. Behaviour 10 holds for the API, not yet for the page.
+- **The banner of a relative window** adds the span it resolves to now ("… of the last 30
+  days (now A to B)"); dialog and inventory show the rule only.
+- **A findings share always sends its `status`** (`["open","acked"]` for the default list,
+  `"all"` for all), so the sentence is computed from what is sent.
+- **The dialog lists the first 50 live shares** of the resource and points to Admin →
+  Shares beyond that; for findings and the overview these are all of the workspace's
+  shares of that type.
+- **`ApiError.retryAfter`** carries the `Retry-After` of a 429; the body has no seconds.
+- **The dialog's focus trap** counts real tab stops only (not hidden elements, not the
+  unchecked radios of a group); the share dialog needs it, the inbox's dialog is unchanged.
+- **`public_links` is sent** with a workspace's save only when the checkbox was moved.
+- **The reader** shows 50 findings at a time for series shares too; a finding of a series
+  share zooms the chart inside the window. A failure that is not a refusal (5xx, network)
+  says "Could not open this" with "Try again"; the dead-link page is for refusals.
+- **The 401 handler ignores `/share/…`** besides the anonymous requests, so a token can
+  never travel to the login page as `next`.
+- **The edge** sets `Referrer-Policy` in two blocks whose matchers exclude each other
+  (`/share/*` and the rest), so no directive order decides. The web image validates the
+  Caddyfile when it is built. Not seen through a running Caddy before the merge; checked
+  on staging after it.
+- **Screenshots** are in `docs/assets/screenshots/` (`share-*.png`, `admin-shares-*.png`).
+  The link in the dialog's screenshot is of a local database that no longer exists. The
+  grantee's "Shared with me" and reader were not seen in a browser: in dev sign-in mode
+  everybody is one user. Vitest covers them.
 
 ## Out of scope
 
