@@ -136,7 +136,7 @@ export const adminApi = {
   workspaces: () => apiGet<AdminWorkspace[]>("/api/admin/workspaces"),
   createWorkspace: (name: string, timezone: string) =>
     apiSend<AdminWorkspace>("POST", "/api/admin/workspaces", { name, timezone }),
-  updateWorkspace: (workspaceId: string, body: { name?: string; timezone?: string }) =>
+  updateWorkspace: (workspaceId: string, body: { name?: string; timezone?: string; public_links?: boolean }) =>
     apiSend<AdminWorkspace>("PATCH", `/api/admin/workspaces/${id(workspaceId)}`, body),
   deleteWorkspace: (workspaceId: string) => apiSend<void>("DELETE", `/api/admin/workspaces/${id(workspaceId)}`),
   access: (workspaceId: string) => apiGet<Access>(`/api/admin/workspaces/${id(workspaceId)}/access`),

@@ -5,16 +5,23 @@ import { WORKSPACE_HEADER, currentWorkspaceId, type Workspace } from "./workspac
 
 const HEADERS = { Accept: "application/json", "X-Tabayyun-Request": "1" };
 
-/** A non-2xx answer; `message` is the server's detail when it sent one, `body` its parsed JSON. */
+/** A non-2xx answer; `message` is the server's detail when it sent one, `body` its parsed JSON,
+ * `retryAfter` the seconds of its `Retry-After` header (a 429) or null. */
 export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
     public readonly body: unknown = null,
+    public readonly retryAfter: number | null = null,
   ) {
     super(message);
   }
 }
+
+/** What a single request may change (spec 041): more headers, and `anonymous` for a request
+ * that is nobody's: it names no workspace, and its 401 is the caller's to handle, not a
+ * reason to go to the login page. */
+export type RequestOptions = { headers?: Record<string, string>; anonymous?: boolean };
 
 // Called on any 401: the router sends the user to /login with the current path (spec 013).
 let onUnauthorized: (() => void) | null = null;
@@ -65,21 +72,29 @@ function baseHeaders(): Record<string, string> {
   return workspace ? { ...HEADERS, [WORKSPACE_HEADER]: workspace } : HEADERS;
 }
 
+/** The seconds a `Retry-After` header names, or null. */
+function retryAfterOf(res: Response): number | null {
+  const seconds = Number(res.headers.get("Retry-After") ?? "");
+  return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : null;
+}
+
 /** Fetch with the CSRF and workspace headers; throws ApiError with the server's detail. A 401
- * also triggers the unauthorized handler. */
-async function send(path: string, init: RequestInit = {}): Promise<Response> {
-  const res = await fetch(path, { credentials: "same-origin", ...init, headers: { ...baseHeaders(), ...init.headers } });
+ * also triggers the unauthorized handler. An anonymous request carries no workspace and
+ * leaves its 401 to the caller. */
+async function send(path: string, init: RequestInit = {}, options: RequestOptions = {}): Promise<Response> {
+  const base = options.anonymous ? HEADERS : baseHeaders();
+  const res = await fetch(path, { credentials: "same-origin", ...init, headers: { ...base, ...init.headers, ...options.headers } });
   if (!res.ok) {
     const body = await res.text();
-    if (res.status === 401) onUnauthorized?.();
-    throw new ApiError(res.status, errorMessage(body, `${res.status} ${res.statusText}`.trim()), parseJson(body));
+    if (res.status === 401 && !options.anonymous) onUnauthorized?.();
+    throw new ApiError(res.status, errorMessage(body, `${res.status} ${res.statusText}`.trim()), parseJson(body), retryAfterOf(res));
   }
   return res;
 }
 
 /** Fetch JSON; 204 resolves to undefined. */
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await send(path, init);
+async function request<T>(path: string, init: RequestInit = {}, options: RequestOptions = {}): Promise<T> {
+  const res = await send(path, init, options);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
@@ -91,17 +106,21 @@ export async function apiBlob(path: string): Promise<{ blob: Blob; headers: Head
 }
 
 /** GET a JSON resource. */
-export function apiGet<T>(path: string): Promise<T> {
-  return request<T>(path);
+export function apiGet<T>(path: string, options?: RequestOptions): Promise<T> {
+  return request<T>(path, {}, options);
 }
 
 /** Send a JSON body with an unsafe method. */
-export function apiSend<T>(method: "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
-  return request<T>(path, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+export function apiSend<T>(method: "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown, options?: RequestOptions): Promise<T> {
+  return request<T>(
+    path,
+    {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    },
+    options,
+  );
 }
 
 /** Query string from the defined parameters, with a leading `?` or empty. */

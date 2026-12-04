@@ -33,7 +33,8 @@ function LiveEvents({ workspaceId }: { workspaceId: string | null }) {
 /** Page frame of the signed-in app: checks the session (spec 013) and picks the workspace
  * (spec 014), then the header with navigation, the workspace, the user and sign-out, the
  * route, and the API status. A 401 goes to /login (the API client's handler); a user without
- * access sees "No access yet", a member without a workspace "No workspace yet". */
+ * access sees "No access yet", a member without a workspace "No workspace yet" (but the
+ * admin panel and "Shared with me", which need none). */
 export function Layout() {
   const me = useQuery({ queryKey: ["me"], queryFn: authApi.me, retry: false, staleTime: 60_000 });
   const workspaces = useQuery({
@@ -44,7 +45,10 @@ export function Layout() {
   });
   const version = useQuery({ queryKey: ["version"], queryFn: () => apiGet<Version>("/api/version") });
   const [signOutError, setSignOutError] = useState<string | null>(null);
-  const onAdmin = useRouterState({ select: (state) => state.location.pathname.startsWith("/admin") });
+  // The admin panel and what was shared with the caller (spec 041) need no workspace.
+  const needsNoWorkspace = useRouterState({
+    select: (state) => /^\/(admin|shared)(\/|$)/.test(state.location.pathname),
+  });
 
   const denied = noAccessEmail(me.error);
   if (denied !== undefined) return <NoAccess email={denied} />;
@@ -96,6 +100,9 @@ export function Layout() {
             <Link to="/alerts" className={navClass} activeProps={{ className: navActive }}>
               Alerts
             </Link>
+            <Link to="/shared" className={navClass} activeProps={{ className: navActive }}>
+              Shared with me
+            </Link>
             {isAdmin && (
               <Link to="/admin" className={navClass} activeProps={{ className: navActive }}>
                 Admin
@@ -137,7 +144,7 @@ export function Layout() {
           </p>
         )}
         <LiveEvents workspaceId={current?.id ?? null} />
-        {workspaces.isSuccess && !current && !onAdmin ? <NoWorkspace isAdmin={!!isAdmin} /> : <Outlet />}
+        {workspaces.isSuccess && !current && !needsNoWorkspace ? <NoWorkspace isAdmin={!!isAdmin} /> : <Outlet />}
       </main>
       <footer className="mx-auto max-w-5xl px-4 pb-6 text-xs text-slate-600 dark:text-slate-400">
         {version.isPending && "Connecting to API…"}

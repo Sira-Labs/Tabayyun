@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { Suspense, lazy, useEffect, useRef, useState, type FormEvent } from "react";
+import { Suspense, lazy, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, api } from "../api";
 import { compareSearchOfFinding } from "../compare/findings";
 import { MAX_SERIES, searchOfState } from "../compare/url";
@@ -35,6 +35,7 @@ import { formatStep } from "../timeline";
 import type { Finding, Series } from "../types";
 import { ErrorLine, inputClass, linkButtonClass, panelClass } from "./admin/ui";
 import { SeriesPicker } from "./compare/SeriesPicker";
+import { ShareButton } from "./share/ShareDialog";
 import { BaselinePanel } from "./series/BaselinePanel";
 import { Corrections, useCorrections } from "./series/Corrections";
 import { LayerSwitch } from "./series/LayerSwitch";
@@ -61,7 +62,8 @@ export function nsOfInput(value: string): number {
   return Date.parse(value) * NS_PER_MS;
 }
 
-function rangeOf(window: { from: string; to: string } | { start: string; end: string } | null): Range | null {
+/** A window of ns strings as a range. */
+export function rangeOf(window: { from: string; to: string } | { start: string; end: string } | null): Range | null {
   if (!window) return null;
   const [from, to] = "from" in window ? [window.from, window.to] : [window.start, window.end];
   return { from: Number(from), to: Number(to) };
@@ -205,7 +207,24 @@ export function SeriesDetail() {
 
   return (
     <section aria-labelledby="series-heading" className="space-y-4">
-      <SeriesHeader series={s} sourceName={source.data?.name} />
+      <SeriesHeader
+        series={s}
+        sourceName={source.data?.name}
+        actions={
+          // Admins share what is on screen (spec 041): the chart's own layer and window.
+          s && (
+            <ShareButton
+              target={{
+                type: "series",
+                seriesId,
+                name: s.name,
+                layer: layerOfSearch({ layer: shown?.layer ?? layer }) === CORRECTED ? "corrected" : "raw",
+                onScreen: range,
+              }}
+            />
+          )
+        }
+      />
       <CompareWith seriesId={seriesId} range={urlRange} />
       <ErrorLine error={series.error} prefix="Could not load the series" />
       <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
@@ -321,7 +340,7 @@ function CompareWith({ seriesId, range }: { seriesId: string; range: Range | nul
   );
 }
 
-function SeriesHeader({ series, sourceName }: { series: Series | undefined; sourceName: string | undefined }) {
+function SeriesHeader({ series, sourceName, actions }: { series: Series | undefined; sourceName: string | undefined; actions?: ReactNode }) {
   return (
     <header className="space-y-1">
       <p className="text-sm">
@@ -329,9 +348,12 @@ function SeriesHeader({ series, sourceName }: { series: Series | undefined; sour
           Series
         </Link>
       </p>
-      <h1 id="series-heading" className="text-lg font-semibold">
-        {series?.name ?? "Series"}
-      </h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 id="series-heading" className="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]">
+          {series?.name ?? "Series"}
+        </h1>
+        {actions}
+      </div>
       {series && (
         <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
           <div className="flex gap-1">
@@ -380,7 +402,7 @@ function SeriesHeader({ series, sourceName }: { series: Series | undefined; sour
 
 /** The score: "61.0", or "61.0 → 94.0 corrected" once the corrected layer is scored. Both
  * numbers of the pair come from the same scoring, so they compare. */
-function ScorePair({ series }: { series: Series }) {
+export function ScorePair({ series }: { series: Pick<Series, "latest_score" | "corrected_score"> }) {
   const corrected = series.corrected_score;
   if (!corrected) return <>{series.latest_score ? series.latest_score.overall.toFixed(1) : "—"}</>;
   return (
@@ -391,7 +413,7 @@ function ScorePair({ series }: { series: Series }) {
   );
 }
 
-type RangeBarProps = {
+export type RangeBarProps = {
   range: Range;
   extent: Range;
   onRange: (next: Range | "all") => void;
@@ -400,7 +422,7 @@ type RangeBarProps = {
 };
 
 /** Presets, From and To inputs, and Back. */
-function RangeBar({ range, extent, onRange, onBack, canGoBack }: RangeBarProps) {
+export function RangeBar({ range, extent, onRange, onBack, canGoBack }: RangeBarProps) {
   const [fromText, setFromText] = useState(localInput(range.from));
   const [toText, setToText] = useState(localInput(range.to));
   const [error, setError] = useState<string | null>(null);
@@ -465,9 +487,9 @@ function layerWords(chart: ChartResponse): string {
   return chart.layer_version ? `Corrected layer, version ${chart.layer_version}` : "Corrected layer: no correction is approved yet, so this is the raw data";
 }
 
-type LegendProps = { chart: ChartResponse; band: Band | null; series: Series; marked: boolean };
+type LegendProps = { chart: ChartResponse; band: Band | null; series: Pick<Series, "physical_min" | "physical_max">; marked: boolean };
 
-function ChartLegend({ chart, band, series, marked }: LegendProps) {
+export function ChartLegend({ chart, band, series, marked }: LegendProps) {
   const limits = series.physical_min !== null || series.physical_max !== null;
   return (
     <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
@@ -628,7 +650,7 @@ function MetadataPanel({ series: s }: { series: Series }) {
   );
 }
 
-function ProfilePanel({ profile, error }: { profile: ProfileResponse | undefined; error: unknown }) {
+export function ProfilePanel({ profile, error }: { profile: ProfileResponse | undefined; error: unknown }) {
   const p = profile?.profile;
   const counts = profile?.quality_counts;
   const total = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;

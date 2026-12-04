@@ -79,9 +79,17 @@ function WorkspaceCard({ workspace, canDelete }: { workspace: AdminWorkspace; ca
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(workspace.name);
   const [timezone, setTimezone] = useState(workspace.timezone);
+  // Whether links without login work in the workspace (spec 040); on unless switched off.
+  const [publicLinks, setPublicLinks] = useState(workspace.public_links ?? true);
   const [showAccess, setShowAccess] = useState(false);
   const update = useMutation({
-    mutationFn: () => adminApi.updateWorkspace(workspace.id, { name, timezone }),
+    // The switch is sent only when it was moved, so that saving a name never touches it.
+    mutationFn: () =>
+      adminApi.updateWorkspace(workspace.id, {
+        name,
+        timezone,
+        ...(publicLinks !== (workspace.public_links ?? true) ? { public_links: publicLinks } : {}),
+      }),
     onSuccess: () => {
       setEditing(false);
       refresh();
@@ -98,7 +106,11 @@ function WorkspaceCard({ workspace, canDelete }: { workspace: AdminWorkspace; ca
     <section aria-labelledby={headingId} className={panelClass}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id={headingId} className="font-semibold">
-          {workspace.name} <span className="text-sm font-normal text-slate-600 dark:text-slate-400">· {workspace.timezone}</span>
+          {workspace.name}{" "}
+          <span className="text-sm font-normal text-slate-600 dark:text-slate-400">
+            · {workspace.timezone}
+            {workspace.public_links === false && " · links without login are off"}
+          </span>
         </h2>
         <div className="flex gap-1">
           <button type="button" className={linkButtonClass} aria-expanded={showAccess} onClick={() => setShowAccess((v) => !v)}>
@@ -128,6 +140,10 @@ function WorkspaceCard({ workspace, canDelete }: { workspace: AdminWorkspace; ca
           <label className="flex flex-col gap-1 text-sm">
             Time zone
             <input required className={inputClass} value={timezone} onChange={(e) => setTimezone(e.target.value)} />
+          </label>
+          <label className="flex min-h-11 items-center gap-2 text-sm" title="Switched off, every link of this workspace stops working and none can be made; shares with people and teams stay.">
+            <input type="checkbox" checked={publicLinks} onChange={(e) => setPublicLinks(e.target.checked)} />
+            Allow links without login
           </label>
           <button type="submit" className={buttonClass} disabled={update.isPending}>
             Save

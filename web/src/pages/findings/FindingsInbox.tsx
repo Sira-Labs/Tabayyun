@@ -8,6 +8,7 @@ import { FilterBar } from "./FilterBar";
 import { FindingsList } from "./FindingsList";
 import { Groups, groupLabel } from "./Groups";
 import { SavedFilters } from "./SavedFilters";
+import { ShareButton } from "../share/ShareDialog";
 import { fieldClass } from "./parts";
 
 const GROUP_LABEL: Record<Grouping, string> = { check: "Check", series: "Series", asset: "Asset" };
@@ -66,6 +67,7 @@ export function FindingsInbox() {
           <a href={exportUrl(search)} download="findings.csv" className={buttonClass} onClick={exportCsv}>
             Export CSV
           </a>
+          <ShareButton target={{ type: "findings", search }} />
         </div>
       </div>
       <FilterBar search={search} onChange={change} />

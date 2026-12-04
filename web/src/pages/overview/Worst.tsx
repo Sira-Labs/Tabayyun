@@ -11,9 +11,9 @@ function Score({ value }: { value: number | null }) {
   return <span className={`tabular-nums ${value === null ? mutedClass : scoreTone(value)}`}>{scoreText(value)}</span>;
 }
 
-/** "Worst series": the series ranked by their lowest value, with links to each series and to
- * its unresolved findings in the inbox. */
-export function WorstSeries({ worst }: { worst: Overview["worst"] }) {
+/** "Worst series": the series ranked by their lowest value, each a link to its page; `plain`
+ * names them without a link, for a reader of a share (spec 041). */
+export function WorstSeries({ worst, plain = false }: { worst: Overview["worst"]; plain?: boolean }) {
   const shown = shownWords(worst.items.length, worst.n);
   return (
     <section aria-labelledby="overview-worst-heading" className="space-y-2">
@@ -39,14 +39,20 @@ export function WorstSeries({ worst }: { worst: Overview["worst"] }) {
               {worst.items.map((item) => (
                 <tr key={item.series_id} className="border-b border-slate-100 last:border-0 dark:border-slate-800">
                   <td className={cell}>
-                    <Link
-                      to="/series/$seriesId"
-                      params={{ seriesId: item.series_id }}
-                      title={`Scored ${formatLocalTime(item.computed_at)}`}
-                      className="font-medium underline-offset-2 hover:underline"
-                    >
-                      {item.name}
-                    </Link>
+                    {plain ? (
+                      <span title={`Scored ${formatLocalTime(item.computed_at)}`} className="font-medium">
+                        {item.name}
+                      </span>
+                    ) : (
+                      <Link
+                        to="/series/$seriesId"
+                        params={{ seriesId: item.series_id }}
+                        title={`Scored ${formatLocalTime(item.computed_at)}`}
+                        className="font-medium underline-offset-2 hover:underline"
+                      >
+                        {item.name}
+                      </Link>
+                    )}
                   </td>
                   <td className={`${cell} break-all font-mono text-xs`}>{item.asset_path ?? <span className={mutedClass}>—</span>}</td>
                   <td className={cell}>{metricLabel(item.metric)}</td>

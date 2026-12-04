@@ -108,23 +108,32 @@ function Legend() {
   );
 }
 
-/** The unresolved findings by severity, each linking to the inbox with that filter. */
-function Unresolved({ open }: { open: Overview["findings"]["open"] }) {
+/** The unresolved findings by severity, each linking to the inbox with that filter; `plain`
+ * shows the counts without links. */
+function Unresolved({ open, plain }: { open: Overview["findings"]["open"]; plain: boolean }) {
   return (
     <div className="flex flex-wrap items-center gap-3 text-sm">
       <span className="font-medium">Unresolved</span>
       <ul aria-label="Unresolved findings by severity" className="flex flex-wrap gap-3">
         {SEVERITIES.map((s) => (
           <li key={s}>
-            <Link
-              to="/findings"
-              search={severityFindingsSearch(s)}
-              aria-label={`${formatNumber(open[s] ?? 0)} unresolved ${s}`}
-              className="inline-flex items-center gap-1 underline-offset-2 hover:underline"
-            >
-              <SeverityBadge severity={s} />
-              <span className="tabular-nums">{formatNumber(open[s] ?? 0)}</span>
-            </Link>
+            {plain ? (
+              <span className="inline-flex items-center gap-1">
+                <SeverityBadge severity={s} />
+                <span className="tabular-nums">{formatNumber(open[s] ?? 0)}</span>
+                <span className="sr-only">unresolved</span>
+              </span>
+            ) : (
+              <Link
+                to="/findings"
+                search={severityFindingsSearch(s)}
+                aria-label={`${formatNumber(open[s] ?? 0)} unresolved ${s}`}
+                className="inline-flex items-center gap-1 underline-offset-2 hover:underline"
+              >
+                <SeverityBadge severity={s} />
+                <span className="tabular-nums">{formatNumber(open[s] ?? 0)}</span>
+              </Link>
+            )}
           </li>
         ))}
       </ul>
@@ -133,8 +142,8 @@ function Unresolved({ open }: { open: Overview["findings"]["open"] }) {
 }
 
 /** "New findings per day": a stacked bar per day by severity with its table, and the
- * unresolved counts. */
-export function FindingsPerDay({ findings }: { findings: Overview["findings"] }) {
+ * unresolved counts; `plain` leaves out the links into the inbox (a reader of a share). */
+export function FindingsPerDay({ findings, plain = false }: { findings: Overview["findings"]; plain?: boolean }) {
   const first = findings.days[0];
   const last = findings.days.at(-1);
   const max = Math.max(0, ...findings.days.map(dayTotal));
@@ -144,7 +153,7 @@ export function FindingsPerDay({ findings }: { findings: Overview["findings"] })
         New findings per day
       </h2>
       <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-        <Unresolved open={findings.open} />
+        <Unresolved open={findings.open} plain={plain} />
         <Legend />
         <div>
           <p aria-hidden="true" className={`text-xs ${mutedClass}`}>
