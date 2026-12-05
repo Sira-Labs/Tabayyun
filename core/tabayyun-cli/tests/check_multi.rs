@@ -69,6 +69,69 @@ fn check_multi_prints_per_series_reports_and_skipped_groups() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// A meter from files (spec 042): half-hourly kWh and a register read once a day, in one wide
+/// CSV whose `reg` column is empty between reads. The intervals of the second day are 10 % low.
+#[test]
+fn check_multi_runs_the_metering_checks_on_a_metering_group() {
+    let dir = scratch("metering");
+    let t0 = 1_704_067_200_i64;
+    let mut rows = vec!["ts,kwh,reg".to_string()];
+    let mut register = 5000.0;
+    rows.push(format!("{t0},,{register}"));
+    for i in 1..=4 * 48 {
+        let v = 2.0 + (i % 5) as f64;
+        register += v;
+        let day = (i - 1) / 48;
+        let kwh = if day == 1 { v * 0.9 } else { v };
+        let reg = if i % 48 == 0 { format!("{register}") } else { String::new() };
+        rows.push(format!("{},{kwh},{reg}", t0 + i * 1800));
+    }
+    let csv = dir.join("meter.csv");
+    std::fs::write(&csv, rows.join("\n") + "\n").unwrap();
+    let groups = dir.join("groups.json");
+    std::fs::write(
+        &groups,
+        r#"[{"id": "g-m7", "name": "Meter 7", "kind": "metering",
+             "members": [{"series_id": "kwh", "role": "interval"}, {"series_id": "reg", "role": "register"}]}]"#,
+    )
+    .unwrap();
+    let metas = dir.join("metas.json");
+    std::fs::write(&metas, r#"{"kwh": {"id": "kwh", "unit": "kWh"}}"#).unwrap();
+    let config = dir.join("checks.json");
+    std::fs::write(
+        &config,
+        r#"[{"id": "energy.metering.register_reconciliation"}, {"id": "energy.metering.usage_plausibility"}]"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_tabayyun"))
+        .args(["check-multi", csv.to_str().unwrap(), "--value-cols", "kwh,reg"])
+        .args(["--groups", groups.to_str().unwrap(), "--metas", metas.to_str().unwrap()])
+        .args(["--config", config.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["groups_skipped"], serde_json::json!([]));
+    let findings = json["reports"]["kwh"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let f = &findings[0];
+    assert_eq!(f["check_id"], "energy.metering.register_reconciliation");
+    let day = 86_400_000_000_000_i64;
+    assert_eq!(
+        f["window"],
+        serde_json::json!({"start": t0 * 1_000_000_000 + day, "end": t0 * 1_000_000_000 + 2 * day})
+    );
+    assert_eq!(f["evidence"]["group_id"], "g-m7");
+    assert_eq!(f["evidence"]["period_count"], 1);
+    assert!(f["summary"].as_str().unwrap().contains("does not reconcile with its register"), "{f}");
+    assert!(json["reports"]["reg"]["findings"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["reports"]["reg"]["skipped"],
+        serde_json::json!([{"check_id": "energy.metering.usage_plausibility", "missing": "not a metering series"}])
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
 #[test]
 fn check_multi_rejects_invalid_groups_and_unknown_columns() {
     let dir = scratch("errors");

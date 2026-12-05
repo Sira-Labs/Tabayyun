@@ -227,9 +227,40 @@ pub fn format_duration(ns: i64) -> String {
     }
 }
 
+/// An instant as UTC text for a summary: `2024-01-03` at midnight, else `2024-01-03 06:30Z`
+/// (seconds are dropped).
+pub fn format_utc(ns: i64) -> String {
+    let days = ns.div_euclid(NS_PER_DAY);
+    let minutes = ns.rem_euclid(NS_PER_DAY) / NS_PER_MIN;
+    // Civil date from days since 1970-01-01 (proleptic Gregorian, 400-year eras from 0000-03-01).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    if minutes == 0 {
+        format!("{year:04}-{month:02}-{day:02}")
+    } else {
+        format!("{year:04}-{month:02}-{day:02} {:02}:{:02}Z", minutes / 60, minutes % 60)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_instants_as_utc_text() {
+        assert_eq!(format_utc(0), "1970-01-01");
+        assert_eq!(format_utc(1_704_067_200 * NS_PER_SEC), "2024-01-01");
+        assert_eq!(format_utc(1_709_188_200 * NS_PER_SEC), "2024-02-29 06:30Z");
+        assert_eq!(format_utc(1_735_689_599 * NS_PER_SEC), "2024-12-31 23:59Z");
+        assert_eq!(format_utc(-NS_PER_DAY), "1969-12-31");
+    }
 
     #[test]
     fn range_ends_are_exclusive_except_end_of_time() {

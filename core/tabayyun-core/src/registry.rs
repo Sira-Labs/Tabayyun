@@ -143,6 +143,7 @@ impl Registry {
             checks::distribution_drift::ID,
             checks::changepoint::ID,
             checks::seasonality_break::ID,
+            checks::usage_plausibility::ID,
         ]
     }
 
@@ -189,6 +190,9 @@ impl Registry {
             }
             checks::changepoint::ID => parse::<checks::changepoint::Changepoint>(id, params),
             checks::seasonality_break::ID => parse::<checks::seasonality_break::SeasonalityBreak>(id, params),
+            checks::usage_plausibility::ID => {
+                parse::<checks::usage_plausibility::UsagePlausibility>(id, params)
+            }
             other => Err(Error::UnknownCheck(other.to_string())),
         }
     }
@@ -227,6 +231,13 @@ impl Registry {
                 d::<checks::redundant_disagreement::RedundantDisagreement>()
             }
             checks::balance_residual::ID => d::<checks::balance_residual::BalanceResidual>(),
+            checks::usage_plausibility::ID => d::<checks::usage_plausibility::UsagePlausibility>(),
+            checks::register_reconciliation::ID => {
+                d::<checks::register_reconciliation::RegisterReconciliation>()
+            }
+            checks::reactive_without_active::ID => {
+                d::<checks::reactive_without_active::ReactiveWithoutActive>()
+            }
             _ => None,
         }
     }
@@ -289,7 +300,13 @@ impl Registry {
 
     /// Built-in cross-series check ids in catalogue order.
     pub fn cross_builtin_ids() -> &'static [&'static str] {
-        &[checks::correlation_break::ID, checks::redundant_disagreement::ID, checks::balance_residual::ID]
+        &[
+            checks::correlation_break::ID,
+            checks::redundant_disagreement::ID,
+            checks::balance_residual::ID,
+            checks::register_reconciliation::ID,
+            checks::reactive_without_active::ID,
+        ]
     }
 
     /// Instantiate a cross-series check from its id and parameters.
@@ -311,6 +328,12 @@ impl Registry {
                 parse::<checks::redundant_disagreement::RedundantDisagreement>(id, params)
             }
             checks::balance_residual::ID => parse::<checks::balance_residual::BalanceResidual>(id, params),
+            checks::register_reconciliation::ID => {
+                parse::<checks::register_reconciliation::RegisterReconciliation>(id, params)
+            }
+            checks::reactive_without_active::ID => {
+                parse::<checks::reactive_without_active::ReactiveWithoutActive>(id, params)
+            }
             other => Err(Error::UnknownCheck(other.to_string())),
         }
     }
@@ -447,7 +470,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 24);
+        assert_eq!(catalogue.len(), 27);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (22, 5));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);
@@ -554,6 +578,9 @@ mod tests {
         let role = |i: usize| match kind {
             GroupKind::Balance if i == 0 => MemberRole::Input,
             GroupKind::Balance => MemberRole::Output,
+            GroupKind::Metering if i == 0 => MemberRole::Interval,
+            GroupKind::Metering if i == 1 => MemberRole::Register,
+            GroupKind::Metering => MemberRole::Reactive,
             _ => MemberRole::Member,
         };
         SeriesGroup {
