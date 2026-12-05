@@ -6,9 +6,9 @@ The data is synthetic and deterministic, with known faults planted, so a fresh i
 
     python3 deploy/examples/seed.py --url https://tabayyun-stg.siralabs.org
 
-It uploads the series below through `POST /api/runs`, creates one series group per
-cross-series check, puts all group members in a dataset, runs it, and prints which checks
-found something. It exits non-zero when a run fails or a planted fault goes unfound.
+It uploads the series below through `POST /api/runs`, creates one series group per kind
+(`related`, `redundant`, `balance`, `metering`), puts all group members in a dataset, runs it,
+and prints which checks found something. It exits non-zero when a run fails or a planted fault goes unfound.
 Standard library only. Run it once per install (a second run re-uploads the series and adds
 another set of groups and a dataset), and never against production, whose data belongs to
 real people.
@@ -31,6 +31,11 @@ checked before anything else, so a missing or stale one fails at once.
 | `outdoor-temp`, `hvac-load` | load stops following temperature on day 29 | `tby.correlation_break` |
 | `flow-a`, `flow-b`, `flow-c` | `flow-c` reads 8 % high on days 31–33 | `tby.redundant_disagreement` |
 | `feeder-in`, `out-1..3` | `out-2` under-reads by 30 % on days 36–37 | `tby.balance_residual` |
+| `meter-kwh`, `meter-register` | intervals 10 % low on days 13–14 | `…register_reconciliation` |
+| `meter-kwh` | five hours of zero intervals on day 23 | `…usage_plausibility` |
+| `meter-kwh`, `meter-kvarh` | reactive without active energy on day 28 | `…reactive_without_active` |
+
+`…` stands for `energy.metering.` (spec 042).
 
 For real data instead of planted faults, `public.py` beside this file loads well-known
 public series (NAB, ETT, OPSD, UCI household power, Jena weather; spec 019).
@@ -210,6 +215,33 @@ def balance(ts: list[datetime], rng: random.Random) -> tuple[list[Row], list[lis
     return feeder, outs
 
 
+def meter(ts: list[datetime], rng: random.Random) -> tuple[list[Row], list[Row], list[Row]]:
+    """One meter (spec 042): kWh and kvarh per interval, stamped at the interval's end, and a
+    register read once a day. The meter records nothing for five hours on day 23 and no active
+    energy for two hours on day 28, when reactive energy goes on; the register follows both.
+    The intervals of days 13 and 14 are 10 % low in the file only: they do not reconcile."""
+    kwh: list[Row] = []
+    kvarh: list[Row] = []
+    register: list[Row] = [(ts[0], 48210.0)]
+    total = 48210.0
+    for i, t in enumerate(ts):
+        d = day_of(ts, i)
+        active = 12 * daily_shape(t) + 3 + rng.gauss(0, 0.3)
+        reactive = 0.3 * active
+        if 22 <= d < 22 + 5 / 24:  # no zero interval on any other day
+            active = reactive = 0.0
+        elif 27 <= d < 27 + 2 / 24:  # 6 kvarh per interval, above 4 register units
+            active, reactive = 0.0, 6.0
+        active = round(active, 3)
+        if i > 0:
+            total = round(total + active, 3)
+            if i % (24 * 4) == 0:
+                register.append((t, total))
+        kwh.append((t, round(active * 0.9, 3) if 12 < d <= 14 else active))
+        kvarh.append((t, round(reactive, 3)))
+    return kwh, register, kvarh
+
+
 def demo_flow(ts: list[datetime], rng: random.Random) -> list[Row]:
     """A flow meter with the single-series faults of `make demo`."""
     rows: list[Row] = []
@@ -298,6 +330,9 @@ PLANTED = [
     ("hvac-load", "tby.correlation_break", 28.0, DAYS),
     ("flow-c", "tby.redundant_disagreement", 30.0, 33.0),
     ("out-2", "tby.balance_residual", 35.0, 37.0),
+    ("meter-kwh", "energy.metering.register_reconciliation", 12.0, 14.0),
+    ("meter-kwh", "energy.metering.usage_plausibility", 22.0, 22.2),  # zero intervals
+    ("meter-kwh", "energy.metering.reactive_without_active", 27.0, 27.08),
 ]
 
 
@@ -348,6 +383,7 @@ def main(argv: list[str] | None = None) -> int:
     temp, hvac = temp_and_hvac(ts, rng)
     flows = redundant_flows(ts, rng)
     feeder, outs = balance(ts, rng)
+    kwh, register, kvarh = meter(ts, rng)
 
     uploads: dict[str, tuple[list[Row], str, dict[str, str] | None]] = {
         "demo-flow": (demo_flow(ts, rng), "m3/h", {"physical_min": "0", "physical_max": "200"}),
@@ -361,6 +397,9 @@ def main(argv: list[str] | None = None) -> int:
         "out-1": (outs[0], "kW", None),
         "out-2": (outs[1], "kW", None),
         "out-3": (outs[2], "kW", None),
+        "meter-kwh": (kwh, "kWh", None),
+        "meter-register": (register, "kWh", None),
+        "meter-kvarh": (kvarh, "kvarh", None),
     }
     print("uploading series")
     findings: list[dict] = []
@@ -394,6 +433,15 @@ def main(argv: list[str] | None = None) -> int:
                 member("out-1", "output"),
                 member("out-2", "output"),
                 member("out-3", "output"),
+            ],
+        },
+        {
+            "name": "Meter 7",
+            "kind": "metering",
+            "members": [
+                member("meter-kwh", "interval"),
+                member("meter-register", "register"),
+                member("meter-kvarh", "reactive"),
             ],
         },
     ]
