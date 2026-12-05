@@ -69,7 +69,7 @@ Metric on the interval series, per period end: `reconciliation_diff` (interval s
 | `severity` | `medium` | |
 
 Runs when the series' unit is an energy unit (`wh`, `kwh`, `mwh`, `gwh`, case-insensitive)
-or its kind is `counter`; otherwise it is skipped with the reason "not a metering series".
+and its kind is not `counter`; otherwise it is skipped with the reason "not a metering series".
 
 Evidence, rule `zeros`: `rule`, `day`, `zero_intervals`, `threshold`, `days_compared`,
 `quantile`. Rule `high_low`: `rule`, `direction` (`high`, `low`), `recent_from`, `recent_to`,
@@ -147,30 +147,30 @@ Registration:
 
 ## Acceptance criteria
 
-- [ ] A synthetic meter whose intervals sum to the register reconciles: no finding, with
+- [x] A synthetic meter whose intervals sum to the register reconciles: no finding, with
       daily and weekly reads, with a rollover inside the window, with a multiplier of 40.
-- [ ] Intervals scaled by 0.9 for three days give one finding on the interval series over
+- [x] Intervals scaled by 0.9 for three days give one finding on the interval series over
       those reading periods, with sum, advance, difference and tolerance in the evidence.
-- [ ] UBP: a difference of 2 multipliers passes and 3 fails. Elexon: 0.7 % of a weekly
+- [x] UBP: a difference of 2 multipliers passes and 3 fails. Elexon: 0.7 % of a weekly
       advance passes and 0.8 % fails; 5 % of a daily advance passes and 6 % fails. MHHS:
       0.1 % passes and 0.2 % fails. Each is a test with the standard in its name.
-- [ ] A period with a missing interval is skipped and counted; a register that goes backwards
+- [x] A period with a missing interval is skipped and counted; a register that goes backwards
       without a rollover value gives the finding on the register series.
-- [ ] A day with a run of zeros on a meter that has none gives the zero finding; a meter with
+- [x] A day with a run of zeros on a meter that has none gives the zero finding; a meter with
       nightly zeros every day gives none; fewer than 14 other days skip the rule.
-- [ ] Usage 30 % below the same month a year earlier gives `low` against
+- [x] Usage 30 % below the same month a year earlier gives `low` against
       `same_period_last_year`; with one year missing, against `preceding_period`; 20 % gives
       nothing. AEMO and UBP named in the tests of their thresholds.
-- [ ] A temperature series is skipped by check 26 with the reason.
-- [ ] Reactive 5 units with active 0 is flagged, 4 units is not, and reactive with active
+- [x] A temperature series is skipped by check 26 with the reason.
+- [x] Reactive 5 units with active 0 is flagged, 4 units is not, and reactive with active
       above 0 is not.
-- [ ] Group validation: counts and roles of `metering`; other kinds unchanged.
-- [ ] Registry, bindings and API catalogue list the three ids with scope and defaults;
+- [x] Group validation: counts and roles of `metering`; other kinds unchanged.
+- [x] Registry, bindings and API catalogue list the three ids with scope and defaults;
       counts in existing tests are updated, not removed.
-- [ ] API: a metering group is created, read and run in a dataset run that produces a
+- [x] API: a metering group is created, read and run in a dataset run that produces a
       reconciliation finding; migration 0025 goes up and down.
-- [ ] `deploy/examples/seed.py` has a scenario for each of the three ids.
-- [ ] Catalogue rows 25, 26 and 26b marked ✅ with evidence keys and the standards'
+- [x] `deploy/examples/seed.py` has a scenario for each of the three ids.
+- [x] Catalogue rows 25, 26 and 26b marked ✅ with evidence keys and the standards'
       parameter values; `make demo` still runs.
 
 ## Test cases
@@ -184,6 +184,42 @@ Bindings (`core/tabayyun-py/tests/test_bindings.py`): catalogue counts and scope
 CLI (`core/tabayyun-cli/tests/check_multi.rs`): a metering group from files.
 API (`api/tests/db/`): group create/validate for the kind, dataset run with a metering
 group, `test_migrations.py::test_0025_…`, catalogue count, rescoring lists.
+
+## Implementation edits
+
+- **A counter is not judged by check 26** (the first draft said "or kind `counter`"): a
+  counter holds cumulative reads, whose level always grows and would trip the high/low rule.
+  A register uploaded without its kind and with unit kWh is still judged; set its kind.
+- **`multiplier` and `rollover` are group params only**, not fields of the checks, so they
+  are not among the catalogue's defaults.
+- **`stamp` is an enum**: an unknown value is refused when a suite is validated.
+- **The expected interval** is the frame's (metadata, else the snapped modal step), as in the
+  other checks, not the median step.
+- **The tolerance comparison has a relative slack of 1e-9**, so that "exactly 0.7 %" passes
+  despite the rounding of a sum of floats.
+- **One year earlier is 365 days**: UTC days carry no calendar.
+- **The downgrade of 0025 refuses only when it stops between 0003 and 0024.** A downgrade
+  that goes on below 0003 drops both tables, so there is nothing to keep.
+- **Metering params are checked by the core when a run starts**, as balance params are; the
+  API's `422` covers kind, roles and counts.
+- **Rule-level skips of check 26 are silent** (too few days, no reference span); only "not a
+  metering series" is reported as skipped.
+- **`skipped_periods` is in a reconciliation finding's evidence**; without a failing period
+  the counts are not reported.
+- **A register that goes backwards** gives one finding per period on the register series,
+  with `from`, `to`, `register_start`, `register_end`, `multiplier`, `rollover_value` and the
+  group's base keys.
+- **A period with an unusable sample** is incomplete, as one with a missing sample is.
+- **A reference of 0** gives `deviation: null` (JSON has no infinity) and `direction: high`.
+- **Evidence timestamps are ns integers**, as elsewhere.
+- **The Elexon and MHHS tests set `multipliers: 0`**: the tolerance is the larger of the two
+  terms, and the catalogue says so beside the values.
+- **Known limit of the zero rule:** with the 0.99 quantile and fewer than 100 other days the
+  threshold is the other days' maximum, so a meter that is dead for several days hides its
+  own days from each other; the high/low rule finds that meter.
+- **Known limit, left alone:** the compare page offers its "A − B" residual for any group of
+  two, so also for a metering group of two, where it means nothing.
+- **Every series that is no meter** now has one more skipped check in a default run.
 
 ## Out of scope
 

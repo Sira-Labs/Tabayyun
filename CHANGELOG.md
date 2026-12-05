@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Metering checks (spec 042, ADR-0021): a series group of the new kind `metering` names a
+  meter's interval series and, where it has them, its register and reactive series.
+  `energy.metering.register_reconciliation` (check 25) flags reading periods in which the
+  sum of the intervals differs from the register's advance by more than the tolerance, with
+  rollover and meter multiplier. `energy.metering.usage_plausibility` (check 26) flags days
+  with unusually many zero intervals and average daily usage that left its history;
+  `energy.metering.reactive_without_active` (26b) flags reactive energy while active energy
+  is zero. The thresholds of UBP, AEMO and Elexon/MHHS are parameter values listed in the
+  catalogue. Migration 0025.
 - Shares (spec 040, ADR-0020): a workspace admin lets a user or a team of the org, or
   anybody with a link, see one series, one fixed findings list or the overview, without
   making them a member of the workspace. What a share shows is fixed when it is made

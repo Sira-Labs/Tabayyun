@@ -43,8 +43,8 @@ Spec 042 builds both (S12-3) on what the core has:
 
 ## Consequences
 
-- The catalogue API lists 26 ids for 30 numbered checks so far (24 + 25, 26, 26b... as they
-  come); tests that count ids count 27 after this spec.
+- The catalogue API lists more ids than the catalogue has numbers: 27 after this spec (24,
+  and 25, 26 and 26b).
 - `series_groups.kind` and `series_group_members.role` take new values (migration 0025).
 - S14-1's presets set parameters of these checks; S14-2's `replace.with_register_
   apportionment` reads the evidence of check 25.
