@@ -220,6 +220,13 @@ group, `test_migrations.py::test_0025_…`, catalogue count, rescoring lists.
 - **Known limit, left alone:** the compare page offers its "A − B" residual for any group of
   two, so also for a metering group of two, where it means nothing.
 - **Every series that is no meter** now has one more skipped check in a default run.
+- **After review:** a period is complete only with one usable sample at each position of the
+  interval series' grid and none between them (no jitter is allowed: a sample off the grid
+  makes the period `incomplete_intervals`); a register that goes backwards is reported also
+  when the interval series has no cadence; a day's coverage counts the grid positions of
+  that day; the reactive rule compares energy per bin (the sum of a finer series' samples,
+  not their mean) and never joins two runs across an interval with active energy; the demo
+  seed marks its register as a `counter`.
 
 ## Out of scope
 

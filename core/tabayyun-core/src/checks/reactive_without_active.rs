@@ -10,11 +10,11 @@
 use super::{duration_param, CheckContext, CheckOutput};
 use crate::align::align;
 use crate::cross::{
-    episodes, member_name as name, member_with_role, meter_params, num, with_group_params, CrossCheck,
+    member_name as name, member_with_role, meter_params, num, with_group_params, CrossCheck, Episode,
     GroupKind, MemberRole, SeriesGroup,
 };
 use crate::error::{Error, Result};
-use crate::finding::{Dimension, Finding, Severity};
+use crate::finding::{Dimension, Finding, Severity, Window};
 use crate::frame::SeriesFrame;
 use crate::time::{format_duration, format_utc};
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,30 @@ impl Default for ReactiveWithoutActive {
     fn default() -> Self {
         Self { reactive_pulses: 4.0, min_duration: String::new(), severity: Severity::Medium }
     }
+}
+
+/// Runs of flagged bins that follow each other on the grid, each at least `min_duration`
+/// long. Unlike `cross::episodes`, runs are never joined across a bin that is not flagged:
+/// between two of them the meter did record active energy.
+fn runs(ts: &[i64], flagged: &[bool], grid_ns: i64, min_duration: i64) -> Vec<Episode> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < ts.len() {
+        if !flagged[i] {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i + 1 < ts.len() && flagged[i + 1] && ts[i + 1].saturating_sub(ts[i]) == grid_ns {
+            i += 1;
+        }
+        let window = Window::new(ts[s], ts[i].saturating_add(grid_ns));
+        if window.duration() >= min_duration {
+            out.push(Episode { window, bins: (s..=i).collect() });
+        }
+        i += 1;
+    }
+    out
 }
 
 impl CrossCheck for ReactiveWithoutActive {
@@ -76,14 +100,31 @@ impl CrossCheck for ReactiveWithoutActive {
         };
         let threshold = p.reactive_pulses * meter.multiplier;
         let aligned = align(&[active, reactive], None);
+        // Energy per bin is the sum of a series' samples in it, not their mean: a reactive
+        // series on a finer cadence than the grid has several readings per bin.
+        let totals = |f: &SeriesFrame| {
+            let mut sums: std::collections::BTreeMap<i64, f64> = std::collections::BTreeMap::new();
+            if aligned.grid_ns > 0 {
+                for i in 0..f.len() {
+                    if f.values[i].is_finite() && f.quality[i].is_usable() {
+                        *sums.entry(f.ts[i].div_euclid(aligned.grid_ns)).or_default() += f.values[i];
+                    }
+                }
+            }
+            sums
+        };
+        let (active_sum, reactive_sum) = (totals(active), totals(reactive));
+        let total = |sums: &std::collections::BTreeMap<i64, f64>, t: i64| {
+            sums.get(&t.div_euclid(aligned.grid_ns.max(1))).copied().unwrap_or(f64::NAN)
+        };
         // Bins where both series have a value; the others break an episode.
         let bins: Vec<usize> = (0..aligned.len()).filter(|&i| aligned.complete(i)).collect();
         let ts: Vec<i64> = bins.iter().map(|&i| aligned.ts[i]).collect();
         let flags: Vec<bool> =
-            bins.iter().map(|&i| aligned.columns[0][i] == 0.0 && aligned.columns[1][i] > threshold).collect();
+            ts.iter().map(|&t| total(&active_sum, t) == 0.0 && total(&reactive_sum, t) > threshold).collect();
         let unit = reactive.meta.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default();
-        for ep in episodes(&ts, &flags, aligned.grid_ns, min_duration.max(0)) {
-            let q: Vec<f64> = ep.bins.iter().map(|&k| aligned.columns[1][bins[k]]).collect();
+        for ep in runs(&ts, &flags, aligned.grid_ns, min_duration.max(0)) {
+            let q: Vec<f64> = ep.bins.iter().map(|&k| total(&reactive_sum, ts[k])).collect();
             let (sum, max) = (q.iter().sum::<f64>(), q.iter().copied().fold(f64::MIN, f64::max));
             let intervals = if q.len() == 1 { "1 interval".into() } else { format!("{} intervals", q.len()) };
             let summary = format!(
@@ -167,6 +208,42 @@ mod tests {
 
     fn run(active: &SeriesFrame, reactive: &SeriesFrame, params: serde_json::Value) -> CheckOutput {
         check(active, reactive, params).unwrap()
+    }
+
+    #[test]
+    fn runs_with_active_energy_between_them_stay_apart() {
+        // Two runs of an hour with half an hour of active energy between them.
+        let (mut active, mut reactive) = meter();
+        for k in [100, 101, 103, 104] {
+            active.values[k] = 0.0;
+            reactive.values[k] = 5.0;
+        }
+        let out = run(&active, &reactive, serde_json::json!({"min_duration": "1h"}));
+        let windows: Vec<(i64, i64)> = out.findings.iter().map(|f| (f.window.start, f.window.end)).collect();
+        assert_eq!(windows, vec![(T0 + 100 * STEP, T0 + 102 * STEP), (T0 + 103 * STEP, T0 + 105 * STEP)]);
+        assert!(out.findings.iter().all(|f| f.evidence["intervals"] == 2));
+        // A run shorter than the minimum is dropped, not joined to its neighbour.
+        active.values[104] = 3.0;
+        let out = run(&active, &reactive, serde_json::json!({"min_duration": "1h"}));
+        assert_eq!(out.findings.len(), 1);
+    }
+
+    #[test]
+    fn reactive_on_a_finer_cadence_is_summed_per_interval() {
+        // Quarter-hourly kvarh of 3 against half-hourly kWh: 6 per interval, above the limit of 4.
+        let (mut active, reactive) = meter();
+        active.values[100] = 0.0;
+        let ts: Vec<i64> = (0..2 * N as i64).map(|i| T0 + i * STEP / 2).collect();
+        let fine = SeriesFrame::with_default_quality(reactive.meta.clone(), ts, vec![3.0; 2 * N]).unwrap();
+        let out = run(&active, &fine, serde_json::Value::Null);
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let f = &out.findings[0];
+        assert_eq!((f.window.start, f.window.end), (T0 + 100 * STEP, T0 + 101 * STEP));
+        assert_eq!((&f.evidence["reactive_sum"], &f.evidence["reactive_max"]), (&6.0.into(), &6.0.into()));
+        // 2 per quarter hour is 4 per interval: at the limit, not above it.
+        let ts: Vec<i64> = (0..2 * N as i64).map(|i| T0 + i * STEP / 2).collect();
+        let fine = SeriesFrame::with_default_quality(reactive.meta.clone(), ts, vec![2.0; 2 * N]).unwrap();
+        assert!(run(&active, &fine, serde_json::Value::Null).findings.is_empty());
     }
 
     #[test]

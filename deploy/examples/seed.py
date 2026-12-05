@@ -410,6 +410,8 @@ def main(argv: list[str] | None = None) -> int:
         findings += findings_of_run(api, run["id"])
 
     ids = series_ids(api)
+    # A register holds cumulative reads: as a counter it is not judged as usage per interval.
+    api.patch_json(f"/api/series/{ids['meter-register']}", {"kind": "counter"})
     member: Callable[[str, str], dict[str, str]] = lambda name, role="member": {  # noqa: E731
         "series_id": ids[name],
         "role": role,

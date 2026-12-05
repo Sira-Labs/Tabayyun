@@ -256,7 +256,14 @@ impl Check for UsagePlausibility {
         let Some(interval) = expected_interval(&f, ctx).filter(|i| (1..=NS_PER_DAY).contains(i)) else {
             return Ok(out);
         };
-        let per_day = (NS_PER_DAY / interval) as f64;
+        // Expected samples of a UTC day: the positions of the series' grid inside it. A step
+        // that does not divide the day gives days with different counts.
+        let anchor = f.ts.first().copied().unwrap_or(0);
+        let per_day = |day: i64| {
+            let floor = |t: i64| t.saturating_sub(anchor).saturating_sub(1).div_euclid(interval);
+            let start = day.saturating_mul(NS_PER_DAY);
+            (floor(start.saturating_add(NS_PER_DAY)) - floor(start)) as f64
+        };
         let mut all: BTreeMap<i64, Day> = BTreeMap::new();
         for i in 0..f.len() {
             let v = f.values[i];
@@ -269,7 +276,7 @@ impl Check for UsagePlausibility {
         }
         // The days that count, and those of them that touch the window.
         let days: BTreeMap<i64, Day> =
-            all.into_iter().filter(|(_, d)| d.usable as f64 >= self.min_coverage * per_day).collect();
+            all.into_iter().filter(|(k, d)| d.usable as f64 >= self.min_coverage * per_day(*k)).collect();
         let in_window: Vec<i64> = days
             .keys()
             .copied()
@@ -549,6 +556,27 @@ mod tests {
         let out = run_with(&UsagePlausibility { min_coverage: 0.8, ..Default::default() }, &f);
         assert_eq!(out.findings.len(), 1);
         assert_eq!(out.findings[0].evidence["days_compared"], 29);
+    }
+
+    #[test]
+    fn coverage_counts_the_grid_positions_of_each_day() {
+        // A seven-hour cadence from midnight: days have four positions or three. Every day is
+        // complete; without its 21:00 sample the first day has 75 % and does not count.
+        let step = 7 * 60 * NS_PER_MIN;
+        let n = 60usize;
+        let ts: Vec<i64> = (0..n as i64).map(|i| T0 + i * step).collect();
+        let mut meta = SeriesMeta::new("kwh");
+        meta.unit = Some("kWh".into());
+        meta.expected_interval_ns = Some(step);
+        let full = SeriesFrame::with_default_quality(meta.clone(), ts.clone(), vec![2.0; n]).unwrap();
+        let days = ts.iter().map(|t| t.div_euclid(NS_PER_DAY)).collect::<std::collections::BTreeSet<_>>();
+        // The last day ends with the data: its positions after the last sample are missing.
+        let whole_days = days.len() - 1;
+        assert_eq!(run(&full).metrics.len(), 2 * whole_days);
+        let mut gap = ts.clone();
+        gap.remove(3);
+        let short = SeriesFrame::with_default_quality(meta, gap, vec![2.0; n - 1]).unwrap();
+        assert_eq!(run(&short).metrics.len(), 2 * (whole_days - 1));
     }
 
     #[test]

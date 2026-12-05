@@ -141,9 +141,8 @@ impl CrossCheck for RegisterReconciliation {
             .filter(|&i| reg.values[i].is_finite() && reg.quality[i] != Quality::Bad)
             .map(|i| (reg.ts[i], reg.values[i]))
             .collect();
-        let Some(step) = iv.expected_interval_ns().filter(|s| *s > 0) else {
-            return Ok(out);
-        };
+        // Without a cadence no period can be compared; a register that goes backwards still shows.
+        let step = iv.expected_interval_ns().filter(|s| *s > 0);
         let anchor = iv.ts.first().copied().unwrap_or(0);
         let unit = interval.meta.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default();
         let window_ns = ctx.window.duration().max(1) as f64;
@@ -206,12 +205,26 @@ impl CrossCheck for RegisterReconciliation {
                 Stamp::End => (iv.ts.partition_point(|&t| t <= from), iv.ts.partition_point(|&t| t <= to)),
                 Stamp::Start => (iv.ts.partition_point(|&t| t < from), iv.ts.partition_point(|&t| t < to)),
             };
-            let usable = (lo..hi).filter(|&i| iv.values[i].is_finite() && iv.quality[i].is_usable());
-            let (n, interval_sum) = usable.fold((0i64, 0.0), |(n, s), i| (n + 1, s + iv.values[i]));
-            if n < expected_count(anchor, step, from, to, p.stamp) || n < hi as i64 - lo as i64 {
+            let Some(step) = step else {
+                incomplete += 1;
+                continue;
+            };
+            // Complete means one usable sample at each expected grid position and no other:
+            // a sample between two positions must not stand in for a missing one.
+            let slot = |t: i64| {
+                let d = t.saturating_sub(anchor);
+                let k = d.div_euclid(step);
+                (d.rem_euclid(step) == 0).then_some(k)
+            };
+            let all_usable = (lo..hi).all(|i| iv.values[i].is_finite() && iv.quality[i].is_usable());
+            let slots: Vec<Option<i64>> = (lo..hi).map(|i| slot(iv.ts[i])).collect();
+            let on_grid = slots.iter().all(Option::is_some) && slots.windows(2).all(|w| w[0] < w[1]);
+            let n = (hi - lo) as i64;
+            if !all_usable || !on_grid || n != expected_count(anchor, step, from, to, p.stamp) {
                 incomplete += 1;
                 continue;
             }
+            let interval_sum: f64 = iv.values[lo..hi].iter().sum();
             let diff = interval_sum - advance;
             let tolerance = (p.multipliers * meter.multiplier).max(p.pct * advance.abs());
             let slack = REL_EPS * advance.abs().max(interval_sum.abs()).max(1.0);
@@ -588,6 +601,40 @@ mod tests {
             out.findings[0].evidence["skipped_periods"],
             serde_json::json!({"incomplete_intervals": 3, "backwards": 0})
         );
+    }
+
+    #[test]
+    fn a_sample_between_two_intervals_does_not_stand_in_for_a_missing_one() {
+        // Day 2 misses an interval and has a sample a quarter of an hour after another: the
+        // count is right, the coverage is not. Day 7 does not reconcile.
+        let (mut interval, register) = meter(10, 1, 1.0, 5000.0, None);
+        let at = 2 * PER_DAY + 4;
+        interval.ts[at] = interval.ts[at - 1] + STEP / 2;
+        interval.values[7 * PER_DAY] += 50.0;
+        let out = run(&interval, &register, serde_json::Value::Null);
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].window.start, T0 + 7 * NS_PER_DAY);
+        assert_eq!(out.findings[0].evidence["skipped_periods"]["incomplete_intervals"], 1);
+        assert_eq!(out.metrics.len(), 9);
+    }
+
+    #[test]
+    fn a_register_that_goes_backwards_shows_without_an_interval_cadence() {
+        // One interval sample and no expected interval: nothing can be summed, but the
+        // register's fall from 100 to 0 is still a finding.
+        let mut meta = SeriesMeta::new("kwh");
+        meta.unit = Some("kWh".into());
+        let interval = SeriesFrame::with_default_quality(meta, vec![T0 + STEP], vec![1.0]).unwrap();
+        let register = SeriesFrame::with_default_quality(
+            SeriesMeta::new("reg"),
+            vec![T0, T0 + NS_PER_DAY, T0 + 2 * NS_PER_DAY],
+            vec![100.0, 0.0, 5.0],
+        )
+        .unwrap();
+        let out = run(&interval, &register, serde_json::Value::Null);
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].series_id, "reg");
+        assert!(out.metrics.is_empty());
     }
 
     #[test]
