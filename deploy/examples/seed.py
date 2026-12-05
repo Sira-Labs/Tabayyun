@@ -398,7 +398,8 @@ def main(argv: list[str] | None = None) -> int:
         "out-2": (outs[1], "kW", None),
         "out-3": (outs[2], "kW", None),
         "meter-kwh": (kwh, "kWh", None),
-        "meter-register": (register, "kWh", None),
+        # No unit at upload: the upload's own run would judge the reads as usage per interval.
+        "meter-register": (register, "", None),
         "meter-kvarh": (kvarh, "kvarh", None),
     }
     print("uploading series")
@@ -411,7 +412,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ids = series_ids(api)
     # A register holds cumulative reads: as a counter it is not judged as usage per interval.
-    api.patch_json(f"/api/series/{ids['meter-register']}", {"kind": "counter"})
+    api.patch_json(f"/api/series/{ids['meter-register']}", {"kind": "counter", "unit": "kWh"})
     member: Callable[[str, str], dict[str, str]] = lambda name, role="member": {  # noqa: E731
         "series_id": ids[name],
         "role": role,
