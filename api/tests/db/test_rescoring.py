@@ -284,7 +284,19 @@ def test_checks_across_series_are_left_out():
     assert rescoring.single_series_configs(None, dataset_run=False) == (None, [])
     default, across = rescoring.single_series_configs(None, dataset_run=True)
     assert default is None
-    assert across == ["tby.balance_residual", "tby.correlation_break", "tby.redundant_disagreement"]
+    assert across == [
+        "energy.metering.reactive_without_active",
+        "energy.metering.register_reconciliation",
+        "tby.balance_residual",
+        "tby.correlation_break",
+        "tby.redundant_disagreement",
+    ]
+    # Spec 042: of the metering checks, the one that looks at one series is kept.
+    names = ("usage_plausibility", "register_reconciliation")
+    metering = [{"id": f"energy.metering.{name}"} for name in names]
+    kept, left_out = rescoring.single_series_configs(metering, dataset_run=True)
+    assert [c["id"] for c in kept] == ["energy.metering.usage_plausibility"]
+    assert left_out == ["energy.metering.register_reconciliation"]
 
 
 async def test_a_result_of_an_older_layer_is_not_stored(lab, monkeypatch):  # noqa: F811
