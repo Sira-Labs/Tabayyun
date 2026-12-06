@@ -23,6 +23,17 @@ pub enum SeriesKind {
     Status,
 }
 
+/// Which irradiance a series in W/m² measures (ADR-0022, spec 043): global horizontal, direct
+/// normal, diffuse horizontal, or in the plane of the array.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IrradianceComponent {
+    Ghi,
+    Dni,
+    Dhi,
+    Poa,
+}
+
 /// Series metadata. Everything optional except `id`; checks fall back to the baseline
 /// [`crate::Profile`] when a field is missing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -47,11 +58,44 @@ pub struct SeriesMeta {
     /// Explicit non-negativity. `None` = infer from unit.
     #[serde(default)]
     pub non_negative: Option<bool>,
+    /// Latitude of the site in degrees, north positive (ADR-0022). With `longitude`: both or
+    /// neither.
+    #[serde(default)]
+    pub latitude: Option<f64>,
+    /// Longitude of the site in degrees, east positive.
+    #[serde(default)]
+    pub longitude: Option<f64>,
+    /// Which irradiance the series measures; `None`: not said (the irradiance limits then
+    /// take it for global horizontal irradiance).
+    #[serde(default)]
+    pub irradiance_component: Option<IrradianceComponent>,
 }
 
 impl SeriesMeta {
     pub fn new(id: impl Into<String>) -> Self {
         Self { id: id.into(), ..Default::default() }
+    }
+
+    /// The site's `(latitude, longitude)` when the metadata carries both, in range.
+    pub fn location(&self) -> Option<(f64, f64)> {
+        match (self.latitude, self.longitude) {
+            (Some(lat), Some(lon)) if self.validate().is_ok() => Some((lat, lon)),
+            _ => None,
+        }
+    }
+
+    /// What the metadata must hold wherever it enters the core: latitude and longitude come
+    /// together, as numbers within −90..90 and −180..180.
+    pub fn validate(&self) -> Result<()> {
+        let bad = |reason: &str| Err(Error::InvalidFrame(format!("series {}: {reason}", self.id)));
+        match (self.latitude, self.longitude) {
+            (None, None) => Ok(()),
+            (Some(_), None) => bad("latitude without longitude"),
+            (None, Some(_)) => bad("longitude without latitude"),
+            (Some(lat), _) if !(-90.0..=90.0).contains(&lat) => bad("latitude must be within -90..90"),
+            (_, Some(lon)) if !(-180.0..=180.0).contains(&lon) => bad("longitude must be within -180..180"),
+            _ => Ok(()),
+        }
     }
 
     /// Non-negativity: explicit flag, else inferred from the unit.
@@ -124,6 +168,7 @@ impl SeriesFrame {
                 quality.len()
             )));
         }
+        meta.validate()?;
         Ok(Self { meta, ts, values, quality, ingest_ts: None })
     }
 
@@ -419,6 +464,52 @@ mod tests {
         assert_eq!(g.ts, f.ts);
         assert!(g.values[1].is_nan());
         assert_eq!(g.quality, f.quality);
+    }
+
+    #[test]
+    fn location_is_both_or_neither_and_in_range() {
+        let meta = |lat: Option<f64>, lon: Option<f64>| SeriesMeta {
+            latitude: lat,
+            longitude: lon,
+            ..SeriesMeta::new("pv")
+        };
+        assert_eq!(meta(None, None).location(), None);
+        assert_eq!(meta(Some(48.1), Some(11.6)).location(), Some((48.1, 11.6)));
+        assert_eq!(meta(Some(-90.0), Some(180.0)).location(), Some((-90.0, 180.0)));
+        for (lat, lon, message) in [
+            (Some(48.1), None, "latitude without longitude"),
+            (None, Some(11.6), "longitude without latitude"),
+            (Some(90.5), Some(0.0), "latitude must be within"),
+            (Some(0.0), Some(-181.0), "longitude must be within"),
+            (Some(f64::NAN), Some(0.0), "latitude must be within"),
+            (Some(0.0), Some(f64::INFINITY), "longitude must be within"),
+        ] {
+            let m = meta(lat, lon);
+            assert_eq!(m.location(), None);
+            let err = SeriesFrame::with_default_quality(m, vec![1], vec![1.0]).unwrap_err();
+            assert!(matches!(err, Error::InvalidFrame(_)) && err.to_string().contains(message), "{err}");
+        }
+        // The keys read from JSON and default to none.
+        let m: SeriesMeta =
+            serde_json::from_str(r#"{"id": "pv", "latitude": 48.1, "longitude": 11.6}"#).unwrap();
+        assert_eq!(m.location(), Some((48.1, 11.6)));
+        assert_eq!(serde_json::from_str::<SeriesMeta>(r#"{"id": "pv"}"#).unwrap().location(), None);
+        // So does the irradiance component, as a lower-case word.
+        assert_eq!(m.irradiance_component, None);
+        for (word, component) in [
+            ("ghi", IrradianceComponent::Ghi),
+            ("dni", IrradianceComponent::Dni),
+            ("dhi", IrradianceComponent::Dhi),
+            ("poa", IrradianceComponent::Poa),
+        ] {
+            let json = format!(r#"{{"id": "pv", "irradiance_component": "{word}"}}"#);
+            let m: SeriesMeta = serde_json::from_str(&json).unwrap();
+            assert_eq!(m.irradiance_component, Some(component));
+            assert_eq!(serde_json::to_value(&m).unwrap()["irradiance_component"], word);
+        }
+        assert!(
+            serde_json::from_str::<SeriesMeta>(r#"{"id": "pv", "irradiance_component": "tilted"}"#).is_err()
+        );
     }
 
     #[test]

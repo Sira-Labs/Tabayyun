@@ -2,8 +2,9 @@
 //!
 //! A [`SeriesGroup`] names series that belong together and how: `related` (they usually move
 //! together), `redundant` (they measure the same quantity), `balance` (inputs minus outputs
-//! should close within a loss band) or `metering` (the interval, register and reactive series
-//! of one meter; ADR-0021). A [`CrossCheck`] runs on the frames of one group; the
+//! should close within a loss band), `metering` (the interval, register and reactive series
+//! of one meter; ADR-0021) or `irradiance` (the global, direct and diffuse irradiance of one
+//! site; ADR-0022). A [`CrossCheck`] runs on the frames of one group; the
 //! registry runs every cross check whose [`CrossCheck::kinds`] include the group's kind.
 //!
 //! Cross-series findings are attached to one member series (the suspect when the check can
@@ -29,6 +30,7 @@ pub enum GroupKind {
     Redundant,
     Balance,
     Metering,
+    Irradiance,
 }
 
 impl GroupKind {
@@ -38,6 +40,7 @@ impl GroupKind {
             GroupKind::Redundant => "redundant",
             GroupKind::Balance => "balance",
             GroupKind::Metering => "metering",
+            GroupKind::Irradiance => "irradiance",
         }
     }
 }
@@ -55,6 +58,12 @@ pub enum MemberRole {
     Register,
     /// Reactive energy per interval of a meter.
     Reactive,
+    /// Global horizontal irradiance of a site (`irradiance` groups).
+    Ghi,
+    /// Direct normal irradiance of a site.
+    Dni,
+    /// Diffuse horizontal irradiance of a site.
+    Dhi,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,8 +93,9 @@ impl SeriesGroup {
     /// Structural rules shared by the API, the bindings and the CLI: 2–32 distinct members;
     /// `related` and `redundant` members all have role `member`; a `balance` has at least one
     /// input and one output and no other role; a `metering` group has exactly one `interval`,
-    /// at most one `register` and at most one `reactive` and no other role; `params` is an
-    /// object or null.
+    /// at most one `register` and at most one `reactive` and no other role; an `irradiance`
+    /// group has exactly one `ghi`, at most one `dni` and at most one `dhi` and no other role;
+    /// `params` is an object or null.
     pub fn validate(&self) -> Result<()> {
         let bad = |reason: String| Err(Error::InvalidGroup { group: self.id.clone(), reason });
         let n = self.members.len();
@@ -120,6 +130,17 @@ impl SeriesGroup {
             }
             GroupKind::Metering if count(MemberRole::Register) > 1 || count(MemberRole::Reactive) > 1 => {
                 return bad("metering groups take at most one register and one reactive series".into());
+            }
+            GroupKind::Irradiance
+                if count(MemberRole::Ghi) + count(MemberRole::Dni) + count(MemberRole::Dhi) != n =>
+            {
+                return bad("irradiance groups take roles `ghi`, `dni` and `dhi` only".into());
+            }
+            GroupKind::Irradiance if count(MemberRole::Ghi) != 1 => {
+                return bad("irradiance groups need exactly one ghi series".into());
+            }
+            GroupKind::Irradiance if count(MemberRole::Dni) > 1 || count(MemberRole::Dhi) > 1 => {
+                return bad("irradiance groups take at most one dni and one dhi series".into());
             }
             _ => {}
         }
@@ -276,6 +297,33 @@ pub fn episodes(ts: &[i64], flagged: &[bool], grid_ns: i64, min_duration: i64) -
     out
 }
 
+/// Runs of flagged bins that follow each other on the grid, each at least `min_duration`
+/// long. Unlike [`episodes`], runs are never joined: a bin that is not flagged, or that did
+/// not count (absent from `ts`), ends a run for good.
+pub fn runs(ts: &[i64], flagged: &[bool], grid_ns: i64, min_duration: i64) -> Vec<Episode> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < ts.len() {
+        if !flagged[i] {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i + 1 < ts.len()
+            && flagged[i + 1]
+            && i128::from(ts[i + 1]) - i128::from(ts[i]) == i128::from(grid_ns)
+        {
+            i += 1;
+        }
+        let window = Window::new(ts[s], ts[i].saturating_add(grid_ns));
+        if window.duration() >= min_duration {
+            out.push(Episode { window, bins: (s..=i).collect() });
+        }
+        i += 1;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,6 +403,60 @@ mod tests {
             g.params = bad;
             assert!(matches!(meter_params("x", &g), Err(Error::InvalidParams { .. })));
         }
+    }
+
+    #[test]
+    fn group_validation_counts_and_roles_of_irradiance() {
+        use MemberRole::*;
+        let ok = |members: &[(&str, MemberRole)]| group(GroupKind::Irradiance, members).validate().is_ok();
+        assert!(ok(&[("g", Ghi), ("d", Dhi)]));
+        assert!(ok(&[("g", Ghi), ("b", Dni)]));
+        assert!(ok(&[("b", Dni), ("g", Ghi), ("d", Dhi)]));
+        let err = |members: &[(&str, MemberRole)]| {
+            group(GroupKind::Irradiance, members).validate().unwrap_err().to_string()
+        };
+        assert!(err(&[("g", Ghi)]).contains("2 to 32"));
+        assert!(err(&[("g", Ghi), ("m", Member)]).contains("`ghi`, `dni` and `dhi`"));
+        assert!(err(&[("g", Ghi), ("i", Interval)]).contains("`ghi`, `dni` and `dhi`"));
+        assert!(err(&[("b", Dni), ("d", Dhi)]).contains("exactly one ghi"));
+        assert!(err(&[("g", Ghi), ("h", Ghi)]).contains("exactly one ghi"));
+        assert!(err(&[("g", Ghi), ("b", Dni), ("c", Dni)]).contains("at most one"));
+        assert!(err(&[("g", Ghi), ("d", Dhi), ("e", Dhi)]).contains("at most one"));
+        // The other kinds do not take the irradiance roles.
+        let other = |kind, members: &[(&str, MemberRole)]| group(kind, members).validate().is_err();
+        assert!(other(GroupKind::Related, &[("a", Member), ("g", Ghi)]));
+        assert!(other(GroupKind::Balance, &[("a", Input), ("g", Dni)]));
+        assert!(other(GroupKind::Metering, &[("a", Interval), ("g", Dhi)]));
+        // The kind and the roles read and write as lower-case words.
+        let g: SeriesGroup = serde_json::from_value(json!({
+            "id": "s", "name": "Site 3", "kind": "irradiance",
+            "members": [{"series_id": "g", "role": "ghi"}, {"series_id": "b", "role": "dni"},
+                        {"series_id": "d", "role": "dhi"}]
+        }))
+        .unwrap();
+        g.validate().unwrap();
+        assert_eq!(g.kind.as_str(), "irradiance");
+        assert_eq!(serde_json::to_value(&g.members[2]).unwrap(), json!({"series_id": "d", "role": "dhi"}));
+    }
+
+    #[test]
+    fn runs_are_never_joined() {
+        let ts: Vec<i64> = (0..10).map(|i| i * 10).collect();
+        let flags = |on: &[usize]| (0..10).map(|i| on.contains(&i)).collect::<Vec<_>>();
+        // A gap of one bin between two runs: `episodes` would join them, `runs` does not.
+        let found = runs(&ts, &flags(&[2, 3, 5, 6]), 10, 20);
+        assert_eq!(
+            found,
+            vec![
+                Episode { window: Window::new(20, 40), bins: vec![2, 3] },
+                Episode { window: Window::new(50, 70), bins: vec![5, 6] }
+            ]
+        );
+        // A run shorter than the minimum is dropped; a bin that did not count ends a run.
+        assert_eq!(runs(&ts, &flags(&[2, 5, 6]), 10, 20).len(), 1);
+        assert_eq!(runs(&[0, 10, 30, 40], &[true; 4], 10, 0).len(), 2);
+        // Timestamps at the ends of the range neither overflow nor look adjacent.
+        assert_eq!(runs(&[i64::MIN, i64::MAX], &[true; 2], 10, 0).len(), 2);
     }
 
     #[test]

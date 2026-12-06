@@ -97,6 +97,12 @@ const AUTO_PARAMS: &[(&str, &str, &str, &str)] = &[
         "the series' resolution, or the baseline's noise floor when that is larger",
     ),
     (
+        checks::irradiance_limits::ID,
+        "component",
+        "metadata",
+        "the series' `irradiance_component`, else `ghi`",
+    ),
+    (
         checks::redundant_disagreement::ID,
         "tolerance",
         "baseline",
@@ -144,6 +150,8 @@ impl Registry {
             checks::changepoint::ID,
             checks::seasonality_break::ID,
             checks::usage_plausibility::ID,
+            checks::irradiance_limits::ID,
+            checks::time_shift::ID,
         ]
     }
 
@@ -193,6 +201,8 @@ impl Registry {
             checks::usage_plausibility::ID => {
                 parse::<checks::usage_plausibility::UsagePlausibility>(id, params)
             }
+            checks::irradiance_limits::ID => parse::<checks::irradiance_limits::IrradianceLimits>(id, params),
+            checks::time_shift::ID => parse::<checks::time_shift::TimeShift>(id, params),
             other => Err(Error::UnknownCheck(other.to_string())),
         }
     }
@@ -238,6 +248,11 @@ impl Registry {
             checks::reactive_without_active::ID => {
                 d::<checks::reactive_without_active::ReactiveWithoutActive>()
             }
+            checks::irradiance_limits::ID => d::<checks::irradiance_limits::IrradianceLimits>(),
+            checks::irradiance_consistency::ID => {
+                d::<checks::irradiance_consistency::IrradianceConsistency>()
+            }
+            checks::time_shift::ID => d::<checks::time_shift::TimeShift>(),
             _ => None,
         }
     }
@@ -306,6 +321,7 @@ impl Registry {
             checks::balance_residual::ID,
             checks::register_reconciliation::ID,
             checks::reactive_without_active::ID,
+            checks::irradiance_consistency::ID,
         ]
     }
 
@@ -333,6 +349,9 @@ impl Registry {
             }
             checks::reactive_without_active::ID => {
                 parse::<checks::reactive_without_active::ReactiveWithoutActive>(id, params)
+            }
+            checks::irradiance_consistency::ID => {
+                parse::<checks::irradiance_consistency::IrradianceConsistency>(id, params)
             }
             other => Err(Error::UnknownCheck(other.to_string())),
         }
@@ -470,8 +489,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 27);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (22, 5));
+        assert_eq!(catalogue.len(), 30);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (24, 6));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);
@@ -581,6 +600,9 @@ mod tests {
             GroupKind::Metering if i == 0 => MemberRole::Interval,
             GroupKind::Metering if i == 1 => MemberRole::Register,
             GroupKind::Metering => MemberRole::Reactive,
+            GroupKind::Irradiance if i == 0 => MemberRole::Ghi,
+            GroupKind::Irradiance if i == 1 => MemberRole::Dni,
+            GroupKind::Irradiance => MemberRole::Dhi,
             _ => MemberRole::Member,
         };
         SeriesGroup {
@@ -698,6 +720,91 @@ mod tests {
             Registry::run_multi(&unknown, &frames, &none(), &groups, &ctx),
             Err(Error::UnknownCheck(_))
         ));
+    }
+
+    #[test]
+    fn the_pv_checks_are_registered_and_irradiance_groups_run_only_their_check() {
+        use crate::solar::testutil::sky;
+        let (lat, lon) = (48.137, 11.575);
+        let t0 = 1_718_841_600_000_000_000 / HOUR * HOUR; // 2024-06-20T00:00Z
+        let ts: Vec<i64> = (0..3 * 144).map(|i| t0 + i * HOUR / 6).collect();
+        let series = |id: &str, pick: fn((f64, f64, f64)) -> f64, scale: f64| {
+            let mut meta = SeriesMeta::new(id);
+            meta.unit = Some("W/m2".into());
+            (meta.latitude, meta.longitude) = (Some(lat), Some(lon));
+            let values = ts.iter().map(|&t| pick(sky(t, lat, lon, 0.4))).collect();
+            let mut f = SeriesFrame::with_default_quality(meta, ts.clone(), values).unwrap();
+            // Two hours before noon of the second day.
+            for v in &mut f.values[144 + 54..144 + 66] {
+                *v *= scale;
+            }
+            f
+        };
+        let frames =
+            vec![series("ghi", |s| s.0, 1.0), series("dni", |s| s.1, 1.0), series("dhi", |s| s.2, 1.3)];
+        let ctx = CheckContext::from_frame(&frames[0]);
+        let groups = vec![
+            group("site", GroupKind::Irradiance, &["ghi", "dni", "dhi"]),
+            group("twins", GroupKind::Redundant, &["ghi", "dni"]),
+            group("meter", GroupKind::Metering, &["ghi", "dni", "dhi"]),
+        ];
+        let only = |ids: &[&str]| -> Vec<CheckConfig> {
+            Registry::default_multi_configs().into_iter().filter(|c| ids.contains(&c.id.as_str())).collect()
+        };
+        // The consistency check runs on the irradiance group only, and finds the scaled DHI.
+        let consistency = checks::irradiance_consistency::ID;
+        let out = Registry::run_multi(&only(&[consistency]), &frames, &none(), &groups, &ctx).unwrap();
+        let found: Vec<(&str, &serde_json::Value)> = out
+            .per_series
+            .iter()
+            .flat_map(|(id, o)| o.findings.iter().map(move |f| (id.as_str(), &f.evidence["group_id"])))
+            .collect();
+        assert_eq!(found, vec![("ghi", &serde_json::json!("site"))]);
+        // No other cross check takes the kind.
+        let others: Vec<&str> =
+            Registry::cross_builtin_ids().iter().copied().filter(|id| *id != consistency).collect();
+        for id in Registry::cross_builtin_ids() {
+            let check = Registry::build_cross(id, &serde_json::Value::Null).unwrap();
+            assert_eq!(check.kinds().contains(&GroupKind::Irradiance), *id == consistency, "{id}");
+        }
+        let out = Registry::run_multi(&only(&others), &frames, &none(), &groups[..1], &ctx).unwrap();
+        assert!(out.per_series.values().all(|o| o.findings.is_empty() && o.skipped.is_empty()));
+        // The two single-series checks are built by id, with dimension and severity.
+        let limits = Registry::build(checks::irradiance_limits::ID, &serde_json::Value::Null).unwrap();
+        let shift = Registry::build(checks::time_shift::ID, &serde_json::Value::Null).unwrap();
+        use crate::finding::{Dimension, Severity};
+        assert_eq!((limits.dimension(), limits.default_severity()), (Dimension::Validity, Severity::High));
+        assert_eq!((shift.dimension(), shift.default_severity()), (Dimension::Integrity, Severity::Critical));
+        let cross = Registry::build_cross(consistency, &serde_json::Value::Null).unwrap();
+        assert_eq!((cross.dimension(), cross.default_severity()), (Dimension::Consistency, Severity::Medium));
+        // A default run of a series that is neither reports both as skipped, with the reason.
+        let out = Registry::run(&Registry::default_configs(), &frame("t", 48), &ctx).unwrap();
+        let reason = |id: &str| out.skipped.iter().find(|s| s.0 == id).map(|s| s.1.as_str());
+        assert_eq!(reason(checks::irradiance_limits::ID), Some("not an irradiance series"));
+        assert_eq!(reason(checks::time_shift::ID), Some("not a PV or irradiance series"));
+        // The defaults are the spec's.
+        assert_eq!(
+            Registry::defaults(checks::irradiance_limits::ID).unwrap(),
+            serde_json::json!({
+                "component": null, "night_zenith": 95.0, "night_max": 6.0, "rare": false,
+                "min_duration": "30m", "severity": "high",
+            })
+        );
+        assert_eq!(
+            Registry::defaults(consistency).unwrap(),
+            serde_json::json!({
+                "sum_tolerance": 0.08, "sum_tolerance_low_sun": 0.15, "diffuse_ratio_max": 1.05,
+                "diffuse_ratio_max_low_sun": 1.1, "min_irradiance": 50.0, "min_duration": "30m",
+                "severity": "medium",
+            })
+        );
+        assert_eq!(
+            Registry::defaults(checks::time_shift::ID).unwrap(),
+            serde_json::json!({
+                "shift_min": "30m", "zscore_cutoff": 2.0, "threshold": 0.05, "min_days": 5,
+                "penalty": 3.0, "severity": "critical",
+            })
+        );
     }
 
     #[test]
