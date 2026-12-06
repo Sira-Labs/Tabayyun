@@ -124,6 +124,19 @@ async def test_patch_partial_update(client):
         ({"bogus": 1}, "bogus"),
         ({"name": None}, "name"),
         ({"physical_min": "NaN"}, "physical_min"),
+        # Spec 043: a location is both keys, as numbers on the globe.
+        ({"metadata": {"latitude": 48.1}}, "metadata.longitude"),
+        ({"metadata": {"longitude": 11.6}}, "metadata.latitude"),
+        ({"metadata": {"latitude": "48.1", "longitude": 11.6}}, "metadata.latitude"),
+        ({"metadata": {"latitude": 48.1, "longitude": None}}, "metadata.longitude"),
+        ({"metadata": {"latitude": True, "longitude": 11.6}}, "metadata.latitude"),
+        ({"metadata": {"latitude": 90.5, "longitude": 11.6}}, "metadata.latitude"),
+        ({"metadata": {"latitude": 48.1, "longitude": -180.5}}, "metadata.longitude"),
+        # Spec 043: the irradiance component is one of four words.
+        ({"metadata": {"irradiance_component": "tilted"}}, "metadata.irradiance_component"),
+        ({"metadata": {"irradiance_component": None}}, "metadata.irradiance_component"),
+        ({"metadata": {"irradiance_component": ["ghi"]}}, "metadata.irradiance_component"),
+        ({"metadata": {"irradiance_component": "GHI"}}, "metadata.irradiance_component"),
     ],
 )
 async def test_patch_partial_update_and_validation(client, body, field):
@@ -137,6 +150,161 @@ async def test_patch_partial_update_and_validation(client, body, field):
     assert any(field in loc for loc in locs), locs
     unchanged = (await client.get(f"/api/series/{series_id}")).json()
     assert (unchanged["physical_min"], unchanged["physical_max"]) == (0, 100)
+
+
+def pv_csv(days: int = 12, *, late_hours: float = 2.0) -> bytes:
+    """Half-hourly PV power on the Greenwich meridian: a half sine of 12 hours around noon UTC,
+    stamped `late_hours` late."""
+    rows = ["ts,value"]
+    for i in range(days * 48):
+        ts = HOUR0 + timedelta(minutes=30 * i)
+        hours = (i % 48) / 2 - late_hours
+        rows.append(f"{ts.isoformat()},{5 * max(0.0, math.sin((hours - 6) / 12 * math.pi)):.4f}")
+    return ("\n".join(rows) + "\n").encode()
+
+
+async def test_location_in_metadata_is_stored_and_reaches_the_core(client):
+    """Spec 043: `latitude` and `longitude` of a series' `metadata` object are the site's
+    location. Without them the PV checks are skipped by name; with them the next run finds that
+    the plant's curve is two hours late against the sun."""
+
+    def pv(run: dict) -> tuple[list[dict], list[dict]]:
+        skipped = [s for s in run["stats"]["skipped_checks"] if s["check_id"].startswith("energy.pv.")]
+        return skipped, [f for f in run["findings"] if f["check_id"].startswith("energy.pv.")]
+
+    async def run_again() -> dict:
+        run = await _upload(client, "plant", pv_csv(), unit="kW")
+        r = await client.get("/api/findings", params={"series_id": series_id, "status": "all"})
+        return run | {"findings": [f for f in r.json()["items"] if f["last_run_id"] == run["id"]]}
+
+    series_id = await _series_id(client, await _upload(client, "plant", pv_csv(), unit="kW"))
+    skipped, findings = pv(await run_again())
+    assert findings == []
+    assert {"check_id": "energy.pv.time_shift", "missing": "latitude"} in skipped
+    assert {"check_id": "energy.pv.irradiance_limits", "missing": "not an irradiance series"} in skipped
+
+    site = {"latitude": 0.0, "longitude": 0, "tag": "PV-1"}
+    r = await client.patch(f"/api/series/{series_id}", json={"metadata": site})
+    assert r.status_code == 200, r.text
+    assert r.json()["metadata"] == site
+    # A location that is refused leaves the stored one alone.
+    r = await client.patch(f"/api/series/{series_id}", json={"metadata": {"latitude": 95, "longitude": 0}})
+    assert r.status_code == 422
+    assert r.json()["detail"][0]["loc"] == ["body", "metadata.latitude"]
+    assert "within -90..90" in r.json()["detail"][0]["msg"]
+    assert (await client.get(f"/api/series/{series_id}")).json()["metadata"] == site
+
+    skipped, findings = pv(await run_again())
+    assert [s["check_id"] for s in skipped] == ["energy.pv.irradiance_limits"]
+    [shift] = findings
+    assert shift["check_id"] == "energy.pv.time_shift"
+    assert (shift["dimension"], shift["severity"]) == ("integrity", "critical")
+    evidence = shift["evidence"]
+    assert (evidence["latitude"], evidence["longitude"], evidence["pattern"]) == (0.0, 0.0, "time_zone")
+    # Solar noon is a few minutes after 12:00 UTC in January (equation of time).
+    assert abs(evidence["offset_minutes"] - 120) < 10 and evidence["days"] == 12
+    assert "late against the sun" in shift["summary"] and "wrong time zone" in shift["summary"]
+    # Without the keys the series has no location again.
+    r = await client.patch(f"/api/series/{series_id}", json={"metadata": {"tag": "PV-1"}})
+    assert r.status_code == 200
+    skipped, _ = pv(await run_again())
+    assert {"check_id": "energy.pv.time_shift", "missing": "latitude"} in skipped
+
+
+def test_meta_for_core_reads_the_location_and_ignores_a_stored_one_that_is_not_valid():
+    """Rows written before the keys were validated may hold anything: such a location is none."""
+    from tabayyun.services import series as series_service
+
+    def location(metadata: object) -> tuple[float | None, float | None]:
+        meta = series_service.meta_for_core("s", {"metadata": metadata})
+        return meta.latitude, meta.longitude
+
+    assert location({"latitude": 48.1, "longitude": 11.6, "pi_web_api": {"x": 1}}) == (48.1, 11.6)
+    assert location({"latitude": -90, "longitude": 180}) == (-90.0, 180.0)
+    assert location({"latitude": 0, "longitude": 0.0}) == (0.0, 0.0)
+    for stored in (
+        None,
+        {},
+        {"latitude": 48.1},
+        {"latitude": "48.1", "longitude": 11.6},
+        {"latitude": 91, "longitude": 0},
+        {"latitude": 0, "longitude": float("nan")},
+        {"latitude": True, "longitude": 1},
+        ["latitude", "longitude"],
+    ):
+        assert location(stored) == (None, None), stored
+    dumped = series_service.meta_for_core("s", {"metadata": {"latitude": 0, "longitude": 0}}).model_dump(
+        exclude_none=True
+    )
+    assert (dumped["latitude"], dumped["longitude"]) == (0.0, 0.0)
+    assert "irradiance_component" not in dumped
+
+    def component(metadata: object) -> str | None:
+        return series_service.meta_for_core("s", {"metadata": metadata}).irradiance_component
+
+    assert [component({"irradiance_component": c}) for c in ("ghi", "dni", "dhi", "poa")] == [
+        "ghi",
+        "dni",
+        "dhi",
+        "poa",
+    ]
+    for stored in (None, {}, {"irradiance_component": "tilted"}, {"irradiance_component": 3}, ["poa"]):
+        assert component(stored) is None, stored
+
+
+async def test_irradiance_component_in_metadata_is_stored_and_reaches_the_core(client):
+    """Spec 043: `irradiance_component` of a series' `metadata` object says which irradiance a
+    W/m² series measures. An hour of 1200 W/m² in the morning passes as global
+    irradiance and not as diffuse; irradiance in the plane of the array is not judged."""
+    rows = ["ts,value"]
+    for i in range(3 * 144):
+        hours = (i % 144) / 6
+        value = (
+            1200.0
+            if i // 144 == 1 and 9 <= hours < 10
+            else 100 * max(0.0, math.sin((hours - 6) / 12 * math.pi))
+        )
+        rows.append(f"{(HOUR0 + timedelta(minutes=10 * i)).isoformat()},{value:.3f}")
+    csv = ("\n".join(rows) + "\n").encode()
+
+    async def run_again() -> tuple[list[dict], list[dict]]:
+        run = await _upload(client, "site-dhi", csv, unit="W/m2")
+        r = await client.get("/api/findings", params={"series_id": series_id, "status": "all"})
+        check = "energy.pv.irradiance_limits"
+        findings = [f for f in r.json()["items"] if f["last_run_id"] == run["id"] and f["check_id"] == check]
+        return findings, [s for s in run["stats"]["skipped_checks"] if s["check_id"] == check]
+
+    series_id = await _series_id(client, await _upload(client, "site-dhi", csv, unit="W/m2"))
+    site = {"latitude": 0.0, "longitude": 0.0}
+    r = await client.patch(f"/api/series/{series_id}", json={"metadata": site})
+    assert r.status_code == 200, r.text
+    assert await run_again() == ([], [])
+
+    diffuse = {**site, "irradiance_component": "dhi"}
+    r = await client.patch(f"/api/series/{series_id}", json={"metadata": diffuse})
+    assert r.status_code == 200 and r.json()["metadata"] == diffuse, r.text
+    [finding], skipped = await run_again()
+    assert skipped == []
+    evidence = finding["evidence"]
+    assert (evidence["component"], evidence["rule"], evidence["samples"]) == ("dhi", "possible_max", 6)
+    assert finding["summary"].startswith("DHI of 1200 W/m²")
+
+    r = await client.patch(
+        f"/api/series/{series_id}", json={"metadata": {**site, "irradiance_component": "poa"}}
+    )
+    assert r.status_code == 200, r.text
+    assert await run_again() == (
+        [],
+        [{"check_id": "energy.pv.irradiance_limits", "missing": "plane-of-array irradiance is not judged"}],
+    )
+    # A word that is no component is refused, and the stored one stays.
+    r = await client.patch(
+        f"/api/series/{series_id}", json={"metadata": {**site, "irradiance_component": "x"}}
+    )
+    assert r.status_code == 422
+    assert r.json()["detail"][0]["loc"] == ["body", "metadata.irradiance_component"]
+    assert "ghi, dni, dhi, poa" in r.json()["detail"][0]["msg"]
+    assert (await client.get(f"/api/series/{series_id}")).json()["metadata"]["irradiance_component"] == "poa"
 
 
 async def test_stored_metadata_used_on_next_run(client):

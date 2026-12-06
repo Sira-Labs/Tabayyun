@@ -70,6 +70,8 @@ EXPECTED_TABLES = {
 HYPERTABLES = {"findings", "metrics", "scores"}
 # Spec 042: every member role after migration 0025.
 ROLES_0025 = ("member", "input", "output", "interval", "register", "reactive")
+# Spec 043: the roles migration 0026 adds.
+ROLES_0026 = ("ghi", "dni", "dhi")
 
 
 def _current_revision(url: str) -> str | None:
@@ -1000,6 +1002,8 @@ def test_0025_takes_metering_groups_and_refuses_to_downgrade_while_they_exist(db
     schema at 0025; without them it restores the checks of 0003. A downgrade that ends below
     0003 drops the tables anyway and is not refused."""
     fresh_schema("auto")
+    # The schema as 0025 leaves it: later migrations change the same two checks (0026).
+    migrate.downgrade(db_url, "0025")
     engine = create_engine(db_url)
     tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
     source, meter, plain = (f"00000000-0000-0000-0000-00000000250{i}" for i in (1, 2, 3))
@@ -1093,6 +1097,131 @@ def test_0025_takes_metering_groups_and_refuses_to_downgrade_while_they_exist(db
         with engine.begin() as conn:
             conn.execute(group, {"id": meter, "name": "Meter 7", "kind": "metering", **tenant})
         # The tables go with 0003: the metering group does not stop a downgrade past it.
+        migrate.downgrade(db_url, "0002")
+        assert _current_revision(db_url) == "0002"
+        assert "series_groups" not in inspect(engine).get_table_names()
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
+def test_0026_takes_irradiance_groups_and_refuses_to_downgrade_while_they_exist(db_url, fresh_schema):
+    """0026 lets `series_groups.kind` be `irradiance` and a member's role `ghi`, `dni` or `dhi`,
+    and still refuses other values. Its downgrade refuses, naming what is in the way, while an
+    irradiance group or a member with one of those roles exists, and leaves the schema at 0026;
+    without them it restores the checks of 0025, which keep metering groups. A downgrade that
+    ends below 0003 drops the tables anyway and is not refused."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
+    source, site, plain, meter = (f"00000000-0000-0000-0000-00000000260{i}" for i in (1, 2, 3, 4))
+    roles = (*ROLES_0025, *ROLES_0026)
+    series = {role: f"00000000-0000-0000-0000-0000000026a{i}" for i, role in enumerate(roles)}
+    group = text(
+        "INSERT INTO series_groups (id, org_id, workspace_id, name, kind) "
+        "VALUES (:id, :org, :ws, :name, :kind)"
+    )
+    member = text(
+        "INSERT INTO series_group_members (group_id, org_id, series_id, role, position) "
+        "VALUES (:group, :org, :series, :role, :position)"
+    )
+
+    def checks() -> dict[str, str]:
+        found = {}
+        for table in ("series_groups", "series_group_members"):
+            found.update({c["name"]: c["sqltext"] for c in inspect(engine).get_check_constraints(table)})
+        return found
+
+    try:
+        assert _current_revision(db_url) == migrate.head_revision()
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO sources (id, org_id, workspace_id, type, name) "
+                    "VALUES (:id, :org, :ws, 'upload', 'sites')"
+                ),
+                {"id": source, **tenant},
+            )
+            for role, sid in series.items():
+                conn.execute(
+                    text(
+                        "INSERT INTO series (id, org_id, workspace_id, source_id, external_id, name) "
+                        "VALUES (:id, :org, :ws, :src, :name, :name)"
+                    ),
+                    {"id": sid, "src": source, "name": role, **tenant},
+                )
+            conn.execute(group, {"id": site, "name": "Site 3", "kind": "irradiance", **tenant})
+            for position, role in enumerate(ROLES_0026):
+                conn.execute(
+                    member,
+                    {"group": site, "series": series[role], "role": role, "position": position, **tenant},
+                )
+            # A metering group, which 0025 brought, stays through all of this.
+            conn.execute(group, {"id": meter, "name": "Meter 7", "kind": "metering", **tenant})
+            for position, role in enumerate(("interval", "register")):
+                conn.execute(
+                    member,
+                    {"group": meter, "series": series[role], "role": role, "position": position, **tenant},
+                )
+        assert set(checks()) == {"ck_series_groups_kind", "ck_series_group_members_role"}
+        assert all(word in checks()["ck_series_groups_kind"] for word in ("metering", "irradiance"))
+        assert all(word in checks()["ck_series_group_members_role"] for word in roles)
+        # Other values are refused as before.
+        with pytest.raises(IntegrityError, match="ck_series_groups_kind"), engine.begin() as conn:
+            conn.execute(group, {"id": plain, "name": "X", "kind": "solar", **tenant})
+        with pytest.raises(IntegrityError, match="ck_series_group_members_role"), engine.begin() as conn:
+            conn.execute(
+                member, {"group": site, "series": series["member"], "role": "poa", "position": 3, **tenant}
+            )
+
+        in_the_way = r"1 irradiance group\(s\) and 3 member\(s\) with an irradiance role"
+        with pytest.raises(RuntimeError, match=in_the_way):
+            migrate.downgrade(db_url, "0025")
+        assert _current_revision(db_url) == "0026"
+        assert "irradiance" in checks()["ck_series_groups_kind"]
+        # A member with an irradiance role in a group of another kind is in the way too (the
+        # service does not write one; the old check could not hold it).
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM series_groups WHERE id = :id"), {"id": site})
+            conn.execute(group, {"id": plain, "name": "Pair", "kind": "related", **tenant})
+            conn.execute(
+                member,
+                {"group": plain, "series": series["member"], "role": "member", "position": 0, **tenant},
+            )
+            conn.execute(
+                member, {"group": plain, "series": series["dhi"], "role": "dhi", "position": 1, **tenant}
+            )
+        with pytest.raises(RuntimeError, match=r"0 irradiance group\(s\) and 1 member\(s\)"):
+            migrate.downgrade(db_url, "0025")
+        assert _current_revision(db_url) == "0026"
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE series_group_members SET role = 'member' WHERE group_id = :id"), {"id": plain}
+            )
+
+        migrate.downgrade(db_url, "0025")
+        assert _current_revision(db_url) == "0025"
+        assert "irradiance" not in checks()["ck_series_groups_kind"]
+        assert "metering" in checks()["ck_series_groups_kind"]
+        assert not any(word in checks()["ck_series_group_members_role"] for word in ROLES_0026)
+        assert all(word in checks()["ck_series_group_members_role"] for word in ROLES_0025)
+        with engine.connect() as conn:
+            kept = conn.execute(
+                text("SELECT role FROM series_group_members ORDER BY group_id, position")
+            ).scalars()
+            assert kept.all() == ["member", "member", "interval", "register"]
+        with pytest.raises(IntegrityError, match="ck_series_groups_kind"), engine.begin() as conn:
+            conn.execute(group, {"id": site, "name": "Site 3", "kind": "irradiance", **tenant})
+        migrate.upgrade(db_url, "head", timescale="auto")
+        migrate.check(db_url)
+        with engine.begin() as conn:
+            conn.execute(group, {"id": site, "name": "Site 3", "kind": "irradiance", **tenant})
+            conn.execute(
+                member, {"group": site, "series": series["ghi"], "role": "ghi", "position": 0, **tenant}
+            )
+            # Without a metering group 0025's downgrade is the next to meet the irradiance group.
+            conn.execute(text("DELETE FROM series_groups WHERE id = :id"), {"id": meter})
+        # The tables go with 0003: the irradiance group stops no downgrade past it, in 0026 or 0025.
         migrate.downgrade(db_url, "0002")
         assert _current_revision(db_url) == "0002"
         assert "series_groups" not in inspect(engine).get_table_names()

@@ -62,12 +62,14 @@ def downgrade() -> None:
     Raises:
         RuntimeError: metering groups, or members with a metering role, exist.
     """
+    # Counted as "what the old checks cannot hold", not as "what this revision added": on the
+    # way below 0003 a later revision leaves its own kinds in place, and they are in the way too.
     conn = op.get_bind()
     groups = conn.execute(
-        sa.text(f"SELECT count(*) FROM series_groups WHERE {_in('kind', NEW_KINDS)}")  # noqa: S608
+        sa.text(f"SELECT count(*) FROM series_groups WHERE NOT ({_in('kind', OLD_KINDS)})")  # noqa: S608
     ).scalar_one()
     members = conn.execute(
-        sa.text(f"SELECT count(*) FROM series_group_members WHERE {_in('role', NEW_ROLES)}")  # noqa: S608
+        sa.text(f"SELECT count(*) FROM series_group_members WHERE NOT ({_in('role', OLD_ROLES)})")  # noqa: S608
     ).scalar_one()
     if groups or members:
         if _tables_go():

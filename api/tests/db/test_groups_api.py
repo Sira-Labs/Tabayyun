@@ -122,6 +122,40 @@ async def test_metering_group_create_read_and_patch(client, ids):
     assert (await client.post("/api/series-groups", json={**body, "kind": "meter"})).status_code == 422
 
 
+async def test_irradiance_group_create_read_and_patch(client, ids):
+    """Spec 043: the global, direct and diffuse irradiance of one site."""
+    body = {
+        "name": "Site 3",
+        "kind": "irradiance",
+        "members": _members((ids["pt-a"], "ghi"), (ids["pt-b"], "dni"), (ids["pt-c"], "dhi")),
+        "params": {"sum_tolerance": 0.1},
+    }
+    r = await client.post("/api/series-groups", json=body)
+    assert r.status_code == 201, r.text
+    group = r.json()
+    assert group["kind"] == "irradiance" and group["params"] == {"sum_tolerance": 0.1}
+    assert [(m["external_id"], m["role"]) for m in group["members"]] == [
+        ("pt-a", "ghi"),
+        ("pt-b", "dni"),
+        ("pt-c", "dhi"),
+    ]
+    assert (await client.get(f"/api/series-groups/{group['id']}")).json() == group
+    listed = (await client.get("/api/series-groups", params={"series_id": ids["pt-c"]})).json()
+    assert [g["kind"] for g in listed["items"]] == ["irradiance"]
+    # The members of a stored site follow the same rules: DNI may go, GHI not.
+    pair = _members((ids["pt-a"], "ghi"), (ids["pt-c"], "dhi"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": pair})
+    assert r.status_code == 200, r.text
+    assert [m["role"] for m in r.json()["members"]] == ["ghi", "dhi"]
+    without = _members((ids["pt-b"], "dni"), (ids["pt-c"], "dhi"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": without})
+    assert r.status_code == 422 and "exactly one ghi series" in r.json()["detail"][0]["msg"]
+    # A role that no kind knows is refused by the body's schema.
+    odd = {**body, "name": "Site 4", "members": _members((ids["pt-a"], "ghi"), (ids["pt-b"], "poa"))}
+    assert (await client.post("/api/series-groups", json=odd)).status_code == 422
+    assert (await client.post("/api/series-groups", json={**body, "kind": "solar"})).status_code == 422
+
+
 @pytest.mark.parametrize(
     ("kind", "roles", "field", "message"),
     [
@@ -139,6 +173,17 @@ async def test_metering_group_create_read_and_patch(client, ids):
         ("metering", ["interval", "interval"], "members", "exactly one interval series"),
         ("metering", ["interval", "register", "register"], "members", "at most one register"),
         ("metering", ["interval", "reactive", "reactive"], "members", "one register and one reactive"),
+        # Spec 043: a site has exactly one GHI series, and at most one of the others.
+        ("irradiance", ["ghi"], "members", "needs 2 to 32 members, has 1"),
+        ("irradiance", ["ghi", "member"], "members", "roles `ghi`, `dni` and `dhi` only"),
+        ("irradiance", ["ghi", "interval"], "members", "roles `ghi`, `dni` and `dhi` only"),
+        ("irradiance", ["dni", "dhi"], "members", "exactly one ghi series"),
+        ("irradiance", ["ghi", "ghi"], "members", "exactly one ghi series"),
+        ("irradiance", ["ghi", "dni", "dni"], "members", "at most one dni and one dhi"),
+        ("irradiance", ["ghi", "dhi", "dhi"], "members", "at most one dni and one dhi"),
+        ("related", ["member", "ghi"], "members", "role `member` only"),
+        ("balance", ["input", "dni"], "members", "roles `input` and `output` only"),
+        ("metering", ["interval", "dhi"], "members", "roles `interval`, `register` and `reactive` only"),
     ],
 )
 async def test_member_rules_422(client, ids, kind, roles, field, message):

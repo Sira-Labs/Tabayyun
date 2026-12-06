@@ -1,8 +1,9 @@
 """Series groups (spec 008): which series belong together and how.
 
 A group is `related` (they usually move together), `redundant` (they measure the same
-quantity), a `balance` (inputs minus outputs closes within a loss band) or `metering` (the
-interval, register and reactive series of one meter; spec 042). The structural
+quantity), a `balance` (inputs minus outputs closes within a loss band), `metering` (the
+interval, register and reactive series of one meter; spec 042) or `irradiance` (the global,
+direct and diffuse irradiance of one site; spec 043). The structural
 rules match `SeriesGroup::validate` in the core; this module checks them with field names for
 422 responses and also checks that every member exists in the workspace.
 """
@@ -94,6 +95,13 @@ def validate_members(kind: str, members: Sequence[MemberIn]) -> None:
             raise GroupError("members", "metering groups need exactly one interval series")
         if roles.count("register") > 1 or roles.count("reactive") > 1:
             raise GroupError("members", "metering groups take at most one register and one reactive series")
+    if kind == "irradiance":
+        if any(r not in ("ghi", "dni", "dhi") for r in roles):
+            raise GroupError("members", "irradiance groups take roles `ghi`, `dni` and `dhi` only")
+        if roles.count("ghi") != 1:
+            raise GroupError("members", "irradiance groups need exactly one ghi series")
+        if roles.count("dni") > 1 or roles.count("dhi") > 1:
+            raise GroupError("members", "irradiance groups take at most one dni and one dhi series")
 
 
 def validate_params(params: dict[str, Any]) -> None:

@@ -196,6 +196,95 @@ async def test_dataset_run_with_a_metering_group_gives_a_reconciliation_finding(
     assert {s["missing"] for s in skipped} == {"not a metering series"}
 
 
+async def test_dataset_run_with_an_irradiance_group_and_a_location(client):
+    """Spec 043: ten-minute GHI and DHI of a site near the equator on the Greenwich meridian,
+    as an irradiance group. The location is in the GHI series' metadata. GHI reads 3000 W/m²
+    for half an hour of the second day, and DHI twice GHI for the two hours before that: the
+    limits finding and the consistency finding are both on the GHI series."""
+
+    def stamp(steps: int) -> str:
+        return (HOUR0 + timedelta(minutes=10 * steps)).isoformat()
+
+    # A half sine from 06:00 to 18:00 UTC, 800 W/m² at noon; a third of it diffuse.
+    ghi = [800 * max(0.0, math.sin(((i % 144) / 6 - 6) / 12 * math.pi)) for i in range(3 * 144)]
+    dhi = [v / 3 for v in ghi]
+    at = 144 + 48  # 08:00 of the second day
+    dhi[at : at + 12] = [2 * v for v in ghi[at : at + 12]]
+    ghi[at + 12 : at + 15] = [3000.0] * 3
+
+    async def upload(name: str, values: list[float]) -> str:
+        rows = ["ts,value", *(f"{stamp(i)},{v:.3f}" for i, v in enumerate(values))]
+        r = await client.post(
+            "/api/runs",
+            files={"file": ("f.csv", ("\n".join(rows) + "\n").encode(), "text/csv")},
+            data={"series_id": name, "unit": "W/m2"},
+        )
+        assert r.status_code == 202, r.text
+        run = (await client.get(f"/api/runs/{r.json()['id']}")).json()
+        assert run["status"] == "succeeded" and run["stats"]["cache"]["written"], run
+        return run["series"][0]["id"]
+
+    ghi_id, dhi_id = await upload("s3-ghi", ghi), await upload("s3-dhi", dhi)
+    site = {"latitude": -1.3, "longitude": 0.0}
+    r = await client.patch(f"/api/series/{ghi_id}", json={"metadata": site})
+    assert r.status_code == 200 and r.json()["metadata"] == site, r.text
+    body = {
+        "name": "Site 3",
+        "kind": "irradiance",
+        "members": [{"series_id": ghi_id, "role": "ghi"}, {"series_id": dhi_id, "role": "dhi"}],
+    }
+    r = await client.post("/api/series-groups", json=body)
+    assert r.status_code == 201, r.text
+    group = r.json()
+    assert (await client.get(f"/api/series-groups/{group['id']}")).json() == group
+    window = {"start": stamp(0), "end": stamp(3 * 144)}
+    r = await client.post(
+        "/api/datasets", json={"name": "Site", "series_ids": [ghi_id, dhi_id], "window": window}
+    )
+    assert r.status_code == 201, r.text
+    run = await _run(client, r.json()["id"], now=window["end"])
+    assert run["status"] == "succeeded", run
+    assert run["stats"]["groups"] == [group["id"]] and run["stats"]["groups_skipped"] == []
+
+    async def findings(series_id: str) -> list[dict]:
+        r = await client.get("/api/findings", params={"series_id": series_id, "status": "all"})
+        found = [
+            f
+            for f in r.json()["items"]
+            if f["last_run_id"] == run["id"] and f["check_id"].startswith("energy.pv.")
+        ]
+        return sorted(found, key=lambda f: f["check_id"], reverse=True)
+
+    limits, consistency = await findings(ghi_id)
+    start = datetime_to_ns(HOUR0)
+    ten = 600 * 10**9
+    assert limits["check_id"] == "energy.pv.irradiance_limits"
+    assert (limits["dimension"], limits["severity"]) == ("validity", "high")
+    assert limits["window"] == {"start": start + (at + 12) * ten, "end": start + (at + 15) * ten}
+    evidence = limits["evidence"]
+    assert (evidence["rule"], evidence["component"], evidence["samples"]) == ("possible_max", "ghi", 3)
+    # The location of the series' metadata reached the core.
+    assert (evidence["latitude"], evidence["longitude"], evidence["worst_value"]) == (-1.3, 0.0, 3000.0)
+    assert consistency["check_id"] == "energy.pv.irradiance_consistency"
+    assert (consistency["dimension"], consistency["severity"]) == ("consistency", "medium")
+    assert consistency["window"] == {"start": start + at * ten, "end": start + (at + 12) * ten}
+    evidence = consistency["evidence"]
+    assert (evidence["group_id"], evidence["group_name"]) == (group["id"], "Site 3")
+    assert evidence["members"] == [ghi_id, dhi_id]
+    assert (evidence["rule"], evidence["samples"], evidence["limit"]) == ("diffuse_ratio", 12, 1.05)
+    assert evidence["worst_ratio"] == pytest.approx(2.0, abs=1e-3)
+    assert "times the global irradiance" in consistency["summary"]
+    assert await findings(dhi_id) == []
+    # The diffuse series has no location of its own: the two single-series checks say so.
+    skipped = [s for s in run["stats"]["skipped_checks"] if s["check_id"].startswith("energy.pv.")]
+    assert sorted((s["series_id"], s["check_id"], s["missing"]) for s in skipped) == sorted(
+        [
+            (dhi_id, "energy.pv.irradiance_limits", "latitude"),
+            (dhi_id, "energy.pv.time_shift", "latitude"),
+        ]
+    )
+
+
 async def test_a_window_past_the_core_range_reaches_its_last_instant(client):
     """A fixed window ending in 2300 runs over the core's end of time (issue #42).
 
