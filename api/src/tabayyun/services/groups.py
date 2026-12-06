@@ -1,7 +1,8 @@
 """Series groups (spec 008): which series belong together and how.
 
 A group is `related` (they usually move together), `redundant` (they measure the same
-quantity) or a `balance` (inputs minus outputs closes within a loss band). The structural
+quantity), a `balance` (inputs minus outputs closes within a loss band) or `metering` (the
+interval, register and reactive series of one meter; spec 042). The structural
 rules match `SeriesGroup::validate` in the core; this module checks them with field names for
 422 responses and also checks that every member exists in the workspace.
 """
@@ -80,10 +81,19 @@ def validate_members(kind: str, members: Sequence[MemberIn]) -> None:
     if kind in ("related", "redundant") and any(r != "member" for r in roles):
         raise GroupError("members", f"{kind} groups take role `member` only")
     if kind == "balance":
-        if "member" in roles:
+        if any(r not in ("input", "output") for r in roles):
             raise GroupError("members", "balance groups take roles `input` and `output` only")
         if "input" not in roles or "output" not in roles:
             raise GroupError("members", "balance groups need at least one input and one output")
+    if kind == "metering":
+        if any(r not in ("interval", "register", "reactive") for r in roles):
+            raise GroupError(
+                "members", "metering groups take roles `interval`, `register` and `reactive` only"
+            )
+        if roles.count("interval") != 1:
+            raise GroupError("members", "metering groups need exactly one interval series")
+        if roles.count("register") > 1 or roles.count("reactive") > 1:
+            raise GroupError("members", "metering groups take at most one register and one reactive series")
 
 
 def validate_params(params: dict[str, Any]) -> None:

@@ -107,7 +107,8 @@ def run_checks_multi(
 
     ``tables`` maps series id to Arrow data; ``metas`` maps series id to metadata as in
     :func:`run_checks`. ``groups`` is a list of ``{"id", "name", "kind", "members":
-    [{"series_id", "role"}], "params"}`` with kind ``related``, ``redundant`` or ``balance``.
+    [{"series_id", "role"}], "params"}`` with kind ``related``, ``redundant``, ``balance`` or ``metering`` (roles
+    ``interval``, ``register`` and ``reactive``; spec 042).
     ``window`` is ``(start_ns, end_ns)``; without it the window spans the data. Returns
     ``{"reports": {series_id: report}, "groups_skipped": [{"group_id", "reason", "missing"}]}``
     where each report has the shape :func:`run_checks` returns.

@@ -68,6 +68,8 @@ EXPECTED_TABLES = {
     "shares",
 }
 HYPERTABLES = {"findings", "metrics", "scores"}
+# Spec 042: every member role after migration 0025.
+ROLES_0025 = ("member", "input", "output", "interval", "register", "reactive")
 
 
 def _current_revision(url: str) -> str | None:
@@ -986,6 +988,114 @@ def test_0024_adds_shares_and_downgrades(db_url, fresh_schema):
             assert [p[0] for p in conn.execute(policies).all()] == ["tenant"]
             assert len(conn.execute(functions).all()) == 2
             assert conn.execute(switch).all() == [("NO", "true", "boolean")]
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
+def test_0025_takes_metering_groups_and_refuses_to_downgrade_while_they_exist(db_url, fresh_schema):
+    """0025 lets `series_groups.kind` be `metering` and a member's role `interval`, `register`
+    or `reactive`, and still refuses other values. Its downgrade refuses, naming what is in the
+    way, while a metering group or a member with one of those roles exists, and leaves the
+    schema at 0025; without them it restores the checks of 0003. A downgrade that ends below
+    0003 drops the tables anyway and is not refused."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
+    source, meter, plain = (f"00000000-0000-0000-0000-00000000250{i}" for i in (1, 2, 3))
+    series = {role: f"00000000-0000-0000-0000-0000000025a{i}" for i, role in enumerate(ROLES_0025)}
+    group = text(
+        "INSERT INTO series_groups (id, org_id, workspace_id, name, kind) "
+        "VALUES (:id, :org, :ws, :name, :kind)"
+    )
+    member = text(
+        "INSERT INTO series_group_members (group_id, org_id, series_id, role, position) "
+        "VALUES (:group, :org, :series, :role, :position)"
+    )
+
+    def checks() -> dict[str, str]:
+        found = {}
+        for table in ("series_groups", "series_group_members"):
+            found.update({c["name"]: c["sqltext"] for c in inspect(engine).get_check_constraints(table)})
+        return found
+
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO sources (id, org_id, workspace_id, type, name) "
+                    "VALUES (:id, :org, :ws, 'upload', 'meters')"
+                ),
+                {"id": source, **tenant},
+            )
+            for role, sid in series.items():
+                conn.execute(
+                    text(
+                        "INSERT INTO series (id, org_id, workspace_id, source_id, external_id, name) "
+                        "VALUES (:id, :org, :ws, :src, :name, :name)"
+                    ),
+                    {"id": sid, "src": source, "name": role, **tenant},
+                )
+            conn.execute(group, {"id": meter, "name": "Meter 7", "kind": "metering", **tenant})
+            for position, role in enumerate(("interval", "register", "reactive")):
+                conn.execute(
+                    member,
+                    {"group": meter, "series": series[role], "role": role, "position": position, **tenant},
+                )
+        assert set(checks()) == {"ck_series_groups_kind", "ck_series_group_members_role"}
+        assert all(word in checks()["ck_series_groups_kind"] for word in ("balance", "metering"))
+        assert all(word in checks()["ck_series_group_members_role"] for word in ROLES_0025)
+        # Other values are refused as before.
+        with pytest.raises(IntegrityError, match="ck_series_groups_kind"), engine.begin() as conn:
+            conn.execute(group, {"id": plain, "name": "X", "kind": "meter", **tenant})
+        with pytest.raises(IntegrityError, match="ck_series_group_members_role"), engine.begin() as conn:
+            conn.execute(
+                member, {"group": meter, "series": series["member"], "role": "meter", "position": 3, **tenant}
+            )
+
+        in_the_way = r"1 metering group\(s\) and 3 member\(s\) with a metering role"
+        with pytest.raises(RuntimeError, match=in_the_way):
+            migrate.downgrade(db_url, "0024")
+        assert _current_revision(db_url) == "0025"
+        assert "metering" in checks()["ck_series_groups_kind"]
+        # A member with a metering role in a group of another kind is in the way too (the
+        # service does not write one; the old check could not hold it).
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM series_groups WHERE id = :id"), {"id": meter})
+            conn.execute(group, {"id": plain, "name": "Pair", "kind": "related", **tenant})
+            conn.execute(
+                member,
+                {"group": plain, "series": series["member"], "role": "member", "position": 0, **tenant},
+            )
+            conn.execute(
+                member,
+                {"group": plain, "series": series["register"], "role": "register", "position": 1, **tenant},
+            )
+        with pytest.raises(RuntimeError, match=r"0 metering group\(s\) and 1 member\(s\)"):
+            migrate.downgrade(db_url, "0024")
+        assert _current_revision(db_url) == "0025"
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE series_group_members SET role = 'member' WHERE group_id = :id"), {"id": plain}
+            )
+
+        migrate.downgrade(db_url, "0024")
+        assert _current_revision(db_url) == "0024"
+        assert "metering" not in checks()["ck_series_groups_kind"]
+        assert "interval" not in checks()["ck_series_group_members_role"]
+        with engine.connect() as conn:
+            kept = conn.execute(text("SELECT role FROM series_group_members ORDER BY position")).scalars()
+            assert kept.all() == ["member", "member"]
+        with pytest.raises(IntegrityError, match="ck_series_groups_kind"), engine.begin() as conn:
+            conn.execute(group, {"id": meter, "name": "Meter 7", "kind": "metering", **tenant})
+        migrate.upgrade(db_url, "head", timescale="auto")
+        migrate.check(db_url)
+        with engine.begin() as conn:
+            conn.execute(group, {"id": meter, "name": "Meter 7", "kind": "metering", **tenant})
+        # The tables go with 0003: the metering group does not stop a downgrade past it.
+        migrate.downgrade(db_url, "0002")
+        assert _current_revision(db_url) == "0002"
+        assert "series_groups" not in inspect(engine).get_table_names()
     finally:
         engine.dispose()
         fresh_schema("auto")

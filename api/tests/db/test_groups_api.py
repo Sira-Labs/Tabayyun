@@ -88,6 +88,40 @@ async def test_create_read_list_and_filter(client, ids):
     assert (await client.get("/api/series-groups", params={"cursor": "nope"})).status_code == 422
 
 
+async def test_metering_group_create_read_and_patch(client, ids):
+    """Spec 042: a meter's interval, register and reactive series with the meter's params."""
+    body = {
+        "name": "Meter 7",
+        "kind": "metering",
+        "members": _members((ids["pt-a"], "interval"), (ids["pt-b"], "register"), (ids["pt-c"], "reactive")),
+        "params": {"multiplier": 40, "rollover": 100000},
+    }
+    r = await client.post("/api/series-groups", json=body)
+    assert r.status_code == 201, r.text
+    group = r.json()
+    assert group["kind"] == "metering" and group["params"] == {"multiplier": 40, "rollover": 100000}
+    assert [(m["external_id"], m["role"]) for m in group["members"]] == [
+        ("pt-a", "interval"),
+        ("pt-b", "register"),
+        ("pt-c", "reactive"),
+    ]
+    assert (await client.get(f"/api/series-groups/{group['id']}")).json() == group
+    listed = (await client.get("/api/series-groups", params={"series_id": ids["pt-b"]})).json()
+    assert [g["kind"] for g in listed["items"]] == ["metering"]
+    # The members of a stored meter follow the same rules: the register may go, the interval not.
+    pair = _members((ids["pt-a"], "interval"), (ids["pt-c"], "reactive"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": pair})
+    assert r.status_code == 200, r.text
+    assert [m["role"] for m in r.json()["members"]] == ["interval", "reactive"]
+    without = _members((ids["pt-b"], "register"), (ids["pt-c"], "reactive"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": without})
+    assert r.status_code == 422 and "exactly one interval series" in r.json()["detail"][0]["msg"]
+    # A role that no kind knows is refused by the body's schema.
+    odd = {**body, "name": "Meter 8", "members": _members((ids["pt-a"], "interval"), (ids["pt-b"], "meter"))}
+    assert (await client.post("/api/series-groups", json=odd)).status_code == 422
+    assert (await client.post("/api/series-groups", json={**body, "kind": "meter"})).status_code == 422
+
+
 @pytest.mark.parametrize(
     ("kind", "roles", "field", "message"),
     [
@@ -95,6 +129,16 @@ async def test_create_read_list_and_filter(client, ids):
         ("redundant", ["member", "input"], "members", "role `member` only"),
         ("balance", ["input", "member"], "members", "roles `input` and `output` only"),
         ("balance", ["input", "input"], "members", "at least one input and one output"),
+        ("balance", ["input", "register"], "members", "roles `input` and `output` only"),
+        ("related", ["member", "interval"], "members", "role `member` only"),
+        # Spec 042: a meter has exactly one interval series, and at most one of the others.
+        ("metering", ["interval"], "members", "needs 2 to 32 members, has 1"),
+        ("metering", ["interval", "member"], "members", "roles `interval`, `register` and `reactive` only"),
+        ("metering", ["interval", "output"], "members", "roles `interval`, `register` and `reactive` only"),
+        ("metering", ["register", "reactive"], "members", "exactly one interval series"),
+        ("metering", ["interval", "interval"], "members", "exactly one interval series"),
+        ("metering", ["interval", "register", "register"], "members", "at most one register"),
+        ("metering", ["interval", "reactive", "reactive"], "members", "one register and one reactive"),
     ],
 )
 async def test_member_rules_422(client, ids, kind, roles, field, message):

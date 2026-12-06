@@ -11,7 +11,7 @@ erDiagram
     SOURCE ||--o{ SERIES : provides
     SERIES ||--o{ OBSERVATION : "cached as"
     WORKSPACE ||--o{ SERIES_GROUP : defines
-    SERIES_GROUP }o--o{ SERIES : "related, redundant or balance"
+    SERIES_GROUP }o--o{ SERIES : "related, redundant, balance or metering"
     WORKSPACE ||--o{ DATASET : defines
     DATASET }o--o{ SERIES : "selects, with a window policy"
     WORKSPACE ||--o{ CHECK_SUITE : schedules
@@ -45,7 +45,7 @@ erDiagram
 | **Source** | A connector instance to an external system. | type (pi_web_api, opc_ua, parquet, csv, sql, mqtt...), credentials_ref (secret store key), poll_policy, health |
 | **Series** | One time series ("tag", "point", "channel"). | source_id, external_id, name, unit, dtype, expected_interval, physical_min/max, operational_min/max, asset_path, kind (measurement, setpoint, counter, status), quality_semantics |
 | **Observation** | A (timestamp, value, quality) triple. Never stored long-term by Tabayyun except as a cache. | ts, value, quality_flag |
-| **SeriesGroup** | Series that belong together, and how: `related` (usually move together), `redundant` (measure the same quantity) or `balance` (inputs and outputs that should close). Cross-series checks run per group (spec 008). | name, kind, members (series_id, role: member / input / output), params |
+| **SeriesGroup** | Series that belong together, and how: `related` (usually move together), `redundant` (measure the same quantity), `balance` (inputs and outputs that should close) or `metering` (the interval, register and reactive series of one meter; spec 042). Cross-series checks run per group (spec 008). | name, kind, members (series_id, role: member / input / output / interval / register / reactive), params |
 | **Dataset** | Named group of Series with a time-range and resampling policy used by a check suite. | series selection (explicit or query), window policy |
 | **Check** | A *definition* shipped by Tabayyun or a plugin: id, category, dimension, parameters schema, evidence schema, default thresholds, docs. | id (`tby.stale_data`), version, dimension, severity_default |
 | **CheckConfig** | A Check bound to a Dataset/Series with concrete parameters. | check_id, params, severity, enabled |

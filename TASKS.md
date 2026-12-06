@@ -764,6 +764,20 @@ starts; the plan is the backlog until then.
       - The reader reuses the chart, the profile and the overview's parts without links.
       - Not built: changing a share's label, expiry or password in the browser; mail to a
         grantee. Not seen in a browser: the grantee's views (dev sign-in has one user).
+- [x] **042 Metering checks 25 and 26** — `docs/specs/042-metering-checks.md`, ADR-0021
+      (S12-3, 5 Dec). Every criterion is met.
+      - A meter is a series group of kind `metering` (interval, register, reactive);
+        multiplier and rollover are the group's params, not series metadata.
+      - Check 26 has two ids: the single-series rules, and `…reactive_without_active` on
+        groups (catalogue row 26b). The catalogue API lists 27 ids.
+      - The reconciliation finding goes to the interval series; a register that goes
+        backwards gets its own finding on the register series.
+      - UBP, AEMO and Elexon/MHHS thresholds are parameter values with tests named for them;
+        selectable presets stay with S14-1.
+      - Check 26 runs on energy units only and not on counters; other series show it as
+        skipped ("not a metering series").
+      - Open: the compare page shows a residual lane for a metering group of two; the zero
+        rule cannot see a meter dead for several days (the high/low rule does).
 - [ ] Dependabot's rebase command cannot be posted from the nightly run (the comment is
       defused by the session's GitHub filter, seen 30 Nov). A Dependabot PR that is green
       and has no conflict is merged as it is; one with a conflict is redone on an own

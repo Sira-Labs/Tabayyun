@@ -131,6 +131,71 @@ async def test_dataset_run_over_cached_uploads(client, setup):
     assert stats["n_findings"] == stats["n_findings_new"] + stats["n_findings_merged"] > 0
 
 
+async def test_dataset_run_with_a_metering_group_gives_a_reconciliation_finding(client):
+    """Spec 042: hourly kWh (stamped at the hour's end) and a register read once a day, as a
+    metering group. The intervals of the second day are 10 % low: that reading period does not
+    reconcile, the others do, and the finding is on the interval series."""
+    kwh = [2 + h % 5 for h in range(96)]
+
+    def stamp(hours: int) -> str:
+        return (HOUR0 + timedelta(hours=hours)).isoformat()
+
+    reads = [f"{stamp(24 * d)},{5000 + sum(kwh[: 24 * d])}" for d in range(5)]
+    low = [v * 0.9 if 24 <= h < 48 else v for h, v in enumerate(kwh)]
+    intervals = [f"{stamp(h + 1)},{v}" for h, v in enumerate(low)]
+    interval = await _upload(client, "m7-kwh", ("\n".join(["ts,value", *intervals]) + "\n").encode())
+    register = await _upload(client, "m7-register", ("\n".join(["ts,value", *reads]) + "\n").encode())
+    body = {
+        "name": "Meter 7",
+        "kind": "metering",
+        "members": [
+            {"series_id": interval, "role": "interval"},
+            {"series_id": register, "role": "register"},
+        ],
+    }
+    r = await client.post("/api/series-groups", json=body)
+    assert r.status_code == 201, r.text
+    group = r.json()
+    assert (await client.get(f"/api/series-groups/{group['id']}")).json() == group
+    window = {"start": stamp(0), "end": stamp(97)}
+    r = await client.post(
+        "/api/datasets", json={"name": "Meters", "series_ids": [interval, register], "window": window}
+    )
+    assert r.status_code == 201, r.text
+    run = await _run(client, r.json()["id"], now=window["end"])
+    assert run["status"] == "succeeded", run
+    assert run["stats"]["groups"] == [group["id"]] and run["stats"]["groups_skipped"] == []
+
+    async def findings(series_id: str) -> list[dict]:
+        r = await client.get("/api/findings", params={"series_id": series_id, "status": "all"})
+        return [
+            f
+            for f in r.json()["items"]
+            if f["last_run_id"] == run["id"] and f["check_id"].startswith("energy.metering.")
+        ]
+
+    [finding] = await findings(interval)
+    assert finding["check_id"] == "energy.metering.register_reconciliation"
+    assert (finding["dimension"], finding["severity"]) == ("consistency", "high")
+    day = 24 * HOUR_NS
+    start = datetime_to_ns(HOUR0)
+    assert finding["window"] == {"start": start + day, "end": start + 2 * day}
+    evidence = finding["evidence"]
+    assert (evidence["group_id"], evidence["group_name"]) == (group["id"], "Meter 7")
+    assert evidence["members"] == [interval, register]
+    [period] = evidence["periods"]
+    advance = sum(kwh[24:48])
+    assert (period["advance"], period["tolerance"]) == (advance, 2.0)
+    assert period["interval_sum"] == pytest.approx(0.9 * advance)
+    assert evidence["skipped_periods"] == {"incomplete_intervals": 0, "backwards": 0}
+    assert "does not reconcile with its register" in finding["summary"]
+    assert await findings(register) == []
+    # Neither series says it is energy (no unit): check 26 reports why it did not run.
+    skipped = [s for s in run["stats"]["skipped_checks"] if s["check_id"].startswith("energy.metering.")]
+    assert sorted(s["series_id"] for s in skipped) == sorted([interval, register])
+    assert {s["missing"] for s in skipped} == {"not a metering series"}
+
+
 async def test_a_window_past_the_core_range_reaches_its_last_instant(client):
     """A fixed window ending in 2300 runs over the core's end of time (issue #42).
 

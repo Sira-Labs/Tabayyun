@@ -270,16 +270,106 @@ def test_run_checks_multi_window_and_errors():
         tc.run_checks_multi({"a": batch}, groups=[{"id": "g", "name": "G", "kind": "balance", "members": [{"series_id": "a", "role": "input"}]}])
 
 
+def test_run_checks_multi_with_a_metering_group():
+    """Spec 042: half-hourly kWh, a daily register and kvarh of one meter. The intervals of the
+    third day are 10 % low, and one interval has reactive energy without active energy."""
+    half_hour, day = 1800 * 10**9, 86400 * 10**9
+    t0 = 1_704_067_200 * 10**9
+    n = 6 * 48
+    kwh = [float(2 + i % 5) for i in range(n)]
+    register = [5000.0 + sum(kwh[: d * 48]) / 4 for d in range(7)]
+    kwh[2 * 48 : 3 * 48] = [v * 0.9 for v in kwh[2 * 48 : 3 * 48]]
+    kvarh = [0.5] * n
+    kwh[4 * 48 + 10], kvarh[4 * 48 + 10] = 0.0, 300.0
+    kwh[4 * 48 + 11] += float(2 + (4 * 48 + 10) % 5)  # the fourth day still reconciles
+
+    def table(ts, values):
+        return pa.table({"ts": pa.array(ts, pa.timestamp("ns", tz="UTC")), "value": values})
+
+    intervals = [t0 + (i + 1) * half_hour for i in range(n)]
+    tables = {
+        "kwh": table(intervals, kwh),
+        "reg": table([t0 + d * day for d in range(7)], register),
+        "kvarh": table(intervals, kvarh),
+    }
+    group = {
+        "id": "g-m7",
+        "name": "Meter 7",
+        "kind": "metering",
+        "params": {"multiplier": 4},
+        "members": [
+            {"series_id": "kwh", "role": "interval"},
+            {"series_id": "reg", "role": "register"},
+            {"series_id": "kvarh", "role": "reactive"},
+        ],
+    }
+    configs = [
+        {"id": "energy.metering.register_reconciliation"},
+        {"id": "energy.metering.reactive_without_active"},
+        {"id": "energy.metering.usage_plausibility"},
+    ]
+    metas = {"kwh": {"id": "kwh", "unit": "kWh"}, "kvarh": {"id": "kvarh", "unit": "kvarh"}}
+    out = tc.run_checks_multi(tables, metas, [group], configs=configs)
+    assert out["groups_skipped"] == []
+    reconciliation, reactive = out["reports"]["kwh"]["findings"]
+    assert reconciliation["check_id"] == "energy.metering.register_reconciliation"
+    assert (reconciliation["dimension"], reconciliation["severity"]) == ("consistency", "high")
+    assert reconciliation["window"] == {"start": t0 + 2 * day, "end": t0 + 3 * day}
+    evidence = reconciliation["evidence"]
+    assert evidence["group_id"] == "g-m7" and evidence["members"] == ["kwh", "reg", "kvarh"]
+    assert (evidence["period_count"], evidence["multiplier"], evidence["rollover_value"]) == (1, 4.0, None)
+    [period] = evidence["periods"]
+    assert period["tolerance"] == 8.0 and period["diff"] == pytest.approx(-0.1 * period["advance"])
+    assert reactive["check_id"] == "energy.metering.reactive_without_active"
+    assert (reactive["dimension"], reactive["severity"]) == ("plausibility", "medium")
+    assert (reactive["evidence"]["intervals"], reactive["evidence"]["threshold"]) == (1, 16.0)
+    names = {m["name"] for m in out["reports"]["kwh"]["metrics"]}
+    assert names == {"reconciliation_diff", "zero_intervals", "daily_usage"}
+    # The register and the reactive series are no interval energy: check 26 says why it did not run.
+    for sid in ("reg", "kvarh"):
+        report = out["reports"][sid]
+        assert report["findings"] == []
+        assert report["skipped"] == [
+            {"check_id": "energy.metering.usage_plausibility", "missing": "not a metering series"}
+        ]
+    with pytest.raises(ValueError, match="exactly one interval"):
+        tc.run_checks_multi(tables, metas, [dict(group, members=group["members"][1:])], configs=configs)
+
+
 def test_check_catalogue_and_validate_configs():
     catalogue = tc.check_catalogue()
-    assert [c["id"] for c in catalogue][:21] == tc.builtin_checks()
-    assert len(catalogue) == 24 and {c["scope"] for c in catalogue[21:]} == {"group"}
+    assert [c["id"] for c in catalogue][:22] == tc.builtin_checks()
+    assert len(catalogue) == 27 and {c["scope"] for c in catalogue[22:]} == {"group"}
+    assert {c["scope"] for c in catalogue[:22]} == {"series"}
     by_id = {c["id"]: c for c in catalogue}
     spikes = by_id["tby.spikes"]
     assert spikes["scope"] == "series" and spikes["defaults"]["min_scale"] is None
     assert spikes["auto"]["min_scale"]["source"] == "baseline"
     assert by_id["tby.physical_range"]["auto"]["min"]["source"] == "metadata"
     assert by_id["tby.balance_residual"]["defaults"]["loss_max"] == 0.05
+    # Spec 042: the metering checks, one for a series and two for a metering group.
+    usage = by_id["energy.metering.usage_plausibility"]
+    assert usage["scope"] == "series" and usage["auto"] == {}
+    assert usage["defaults"] == {
+        "zeros_quantile": 0.99,
+        "min_days": 14,
+        "pct": 0.25,
+        "recent": "30d",
+        "min_coverage": 0.9,
+        "severity": "medium",
+    }
+    reconciliation = by_id["energy.metering.register_reconciliation"]
+    assert reconciliation["scope"] == "group" and reconciliation["auto"] == {}
+    assert reconciliation["defaults"] == {
+        "multipliers": 2.0,
+        "pct": 0.0,
+        "period": "",
+        "stamp": "end",
+        "severity": "high",
+    }
+    reactive = by_id["energy.metering.reactive_without_active"]
+    assert reactive["scope"] == "group"
+    assert reactive["defaults"] == {"reactive_pulses": 4.0, "min_duration": "", "severity": "medium"}
 
     tc.validate_configs([{"id": "tby.spikes", "params": {"window": 21}}, {"id": "tby.balance_residual"}])
     with pytest.raises(ValueError, match="unknown check id: tby.nope"):

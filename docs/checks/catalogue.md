@@ -16,7 +16,10 @@ key set of one kind of finding stable.
 
 ## Overview
 
-Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned.
+Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned. Check 26 has two
+rows and two ids, one for a series and one for a metering group
+([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md)): 27 ids are built for
+numbers 1 to 26.
 
 | # | id | Title | Dim | Needs | Sev | Status |
 |---|---|---|---|---|---|---|
@@ -44,8 +47,9 @@ Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned.
 | 22 | `tby.correlation_break` | Related series stopped agreeing | consistency | series group (related, redundant) | high | ✅ |
 | 23 | `tby.redundant_disagreement` | Redundant sensors disagree | accuracy | series group (redundant), tolerance optional | high | ✅ |
 | 24 | `tby.balance_residual` | Energy/mass balance violated | consistency | balance group definition | high | ✅ |
-| 25 | `energy.metering.register_reconciliation` | Interval sum ≠ register advance | consistency | register series, multiplier | high | ⬜ |
-| 26 | `energy.metering.usage_plausibility` | Zero runs, high/low vs history, reactive-without-active | plausibility | paired kvarh (optional) | medium | ⬜ |
+| 25 | `energy.metering.register_reconciliation` | Interval sum ≠ register advance | consistency | series group (metering) with a register; multiplier, rollover optional | high | ✅ |
+| 26 | `energy.metering.usage_plausibility` | Zero runs, high/low vs history | plausibility | unit Wh/kWh/MWh/GWh, kind not `counter` | medium | ✅ |
+| 26b | `energy.metering.reactive_without_active` | Reactive energy while active energy is zero | plausibility | series group (metering) with a reactive series | medium | ✅ |
 | 27 | `energy.pv.irradiance_limits` | Irradiance outside BSRN limits / component inconsistency | validity | lat/lon, timestamps in UTC; DNI/DHI optional | high | ⬜ |
 | 28 | `energy.pv.time_shift` | Timezone/DST error via solar-noon offset | integrity | lat/lon | critical | ⬜ |
 | 29 | `energy.pv.clipping` | Inverter clipping / curtailment not flagged | plausibility | ac_capacity | low | ⬜ |
@@ -382,20 +386,89 @@ Profiles are versioned and stored; findings link to the profile they used.
 
 ## Energy pack (R1 subset)
 
+A meter is a `metering` series group (spec 042, ADR-0021): exactly one `interval` series
+(energy per interval), at most one `register` series (cumulative reads, any cadence) and at
+most one `reactive` series (reactive energy per interval), at least two members. Group
+`params`: `multiplier` (register units × multiplier = the interval series' unit, default 1)
+and `rollover` (the value at which the register starts again at 0, default none). The
+thresholds that UBP, AEMO, Elexon and MHHS publish are parameter values of the checks below;
+selectable presets come with S14-1.
+
 ### 25. `energy.metering.register_reconciliation` — Interval sum vs register advance
-- **Dim:** consistency. **Sev:** high. **Needs:** register series, multiplier, rollover value.
-- **Algorithm:** Σ intervals between two register reads vs (R_end − R_start) with rollover;
-  fail if |diff| > max(`multipliers` × meter multiplier, `pct` × advance).
-- **Params:** `multipliers` 2 (UBP); `pct` 0.7 % weekly / 5 % daily (Elexon); 0.1 % site-read (MHHS).
+- **Dim:** consistency. **Sev:** high. **Needs:** a metering group with a register series;
+  `multiplier` and `rollover` in the group's params.
+- **Algorithm:** usable register reads (finite, not bad quality) in time order; a period runs
+  from one read to the next, or with `period` set to the first later read at least that far
+  away. Advance = (R_end − R_start) × `multiplier`; a negative difference plus `rollover` is a
+  rollover, and without a rollover value (or still negative) the period is not compared and the
+  register series gets a finding ("register went backwards"). The interval sum takes the
+  intervals with start < ts ≤ end (`stamp` `end`) or start ≤ ts < end (`start`); a period with
+  a missing or unusable interval is not compared (completeness is check 1's). A period fails
+  when |sum − advance| > max(`multipliers` × `multiplier`, `pct` × |advance|). Failing periods
+  that follow each other form one finding on the interval series. Metric
+  `reconciliation_diff` (sum − advance) on the interval series, per period end.
+- **Params:** `multipliers` 2, `pct` 0, `period` "" (consecutive reads), `stamp` `end`,
+  `severity` high; group `params` override them.
+
+  | Standard | Rule | Parameter values |
+  |---|---|---|
+  | UBP §1.4.3 | sum within 2 meter multipliers of the advance | `multipliers` 2 (the default) |
+  | Elexon BSCP502 App. 4.1.5, weekly | within 0.7 % of the advance | `pct` 0.007, `period` `7d`, `multipliers` 0 |
+  | Elexon BSCP502 App. 4.1.5, daily | within 5 % of the advance | `pct` 0.05, `period` `1d`, `multipliers` 0 |
+  | MHHS METH002 §2.16 | within 0.1 % of the advance | `pct` 0.001, `multipliers` 0 |
+
+  The tolerance is the larger of the two, so a percentage rule alone sets `multipliers` 0.
+- **Evidence:** `group_id`, `group_name`, `members`, `periods` (the failing periods, at most
+  20: `from`, `to`, `register_start`, `register_end`, `advance`, `interval_sum`, `diff`,
+  `tolerance`, `rollover`), `period_count`, `diff_total`, `multiplier`, `rollover_value`,
+  `params` (`multipliers`, `pct`, `period`, `stamp`), `skipped_periods`
+  (`incomplete_intervals`, `backwards`). The finding on the register series: the group's keys,
+  `from`, `to`, `register_start`, `register_end`, `multiplier`, `rollover_value`.
 - **Sources:** UBP §1.4.3; BSCP502 App.4.1.5; MHHS METH002 §2.16.
 
-### 26. `energy.metering.usage_plausibility` — Zeros, high/low, reactive-without-active
-- **Dim:** plausibility. **Sev:** medium.
-- **Algorithm:** (a) zero intervals per day > baseline p99 of zeros/day; (b) average daily
-  usage vs same month last year (or trailing month) deviates > `pct`; (c) kWh = 0 while
-  kvarh > `reactive_pulses` in the same interval.
-- **Params:** `pct` 25 % (UBP); `reactive_pulses` 4 (UBP).
-- **Sources:** AEMO §10.2(c); UBP §1.4.5, §1.5.1; Oracle High/Low.
+### 26. `energy.metering.usage_plausibility` — Zeros and high/low
+- **Dim:** plausibility. **Sev:** medium. **Needs:** unit Wh, kWh, MWh or GWh (any case) and
+  a kind other than `counter` (cumulative reads); any other series is skipped with the reason "not a metering series".
+- **Algorithm:** UTC days; a day counts with at least `min_coverage` of its expected
+  intervals usable. (a) `zeros`: a day in the window with more zero intervals than the
+  `zeros_quantile` (nearest rank) of all other counted days in the frame; needs `min_days`
+  other days; days that follow each other form one finding with the evidence of the worst
+  day. (b) `high_low`: average daily usage of the last `recent` (ending at the newest counted
+  day in the window) against the same span 365 days earlier, or, when the frame does not hold
+  that, the span directly before; each span needs counted days for half its length; a
+  deviation above `pct` of the reference is one finding over the recent span, and usage where
+  the reference had none counts as high. Negative values count as usage as they are. Metrics
+  per day: `zero_intervals`, `daily_usage`.
+- **Params:** `zeros_quantile` 0.99, `min_days` 14, `pct` 0.25, `recent` `30d`,
+  `min_coverage` 0.9, `severity` medium.
+
+  | Standard | Rule | Parameter values |
+  |---|---|---|
+  | AEMO Metrology Procedure Part B §10.2(c) | zero intervals in a day against the meter's history | `zeros_quantile` 0.99 (the default) |
+  | UBP §1.5.1 | average daily usage within 25 % of the same period a year earlier | `pct` 0.25, `recent` `30d` (the defaults) |
+- **Evidence:** rule `zeros`: `rule`, `day`, `zero_intervals`, `threshold`, `days_compared`,
+  `quantile`. Rule `high_low`: `rule`, `direction` (`high`, `low`), `recent_from`,
+  `recent_to`, `recent_daily`, `reference_from`, `reference_to`, `reference_daily`,
+  `reference` (`same_period_last_year`, `preceding_period`), `deviation` (null when the
+  reference is 0), `pct`.
+- **Sources:** AEMO §10.2(c); UBP §1.5.1; Oracle High/Low.
+
+### 26b. `energy.metering.reactive_without_active` — Reactive energy without active energy
+- **Dim:** plausibility. **Sev:** medium. **Needs:** a metering group with a reactive series.
+- **Algorithm:** the group part of check 26. On the aligned grid of the interval and the
+  reactive series (spec 008), an interval is flagged when active energy is exactly 0 and
+  reactive energy is above `reactive_pulses` × `multiplier`. Flagged intervals that follow
+  each other form episodes of at least `min_duration`; the finding goes to the interval
+  series.
+- **Params:** `reactive_pulses` 4, `min_duration` "" (one interval), `severity` medium; group
+  `params` override them.
+
+  | Standard | Rule | Parameter values |
+  |---|---|---|
+  | UBP §1.4.5 | kWh = 0 while kvarh is above a number of pulses | `reactive_pulses` 4 (the default) |
+- **Evidence:** `group_id`, `group_name`, `members`, `intervals`, `reactive_max`,
+  `reactive_sum`, `threshold`, `from`, `to`.
+- **Sources:** UBP §1.4.5.
 
 ### 27. `energy.pv.irradiance_limits` — BSRN limits and component consistency
 - **Dim:** validity. **Sev:** high. **Needs:** lat/lon, UTC timestamps; DNI/DHI optional.

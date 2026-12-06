@@ -53,10 +53,10 @@ SERIES_KINDS = ("measurement", "counter", "setpoint", "status")
 RUN_TRIGGERS = ("upload", "suite", "manual")
 RUN_STATUSES = ("queued", "running", "succeeded", "failed")
 FINDING_STATUSES = ("open", "acked", "muted", "resolved")
-GROUP_KINDS = ("related", "redundant", "balance")
+GROUP_KINDS = ("related", "redundant", "balance", "metering")
 BASELINE_TRIGGERS = ("schedule", "manual")
 FINDING_FEEDBACK = ("false_positive",)
-MEMBER_ROLES = ("member", "input", "output")
+MEMBER_ROLES = ("member", "input", "output", "interval", "register", "reactive")
 ORG_ROLES = ("owner", "admin", "member")
 WORKSPACE_ROLES = ("admin", "editor", "viewer")
 SIGN_IN_METHODS = ("google", "github", "passkey")
@@ -781,7 +781,8 @@ class DatasetSeries(OrgMixin, Base):
 
 
 class SeriesGroup(TenantMixin, Base):
-    """Series that belong together and how (spec 008): related, redundant or a balance."""
+    """Series that belong together and how (spec 008): related, redundant, a balance or the
+    series of one meter (`metering`, spec 042)."""
 
     __tablename__ = "series_groups"
     __table_args__ = (

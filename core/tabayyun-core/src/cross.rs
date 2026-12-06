@@ -1,8 +1,9 @@
 //! Series groups and cross-series checks (spec 008).
 //!
 //! A [`SeriesGroup`] names series that belong together and how: `related` (they usually move
-//! together), `redundant` (they measure the same quantity) or `balance` (inputs minus outputs
-//! should close within a loss band). A [`CrossCheck`] runs on the frames of one group; the
+//! together), `redundant` (they measure the same quantity), `balance` (inputs minus outputs
+//! should close within a loss band) or `metering` (the interval, register and reactive series
+//! of one meter; ADR-0021). A [`CrossCheck`] runs on the frames of one group; the
 //! registry runs every cross check whose [`CrossCheck::kinds`] include the group's kind.
 //!
 //! Cross-series findings are attached to one member series (the suspect when the check can
@@ -27,6 +28,7 @@ pub enum GroupKind {
     Related,
     Redundant,
     Balance,
+    Metering,
 }
 
 impl GroupKind {
@@ -35,6 +37,7 @@ impl GroupKind {
             GroupKind::Related => "related",
             GroupKind::Redundant => "redundant",
             GroupKind::Balance => "balance",
+            GroupKind::Metering => "metering",
         }
     }
 }
@@ -46,6 +49,12 @@ pub enum MemberRole {
     Member,
     Input,
     Output,
+    /// Energy per interval of a meter (`metering` groups).
+    Interval,
+    /// Cumulative register reads of a meter.
+    Register,
+    /// Reactive energy per interval of a meter.
+    Reactive,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74,7 +83,9 @@ impl SeriesGroup {
 
     /// Structural rules shared by the API, the bindings and the CLI: 2–32 distinct members;
     /// `related` and `redundant` members all have role `member`; a `balance` has at least one
-    /// input and one output and no plain member; `params` is an object or null.
+    /// input and one output and no other role; a `metering` group has exactly one `interval`,
+    /// at most one `register` and at most one `reactive` and no other role; `params` is an
+    /// object or null.
     pub fn validate(&self) -> Result<()> {
         let bad = |reason: String| Err(Error::InvalidGroup { group: self.id.clone(), reason });
         let n = self.members.len();
@@ -90,11 +101,25 @@ impl SeriesGroup {
             GroupKind::Related | GroupKind::Redundant if count(MemberRole::Member) != n => {
                 return bad(format!("{} groups take role `member` only", self.kind.as_str()));
             }
-            GroupKind::Balance if count(MemberRole::Member) > 0 => {
+            GroupKind::Balance if count(MemberRole::Input) + count(MemberRole::Output) != n => {
                 return bad("balance groups take roles `input` and `output` only".into());
             }
             GroupKind::Balance if count(MemberRole::Input) == 0 || count(MemberRole::Output) == 0 => {
                 return bad("balance groups need at least one input and one output".into());
+            }
+            GroupKind::Metering
+                if count(MemberRole::Interval)
+                    + count(MemberRole::Register)
+                    + count(MemberRole::Reactive)
+                    != n =>
+            {
+                return bad("metering groups take roles `interval`, `register` and `reactive` only".into());
+            }
+            GroupKind::Metering if count(MemberRole::Interval) != 1 => {
+                return bad("metering groups need exactly one interval series".into());
+            }
+            GroupKind::Metering if count(MemberRole::Register) > 1 || count(MemberRole::Reactive) > 1 => {
+                return bad("metering groups take at most one register and one reactive series".into());
             }
             _ => {}
         }
@@ -132,6 +157,43 @@ pub fn with_group_params<T: Serialize + DeserializeOwned>(
     }
     serde_json::from_value(merged)
         .map_err(|e| Error::InvalidParams { check: id.into(), reason: format!("group {}: {e}", group.id) })
+}
+
+/// A metering group's own parameters (ADR-0021): `multiplier` (register units × multiplier =
+/// the interval series' unit, default 1) and `rollover` (the value at which the register
+/// starts again at 0, default none). Both must be numbers above 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeterParams {
+    pub multiplier: f64,
+    pub rollover: Option<f64>,
+}
+
+/// Read [`MeterParams`] from a group's `params`; a value out of range is `InvalidParams`.
+pub fn meter_params(id: &str, group: &SeriesGroup) -> Result<MeterParams> {
+    let invalid = |reason: &str| Error::InvalidParams {
+        check: id.into(),
+        reason: format!("group {}: {reason}", group.id),
+    };
+    let positive = |key: &str| -> Result<Option<f64>> {
+        match group.params.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(v) => match v.as_f64().filter(|x| x.is_finite() && *x > 0.0) {
+                Some(x) => Ok(Some(x)),
+                None => Err(invalid(&format!("{key} must be a number above 0"))),
+            },
+        }
+    };
+    Ok(MeterParams { multiplier: positive("multiplier")?.unwrap_or(1.0), rollover: positive("rollover")? })
+}
+
+/// The frame of the first member with `role`, if the group has one. `frames` holds the
+/// group's members in declaration order.
+pub fn member_with_role<'a>(
+    frames: &[&'a SeriesFrame],
+    group: &SeriesGroup,
+    role: MemberRole,
+) -> Option<&'a SeriesFrame> {
+    group.members.iter().position(|m| m.role == role).and_then(|i| frames.get(i).copied())
 }
 
 /// A group the registry did not run, and why (feeds `stats.groups_skipped`).
@@ -243,12 +305,56 @@ mod tests {
         assert!(err(group(GroupKind::Redundant, &[("a", Member), ("b", Input)])).contains("role `member`"));
         assert!(err(group(GroupKind::Balance, &[("a", Input), ("b", Member)])).contains("input` and `output"));
         assert!(err(group(GroupKind::Balance, &[("a", Input), ("b", Input)])).contains("one output"));
+        assert!(
+            err(group(GroupKind::Balance, &[("a", Input), ("b", Register)])).contains("input` and `output")
+        );
+        assert!(err(group(GroupKind::Related, &[("a", Member), ("b", Interval)])).contains("role `member`"));
         let many: Vec<(String, MemberRole)> = (0..33).map(|i| (format!("s{i}"), Member)).collect();
         let many: Vec<(&str, MemberRole)> = many.iter().map(|(s, r)| (s.as_str(), *r)).collect();
         assert!(err(group(GroupKind::Related, &many)).contains("has 33"));
         let mut g = group(GroupKind::Related, &[("a", Member), ("b", Member)]);
         g.params = json!([1]);
         assert!(err(g).contains("object"));
+    }
+
+    #[test]
+    fn group_validation_counts_and_roles_of_metering() {
+        use MemberRole::*;
+        let ok = |members: &[(&str, MemberRole)]| group(GroupKind::Metering, members).validate().is_ok();
+        assert!(ok(&[("i", Interval), ("r", Register)]));
+        assert!(ok(&[("i", Interval), ("q", Reactive)]));
+        assert!(ok(&[("r", Register), ("i", Interval), ("q", Reactive)]));
+        let err = |members: &[(&str, MemberRole)]| {
+            group(GroupKind::Metering, members).validate().unwrap_err().to_string()
+        };
+        assert!(err(&[("i", Interval)]).contains("2 to 32"));
+        assert!(err(&[("i", Interval), ("m", Member)]).contains("`interval`, `register` and `reactive`"));
+        assert!(err(&[("i", Interval), ("m", Input)]).contains("`interval`, `register` and `reactive`"));
+        assert!(err(&[("r", Register), ("q", Reactive)]).contains("exactly one interval"));
+        assert!(err(&[("i", Interval), ("j", Interval)]).contains("exactly one interval"));
+        assert!(err(&[("i", Interval), ("r", Register), ("s", Register)]).contains("at most one"));
+        assert!(err(&[("i", Interval), ("q", Reactive), ("p", Reactive)]).contains("at most one"));
+        // The kind and the roles read and write as lower-case words.
+        let g: SeriesGroup = serde_json::from_value(json!({
+            "id": "m", "name": "Meter 7", "kind": "metering", "params": {"multiplier": 40, "rollover": 100000},
+            "members": [{"series_id": "i", "role": "interval"}, {"series_id": "r", "role": "register"},
+                        {"series_id": "q", "role": "reactive"}]
+        }))
+        .unwrap();
+        g.validate().unwrap();
+        assert_eq!(g.kind.as_str(), "metering");
+        assert_eq!(
+            meter_params("x", &g).unwrap(),
+            MeterParams { multiplier: 40.0, rollover: Some(100_000.0) }
+        );
+        let mut plain = g.clone();
+        plain.params = serde_json::Value::Null;
+        assert_eq!(meter_params("x", &plain).unwrap(), MeterParams { multiplier: 1.0, rollover: None });
+        for bad in [json!({"multiplier": 0}), json!({"multiplier": "x"}), json!({"rollover": -5})] {
+            let mut g = g.clone();
+            g.params = bad;
+            assert!(matches!(meter_params("x", &g), Err(Error::InvalidParams { .. })));
+        }
     }
 
     #[test]

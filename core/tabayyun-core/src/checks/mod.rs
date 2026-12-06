@@ -19,7 +19,9 @@ pub mod operational_range;
 pub mod physical_range;
 pub mod quality_flags;
 pub mod rate_of_change;
+pub mod reactive_without_active;
 pub mod redundant_disagreement;
+pub mod register_reconciliation;
 pub mod resolution_loss;
 pub mod sampling_regularity;
 pub mod scale_shift;
@@ -27,6 +29,7 @@ pub mod seasonality_break;
 pub mod spikes;
 pub mod staleness;
 pub mod timestamp_integrity;
+pub mod usage_plausibility;
 pub mod value_type;
 
 use crate::error::{Error, Result};
