@@ -16,10 +16,11 @@ key set of one kind of finding stable.
 
 ## Overview
 
-Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned. Check 26 has two
-rows and two ids, one for a series and one for a metering group
-([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md)): 27 ids are built for
-numbers 1 to 26.
+Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned. Checks 26 and 27
+have two rows and two ids each, one for a series and one for a group
+([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md),
+[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 30 ids are
+built for numbers 1 to 28 (24 for a series, 6 for a group).
 
 | # | id | Title | Dim | Needs | Sev | Status |
 |---|---|---|---|---|---|---|
@@ -50,8 +51,9 @@ numbers 1 to 26.
 | 25 | `energy.metering.register_reconciliation` | Interval sum ≠ register advance | consistency | series group (metering) with a register; multiplier, rollover optional | high | ✅ |
 | 26 | `energy.metering.usage_plausibility` | Zero runs, high/low vs history | plausibility | unit Wh/kWh/MWh/GWh, kind not `counter` | medium | ✅ |
 | 26b | `energy.metering.reactive_without_active` | Reactive energy while active energy is zero | plausibility | series group (metering) with a reactive series | medium | ✅ |
-| 27 | `energy.pv.irradiance_limits` | Irradiance outside BSRN limits / component inconsistency | validity | lat/lon, timestamps in UTC; DNI/DHI optional | high | ⬜ |
-| 28 | `energy.pv.time_shift` | Timezone/DST error via solar-noon offset | integrity | lat/lon | critical | ⬜ |
+| 27 | `energy.pv.irradiance_limits` | Irradiance outside BSRN limits, not zero at night | validity | unit W/m², latitude and longitude, timestamps in UTC; irradiance_component (else GHI) | high | ✅ |
+| 27b | `energy.pv.irradiance_consistency` | Global, direct and diffuse irradiance do not agree | consistency | series group (irradiance): GHI with DHI and/or DNI; location of the GHI series | medium | ✅ |
+| 28 | `energy.pv.time_shift` | Timezone/DST error via solar-noon offset | integrity | unit of power or W/m², latitude and longitude, interval ≤ 30 min | critical | ✅ |
 | 29 | `energy.pv.clipping` | Inverter clipping / curtailment not flagged | plausibility | ac_capacity | low | ⬜ |
 | 30 | `energy.wind.power_curve_outlier` | Power vs wind speed off the curve; curtailment | plausibility | wind_speed series, rated_power | medium | ⬜ |
 
@@ -470,20 +472,105 @@ selectable presets come with S14-1.
   `reactive_sum`, `threshold`, `from`, `to`.
 - **Sources:** UBP §1.4.5.
 
-### 27. `energy.pv.irradiance_limits` — BSRN limits and component consistency
-- **Dim:** validity. **Sev:** high. **Needs:** lat/lon, UTC timestamps; DNI/DHI optional.
-- **Algorithm:** solar position (pvlib-equivalent in Rust) → Sa, μ0. Physically possible:
-  GHI ≤ Sa·1.5·μ0^1.2 + 100, DHI ≤ Sa·0.95·μ0^1.2 + 50, DNI ≤ Sa, min −4 W/m². Extremely
-  rare tier as warning. Consistency when GHI > 50: GHI/(DNI·cosZ + DHI) within ±8 % (SZA <
-  75°) / ±15 %; DHI/GHI < 1.05 / 1.10. Night-time non-zero and clear-sky index > 1.1.
-- **Sources:** BSRN QC V2; pvanalytics `irradiance` module.
+A PV site's location is two keys of a series' metadata, `latitude` and `longitude` (degrees,
+north and east positive, both or neither; spec 043,
+[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)). The core
+computes the solar position itself (`solar.rs`, the NOAA solar calculator's algorithm; the
+geometric zenith agrees with NREL's SPA within 0.02° for 2000–2040). A series without a
+location is skipped by checks 27 and 28 as missing metadata (`latitude`). The irradiance
+components of a site are an `irradiance` series group: exactly one `ghi` series, at most one
+`dni` and at most one `dhi`, at least two members; the GHI member's location is the group's.
+A third metadata key, `irradiance_component` (`ghi`, `dni`, `dhi` or `poa`), says which
+irradiance a W/m² series measures.
+
+### 27. `energy.pv.irradiance_limits` — BSRN limits and night-time values
+- **Dim:** validity. **Sev:** high (rare tier: low). **Needs:** unit W/m² (`W/m2`, `W/m²`,
+  `W m-2`, `W·m-2`, any case; any other series is skipped with the reason "not an irradiance
+  series"), latitude and longitude, timestamps in UTC. The component is the `component`
+  parameter, else the series' `irradiance_component`, else GHI; a series whose
+  `irradiance_component` is `poa` is skipped with the reason "plane-of-array irradiance is
+  not judged", unless the parameter names a component.
+- **Algorithm:** for every usable sample the solar position gives Sa (1361 W/m² corrected for
+  the earth–sun distance) and μ0 = max(cos Z, 0). A value above the physically possible
+  maximum of its `component` or below −4 W/m² is flagged (`possible_max`, `possible_min`);
+  otherwise, with `rare`, one above the extremely-rare maximum or below −2 W/m² (`rare_max`,
+  `rare_min`, severity low). With the sun more than `night_zenith` from the zenith a value
+  whose absolute value exceeds `night_max` is flagged as `night` instead. Flagged samples of
+  one rule that follow each other at the expected interval form an episode of at least
+  `min_duration`; a sample that passes, is missing or is flagged by another rule ends it.
+
+  | Component | Physically possible | Extremely rare |
+  |---|---|---|
+  | GHI | Sa·1.5·μ0^1.2 + 100 | Sa·1.2·μ0^1.2 + 50 |
+  | DHI | Sa·0.95·μ0^1.2 + 50 | Sa·0.75·μ0^1.2 + 30 |
+  | DNI | Sa | Sa·0.95·μ0^0.2 + 10 |
+
+  Metrics per UTC day: `limit_violations` (samples outside the possible tier) and, for GHI,
+  `clearsky_index_max` (largest GHI over the Haurwitz clear-sky GHI at a zenith below 80°; a
+  finding on it comes later).
+- **Params:** `component` null (from the series' metadata, else `ghi`; or `ghi`, `dni`,
+  `dhi`), `night_zenith` 95, `night_max` 6, `rare` false (the extremely-rare tier is not
+  reported), `min_duration` `30m` ("" for one sample), `severity` high.
+- **Evidence:** `rule` (`possible_max`, `possible_min`, `rare_max`, `rare_min`, `night`),
+  `component`, `samples`, `worst_value`, `worst_limit`, `worst_ts`, `zenith_at_worst`,
+  `latitude`, `longitude`.
+- **Not covered:** irradiance in the plane of the array (POA): the limits are those of a
+  horizontal surface, and a tilted plane exceeds them on most clear days. A pyranometer's
+  night offset between −2 and −4 W/m² is in the rare tier.
+- **Sources:** BSRN QC V2 (Long & Dutton); pvanalytics `irradiance` module.
+
+### 27b. `energy.pv.irradiance_consistency` — Component sum and diffuse ratio
+- **Dim:** consistency. **Sev:** medium. **Needs:** an irradiance group; the GHI member's
+  latitude and longitude.
+- **Algorithm:** the group part of check 27. On the aligned grid of the members (spec 008;
+  the solar position of a bin is that of its start), where the sun is less than 93° from
+  the zenith and GHI is above `min_irradiance`: (a) `component_sum`, with all three members
+  and the sum also above `min_irradiance`: GHI / (DNI·cos Z + DHI) deviates from 1 by more
+  than `sum_tolerance` (zenith below 75°) or `sum_tolerance_low_sun`; (b) `diffuse_ratio`,
+  with GHI and DHI: DHI / GHI is above `diffuse_ratio_max` (zenith below 75°) or
+  `diffuse_ratio_max_low_sun`. Flagged bins that follow each other form an episode of at
+  least `min_duration`; runs are not joined across a bin that passes or where the rule does
+  not apply. The finding goes to the GHI series. A group of GHI and DNI alone has nothing to
+  compare.
+- **Params:** `sum_tolerance` 0.08, `sum_tolerance_low_sun` 0.15, `diffuse_ratio_max` 1.05,
+  `diffuse_ratio_max_low_sun` 1.10, `min_irradiance` 50, `min_duration` `30m`, `severity`
+  medium; group `params` override them.
+- **Evidence:** `group_id`, `group_name`, `members`, `rule` (`component_sum`,
+  `diffuse_ratio`), `samples`, `worst_ratio`, `limit` (the tolerance or the largest ratio of
+  the worst bin's zenith band), `worst_ts`, `zenith_at_worst`.
+- **Sources:** BSRN QC V2 (Long & Dutton), comparison tests; pvanalytics
+  `irradiance.check_irradiance_consistency_qcrad`.
 
 ### 28. `energy.pv.time_shift` — Timezone/DST error via solar-noon offset
-- **Dim:** integrity. **Sev:** critical. **Needs:** lat/lon.
-- **Algorithm:** daily solar-noon estimate from the power/irradiance curve vs modelled
-  solar noon; changepoint on the offset series (PELT); finding if a segment's offset
-  > `shift_min`. Detect DST pattern (offset alternates by 60 min with the DST calendar).
-- **Params:** `shift_min` 15 min; `zscore_cutoff` 2.
+- **Dim:** integrity. **Sev:** critical. **Needs:** unit of power (`W`, `kW`, `MW`, `GW`) or
+  W/m² (any other series is skipped with the reason "not a PV or irradiance series"),
+  latitude and longitude, an expected interval of at most 30 minutes.
+- **Algorithm:** days are solar days of the site (UTC days shifted by longitude / 15 hours).
+  A day is judged when its maximum is above 0, at least 90 % of the samples between its
+  first and last sample above `threshold` × the maximum are there, and both have a neighbour
+  at or below the threshold; the two crossings are interpolated linearly, and their middle
+  minus the modelled solar noon is the day's offset in minutes (positive: late). Days further
+  than `zscore_cutoff` robust sigmas from the median of the 15 days around them are left out
+  (the scatter is taken as at least one minute). On the rest, PELT (cost: squared deviations
+  from the segment's mean; penalty `penalty` × σ̂² × ln n, σ̂ from the median absolute first
+  difference; segments of at least `min_days` days) finds the changepoints. A segment whose
+  median offset is at least `shift_min` is one finding over its days; neighbouring shifted
+  segments whose offsets differ by less than `shift_min` are one. `pattern`: `dst` for an
+  offset within 15 minutes of one hour over 120 to 250 days beside an unshifted segment;
+  else `time_zone` for one of at least 45 minutes; else `other`. Fewer than
+  2 × `min_days` judged days give no output. Metric per day: `solar_noon_offset_minutes`.
+- **Params:** `shift_min` `30m`, `zscore_cutoff` 2, `threshold` 0.05, `min_days` 5,
+  `penalty` 3, `severity` critical.
+- **Evidence:** `offset_minutes` (median of the stretch), `days`, `from`, `to`, `pattern`
+  (`dst`, `time_zone`, `other`), `shift_min_minutes`, `latitude`, `longitude`,
+  `days_judged`, `days_left_out`.
+- **Limits:** a stretch shorter than eight days is left out as a run of odd days (it is a
+  minority of the 15 days around each of its days), and so are the days of a stretch that
+  starts or ends within a week of the series' ends; a curve moved so far that it crosses the
+  solar day's ends (a shift of many hours on long summer days) is not judged; a site whose
+  horizon or array shades one end of the day has a constant offset of its own (10 to 20
+  minutes on the PVDAQ plant it was measured on, hence the default `shift_min`). The DST
+  calendar of a named time zone is not used, and the data is not shifted back (a repair).
 - **Sources:** pvanalytics `time.shifts_ruptures`, `has_dst`; NREL time-shift study.
 
 ### 29. `energy.pv.clipping` — Inverter clipping / curtailment not flagged
@@ -532,7 +619,7 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 | 2 | baseline profile; 6, 10, 13, 14, 16, 17 | Profile unlocks adaptive thresholds |
 | 3 | 3, 12, 15, 18, 19, 20 | Drift/change family |
 | 4 | 21, 22, 23, 24 | Cross-series; needs related-series metadata |
-| 5 | 25–30 | Energy pack; needs asset metadata (lat/lon, capacity, registers) |
+| 5 | 25–30 | Energy pack; needs asset metadata (lat/lon, capacity, registers). |
 | 6 | repair ops: mask, clamp, dedupe, impute.linear, impute.like_day, align.resample, transform.affine | Manual corrections from the chart with lineage, corrected layer, re-scoring |
 
 ## Deferred to R2+ (from the research list)

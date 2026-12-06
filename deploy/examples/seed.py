@@ -7,8 +7,9 @@ The data is synthetic and deterministic, with known faults planted, so a fresh i
     python3 deploy/examples/seed.py --url https://tabayyun-stg.siralabs.org
 
 It uploads the series below through `POST /api/runs`, creates one series group per kind
-(`related`, `redundant`, `balance`, `metering`), puts all group members in a dataset, runs it,
-and prints which checks found something. It exits non-zero when a run fails or a planted fault goes unfound.
+(`related`, `redundant`, `balance`, `metering`, `irradiance`), puts all group members and the
+PV plant in a dataset, runs it, and prints which checks found something. It exits non-zero
+when a run fails or a planted fault goes unfound.
 Standard library only. Run it once per install (a second run re-uploads the series and adds
 another set of groups and a dataset), and never against production, whose data belongs to
 real people.
@@ -34,8 +35,15 @@ checked before anything else, so a missing or stale one fails at once.
 | `meter-kwh`, `meter-register` | intervals 10 % low on days 13–14 | `…register_reconciliation` |
 | `meter-kwh` | five hours of zero intervals on day 23 | `…usage_plausibility` |
 | `meter-kwh`, `meter-kvarh` | reactive without active energy on day 28 | `…reactive_without_active` |
+| `site-ghi` | 3000 W/m² for the hour around noon of day 17 | `energy.pv.irradiance_limits` |
+| `site-ghi`, `site-dni`, `site-dhi` | diffuse 60 % high around noon of day 21 | `…irradiance_consistency` |
+| `pv-power` | timestamps one hour late for twelve days from day 23 | `energy.pv.time_shift` |
 
-`…` stands for `energy.metering.` (spec 042).
+`…` stands for `energy.metering.` (spec 042) and `energy.pv.` (spec 043). The four PV series
+are a site at 24.45°N, 54.38°E; their location and, for the three irradiance series, which
+component each measures (`irradiance_component`) are set in the series' metadata after the
+upload, so the dataset run is the one that judges them against the sun. The hour of
+3000 W/m² does not agree with the other two components either: it is found by both checks.
 
 For real data instead of planted faults, `public.py` beside this file loads well-known
 public series (NAB, ETT, OPSD, UCI household power, Jena weather; spec 019).
@@ -242,6 +250,81 @@ def meter(ts: list[datetime], rng: random.Random) -> tuple[list[Row], list[Row],
     return kwh, register, kvarh
 
 
+# The PV site of the example (spec 043): degrees north and east.
+SITE = {"latitude": 24.45, "longitude": 54.38}
+SITE_SOLAR_OFFSET = timedelta(hours=SITE["longitude"] / 15)  # local mean solar time minus UTC
+# The plant's timestamps are one hour late on these solar days of the site, counted from the
+# day the timeline starts in. More than a week of unshifted days follows: a stretch is told
+# from single odd days by the fortnight around each day.
+SHIFTED_DAYS = range(22, 34)
+
+
+def cos_zenith(t: datetime) -> float:
+    """Cosine of the sun's zenith angle at the site (NOAA's general solar position formulas:
+    good to a fraction of a degree, which is all planted data needs)."""
+    hours = t.hour + t.minute / 60 + t.second / 3600
+    g = 2 * math.pi / 365 * (t.timetuple().tm_yday - 1 + (hours - 12) / 24)
+    declination = (
+        0.006918
+        - 0.399912 * math.cos(g)
+        + 0.070257 * math.sin(g)
+        - 0.006758 * math.cos(2 * g)
+        + 0.000907 * math.sin(2 * g)
+        - 0.002697 * math.cos(3 * g)
+        + 0.00148 * math.sin(3 * g)
+    )
+    equation_of_time = 229.18 * (
+        0.000075
+        + 0.001868 * math.cos(g)
+        - 0.032077 * math.sin(g)
+        - 0.014615 * math.cos(2 * g)
+        - 0.040849 * math.sin(2 * g)
+    )
+    hour_angle = math.radians((hours * 60 + equation_of_time + 4 * SITE["longitude"]) / 4 - 180)
+    latitude = math.radians(SITE["latitude"])
+    return math.sin(latitude) * math.sin(declination) + math.cos(latitude) * math.cos(declination) * math.cos(
+        hour_angle
+    )
+
+
+def pv_site(ts: list[datetime], rng: random.Random) -> tuple[list[Row], list[Row], list[Row], list[Row]]:
+    """A PV site (spec 043): global, direct and diffuse irradiance and the plant's power.
+
+    The sky is a clear-sky curve (Haurwitz) with a height of its own every day, 30 % of it
+    diffuse, so the three components agree. Planted: GHI reads 3000 W/m² for the hour around
+    solar noon on day 17 of the timeline; the diffuse series reads 60 % high for the three
+    hours around noon on day 21; the plant's timestamps are one hour late on `SHIFTED_DAYS`."""
+    midnight = (ts[0] + SITE_SOLAR_OFFSET).replace(hour=0, minute=0, second=0, microsecond=0)
+    heights = [0.75 + 0.25 * rng.random() for _ in range(DAYS + 3)]
+
+    def sky(t: datetime) -> tuple[float, float, float]:
+        """`(GHI, DNI, DHI)` in W/m² at `t`."""
+        mu0 = cos_zenith(t)
+        if mu0 <= 0:
+            return 0.0, 0.0, 0.0
+        solar_day = ((t + SITE_SOLAR_OFFSET) - midnight).days
+        ghi = heights[max(solar_day, 0)] * 1098 * mu0 * math.exp(-0.059 / mu0)
+        if mu0 < 0.05:  # the sun on the horizon: no direct beam worth dividing for
+            return ghi, 0.0, ghi
+        return ghi, 0.7 * ghi / mu0, 0.3 * ghi
+
+    ghi: list[Row] = []
+    dni: list[Row] = []
+    dhi: list[Row] = []
+    power: list[Row] = []
+    for i, t in enumerate(ts):
+        d = day_of(ts, i)
+        local = t + SITE_SOLAR_OFFSET
+        solar_hour = local.hour + local.minute / 60
+        g, b, h = sky(t)
+        ghi.append((t, 3000.0 if 16 <= d < 17 and 11.5 <= solar_hour < 12.5 else round(g, 2)))
+        dni.append((t, round(b, 2)))
+        dhi.append((t, round(h * (1.6 if 20 <= d < 21 and 10.5 <= solar_hour < 13.5 else 1.0), 2)))
+        late = timedelta(hours=1) if (local - midnight).days in SHIFTED_DAYS else timedelta(0)
+        power.append((t, round(5 * sky(t - late)[0] / 1000 * (1 + rng.gauss(0, 0.005)), 4)))
+    return ghi, dni, dhi, power
+
+
 def demo_flow(ts: list[datetime], rng: random.Random) -> list[Row]:
     """A flow meter with the single-series faults of `make demo`."""
     rows: list[Row] = []
@@ -333,6 +416,9 @@ PLANTED = [
     ("meter-kwh", "energy.metering.register_reconciliation", 12.0, 14.0),
     ("meter-kwh", "energy.metering.usage_plausibility", 22.0, 22.2),  # zero intervals
     ("meter-kwh", "energy.metering.reactive_without_active", 27.0, 27.08),
+    ("site-ghi", "energy.pv.irradiance_limits", 16.0, 17.0),  # 3000 W/m² around noon
+    ("site-ghi", "energy.pv.irradiance_consistency", 20.0, 21.0),  # diffuse 60 % high
+    ("pv-power", "energy.pv.time_shift", SHIFTED_DAYS[1], SHIFTED_DAYS[-1]),  # one hour late
 ]
 
 
@@ -384,6 +470,7 @@ def main(argv: list[str] | None = None) -> int:
     flows = redundant_flows(ts, rng)
     feeder, outs = balance(ts, rng)
     kwh, register, kvarh = meter(ts, rng)
+    ghi, dni, dhi, pv_power = pv_site(ts, rng)
 
     uploads: dict[str, tuple[list[Row], str, dict[str, str] | None]] = {
         "demo-flow": (demo_flow(ts, rng), "m3/h", {"physical_min": "0", "physical_max": "200"}),
@@ -401,6 +488,10 @@ def main(argv: list[str] | None = None) -> int:
         # No unit at upload: the upload's own run would judge the reads as usage per interval.
         "meter-register": (register, "", None),
         "meter-kvarh": (kvarh, "kvarh", None),
+        "site-ghi": (ghi, "W/m2", None),
+        "site-dni": (dni, "W/m2", None),
+        "site-dhi": (dhi, "W/m2", None),
+        "pv-power": (pv_power, "kW", None),
     }
     print("uploading series")
     findings: list[dict] = []
@@ -413,6 +504,14 @@ def main(argv: list[str] | None = None) -> int:
     ids = series_ids(api)
     # A register holds cumulative reads: as a counter it is not judged as usage per interval.
     api.patch_json(f"/api/series/{ids['meter-register']}", {"kind": "counter", "unit": "kWh"})
+    # The PV checks need the site's location: two keys of the series' metadata (ADR-0022). The
+    # uploads' own runs came before it; the dataset run below judges the series against the sun.
+    # An irradiance series also says which component it measures: each has limits of its own.
+    components = {"site-ghi": "ghi", "site-dni": "dni", "site-dhi": "dhi", "pv-power": None}
+    for name, component in components.items():
+        stored = api.get(f"/api/series/{ids[name]}").get("metadata") or {}
+        said = {"irradiance_component": component} if component else {}
+        api.patch_json(f"/api/series/{ids[name]}", {"metadata": {**stored, **SITE, **said}})
     member: Callable[[str, str], dict[str, str]] = lambda name, role="member": {  # noqa: E731
         "series_id": ids[name],
         "role": role,
@@ -447,21 +546,28 @@ def main(argv: list[str] | None = None) -> int:
                 member("meter-kvarh", "reactive"),
             ],
         },
+        {
+            "name": "Site irradiance",
+            "kind": "irradiance",
+            "members": [member("site-ghi", "ghi"), member("site-dni", "dni"), member("site-dhi", "dhi")],
+        },
     ]
     print("creating series groups")
     in_groups: list[str] = []
     for body in groups:
         group = api.post_json("/api/series-groups", body)
-        print(f"  {group['kind']:9} {group['name']} ({group['id']})")
+        print(f"  {group['kind']:10} {group['name']} ({group['id']})")
         in_groups += [m["series_id"] for m in body["members"]]
+    # The plant's power is in no group: it joins the dataset to be run with its location.
+    in_dataset = [*in_groups, ids["pv-power"]]
 
     start = ts[0].strftime("%Y-%m-%dT%H:%M:%SZ")
     stop = (ts[-1] + STEP).strftime("%Y-%m-%dT%H:%M:%SZ")
     dataset = api.post_json(
         "/api/datasets",
-        {"name": "Example site", "series_ids": in_groups, "window": {"start": start, "end": stop}},
+        {"name": "Example site", "series_ids": in_dataset, "window": {"start": start, "end": stop}},
     )
-    print(f"dataset {dataset['name']} ({dataset['id']}), {len(in_groups)} series")
+    print(f"dataset {dataset['name']} ({dataset['id']}), {len(in_dataset)} series")
     created = api.post_json("/api/runs", {"dataset_id": dataset["id"]})
     run = wait_run(api, created["id"])
     print(f"  dataset run {run['id']} {run['status']}" + (f": {run['error']}" if run.get("error") else ""))
