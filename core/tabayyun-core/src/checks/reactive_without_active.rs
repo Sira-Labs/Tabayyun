@@ -102,7 +102,9 @@ impl CrossCheck for ReactiveWithoutActive {
         let aligned = align(&[active, reactive], None);
         // Energy per bin is the sum of a series' samples in it, not their mean: a reactive
         // series on a finer cadence than the grid has several readings per bin.
-        let totals = |f: &SeriesFrame| {
+        let totals = |raw: &SeriesFrame| {
+            // Normalised first: a reading repeated at one timestamp counts once.
+            let (f, _) = raw.normalized();
             let mut sums: std::collections::BTreeMap<i64, f64> = std::collections::BTreeMap::new();
             if aligned.grid_ns > 0 {
                 for i in 0..f.len() {
@@ -244,6 +246,18 @@ mod tests {
         let ts: Vec<i64> = (0..2 * N as i64).map(|i| T0 + i * STEP / 2).collect();
         let fine = SeriesFrame::with_default_quality(reactive.meta.clone(), ts, vec![2.0; 2 * N]).unwrap();
         assert!(run(&active, &fine, serde_json::Value::Null).findings.is_empty());
+    }
+
+    #[test]
+    fn a_reading_repeated_at_one_timestamp_counts_once() {
+        let (mut active, mut reactive) = meter();
+        active.values[100] = 0.0;
+        reactive.values[100] = 3.0;
+        let (mut ts, mut values) = (reactive.ts.clone(), reactive.values.clone());
+        ts.insert(100, ts[100]);
+        values.insert(100, 3.0);
+        let doubled = SeriesFrame::with_default_quality(reactive.meta.clone(), ts, values).unwrap();
+        assert!(run(&active, &doubled, serde_json::Value::Null).findings.is_empty());
     }
 
     #[test]

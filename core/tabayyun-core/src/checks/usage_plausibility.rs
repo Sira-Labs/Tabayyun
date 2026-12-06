@@ -260,9 +260,10 @@ impl Check for UsagePlausibility {
         // that does not divide the day gives days with different counts.
         let anchor = f.ts.first().copied().unwrap_or(0);
         let per_day = |day: i64| {
-            let floor = |t: i64| t.saturating_sub(anchor).saturating_sub(1).div_euclid(interval);
-            let start = day.saturating_mul(NS_PER_DAY);
-            (floor(start.saturating_add(NS_PER_DAY)) - floor(start)) as f64
+            // In i128: a first timestamp far from the day must not saturate the differences.
+            let floor = |t: i128| (t - i128::from(anchor) - 1).div_euclid(i128::from(interval));
+            let start = i128::from(day) * i128::from(NS_PER_DAY);
+            (floor(start + i128::from(NS_PER_DAY)) - floor(start)) as f64
         };
         let mut all: BTreeMap<i64, Day> = BTreeMap::new();
         for i in 0..f.len() {
@@ -577,6 +578,21 @@ mod tests {
         gap.remove(3);
         let short = SeriesFrame::with_default_quality(meta, gap, vec![2.0; n - 1]).unwrap();
         assert_eq!(run(&short).metrics.len(), 2 * (whole_days - 1));
+    }
+
+    #[test]
+    fn a_first_timestamp_far_away_does_not_let_a_thin_day_count() {
+        // One sample of bad quality eight billion seconds before the data, then one sample on
+        // a day in 2023: that day has 1 of 48 intervals and does not count.
+        let mut meta = SeriesMeta::new("kwh");
+        meta.unit = Some("kWh".into());
+        meta.expected_interval_ns = Some(STEP);
+        let mut f =
+            SeriesFrame::with_default_quality(meta, vec![-8_000_000_000_000_000_000, T0], vec![1.0, 2.0])
+                .unwrap();
+        f.quality[0] = crate::Quality::Bad;
+        let out = run(&f);
+        assert!(out.metrics.is_empty() && out.findings.is_empty(), "{:?}", out.metrics);
     }
 
     #[test]
