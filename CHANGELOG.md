@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- PV checks against the sun (spec 043, ADR-0022): the core computes the solar position from
+  a site's latitude and longitude, which a series carries in its metadata (`latitude`,
+  `longitude`, and `irradiance_component` for irradiance). `energy.pv.irradiance_limits`
+  (check 27) flags irradiance beyond the BSRN limits and values at night;
+  `energy.pv.irradiance_consistency` (27b) compares global, direct and diffuse irradiance of
+  a series group of the new kind `irradiance`; `energy.pv.time_shift` (check 28) finds
+  stretches in which a daily curve is shifted against solar noon, as a wrong time zone or
+  daylight-saving timestamps make it. Measured on PVDAQ system 4; the defaults follow that
+  measurement. Migration 0026.
 - Metering checks (spec 042, ADR-0021): a series group of the new kind `metering` names a
   meter's interval series and, where it has them, its register and reactive series.
   `energy.metering.register_reconciliation` (check 25) flags reading periods in which the

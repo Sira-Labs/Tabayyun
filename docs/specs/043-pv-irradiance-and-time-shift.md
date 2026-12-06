@@ -29,6 +29,8 @@ do not compute performance ratios from them.
 −90..90, −180..180), both or neither. API: keys `latitude` and `longitude` of a series'
 `metadata` object; a write with one of them missing, not a number or out of range is `422`
 naming the key. They are passed to the core for every run.
+`SeriesMeta.irradiance_component` (`ghi`, `dni`, `dhi`, `poa`; metadata key
+`irradiance_component`, validated the same way) says which component an irradiance series is.
 
 ### Solar position (`core/tabayyun-core/src/solar.rs`, pure)
 
@@ -42,11 +44,11 @@ calculator's algorithm).
 
 | Param | Default | Meaning |
 |---|---|---|
-| `component` | `"ghi"` | which component the series is: `ghi`, `dni`, `dhi` |
+| `component` | null | which component the series is: `ghi`, `dni`, `dhi`; null: the series' `irradiance_component`, else `ghi` |
 | `night_zenith` | `95` | zenith (degrees) above which it is night |
 | `night_max` | `6` | largest absolute value at night, W/m² |
-| `rare` | `true` | also report the extremely-rare tier (severity low) |
-| `min_duration` | `""` | shortest episode; empty: one sample |
+| `rare` | `false` | also report the extremely-rare tier (severity low) |
+| `min_duration` | `"30m"` | shortest episode; empty: one sample |
 | `severity` | `high` | of the physically-possible tier and of night values |
 
 Runs on series with unit `W/m2` (also `W/m²`, `W m-2`, `W·m-2`, any case); others are
@@ -89,7 +91,7 @@ base keys, `rule` (`component_sum`, `diffuse_ratio`), `samples`, `worst_ratio`, 
 
 | Param | Default | Meaning |
 |---|---|---|
-| `shift_min` | `"15m"` | smallest offset of a stretch that is reported |
+| `shift_min` | `"30m"` | smallest offset of a stretch that is reported |
 | `zscore_cutoff` | `2` | days whose offset is further than this from the 15-day rolling median (robust z) are left out |
 | `threshold` | `0.05` | share of a day's maximum above which it is daylight |
 | `min_days` | `5` | shortest stretch |
@@ -135,8 +137,7 @@ Check 28:
 7. A segment whose median offset is at least `shift_min` in absolute value gives one finding
    over its days. `pattern` is `dst` when the offset is within 15 minutes of ±60 and the
    segment is between 120 and 250 days long with an unshifted segment before or after it;
-   `time_zone` when it is within 10 minutes of a non-zero multiple of 30 minutes and not
-   `dst`; else `other`. The summary names the offset, the span and the pattern in plain words.
+   `time_zone` when it is at least 45 minutes and not `dst`; else `other`. The summary names the offset, the span and the pattern in plain words.
 
 Registration:
 
@@ -146,26 +147,26 @@ Registration:
 
 ## Acceptance criteria
 
-- [ ] Solar position matches the reference table within 0.05° and solar noon within 30 s.
-- [ ] Clear-sky GHI, DNI and DHI of a synthetic site pass; GHI above the possible limit for
+- [x] Solar position matches the reference table within 0.05° and solar noon within 30 s.
+- [x] Clear-sky GHI, DNI and DHI of a synthetic site pass; GHI above the possible limit for
       an hour gives one high finding with the worst sample; a value between the tiers gives a
       low finding, and none with `rare: false`; −5 W/m² gives `possible_min`.
-- [ ] 40 W/m² at night gives `night`; 5 W/m² does not.
-- [ ] A series in kW or without location is skipped with its reason.
-- [ ] A consistent GHI/DNI/DHI group passes; DHI scaled by 1.3 for two hours gives
+- [x] 40 W/m² at night gives `night`; 5 W/m² does not.
+- [x] A series in kW or without location is skipped with its reason.
+- [x] A consistent GHI/DNI/DHI group passes; DHI scaled by 1.3 for two hours gives
       `component_sum` (and `diffuse_ratio` where DHI exceeds GHI); below 50 W/m² nothing; a
       group without DNI runs the diffuse rule only.
-- [ ] A PV curve with timestamps one hour late from day 100 to day 300 of a year gives one
+- [x] A PV curve with timestamps one hour late from day 100 to day 300 of a year gives one
       critical finding over that span with `offset_minutes` near 60 and `pattern: dst`; a
       whole series two hours off gives `time_zone`; an unshifted series gives none; cloudy
       days (noise on the curve's edges) do not split the stretch.
-- [ ] A site at longitude 150°E and one at 120°W give the same results as one at 0° for the
+- [x] A site at longitude 150°E and one at 120°W give the same results as one at 0° for the
       same local curves (solar days).
-- [ ] API: `latitude`/`longitude` are validated on write and reach the core; an irradiance
+- [x] API: `latitude`/`longitude` are validated on write and reach the core; an irradiance
       group is created and run; migration 0026 up and down; catalogue count 30.
-- [ ] `deploy/examples/seed.py` has scenarios for the three ids.
-- [ ] Catalogue rows 27, 27b and 28 marked ✅ with params and evidence keys.
-- [ ] Measured on a public PV dataset (PVDAQ or the nearest reachable one) with the result
+- [x] `deploy/examples/seed.py` has scenarios for the three ids.
+- [x] Catalogue rows 27, 27b and 28 marked ✅ with params and evidence keys.
+- [x] Measured on a public PV dataset (PVDAQ or the nearest reachable one) with the result
       recorded below, or the reason it could not be fetched from the build environment.
 
 ## Test cases
@@ -176,6 +177,72 @@ Core: `solar::tests` (reference table, noon, symmetry), `checks::irradiance_limi
 both-or-neither). Bindings: catalogue counts, a run with location in the metas. CLI:
 `check_multi` with an irradiance group. API (`api/tests/db/`): series metadata validation,
 groups, dataset run with an irradiance group, `test_migrations.py::test_0026_…`, counts.
+
+## Measurement (PVDAQ system 4, NREL Golden CO, 2015; 6 Dec 2026)
+
+One-minute `ac_power` and `poa_irradiance` of PVDAQ system 4 (39.7406°N, 105.1774°W, 40° fixed
+tilt; OEDI data lake, 365 files, 525,600 rows), fetched into a scratch directory and run
+through the release CLI (`check-multi`, 0.5 s for both series). Nothing of it is in the
+repository. Timestamps are local standard time; they were converted to UTC for the first run
+and read as UTC unchanged for the second (a true error of −420 minutes).
+
+| Run | Series | Days judged | Findings of check 28 |
+|---|---|---|---|
+| correct UTC | `ac_power` | 349 of 365 | none (median offset −10.4 min) |
+| correct UTC | `poa` | 365 | one: −30.9 min over 5 days, `other` |
+| local time as UTC | `ac_power` | 109 | three, all `time_zone`: −439 min / 56 days, −406 / 238, −437 / 64 |
+| local time as UTC | `poa` | 101 | two, both `time_zone`: −438 / 61 days, −434 / 290 |
+
+What it showed, and what was changed for it:
+
+- The site's curve is 10 to 20 minutes early all year (the evening is shaded), so the
+  catalogue's `shift_min` of 15 minutes reported a correctly stamped plant (two findings on
+  `ac_power`, four on `poa`). The default is 30 minutes.
+- A wrong time zone is found and named, but in pieces: the summer segment's median is 33
+  minutes from its neighbours', and most summer days are not judged because the shifted
+  curve crosses the ends of the solar day.
+- Plane-of-array irradiance judged with the limits of GHI gave 13,691 findings with the
+  first defaults (a pyranometer's night offset between −2 and −4.2 W/m², and a tilted plane
+  above horizontal limits). A series marked `poa` is now skipped; `min_duration` is 30
+  minutes and the rare tier is off by default (421 findings when the same series is forced
+  to `ghi`).
+- Check 27b and check 27 on true GHI were not measured: PVDAQ has no horizontal components,
+  and NREL's MIDC station data could not be reached from the build environment.
+
+## Implementation edits
+
+- **The component of an irradiance series comes from its metadata** (`irradiance_component`),
+  not only from the check's parameter: a suite is shared by series of several components,
+  and a DNI series judged as GHI gave false findings in the demo. An explicit parameter
+  wins, also over `poa`.
+- **Defaults after the measurement:** `shift_min` 30 minutes (catalogue: 15), `min_duration`
+  of the limits 30 minutes, `rare` off; `time_zone` is any shifted stretch of 45 minutes or
+  more that is not `dst`.
+- **The solar position's reference table is from pvlib 0.16.1** (NREL SPA), computed outside
+  the repository; the implementation is the NOAA/Meeus algorithm. Worst zenith deviation
+  below 0.02°, noon within 30 s.
+- **The downgrade of 0025 was changed with 0026:** both now count the rows the older checks
+  cannot hold, whichever kind they are, so a downgrade through both works with only one of
+  the new kinds present.
+- **The API validates location and component on `PATCH`**; a stored value that would be
+  refused today is ignored when a run starts, so the check skips instead of the run failing.
+- **Check 27:** the skip order is unit, plane of array, location; the limits also apply at
+  night to values inside `night_max`; a sample flagged by another rule ends an episode; the
+  whole frame is judged; `limit_violations` counts the possible tier.
+- **Check 27b:** a bin's solar position is that of its start; GHI with DNI alone gives no
+  output; the tests use skies with 40 % and 90 % diffuse share, because scaling the diffuse
+  part of a clear sky moves the sum by too little.
+- **Check 28:** neighbouring shifted segments join when their medians differ by less than
+  `shift_min`; scatter has a floor of one minute; a day needs a dark sample before and after
+  its daylight; a positive offset means late; fewer than `2 × min_days` judged days give no
+  output, metrics included.
+- **Known limits of check 28:** a stretch shorter than about 8 days is removed by the outlier
+  rule; a stretch at the series' ends is shortened by up to a week; a shift large enough to
+  move the curve across the solar day's ends leaves most days unjudged.
+- **The seed's 3000 W/m² hour gives two findings** (limits and component sum); both are the
+  planted fault.
+- **Left alone:** the compare page offers its residual for an irradiance group of two; the
+  CLI's `check` has no location flags (`check-multi --metas` carries it).
 
 ## Out of scope
 

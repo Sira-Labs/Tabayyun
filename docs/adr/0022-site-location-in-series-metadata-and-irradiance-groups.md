@@ -27,6 +27,9 @@ builds both (S12-4) on what exists:
   validates them when the metadata is written, and passes them to the core. No column and no
   migration for them: when assets become rows, location moves there and the keys stay as an
   override.
+- **Which component an irradiance series is** (`ghi`, `dni`, `dhi`, `poa`) is the metadata
+  key `irradiance_component`, passed the same way; plane-of-array series are not judged by
+  the horizontal limits.
 - **The irradiance components of a site are a series group of a new kind, `irradiance`**,
   with roles `ghi` (exactly one), `dni` and `dhi` (at most one each), at least two members.
 - **Check 27 is two ids**, as check 26 is: `energy.pv.irradiance_limits` on one series (the
