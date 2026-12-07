@@ -36,9 +36,11 @@ naming the key. They are passed to the core for every run.
 
 `position(ts_ns, lat, lon) -> SolarPosition { cos_zenith, zenith_deg, extraterrestrial }`
 (`extraterrestrial` = Sa, the solar constant 1361 W/m² corrected for the earth–sun distance);
-`solar_noon(day_ts_ns, lon) -> ts_ns` (equation of time). Accuracy: zenith within 0.05° of
-reference values for 2000–2040 (test table in the module, values from the NOAA solar
-calculator's algorithm).
+`solar_noon(day_ts_ns, lon) -> ts_ns` (equation of time). The algorithm
+is the NOAA solar calculator's (Meeus); it gives the geometric zenith, without refraction.
+Accuracy: zenith within 0.05° of reference values for 2000–2040. The reference values (test
+table in the module) are independent of the algorithm: they come from pvlib's implementation
+of NREL's SPA.
 
 ### `energy.pv.irradiance_limits` (single series; validity, high)
 
@@ -75,11 +77,11 @@ two members; the GHI member's location is the group's.
 
 | Param | Default | Meaning |
 |---|---|---|
-| `sum_tolerance` | `0.08` | allowed deviation of GHI/(DNI·cos Z + DHI) from 1 at zenith < 75° |
+| `sum_tolerance` | `0.08` | allowed deviation of GHI/(DNI·max(cos Z, 0) + DHI) from 1 at zenith < 75° (the direct term is 0 with the sun below the horizon) |
 | `sum_tolerance_low_sun` | `0.15` | the same at 75° ≤ zenith < 93° |
 | `diffuse_ratio_max` | `1.05` | largest DHI/GHI at zenith < 75° |
 | `diffuse_ratio_max_low_sun` | `1.10` | the same at 75° ≤ zenith < 93° |
-| `min_irradiance` | `50` | both rules only where GHI (and the component sum) is above this, W/m² |
+| `min_irradiance` | `50` | both rules only where GHI is above this, W/m²; `component_sum` also needs the component sum above it (the diffuse rule does not) |
 | `min_duration` | `"30m"` | shortest episode |
 | `severity` | `medium` | |
 
@@ -120,7 +122,7 @@ Check 27:
 3. Consistency (27b): on the grid of the group, at each bin where the needed members have
    values and the conditions hold (zenith band, `min_irradiance`), the ratio is compared with
    its limit; episodes of at least `min_duration` give findings. Runs are not joined across
-   bins that pass.
+   bins that pass. The component sum is DNI·max(cos Z, 0) + DHI.
 
 Check 28:
 
@@ -224,8 +226,25 @@ What it showed, and what was changed for it:
 - **The downgrade of 0025 was changed with 0026:** both now count the rows the older checks
   cannot hold, whichever kind they are, so a downgrade through both works with only one of
   the new kinds present.
-- **The API validates location and component on `PATCH`**; a stored value that would be
-  refused today is ignored when a run starts, so the check skips instead of the run failing.
+- **The API validates location and component on `PATCH`.** Stored values are not trusted
+  when a run starts, and the two keys differ in what follows: a stored location that would
+  be refused today (also an integer too large for a float) is ignored, and checks 27, 27b and
+  28 skip as missing metadata (`latitude`); a stored `irradiance_component` that is no valid
+  word is ignored, and the series is then judged as `ghi`, the default.
+- **A finding's affected fraction is its part inside the run's window** (review of #143):
+  checks 27, 27b and 28 use the window's overlap with the finding, as the older checks do.
+  The three metering checks of spec 042 (25, 26, 26b) were changed the same way, so the six
+  agree.
+- **Check 27b needs its members in W/m²:** when a member a rule uses (GHI, DHI, and DNI when
+  it has data) has another unit or none, the check is skipped for the group with the reason
+  "<name> is in <unit>, not W/m²"; nothing is converted.
+- **Optional members:** `dni` and `dhi` of an irradiance group and `register` and `reactive`
+  of a metering group may be without data; the group then runs, and only the rules that
+  need the member do not (`SeriesGroup::is_optional`). A group is skipped, as before, when a
+  required member (GHI, the interval series, any member of the other kinds) has no data.
+- **A relative downgrade target** (`-24`, `head-24`) is resolved to the revision it ends at
+  (`env.py`, `migrate.effective_destination`) before 0025 and 0026 decide whether the
+  tables go, so it is refused or let through like the absolute target.
 - **Check 27:** the skip order is unit, plane of array, location; the limits also apply at
   night to values inside `night_max`; a sample flagged by another rule ends an episode; the
   whole frame is judged; `limit_violations` counts the possible tier.

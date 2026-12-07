@@ -394,7 +394,8 @@ most one `reactive` series (reactive energy per interval), at least two members.
 `params`: `multiplier` (register units × multiplier = the interval series' unit, default 1)
 and `rollover` (the value at which the register starts again at 0, default none). The
 thresholds that UBP, AEMO, Elexon and MHHS publish are parameter values of the checks below;
-selectable presets come with S14-1.
+selectable presets come with S14-1. The register and the reactive series are optional members: when
+one has no data the group still runs, and the check that needs it gives no output.
 
 ### 25. `energy.metering.register_reconciliation` — Interval sum vs register advance
 - **Dim:** consistency. **Sev:** high. **Needs:** a metering group with a register series;
@@ -520,18 +521,22 @@ irradiance a W/m² series measures.
 - **Sources:** BSRN QC V2 (Long & Dutton); pvanalytics `irradiance` module.
 
 ### 27b. `energy.pv.irradiance_consistency` — Component sum and diffuse ratio
-- **Dim:** consistency. **Sev:** medium. **Needs:** an irradiance group; the GHI member's
-  latitude and longitude.
+- **Dim:** consistency. **Sev:** medium. **Needs:** an irradiance group whose members are in
+  W/m²; the GHI member's latitude and longitude.
 - **Algorithm:** the group part of check 27. On the aligned grid of the members (spec 008;
   the solar position of a bin is that of its start), where the sun is less than 93° from
   the zenith and GHI is above `min_irradiance`: (a) `component_sum`, with all three members
-  and the sum also above `min_irradiance`: GHI / (DNI·cos Z + DHI) deviates from 1 by more
-  than `sum_tolerance` (zenith below 75°) or `sum_tolerance_low_sun`; (b) `diffuse_ratio`,
+  and the sum also above `min_irradiance`: GHI / (DNI·max(cos Z, 0) + DHI) deviates from 1 by
+  more than `sum_tolerance` (zenith below 75°) or `sum_tolerance_low_sun` (with the sun below
+  the horizon the direct term is 0, not negative); (b) `diffuse_ratio`,
   with GHI and DHI: DHI / GHI is above `diffuse_ratio_max` (zenith below 75°) or
   `diffuse_ratio_max_low_sun`. Flagged bins that follow each other form an episode of at
   least `min_duration`; runs are not joined across a bin that passes or where the rule does
   not apply. The finding goes to the GHI series. A group of GHI and DNI alone has nothing to
-  compare.
+  compare. DNI and DHI are optional: a member without data is absent, and the rule that
+  needs it does not run. Every member a rule uses must be in W/m² (the spellings of check
+  27); otherwise the check is skipped for the group with the reason "<name> is in <unit>, not
+  W/m²", and nothing is converted.
 - **Params:** `sum_tolerance` 0.08, `sum_tolerance_low_sun` 0.15, `diffuse_ratio_max` 1.05,
   `diffuse_ratio_max_low_sun` 1.10, `min_irradiance` 50, `min_duration` `30m`, `severity`
   medium; group `params` override them.
