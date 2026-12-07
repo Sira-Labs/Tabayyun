@@ -53,10 +53,22 @@ SERIES_KINDS = ("measurement", "counter", "setpoint", "status")
 RUN_TRIGGERS = ("upload", "suite", "manual")
 RUN_STATUSES = ("queued", "running", "succeeded", "failed")
 FINDING_STATUSES = ("open", "acked", "muted", "resolved")
-GROUP_KINDS = ("related", "redundant", "balance", "metering", "irradiance")
+GROUP_KINDS = ("related", "redundant", "balance", "metering", "irradiance", "turbine")
 BASELINE_TRIGGERS = ("schedule", "manual")
 FINDING_FEEDBACK = ("false_positive",)
-MEMBER_ROLES = ("member", "input", "output", "interval", "register", "reactive", "ghi", "dni", "dhi")
+MEMBER_ROLES = (
+    "member",
+    "input",
+    "output",
+    "interval",
+    "register",
+    "reactive",
+    "ghi",
+    "dni",
+    "dhi",
+    "power",
+    "wind_speed",
+)
 ORG_ROLES = ("owner", "admin", "member")
 WORKSPACE_ROLES = ("admin", "editor", "viewer")
 SIGN_IN_METHODS = ("google", "github", "passkey")
@@ -782,8 +794,8 @@ class DatasetSeries(OrgMixin, Base):
 
 class SeriesGroup(TenantMixin, Base):
     """Series that belong together and how (spec 008): related, redundant, a balance, the
-    series of one meter (`metering`, spec 042) or the irradiance components of one site
-    (`irradiance`, spec 043)."""
+    series of one meter (`metering`, spec 042), the irradiance components of one site
+    (`irradiance`, spec 043) or the power and wind speed of one turbine (`turbine`, spec 044)."""
 
     __tablename__ = "series_groups"
     __table_args__ = (

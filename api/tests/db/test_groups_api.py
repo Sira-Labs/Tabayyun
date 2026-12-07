@@ -156,6 +156,44 @@ async def test_irradiance_group_create_read_and_patch(client, ids):
     assert (await client.post("/api/series-groups", json={**body, "kind": "solar"})).status_code == 422
 
 
+async def test_turbine_group_create_read_and_patch(client, ids):
+    """Spec 044: the power of a wind turbine and the wind speed at it."""
+    body = {
+        "name": "WT 1",
+        "kind": "turbine",
+        "members": _members((ids["pt-a"], "power"), (ids["pt-b"], "wind_speed")),
+        "params": {"rated_power": 2050, "cut_in": 3.5},
+    }
+    r = await client.post("/api/series-groups", json=body)
+    assert r.status_code == 201, r.text
+    group = r.json()
+    assert group["kind"] == "turbine" and group["params"] == {"rated_power": 2050, "cut_in": 3.5}
+    assert [(m["external_id"], m["role"]) for m in group["members"]] == [
+        ("pt-a", "power"),
+        ("pt-b", "wind_speed"),
+    ]
+    assert (await client.get(f"/api/series-groups/{group['id']}")).json() == group
+    listed = (await client.get("/api/series-groups", params={"series_id": ids["pt-b"]})).json()
+    assert [g["kind"] for g in listed["items"]] == ["turbine"]
+    # The members of a stored turbine follow the same rules: another wind-speed series may take
+    # the place of the first, a second power series may not.
+    other = _members((ids["pt-a"], "power"), (ids["pt-c"], "wind_speed"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": other})
+    assert r.status_code == 200, r.text
+    assert [(m["external_id"], m["role"]) for m in r.json()["members"]] == [
+        ("pt-a", "power"),
+        ("pt-c", "wind_speed"),
+    ]
+    twins = _members((ids["pt-a"], "power"), (ids["pt-c"], "power"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": twins})
+    assert r.status_code == 422
+    assert "exactly one power and one wind_speed series" in r.json()["detail"][0]["msg"]
+    # A role that no kind knows is refused by the body's schema.
+    odd = {**body, "name": "WT 2", "members": _members((ids["pt-a"], "power"), (ids["pt-b"], "wind"))}
+    assert (await client.post("/api/series-groups", json=odd)).status_code == 422
+    assert (await client.post("/api/series-groups", json={**body, "kind": "windfarm"})).status_code == 422
+
+
 @pytest.mark.parametrize(
     ("kind", "roles", "field", "message"),
     [
@@ -184,6 +222,17 @@ async def test_irradiance_group_create_read_and_patch(client, ids):
         ("related", ["member", "ghi"], "members", "role `member` only"),
         ("balance", ["input", "dni"], "members", "roles `input` and `output` only"),
         ("metering", ["interval", "dhi"], "members", "roles `interval`, `register` and `reactive` only"),
+        # Spec 044: a turbine has exactly one power and one wind-speed series.
+        ("turbine", ["power"], "members", "needs 2 to 32 members, has 1"),
+        ("turbine", ["power", "member"], "members", "roles `power` and `wind_speed` only"),
+        ("turbine", ["power", "ghi"], "members", "roles `power` and `wind_speed` only"),
+        ("turbine", ["power", "power"], "members", "exactly one power and one wind_speed series"),
+        ("turbine", ["wind_speed", "wind_speed"], "members", "exactly one power and one wind_speed series"),
+        ("turbine", ["power", "wind_speed", "wind_speed"], "members", "exactly one power and one wind_speed"),
+        ("related", ["member", "power"], "members", "role `member` only"),
+        ("balance", ["input", "wind_speed"], "members", "roles `input` and `output` only"),
+        ("metering", ["interval", "power"], "members", "roles `interval`, `register` and `reactive` only"),
+        ("irradiance", ["ghi", "wind_speed"], "members", "roles `ghi`, `dni` and `dhi` only"),
     ],
 )
 async def test_member_rules_422(client, ids, kind, roles, field, message):

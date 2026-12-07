@@ -276,13 +276,104 @@ async def test_dataset_run_with_an_irradiance_group_and_a_location(client):
     assert "times the global irradiance" in consistency["summary"]
     assert await findings(dhi_id) == []
     # The diffuse series has no location of its own: the two single-series checks say so.
+    # Neither series is a power series: clipping (spec 044) is not for them.
     skipped = [s for s in run["stats"]["skipped_checks"] if s["check_id"].startswith("energy.pv.")]
     assert sorted((s["series_id"], s["check_id"], s["missing"]) for s in skipped) == sorted(
         [
             (dhi_id, "energy.pv.irradiance_limits", "latitude"),
             (dhi_id, "energy.pv.time_shift", "latitude"),
+            (dhi_id, "energy.pv.clipping", "not a power series"),
+            (ghi_id, "energy.pv.clipping", "not a power series"),
         ]
     )
+
+
+async def test_dataset_run_with_a_turbine_group(client):
+    """Spec 044: eight days of ten-minute power and wind speed of a turbine on a cubic power
+    curve, as a turbine group whose params give the rated power. For an hour of the second day
+    the turbine gives no power at 8 m/s: one finding on the power series."""
+
+    def stamp(steps: int) -> str:
+        return (HOUR0 + timedelta(minutes=10 * steps)).isoformat()
+
+    n = 8 * 144
+    wind = [8.5 + 5.5 * math.sin(math.tau * i / 97) for i in range(n)]
+    at = 144 + 12  # 02:00 of the second day
+    wind[at : at + 6] = [8.0] * 6
+    power = [2000 * min(max((w - 3) / 9, 0.0), 1.0) ** 3 for w in wind]
+    power[at : at + 6] = [0.0] * 6
+
+    async def upload(name: str, values: list[float], unit: str) -> str:
+        rows = ["ts,value", *(f"{stamp(i)},{v:.3f}" for i, v in enumerate(values))]
+        r = await client.post(
+            "/api/runs",
+            files={"file": ("f.csv", ("\n".join(rows) + "\n").encode(), "text/csv")},
+            data={"series_id": name, "unit": unit},
+        )
+        assert r.status_code == 202, r.text
+        run = (await client.get(f"/api/runs/{r.json()['id']}")).json()
+        assert run["status"] == "succeeded" and run["stats"]["cache"]["written"], run
+        return run["series"][0]["id"]
+
+    power_id, wind_id = await upload("wt1-power", power, "kW"), await upload("wt1-wind", wind, "m/s")
+    body = {
+        "name": "WT 1",
+        "kind": "turbine",
+        "members": [{"series_id": power_id, "role": "power"}, {"series_id": wind_id, "role": "wind_speed"}],
+        "params": {"rated_power": 2050},
+    }
+    r = await client.post("/api/series-groups", json=body)
+    assert r.status_code == 201, r.text
+    group = r.json()
+    assert (await client.get(f"/api/series-groups/{group['id']}")).json() == group
+    window = {"start": stamp(0), "end": stamp(n)}
+    r = await client.post(
+        "/api/datasets", json={"name": "Turbine", "series_ids": [power_id, wind_id], "window": window}
+    )
+    assert r.status_code == 201, r.text
+    run = await _run(client, r.json()["id"], now=window["end"])
+    assert run["status"] == "succeeded", run
+    assert run["stats"]["groups"] == [group["id"]] and run["stats"]["groups_skipped"] == []
+
+    async def findings(series_id: str) -> list[dict]:
+        r = await client.get("/api/findings", params={"series_id": series_id, "status": "all"})
+        return [
+            f
+            for f in r.json()["items"]
+            if f["last_run_id"] == run["id"]
+            and f["check_id"].startswith(("energy.wind.", "energy.pv.clipping"))
+        ]
+
+    [stopped] = await findings(power_id)
+    start = datetime_to_ns(HOUR0)
+    ten = 600 * 10**9
+    assert stopped["check_id"] == "energy.wind.power_curve_outlier"
+    assert (stopped["dimension"], stopped["severity"]) == ("plausibility", "medium")
+    assert stopped["window"] == {"start": start + at * ten, "end": start + (at + 6) * ten}
+    evidence = stopped["evidence"]
+    assert (evidence["group_id"], evidence["group_name"]) == (group["id"], "WT 1")
+    assert evidence["members"] == [power_id, wind_id]
+    assert (evidence["rule"], evidence["samples"], evidence["unflagged_samples"]) == ("stopped", 6, 6)
+    # The group's params reached the core: the rated power is the group's, not the data's 2000.
+    assert (evidence["rated_power"], evidence["cut_in"], evidence["cut_out"]) == (2050, 3.0, 25.0)
+    assert evidence["wind_speed_mean"] == pytest.approx(8.0)
+    assert "gives no power for 1h" in stopped["summary"] and "not flagged" in stopped["summary"]
+    assert await findings(wind_id) == []
+    # Neither series is a PV plant's: the clipping check says why it did not run on each.
+    skipped = [s for s in run["stats"]["skipped_checks"] if s["check_id"] == "energy.pv.clipping"]
+    assert sorted((s["series_id"], s["missing"]) for s in skipped) == sorted(
+        [(power_id, "ac_capacity"), (wind_id, "not a power series")]
+    )
+    # Wind speed in km/h: the check is skipped for the group with the member's name and unit.
+    r = await client.patch(f"/api/series/{wind_id}", json={"unit": "km/h"})
+    assert r.status_code == 200, r.text
+    run = await _run(client, run["dataset_id"], now=window["end"])
+    assert run["status"] == "succeeded", run
+    assert await findings(power_id) == []
+    reasons = [
+        s["missing"] for s in run["stats"]["skipped_checks"] if s["check_id"].startswith("energy.wind.")
+    ]
+    assert reasons == ["wt1-wind is in km/h, not m/s"]
 
 
 async def test_a_window_past_the_core_range_reaches_its_last_instant(client):

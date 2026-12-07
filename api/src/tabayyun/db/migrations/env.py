@@ -57,7 +57,7 @@ def run_migrations_online() -> None:
         connection.exec_driver_sql("SELECT pg_advisory_lock(%s)", (MIGRATION_LOCK_KEY,))
         connection.commit()  # ends the autobegun transaction; the session lock stays held
         # Where this command ends, as a revision: a migration whose downgrade depends on it
-        # (0025, 0026) reads `config.attributes["destination"]`, a one-tuple so that the base
+        # (0025, 0026, 0027) reads `config.attributes["destination"]`, a one-tuple so that the base
         # (None) is told from "not resolved". A target that names no revision is left to
         # Alembic to refuse.
         try:
