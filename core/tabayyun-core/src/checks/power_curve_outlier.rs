@@ -1,0 +1,749 @@
+//! `energy.wind.power_curve_outlier` — a wind turbine's power against the wind speed at it:
+//! points far off the turbine's own power curve, and stretches with wind to produce but no
+//! power (catalogue #30, spec 044, ADR-0023).
+//!
+//! A `turbine` group names the power series of a turbine and the wind-speed series at it.
+//! On the aligned grid of the two (spec 008):
+//!
+//! 1. Wind speed is binned in `bin_width` steps. A bin with at least `min_bin` points has a
+//!    centre, the median power, and a robust standard deviation: 1.4826 × the median absolute
+//!    deviation, at least 1 % of the rated power. The turbine's own data makes the curve.
+//! 2. A point further than `k` robust standard deviations from its bin's centre is off the
+//!    curve, `below` or `above`. Points in bins without a centre are not judged.
+//! 3. A point off the curve below, with power at or below `zero_power` × rated power and wind
+//!    speed inside `[cut_in, cut_out]`, is `stopped` instead: there is wind to produce, and
+//!    the turbine's own data says it would. It gives a finding only when the power sample's
+//!    quality is `good`; one its source marked `uncertain` or `estimated` counts as flagged
+//!    (ADR-0023). No power outside `[cut_in, cut_out]` is what a turbine does, and not judged.
+//! 4. Points of one rule (and one direction) that follow each other on the grid for at least
+//!    `min_duration` give a finding on the power series; a point on the curve, a point that
+//!    is not judged or a bin without both values ends a run (`cross::runs`).
+//!
+//! `rated_power`, `cut_in` and `cut_out` are the group's params. Power must be in a unit of
+//! power and wind speed in m/s (nothing is converted): otherwise the check is skipped for
+//! the group, naming the member and its unit. The statistics rule of the catalogue (minimum
+//! above mean, negative standard deviation) is not built (ADR-0023).
+
+use super::pv_clipping::is_power_unit;
+use super::{duration_param, metric, CheckContext, CheckOutput};
+use crate::align::align;
+use crate::cross::{
+    member_name as name, member_with_role, num, runs, turbine_params, with_group_params, CrossCheck,
+    GroupKind, MemberRole, SeriesGroup,
+};
+use crate::error::{Error, Result};
+use crate::finding::{Dimension, Finding, Severity};
+use crate::frame::SeriesFrame;
+use crate::profile::median_mad;
+use crate::quality::Quality;
+use crate::time::{format_duration, format_utc, NS_PER_DAY, NS_PER_MIN};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+pub const ID: &str = "energy.wind.power_curve_outlier";
+/// Smallest robust standard deviation of a bin, as a share of the rated power.
+const SIGMA_FLOOR: f64 = 0.01;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PowerCurveOutlier {
+    /// Distance from a bin's centre, in robust standard deviations, beyond which a point is
+    /// off the curve.
+    pub k: f64,
+    /// Width of a wind-speed bin, m/s.
+    pub bin_width: f64,
+    /// Points a bin needs to have a centre.
+    pub min_bin: usize,
+    /// Power at or below this share of rated power counts as none.
+    pub zero_power: f64,
+    /// Shortest episode of either rule; empty: one point.
+    pub min_duration: String,
+    pub severity: Severity,
+}
+
+impl Default for PowerCurveOutlier {
+    fn default() -> Self {
+        Self {
+            k: 3.0,
+            bin_width: 0.5,
+            min_bin: 20,
+            zero_power: 0.01,
+            min_duration: "30m".into(),
+            severity: Severity::Medium,
+        }
+    }
+}
+
+/// What a point is against the curve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Mark {
+    /// In a bin without a centre, or without power outside the turbine's range of wind.
+    NotJudged,
+    OnCurve,
+    Below,
+    Above,
+    /// No power with wind to produce; `flagged` when the power sample's quality is not good.
+    Stopped {
+        flagged: bool,
+    },
+}
+
+/// One bin of the grid in which both members have a value.
+#[derive(Debug, Clone, Copy)]
+struct Point {
+    ts: i64,
+    wind: f64,
+    power: f64,
+    mark: Mark,
+    /// The centre of its wind-speed bin and its distance from it in robust standard
+    /// deviations (signed); 0 when the bin has none.
+    expected: f64,
+    sigmas: f64,
+}
+
+/// Whether `unit` is metres per second (`m/s`, `m s-1`, any case).
+fn is_wind_speed_unit(unit: Option<&str>) -> bool {
+    let Some(unit) = unit else { return false };
+    let u: String = unit
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| !(c.is_whitespace() || matches!(c, '·' | '*' | '.' | '^')))
+        .collect();
+    matches!(u.as_str(), "m/s" | "ms-1")
+}
+
+impl PowerCurveOutlier {
+    fn validate(&self, group: &SeriesGroup) -> Result<i64> {
+        let invalid = |reason: &str| Error::InvalidParams {
+            check: ID.into(),
+            reason: format!("group {}: {reason}", group.id),
+        };
+        if !(self.k.is_finite() && self.k > 0.0) {
+            return Err(invalid("k must be a number above 0"));
+        }
+        if !(self.bin_width.is_finite() && self.bin_width > 0.0) {
+            return Err(invalid("bin_width must be a number above 0"));
+        }
+        if self.min_bin == 0 {
+            return Err(invalid("min_bin must be at least 1"));
+        }
+        if !(self.zero_power >= 0.0 && self.zero_power < 1.0) {
+            return Err(invalid("zero_power must be 0 or more and below 1"));
+        }
+        if self.min_duration.trim().is_empty() {
+            return Ok(0);
+        }
+        Ok(duration_param(ID, "min_duration", &self.min_duration)?.max(0))
+    }
+}
+
+impl CrossCheck for PowerCurveOutlier {
+    fn id(&self) -> &'static str {
+        ID
+    }
+    fn dimension(&self) -> Dimension {
+        Dimension::Plausibility
+    }
+    fn default_severity(&self) -> Severity {
+        self.severity
+    }
+    fn kinds(&self) -> &'static [GroupKind] {
+        &[GroupKind::Turbine]
+    }
+
+    fn run(&self, frames: &[&SeriesFrame], group: &SeriesGroup, ctx: &CheckContext) -> Result<CheckOutput> {
+        let p = with_group_params(self, ID, group)?;
+        let min_duration = p.validate(group)?;
+        let turbine = turbine_params(ID, group)?;
+        let mut out = CheckOutput::default();
+        // Both members are required: they are taken as they are.
+        let (Some(power), Some(wind)) = (
+            member_with_role(frames, group, MemberRole::Power),
+            member_with_role(frames, group, MemberRole::WindSpeed),
+        ) else {
+            return Ok(out);
+        };
+        let units = [
+            (power, is_power_unit(power.meta.unit.as_deref()), "a unit of power (W, kW, MW, GW)"),
+            (wind, is_wind_speed_unit(wind.meta.unit.as_deref()), "m/s"),
+        ];
+        for (member, fits, wanted) in units {
+            if !fits {
+                let reason = match member.meta.unit.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+                    Some(unit) => format!("{} is in {unit}, not {wanted}", name(member)),
+                    None => format!("{} has no unit, not {wanted}", name(member)),
+                };
+                out.skipped.push((ID.into(), reason));
+                return Ok(out);
+            }
+        }
+        // Normalised first: a sample repeated at one timestamp counts once in its bin's mean.
+        let (power_n, wind_n) = (power.normalized().0, wind.normalized().0);
+        let aligned = align(&[&power_n, &wind_n], None);
+        let grid = aligned.grid_ns;
+        if grid <= 0 || aligned.is_empty() {
+            return Ok(out);
+        }
+        let usable = |f: &SeriesFrame, i: usize| f.values[i].is_finite() && f.quality[i].is_usable();
+        let largest = (0..power_n.len()).filter(|&i| usable(&power_n, i)).map(|i| power_n.values[i]);
+        let Some(rated) = turbine.rated_power.or_else(|| largest.reduce(f64::max)).filter(|r| *r > 0.0)
+        else {
+            return Ok(out); // a turbine that never gave power has no curve
+        };
+        let zero = p.zero_power * rated;
+        // Grid bins in which the power series has a sample its source marked.
+        let marked: HashSet<i64> = (0..power_n.len())
+            .filter(|&i| {
+                power_n.values[i].is_finite()
+                    && matches!(power_n.quality[i], Quality::Uncertain | Quality::Estimated)
+            })
+            .map(|i| power_n.ts[i].div_euclid(grid))
+            .collect();
+
+        let wind_bin = |w: f64| (w / p.bin_width).floor() as i64;
+        let mut points: Vec<Point> = (0..aligned.len())
+            .filter(|&i| aligned.complete(i))
+            .map(|i| Point {
+                ts: aligned.ts[i],
+                power: aligned.columns[0][i],
+                wind: aligned.columns[1][i],
+                mark: Mark::NotJudged,
+                expected: 0.0,
+                sigmas: 0.0,
+            })
+            .collect();
+        let mut by_bin: HashMap<i64, Vec<f64>> = HashMap::new();
+        for point in &points {
+            by_bin.entry(wind_bin(point.wind)).or_default().push(point.power);
+        }
+        // (centre, robust standard deviation) of every bin with enough points.
+        let centres: HashMap<i64, (f64, f64)> = by_bin
+            .into_iter()
+            .filter(|(_, powers)| powers.len() >= p.min_bin)
+            .filter_map(|(bin, powers)| {
+                median_mad(&powers)
+                    .map(|(median, mad)| (bin, (median, (1.4826 * mad).max(SIGMA_FLOOR * rated))))
+            })
+            .collect();
+        for point in &mut points {
+            let none = point.power <= zero;
+            let in_range = (turbine.cut_in..=turbine.cut_out).contains(&point.wind);
+            let Some(&(centre, sigma)) = centres.get(&wind_bin(point.wind)).filter(|_| !none || in_range)
+            else {
+                continue;
+            };
+            point.expected = centre;
+            point.sigmas = (point.power - centre) / sigma;
+            point.mark = if point.sigmas < -p.k && none {
+                Mark::Stopped { flagged: marked.contains(&point.ts.div_euclid(grid)) }
+            } else if point.sigmas < -p.k {
+                Mark::Below
+            } else if point.sigmas > p.k {
+                Mark::Above
+            } else {
+                Mark::OnCurve
+            };
+        }
+
+        // Per UTC day: (points judged for the curve, of them off it, points without power).
+        let mut days: BTreeMap<i64, (usize, usize, usize)> = BTreeMap::new();
+        for point in &points {
+            let day = days.entry(point.ts.div_euclid(NS_PER_DAY)).or_default();
+            match point.mark {
+                Mark::NotJudged => {}
+                Mark::OnCurve => day.0 += 1,
+                Mark::Below | Mark::Above => (day.0, day.1) = (day.0 + 1, day.1 + 1),
+                Mark::Stopped { .. } => day.2 += 1,
+            }
+        }
+        let grid_minutes = grid as f64 / NS_PER_MIN as f64;
+        for (day, (judged, off, stopped)) in &days {
+            let ts = day.saturating_mul(NS_PER_DAY);
+            let share = if *judged == 0 { 0.0 } else { *off as f64 / *judged as f64 };
+            out.metrics.push(metric(ID, &power_n, "off_curve_share", ts, share));
+            out.metrics.push(metric(ID, &power_n, "stopped_minutes", ts, *stopped as f64 * grid_minutes));
+        }
+
+        let ts: Vec<i64> = points.iter().map(|x| x.ts).collect();
+        let unit = power_n.meta.unit.as_deref().map_or("", str::trim);
+        for (rule, direction, wanted) in [
+            ("off_curve", Some("below"), Mark::Below),
+            ("off_curve", Some("above"), Mark::Above),
+            ("stopped", None, Mark::Stopped { flagged: false }),
+        ] {
+            let flagged: Vec<bool> = points.iter().map(|x| x.mark == wanted).collect();
+            for ep in runs(&ts, &flagged, grid, min_duration) {
+                let Some(worst) = ep.bins.iter().map(|&k| points[k]).reduce(|a, b| {
+                    if b.sigmas.abs() > a.sigmas.abs() {
+                        b
+                    } else {
+                        a
+                    }
+                }) else {
+                    continue;
+                };
+                let span = format!(
+                    "for {} from {}",
+                    format_duration(ep.window.duration()),
+                    format_utc(ep.window.start)
+                );
+                let mut evidence = group.evidence_base();
+                let mut add = |more: serde_json::Value| {
+                    evidence.extend(more.as_object().cloned().unwrap_or_default());
+                };
+                add(serde_json::json!({
+                    "rule": rule, "samples": ep.bins.len(), "from": ep.window.start, "to": ep.window.end,
+                    "rated_power": rated,
+                }));
+                let summary = if let Some(direction) = direction {
+                    add(serde_json::json!({
+                        "direction": direction, "worst_power": worst.power,
+                        "worst_expected": worst.expected, "worst_wind_speed": worst.wind,
+                        "worst_sigmas": worst.sigmas.abs(), "k": p.k,
+                    }));
+                    format!(
+                        "{} is {direction} its power curve {span}: at {} it gives {} {unit} at {} m/s, where \
+                         the turbine's own data has {} {unit} ({} robust standard deviations away, allowed {})",
+                        name(power),
+                        format_utc(worst.ts),
+                        num(worst.power),
+                        num(worst.wind),
+                        num(worst.expected),
+                        num(worst.sigmas.abs()),
+                        num(p.k),
+                    )
+                } else {
+                    let mean = ep.bins.iter().map(|&k| points[k].wind).sum::<f64>() / ep.bins.len() as f64;
+                    add(serde_json::json!({
+                        "wind_speed_mean": mean, "cut_in": turbine.cut_in, "cut_out": turbine.cut_out,
+                        "unflagged_samples": ep.bins.len(),
+                    }));
+                    format!(
+                        "{} gives no power {span} at a wind speed of {} m/s on average, inside the \
+                         turbine's range of {} to {} m/s, and the samples are not flagged",
+                        name(power),
+                        num(mean),
+                        num(turbine.cut_in),
+                        num(turbine.cut_out),
+                    )
+                };
+                out.findings.push(Finding::new(
+                    ID,
+                    &power.meta.id,
+                    Dimension::Plausibility,
+                    p.severity,
+                    ep.window,
+                    ctx.window.overlap_fraction(&ep.window),
+                    summary,
+                    serde_json::Value::Object(evidence),
+                ));
+            }
+        }
+        out.findings.sort_by_key(|f| f.window.start);
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cross::GroupMember;
+    use crate::frame::SeriesMeta;
+    use crate::time::NS_PER_SEC;
+
+    const T0: i64 = 1_704_067_200 * NS_PER_SEC; // 2024-01-01T00:00Z
+    const STEP: i64 = 10 * NS_PER_MIN;
+    const N: usize = 14 * 144;
+    const RATED: f64 = 2000.0;
+
+    /// The turbine's curve in kW: nothing below 3 m/s, a cube up to the rated 2000 kW at 12 m/s.
+    fn curve(wind: f64) -> f64 {
+        RATED * ((wind - 3.0) / 9.0).clamp(0.0, 1.0).powi(3)
+    }
+
+    /// Two weeks of ten-minute wind speed (m/s, between 2 and 15) and the power on the curve.
+    fn turbine() -> [SeriesFrame; 2] {
+        let ts: Vec<i64> = (0..N as i64).map(|i| T0 + i * STEP).collect();
+        let tau = std::f64::consts::TAU;
+        let wind: Vec<f64> = (0..N)
+            .map(|i| 8.5 + 5.5 * (tau * i as f64 / 97.0).sin() + 1.2 * (tau * i as f64 / 23.7).sin())
+            .collect();
+        let frame = |id: &str, name: &str, unit: &str, values: Vec<f64>| {
+            let mut meta = SeriesMeta::new(id);
+            meta.name = Some(name.into());
+            meta.unit = Some(unit.into());
+            SeriesFrame::with_default_quality(meta, ts.clone(), values).unwrap()
+        };
+        let power = wind.iter().map(|&w| curve(w)).collect();
+        [frame("p", "WT 1 power", "kW", power), frame("w", "WT 1 wind speed", "m/s", wind)]
+    }
+
+    /// `n` points from `at` with the wind at `wind` m/s and the power at `power` kW.
+    fn set(frames: &mut [SeriesFrame; 2], at: usize, n: usize, wind: f64, power: f64) {
+        frames[0].values[at..at + n].fill(power);
+        frames[1].values[at..at + n].fill(wind);
+    }
+
+    fn group(params: serde_json::Value) -> SeriesGroup {
+        let member = |id: &str, role| GroupMember { series_id: id.into(), role };
+        SeriesGroup {
+            id: "g-wt1".into(),
+            name: "WT 1".into(),
+            kind: GroupKind::Turbine,
+            members: vec![member("p", MemberRole::Power), member("w", MemberRole::WindSpeed)],
+            params,
+        }
+    }
+
+    fn check(frames: &[SeriesFrame; 2], params: serde_json::Value) -> Result<CheckOutput> {
+        let ctx = CheckContext::from_frame(&frames[0]);
+        PowerCurveOutlier::default().run(&frames.iter().collect::<Vec<_>>(), &group(params), &ctx)
+    }
+
+    fn run(frames: &[SeriesFrame; 2]) -> CheckOutput {
+        check(frames, serde_json::Value::Null).unwrap()
+    }
+
+    fn rules(out: &CheckOutput) -> Vec<String> {
+        out.findings
+            .iter()
+            .map(|f| match f.evidence.get("direction") {
+                Some(direction) => {
+                    format!("{} {}", f.evidence["rule"].as_str().unwrap(), direction.as_str().unwrap())
+                }
+                None => f.evidence["rule"].as_str().unwrap().to_string(),
+            })
+            .collect()
+    }
+
+    fn metric_values(out: &CheckOutput, name: &str) -> Vec<f64> {
+        out.metrics.iter().filter(|m| m.name == name).map(|m| m.value).collect()
+    }
+
+    const AT: usize = 5 * 144 + 30;
+
+    #[test]
+    fn a_turbine_on_its_curve_passes() {
+        let frames = turbine();
+        // The wind does stay between cut-in and the speed of 1 % of rated power for hours.
+        let idle = frames[1].values.iter().filter(|w| (3.0..4.9).contains(*w)).count();
+        assert!(idle > 100, "{idle}");
+        let out = run(&frames);
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert!(out.skipped.is_empty());
+        // Two metrics per day on the power series: no minute without power, and next to no
+        // point off the curve (a bin's own width of the curve is within its deviations).
+        let shares = metric_values(&out, "off_curve_share");
+        assert!(shares.len() == 14 && shares.iter().all(|s| *s < 0.01), "{shares:?}");
+        assert_eq!(metric_values(&out, "stopped_minutes"), vec![0.0; 14]);
+        assert!(out.metrics.iter().all(|m| m.series_id == "p" && (m.ts - T0) % NS_PER_DAY == 0));
+    }
+
+    #[test]
+    fn power_at_half_the_curve_for_two_hours_gives_off_curve_below() {
+        let mut frames = turbine();
+        set(&mut frames, AT, 12, 10.0, curve(10.0) / 2.0);
+        let out = run(&frames);
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let f = &out.findings[0];
+        assert_eq!((f.check_id.as_str(), f.series_id.as_str()), (ID, "p"));
+        assert_eq!((f.dimension, f.severity), (Dimension::Plausibility, Severity::Medium));
+        let start = T0 + AT as i64 * STEP;
+        assert_eq!((f.window.start, f.window.end), (start, start + 12 * STEP));
+        let (expected, sigmas) =
+            (f.evidence["worst_expected"].as_f64().unwrap(), f.evidence["worst_sigmas"].as_f64().unwrap());
+        // The bin from 10 to 10.5 m/s: its centre is on the curve.
+        assert!((curve(10.0)..=curve(10.5)).contains(&expected), "{expected}");
+        assert!(sigmas > 3.0, "{sigmas}");
+        assert_eq!(
+            f.evidence,
+            serde_json::json!({
+                "group_id": "g-wt1", "group_name": "WT 1", "members": ["p", "w"],
+                "rule": "off_curve", "samples": 12, "from": start, "to": start + 12 * STEP,
+                "rated_power": RATED, "direction": "below", "worst_power": curve(10.0) / 2.0,
+                "worst_expected": expected, "worst_wind_speed": 10.0, "worst_sigmas": sigmas, "k": 3.0,
+            })
+        );
+        assert!(
+            f.summary.starts_with(
+                "WT 1 power is below its power curve for 2h from 2024-01-06 05:00Z: at 2024-01-06 05:00Z it \
+                 gives 471 kW at 10 m/s, where the turbine's own data has "
+            ) && f.summary.ends_with("robust standard deviations away, allowed 3)"),
+            "{}",
+            f.summary
+        );
+        // The day's share: 12 of its 144 points.
+        let shares = metric_values(&out, "off_curve_share");
+        assert!((shares[5] - 12.0 / 144.0).abs() < 0.02, "{shares:?}");
+        assert_eq!(shares.iter().filter(|s| **s > 0.01).count(), 1);
+        assert_eq!(metric_values(&out, "stopped_minutes"), vec![0.0; 14]);
+    }
+
+    #[test]
+    fn a_point_pattern_above_the_curve_gives_above_and_single_off_points_give_nothing() {
+        let mut frames = turbine();
+        set(&mut frames, AT, 12, 7.0, curve(7.0) * 2.0);
+        let out = run(&frames);
+        assert_eq!(rules(&out), vec!["off_curve above"], "{:?}", out.findings);
+        let e = &out.findings[0].evidence;
+        assert_eq!((&e["samples"], &e["worst_power"]), (&12.into(), &(curve(7.0) * 2.0).into()));
+        assert!(out.findings[0].summary.starts_with("WT 1 power is above its power curve for 2h from"));
+        // Every twentieth point at half or twice the curve: none follows another.
+        let mut frames = turbine();
+        for i in (0..N).step_by(20) {
+            frames[0].values[i] *= if i % 40 == 0 { 0.5 } else { 2.0 };
+        }
+        let out = run(&frames);
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        // They are off the curve all the same, and counted.
+        assert!(metric_values(&out, "off_curve_share").iter().sum::<f64>() > 0.2);
+        // With an empty minimum each of them is a finding.
+        let out = check(&frames, serde_json::json!({"min_duration": ""})).unwrap();
+        assert!(out.findings.len() > 30 && out.findings.iter().all(|f| f.evidence["samples"] == 1));
+    }
+
+    #[test]
+    fn runs_are_not_joined_across_a_point_on_the_curve_or_of_the_other_direction() {
+        // Two runs of twenty minutes below the curve with one point on it between them.
+        let mut frames = turbine();
+        set(&mut frames, AT, 5, 10.0, curve(10.0) / 2.0);
+        frames[0].values[AT + 2] = curve(10.0);
+        assert!(run(&frames).findings.is_empty());
+        let out = check(&frames, serde_json::json!({"min_duration": "20m"})).unwrap();
+        let at = |k: usize| T0 + k as i64 * STEP;
+        let windows: Vec<(i64, i64)> = out.findings.iter().map(|f| (f.window.start, f.window.end)).collect();
+        assert_eq!(windows, vec![(at(AT), at(AT + 2)), (at(AT + 3), at(AT + 5))]);
+        // Below, then above: two directions are two runs, and neither is half an hour.
+        let mut frames = turbine();
+        set(&mut frames, AT, 4, 10.0, curve(10.0) / 2.0);
+        frames[0].values[AT + 2..AT + 4].fill(curve(10.0) * 1.6);
+        assert!(run(&frames).findings.is_empty());
+        let out = check(&frames, serde_json::json!({"min_duration": "20m"})).unwrap();
+        assert_eq!(rules(&out), vec!["off_curve below", "off_curve above"]);
+        // A bin without a wind speed ends a run as well.
+        let mut frames = turbine();
+        set(&mut frames, AT, 5, 10.0, curve(10.0) / 2.0);
+        frames[1].values[AT + 2] = f64::NAN;
+        assert!(run(&frames).findings.is_empty());
+    }
+
+    #[test]
+    fn power_0_for_an_hour_at_8_m_s_gives_stopped_and_nothing_when_marked_estimated() {
+        let mut frames = turbine();
+        set(&mut frames, AT, 6, 8.0, 0.0);
+        let out = run(&frames);
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let f = &out.findings[0];
+        let start = T0 + AT as i64 * STEP;
+        assert_eq!((f.series_id.as_str(), f.severity), ("p", Severity::Medium));
+        assert_eq!(
+            f.evidence,
+            serde_json::json!({
+                "group_id": "g-wt1", "group_name": "WT 1", "members": ["p", "w"],
+                "rule": "stopped", "samples": 6, "from": start, "to": start + 6 * STEP,
+                "rated_power": RATED, "wind_speed_mean": 8.0, "cut_in": 3.0, "cut_out": 25.0,
+                "unflagged_samples": 6,
+            })
+        );
+        assert_eq!(
+            f.summary,
+            "WT 1 power gives no power for 1h from 2024-01-06 05:00Z at a wind speed of 8 m/s on average, \
+             inside the turbine's range of 3 to 25 m/s, and the samples are not flagged"
+        );
+        // The stopped points are not also off the curve.
+        assert_eq!(metric_values(&out, "off_curve_share")[5], 0.0);
+        assert_eq!(metric_values(&out, "stopped_minutes")[5], 60.0);
+        // Marked by the source, the same hour gives nothing, under either rule; the minutes
+        // stay in the metric.
+        for quality in [Quality::Estimated, Quality::Uncertain] {
+            let mut marked = frames.clone();
+            marked[0].quality[AT..AT + 6].fill(quality);
+            let out = run(&marked);
+            assert!(out.findings.is_empty(), "{quality:?}: {:?}", out.findings);
+            assert_eq!(metric_values(&out, "off_curve_share")[5], 0.0);
+            // An uncertain sample is no usable one: its bin has no power at all.
+            let minutes = if quality == Quality::Estimated { 60.0 } else { 0.0 };
+            assert_eq!(metric_values(&out, "stopped_minutes")[5], minutes, "{quality:?}");
+        }
+        // One marked sample in the middle leaves two runs of twenty and thirty minutes.
+        let mut marked = frames.clone();
+        marked[0].quality[AT + 2] = Quality::Estimated;
+        let out = run(&marked);
+        assert_eq!(out.findings.len(), 1);
+        assert_eq!(out.findings[0].evidence["samples"], 3);
+        // 1 % of the rated power still counts as none; 2 % does not, and is below the curve.
+        frames[0].values[AT..AT + 6].fill(0.01 * RATED);
+        assert_eq!(rules(&run(&frames)), vec!["stopped"]);
+        frames[0].values[AT..AT + 6].fill(0.02 * RATED);
+        assert_eq!(rules(&run(&frames)), vec!["off_curve below"]);
+    }
+
+    #[test]
+    fn power_0_below_cut_in_or_above_cut_out_gives_nothing() {
+        // Below cut-in the curve itself is 0.
+        let mut frames = turbine();
+        set(&mut frames, AT, 6, 2.5, 0.0);
+        assert!(run(&frames).findings.is_empty());
+        // A storm: 27 m/s for an hour and the turbine out of the wind.
+        let mut frames = turbine();
+        set(&mut frames, AT, 6, 27.0, 0.0);
+        let out = run(&frames);
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert_eq!(metric_values(&out, "stopped_minutes"), vec![0.0; 14]);
+        // Nor does it with the group's own range: 8 m/s is above a cut-out of 7.5 and below a
+        // cut-in of 9, and no power there is what the turbine does.
+        let mut frames = turbine();
+        set(&mut frames, AT, 6, 8.0, 0.0);
+        assert_eq!(rules(&run(&frames)), vec!["stopped"]);
+        for params in [serde_json::json!({"cut_out": 7.5}), serde_json::json!({"cut_in": 9})] {
+            let out = check(&frames, params).unwrap();
+            assert!(out.findings.is_empty(), "{:?}", out.findings);
+        }
+        // Just above cut-in the turbine's own data has no power either: nothing to produce.
+        let mut frames = turbine();
+        set(&mut frames, AT, 6, 3.6, 0.0);
+        assert!(run(&frames).findings.is_empty());
+    }
+
+    #[test]
+    fn a_group_with_wind_speed_in_km_h_is_skipped_with_the_members_name_and_unit() {
+        let mut frames = turbine();
+        set(&mut frames, AT, 6, 8.0, 0.0);
+        assert_eq!(run(&frames).findings.len(), 1);
+        let mut other = frames.clone();
+        other[1].meta.unit = Some("km/h".into());
+        let out = run(&other);
+        assert_eq!(out.skipped, vec![(ID.to_string(), "WT 1 wind speed is in km/h, not m/s".to_string())]);
+        assert!(out.findings.is_empty() && out.metrics.is_empty());
+        other[1].meta.unit = None;
+        assert_eq!(run(&other).skipped[0].1, "WT 1 wind speed has no unit, not m/s");
+        // The power member in kWh, or without a name: its id.
+        let mut other = frames.clone();
+        other[0].meta.unit = Some("kWh".into());
+        other[0].meta.name = None;
+        assert_eq!(run(&other).skipped[0].1, "p is in kWh, not a unit of power (W, kW, MW, GW)");
+        other[0].meta.unit = Some(" ".into());
+        assert_eq!(run(&other).skipped[0].1, "p has no unit, not a unit of power (W, kW, MW, GW)");
+        // The spellings that are m/s and power.
+        for (power, wind) in [("MW", "M/S"), ("w", "m s-1"), ("kW", " m·s-1 ")] {
+            let mut other = frames.clone();
+            (other[0].meta.unit, other[1].meta.unit) = (Some(power.into()), Some(wind.into()));
+            assert_eq!(run(&other).findings.len(), 1, "{power} {wind}");
+        }
+    }
+
+    #[test]
+    fn the_groups_params_override_the_checks_and_set_the_turbine() {
+        let mut frames = turbine();
+        set(&mut frames, AT, 12, 10.0, curve(10.0) / 2.0);
+        assert_eq!(run(&frames).findings.len(), 1);
+        assert!(check(&frames, serde_json::json!({"k": 50})).unwrap().findings.is_empty());
+        let out = check(&frames, serde_json::json!({"severity": "high", "unknown": 1})).unwrap();
+        assert_eq!(out.findings[0].severity, Severity::High);
+        // A bin needs `min_bin` points for a centre.
+        assert!(check(&frames, serde_json::json!({"min_bin": 5000})).unwrap().findings.is_empty());
+        // The rated power is the group's, else the largest power in the frame.
+        assert_eq!(run(&frames).findings[0].evidence["rated_power"], RATED);
+        let out = check(&frames, serde_json::json!({"rated_power": 2500})).unwrap();
+        assert_eq!(out.findings[0].evidence["rated_power"], 2500.0);
+        // With a rated power of 60 MW the floor of a bin's deviation, 1 % of it, is wider than
+        // the half of the curve that is missing.
+        let out = check(&frames, serde_json::json!({"rated_power": 60000})).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        for (params, message) in [
+            (serde_json::json!({"rated_power": 0}), "rated_power must be"),
+            (serde_json::json!({"cut_in": 30}), "cut_out must be above cut_in"),
+        ] {
+            let err = check(&frames, params).unwrap_err();
+            assert!(matches!(err, Error::InvalidParams { .. }) && err.to_string().contains(message), "{err}");
+        }
+    }
+
+    #[test]
+    fn members_without_usable_rows_or_power_give_no_output() {
+        let frames = turbine();
+        let empty =
+            |f: &SeriesFrame| SeriesFrame::with_default_quality(f.meta.clone(), vec![], vec![]).unwrap();
+        // Both members are required and taken as they are: one without rows, or with rows that
+        // cannot count, has no bin with both values.
+        let mut nan = frames.clone();
+        nan[1].values.fill(f64::NAN);
+        let mut bad = frames.clone();
+        bad[0].quality.fill(Quality::Bad);
+        for variant in
+            [[frames[0].clone(), empty(&frames[1])], [empty(&frames[0]), frames[1].clone()], nan, bad]
+        {
+            assert_eq!(run(&variant), CheckOutput::default());
+        }
+        // A required member in the wrong unit is named also when it has no usable row.
+        let mut other = frames.clone();
+        other[1].meta.unit = Some("km/h".into());
+        other[1].values.fill(f64::NAN);
+        assert_eq!(run(&other).skipped.len(), 1);
+        // A turbine that never gave power has no rated power and no curve.
+        let mut still = frames.clone();
+        still[0].values.fill(0.0);
+        assert_eq!(run(&still), CheckOutput::default());
+        // A sample repeated at one timestamp with another value counts once.
+        let mut twice = frames.clone();
+        for &t in &frames[0].ts[AT..AT + 12] {
+            twice[0].ts.push(t);
+            twice[0].values.push(0.0);
+            twice[0].quality.push(Quality::Good);
+        }
+        assert!(run(&twice).findings.is_empty());
+    }
+
+    #[test]
+    fn the_affected_fraction_is_the_part_of_the_episode_inside_the_window() {
+        // Two hours below the curve; the run's window starts in their middle and is four hours long.
+        let mut frames = turbine();
+        set(&mut frames, AT, 12, 10.0, curve(10.0) / 2.0);
+        let start = T0 + (AT as i64 + 6) * STEP;
+        let window = crate::finding::Window::new(start, start + 24 * STEP);
+        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let refs: Vec<&SeriesFrame> = frames.iter().collect();
+        let out = PowerCurveOutlier::default().run(&refs, &group(serde_json::Value::Null), &ctx).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].window.duration(), 12 * STEP);
+        // One hour of four, at the weight of a medium finding (0.3).
+        assert!((out.findings[0].score_impact - 0.3 * 0.25).abs() < 1e-9, "{}", out.findings[0].score_impact);
+    }
+
+    #[test]
+    fn bad_params_are_invalid() {
+        let frames = turbine();
+        for (params, message) in [
+            (serde_json::json!({"k": 0}), "k must be"),
+            (serde_json::json!({"k": -2}), "k must be"),
+            (serde_json::json!({"bin_width": 0}), "bin_width must be"),
+            (serde_json::json!({"min_bin": 0}), "min_bin must be"),
+            (serde_json::json!({"min_bin": -3}), "invalid value"),
+            (serde_json::json!({"zero_power": -0.1}), "zero_power must be"),
+            (serde_json::json!({"zero_power": 1}), "zero_power must be"),
+            (serde_json::json!({"k": "far"}), "invalid type"),
+            (serde_json::json!({"min_duration": "soon"}), "cannot parse duration"),
+            (serde_json::json!({"cut_in": -1}), "cut_in must be"),
+        ] {
+            let err = check(&frames, params).unwrap_err();
+            assert!(matches!(err, Error::InvalidParams { .. }) && err.to_string().contains(message), "{err}");
+        }
+        // Huge values are parameters like any other: no bin has that many points, no point is
+        // that far, no run that long; a bin a googol wide holds every point, and one a googol
+        // narrow as well (the bin's number saturates).
+        for (params, nothing) in [
+            (serde_json::json!({"min_bin": usize::MAX}), true),
+            (serde_json::json!({"k": 1e300}), true),
+            (serde_json::json!({"min_duration": "100000d"}), true),
+            (serde_json::json!({"rated_power": 1e300}), true),
+            (serde_json::json!({"bin_width": 1e300}), false),
+            (serde_json::json!({"bin_width": 1e-300}), false),
+        ] {
+            let mut frames = turbine();
+            set(&mut frames, AT, 12, 10.0, curve(10.0) / 2.0);
+            let out = check(&frames, params.clone()).unwrap();
+            assert!(!nothing || out.findings.is_empty(), "{params}: {:?}", out.findings);
+        }
+    }
+}

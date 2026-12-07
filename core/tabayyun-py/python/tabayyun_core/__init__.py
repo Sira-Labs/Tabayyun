@@ -108,10 +108,12 @@ def run_checks_multi(
     ``tables`` maps series id to Arrow data; ``metas`` maps series id to metadata as in
     :func:`run_checks`. ``groups`` is a list of ``{"id", "name", "kind", "members":
     [{"series_id", "role"}], "params"}`` with kind ``related``, ``redundant``, ``balance``, ``metering`` (roles
-    ``interval``, ``register`` and ``reactive``; spec 042) or ``irradiance`` (roles ``ghi``, ``dni`` and ``dhi``;
-    spec 043). A series' metadata may carry ``latitude`` and ``longitude`` (degrees, both or neither): the PV
-    checks need them. ``irradiance_component`` (``ghi``, ``dni``, ``dhi`` or ``poa``) says which irradiance a
-    W/m² series measures.
+    ``interval``, ``register`` and ``reactive``; spec 042), ``irradiance`` (roles ``ghi``, ``dni`` and ``dhi``;
+    spec 043) or ``turbine`` (roles ``power`` and ``wind_speed``, one each; params ``rated_power``, ``cut_in``
+    and ``cut_out``; spec 044). A series' metadata may carry ``latitude`` and ``longitude`` (degrees, both or
+    neither): the PV checks need them. ``irradiance_component`` (``ghi``, ``dni``, ``dhi`` or ``poa``) says
+    which irradiance a W/m² series measures. ``ac_capacity`` (a number above 0, in the series' unit) is the
+    AC capacity of the PV plant a power series belongs to: the clipping check runs on series that have it.
     ``window`` is ``(start_ns, end_ns)``; without it the window spans the data. Returns
     ``{"reports": {series_id: report}, "groups_skipped": [{"group_id", "reason", "missing"}]}``
     where each report has the shape :func:`run_checks` returns.

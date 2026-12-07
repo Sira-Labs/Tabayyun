@@ -152,6 +152,7 @@ impl Registry {
             checks::usage_plausibility::ID,
             checks::irradiance_limits::ID,
             checks::time_shift::ID,
+            checks::pv_clipping::ID,
         ]
     }
 
@@ -203,6 +204,7 @@ impl Registry {
             }
             checks::irradiance_limits::ID => parse::<checks::irradiance_limits::IrradianceLimits>(id, params),
             checks::time_shift::ID => parse::<checks::time_shift::TimeShift>(id, params),
+            checks::pv_clipping::ID => parse::<checks::pv_clipping::PvClipping>(id, params),
             other => Err(Error::UnknownCheck(other.to_string())),
         }
     }
@@ -253,6 +255,8 @@ impl Registry {
                 d::<checks::irradiance_consistency::IrradianceConsistency>()
             }
             checks::time_shift::ID => d::<checks::time_shift::TimeShift>(),
+            checks::pv_clipping::ID => d::<checks::pv_clipping::PvClipping>(),
+            checks::power_curve_outlier::ID => d::<checks::power_curve_outlier::PowerCurveOutlier>(),
             _ => None,
         }
     }
@@ -322,6 +326,7 @@ impl Registry {
             checks::register_reconciliation::ID,
             checks::reactive_without_active::ID,
             checks::irradiance_consistency::ID,
+            checks::power_curve_outlier::ID,
         ]
     }
 
@@ -352,6 +357,9 @@ impl Registry {
             }
             checks::irradiance_consistency::ID => {
                 parse::<checks::irradiance_consistency::IrradianceConsistency>(id, params)
+            }
+            checks::power_curve_outlier::ID => {
+                parse::<checks::power_curve_outlier::PowerCurveOutlier>(id, params)
             }
             other => Err(Error::UnknownCheck(other.to_string())),
         }
@@ -510,8 +518,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 30);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (24, 6));
+        assert_eq!(catalogue.len(), 32);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (25, 7));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);
@@ -624,6 +632,8 @@ mod tests {
             GroupKind::Irradiance if i == 0 => MemberRole::Ghi,
             GroupKind::Irradiance if i == 1 => MemberRole::Dni,
             GroupKind::Irradiance => MemberRole::Dhi,
+            GroupKind::Turbine if i == 0 => MemberRole::Power,
+            GroupKind::Turbine => MemberRole::WindSpeed,
             _ => MemberRole::Member,
         };
         SeriesGroup {
@@ -829,6 +839,105 @@ mod tests {
     }
 
     #[test]
+    fn the_plant_checks_are_registered_and_turbine_groups_run_only_their_check() {
+        // A turbine on a cubic curve, with an hour without power at 8 m/s on the second day.
+        let t0 = 1_704_067_200_000_000_000 / HOUR * HOUR; // 2024-01-01T00:00Z
+        let ts: Vec<i64> = (0..6 * 144).map(|i| t0 + i * HOUR / 6).collect();
+        let tau = std::f64::consts::TAU;
+        let mut wind: Vec<f64> = (0..ts.len()).map(|i| 8.5 + 5.5 * (tau * i as f64 / 97.0).sin()).collect();
+        wind[200..206].fill(8.0);
+        let mut power: Vec<f64> =
+            wind.iter().map(|w| 2000.0 * ((w - 3.0) / 9.0).clamp(0.0, 1.0).powi(3)).collect();
+        power[200..206].fill(0.0);
+        let series = |id: &str, unit: &str, values: Vec<f64>| {
+            let mut meta = SeriesMeta::new(id);
+            meta.unit = Some(unit.into());
+            SeriesFrame::with_default_quality(meta, ts.clone(), values).unwrap()
+        };
+        let frames = vec![series("p", "kW", power), series("w", "m/s", wind)];
+        let ctx = CheckContext::from_frame(&frames[0]);
+        let groups = vec![
+            group("wt", GroupKind::Turbine, &["p", "w"]),
+            group("twins", GroupKind::Redundant, &["p", "w"]),
+            group("pair", GroupKind::Related, &["p", "w"]),
+        ];
+        let only = |ids: &[&str]| -> Vec<CheckConfig> {
+            Registry::default_multi_configs().into_iter().filter(|c| ids.contains(&c.id.as_str())).collect()
+        };
+        // The power-curve check runs on the turbine group only, and finds the stop.
+        let curve = checks::power_curve_outlier::ID;
+        let out = Registry::run_multi(&only(&[curve]), &frames, &none(), &groups, &ctx).unwrap();
+        let found: Vec<(&str, &serde_json::Value, &serde_json::Value)> = out
+            .per_series
+            .iter()
+            .flat_map(|(id, o)| {
+                o.findings.iter().map(move |f| (id.as_str(), &f.evidence["group_id"], &f.evidence["rule"]))
+            })
+            .collect();
+        assert_eq!(found, vec![("p", &serde_json::json!("wt"), &serde_json::json!("stopped"))]);
+        // Its metrics are filed under the power series.
+        assert!(out.per_series["p"].metrics.iter().any(|m| m.name == "stopped_minutes" && m.value == 60.0));
+        assert!(out.per_series["w"].metrics.is_empty());
+        // No other cross check takes the kind, and this one takes no other.
+        let others: Vec<&str> =
+            Registry::cross_builtin_ids().iter().copied().filter(|id| *id != curve).collect();
+        for id in Registry::cross_builtin_ids() {
+            let check = Registry::build_cross(id, &serde_json::Value::Null).unwrap();
+            assert_eq!(check.kinds().contains(&GroupKind::Turbine), *id == curve, "{id}");
+        }
+        let check = Registry::build_cross(curve, &serde_json::Value::Null).unwrap();
+        assert_eq!(check.kinds(), &[GroupKind::Turbine]);
+        let out = Registry::run_multi(&only(&others), &frames, &none(), &groups[..1], &ctx).unwrap();
+        assert!(out.per_series.values().all(|o| o.findings.is_empty() && o.skipped.is_empty()));
+        // Both members are required: without the wind speed the group is skipped and reported.
+        let out = Registry::run_multi(&only(&[curve]), &frames[..1], &none(), &groups[..1], &ctx).unwrap();
+        assert_eq!(out.groups_skipped.len(), 1);
+        assert_eq!(out.groups_skipped[0].missing, vec!["w".to_string()]);
+        // A member in another unit: the skip is filed under the group's first member.
+        let mut other = frames.clone();
+        other[1].meta.unit = Some("km/h".into());
+        let out = Registry::run_multi(&only(&[curve]), &other, &none(), &groups[..1], &ctx).unwrap();
+        assert_eq!(
+            out.per_series["p"].skipped,
+            vec![(curve.to_string(), "w is in km/h, not m/s".to_string())]
+        );
+        // Both checks are built by id, with dimension and severity.
+        use crate::finding::{Dimension, Severity};
+        let clipping = Registry::build(checks::pv_clipping::ID, &serde_json::Value::Null).unwrap();
+        assert_eq!(
+            (clipping.dimension(), clipping.default_severity()),
+            (Dimension::Plausibility, Severity::Low)
+        );
+        assert_eq!(
+            (check.dimension(), check.default_severity()),
+            (Dimension::Plausibility, Severity::Medium)
+        );
+        // A default run reports the clipping check as skipped with its reason: on a series that
+        // is no power series, and on a power series without a capacity.
+        let out = Registry::run(&Registry::default_configs(), &frame("t", 48), &ctx).unwrap();
+        let reason =
+            |out: &CheckOutput, id: &str| out.skipped.iter().find(|s| s.0 == id).map(|s| s.1.clone());
+        assert_eq!(reason(&out, checks::pv_clipping::ID).as_deref(), Some("not a power series"));
+        let out = Registry::run(&Registry::default_configs(), &frames[0], &ctx).unwrap();
+        assert_eq!(reason(&out, checks::pv_clipping::ID).as_deref(), Some("ac_capacity"));
+        // The defaults.
+        assert_eq!(
+            Registry::defaults(checks::pv_clipping::ID).unwrap(),
+            serde_json::json!({
+                "slope_max": 0.0001, "power_min": 0.75, "power_quantile": 0.995, "min_flat": "1h",
+                "margin": 0.01, "min_duration": "30m", "min_days": 10, "severity": "low",
+            })
+        );
+        assert_eq!(
+            Registry::defaults(curve).unwrap(),
+            serde_json::json!({
+                "k": 3.0, "bin_width": 0.5, "min_bin": 20, "zero_power": 0.01, "min_duration": "30m",
+                "severity": "medium",
+            })
+        );
+    }
+
+    #[test]
     fn an_optional_member_without_data_does_not_stop_the_rules_that_do_not_need_it() {
         use crate::solar::testutil::sky;
         let (lat, lon) = (48.137, 11.575);
@@ -928,7 +1037,7 @@ mod tests {
         assert_eq!(skipped[0].missing, vec!["kwh".to_string(), "reg".to_string()]);
 
         // The other kinds need every member, as before.
-        for kind in [GroupKind::Related, GroupKind::Redundant, GroupKind::Balance] {
+        for kind in [GroupKind::Related, GroupKind::Redundant, GroupKind::Balance, GroupKind::Turbine] {
             let groups = vec![group("g", kind, &["a", "b"])];
             let frames = vec![frame("a", 48)];
             let ctx = CheckContext::from_frame(&frames[0]);

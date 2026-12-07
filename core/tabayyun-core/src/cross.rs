@@ -3,8 +3,9 @@
 //! A [`SeriesGroup`] names series that belong together and how: `related` (they usually move
 //! together), `redundant` (they measure the same quantity), `balance` (inputs minus outputs
 //! should close within a loss band), `metering` (the interval, register and reactive series
-//! of one meter; ADR-0021) or `irradiance` (the global, direct and diffuse irradiance of one
-//! site; ADR-0022). A [`CrossCheck`] runs on the frames of one group; the
+//! of one meter; ADR-0021), `irradiance` (the global, direct and diffuse irradiance of one
+//! site; ADR-0022) or `turbine` (the power of a wind turbine and the wind speed at it;
+//! ADR-0023). A [`CrossCheck`] runs on the frames of one group; the
 //! registry runs every cross check whose [`CrossCheck::kinds`] include the group's kind.
 //!
 //! Cross-series findings are attached to one member series (the suspect when the check can
@@ -31,6 +32,7 @@ pub enum GroupKind {
     Balance,
     Metering,
     Irradiance,
+    Turbine,
 }
 
 impl GroupKind {
@@ -41,6 +43,7 @@ impl GroupKind {
             GroupKind::Balance => "balance",
             GroupKind::Metering => "metering",
             GroupKind::Irradiance => "irradiance",
+            GroupKind::Turbine => "turbine",
         }
     }
 }
@@ -64,6 +67,11 @@ pub enum MemberRole {
     Dni,
     /// Diffuse horizontal irradiance of a site.
     Dhi,
+    /// Active power of a wind turbine (`turbine` groups).
+    Power,
+    /// Wind speed at the turbine.
+    #[serde(rename = "wind_speed")]
+    WindSpeed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,6 +103,7 @@ impl SeriesGroup {
     /// input and one output and no other role; a `metering` group has exactly one `interval`,
     /// at most one `register` and at most one `reactive` and no other role; an `irradiance`
     /// group has exactly one `ghi`, at most one `dni` and at most one `dhi` and no other role;
+    /// a `turbine` group has exactly one `power` and one `wind_speed` and no other role;
     /// `params` is an object or null.
     pub fn validate(&self) -> Result<()> {
         let bad = |reason: String| Err(Error::InvalidGroup { group: self.id.clone(), reason });
@@ -142,6 +151,12 @@ impl SeriesGroup {
             GroupKind::Irradiance if count(MemberRole::Dni) > 1 || count(MemberRole::Dhi) > 1 => {
                 return bad("irradiance groups take at most one dni and one dhi series".into());
             }
+            GroupKind::Turbine if count(MemberRole::Power) + count(MemberRole::WindSpeed) != n => {
+                return bad("turbine groups take roles `power` and `wind_speed` only".into());
+            }
+            GroupKind::Turbine if count(MemberRole::Power) != 1 || count(MemberRole::WindSpeed) != 1 => {
+                return bad("turbine groups need exactly one power and one wind_speed series".into());
+            }
             _ => {}
         }
         if !(self.params.is_null() || self.params.is_object()) {
@@ -153,7 +168,7 @@ impl SeriesGroup {
     /// Whether a member with `role` is optional in this kind of group: the group is judged
     /// also when such a member has no data, by the rules that do not need it. A meter's
     /// register and reactive series are, and a site's direct and diffuse irradiance; every
-    /// member of the other kinds is required.
+    /// member of the other kinds is required, a turbine's power and wind speed among them.
     pub fn is_optional(&self, role: MemberRole) -> bool {
         matches!(
             (self.kind, role),
@@ -217,6 +232,45 @@ pub fn meter_params(id: &str, group: &SeriesGroup) -> Result<MeterParams> {
         }
     };
     Ok(MeterParams { multiplier: positive("multiplier")?.unwrap_or(1.0), rollover: positive("rollover")? })
+}
+
+/// A turbine group's own parameters (ADR-0023): `rated_power` in the power series' unit
+/// (default: the largest usable power in the frame), and the wind speeds between which the
+/// turbine produces, `cut_in` (default 3 m/s) and `cut_out` (default 25 m/s).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TurbineParams {
+    pub rated_power: Option<f64>,
+    pub cut_in: f64,
+    pub cut_out: f64,
+}
+
+/// Read [`TurbineParams`] from a group's `params`: `rated_power` must be a number above 0,
+/// `cut_in` one of 0 or more and `cut_out` one above `cut_in`; else `InvalidParams`.
+pub fn turbine_params(id: &str, group: &SeriesGroup) -> Result<TurbineParams> {
+    let invalid = |reason: String| Error::InvalidParams {
+        check: id.into(),
+        reason: format!("group {}: {reason}", group.id),
+    };
+    let number = |key: &str, above_zero: bool| -> Result<Option<f64>> {
+        match group.params.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(v) => match v.as_f64().filter(|x| x.is_finite() && (*x > 0.0 || (!above_zero && *x == 0.0)))
+            {
+                Some(x) => Ok(Some(x)),
+                None if above_zero => Err(invalid(format!("{key} must be a number above 0"))),
+                None => Err(invalid(format!("{key} must be a number of 0 or more"))),
+            },
+        }
+    };
+    let params = TurbineParams {
+        rated_power: number("rated_power", true)?,
+        cut_in: number("cut_in", false)?.unwrap_or(3.0),
+        cut_out: number("cut_out", false)?.unwrap_or(25.0),
+    };
+    if params.cut_out <= params.cut_in {
+        return Err(invalid("cut_out must be above cut_in".into()));
+    }
+    Ok(params)
 }
 
 /// The frame of the first member with `role`, if the group has one with data. `frames` holds
@@ -463,6 +517,72 @@ mod tests {
     }
 
     #[test]
+    fn group_validation_counts_and_roles_of_turbine() {
+        use MemberRole::*;
+        let ok = |members: &[(&str, MemberRole)]| group(GroupKind::Turbine, members).validate().is_ok();
+        assert!(ok(&[("p", Power), ("w", WindSpeed)]));
+        assert!(ok(&[("w", WindSpeed), ("p", Power)]));
+        let err = |members: &[(&str, MemberRole)]| {
+            group(GroupKind::Turbine, members).validate().unwrap_err().to_string()
+        };
+        assert!(err(&[("p", Power)]).contains("2 to 32"));
+        assert!(err(&[("p", Power), ("m", Member)]).contains("`power` and `wind_speed`"));
+        assert!(err(&[("p", Power), ("g", Ghi)]).contains("`power` and `wind_speed`"));
+        assert!(err(&[("p", Power), ("q", Power)]).contains("exactly one power and one wind_speed"));
+        assert!(err(&[("w", WindSpeed), ("v", WindSpeed)]).contains("exactly one power and one wind_speed"));
+        assert!(err(&[("p", Power), ("w", WindSpeed), ("v", WindSpeed)]).contains("exactly one power"));
+        // The other kinds do not take the turbine roles.
+        let other = |kind, members: &[(&str, MemberRole)]| group(kind, members).validate().is_err();
+        assert!(other(GroupKind::Related, &[("a", Member), ("p", Power)]));
+        assert!(other(GroupKind::Redundant, &[("a", Member), ("w", WindSpeed)]));
+        assert!(other(GroupKind::Balance, &[("a", Input), ("p", Power)]));
+        assert!(other(GroupKind::Metering, &[("a", Interval), ("w", WindSpeed)]));
+        assert!(other(GroupKind::Irradiance, &[("a", Ghi), ("p", Power)]));
+        // The kind and the roles read and write as lower-case words, `wind_speed` with its
+        // underscore.
+        let g: SeriesGroup = serde_json::from_value(json!({
+            "id": "t", "name": "WT 1", "kind": "turbine", "params": {"rated_power": 2050, "cut_in": 3.5},
+            "members": [{"series_id": "p", "role": "power"}, {"series_id": "w", "role": "wind_speed"}]
+        }))
+        .unwrap();
+        g.validate().unwrap();
+        assert_eq!(g.kind.as_str(), "turbine");
+        assert_eq!(serde_json::to_value(g.kind).unwrap(), json!("turbine"));
+        assert_eq!(
+            serde_json::to_value(&g.members[1]).unwrap(),
+            json!({"series_id": "w", "role": "wind_speed"})
+        );
+        assert!(serde_json::from_value::<MemberRole>(json!("windspeed")).is_err());
+        // Its params: rated power, cut-in and cut-out, with defaults.
+        assert_eq!(
+            turbine_params("x", &g).unwrap(),
+            TurbineParams { rated_power: Some(2050.0), cut_in: 3.5, cut_out: 25.0 }
+        );
+        let mut plain = g.clone();
+        plain.params = serde_json::Value::Null;
+        assert_eq!(
+            turbine_params("x", &plain).unwrap(),
+            TurbineParams { rated_power: None, cut_in: 3.0, cut_out: 25.0 }
+        );
+        plain.params = json!({"cut_in": 0, "rated_power": null});
+        assert_eq!(turbine_params("x", &plain).unwrap().cut_in, 0.0);
+        for (bad, message) in [
+            (json!({"rated_power": 0}), "rated_power must be a number above 0"),
+            (json!({"rated_power": "big"}), "rated_power must be a number above 0"),
+            (json!({"cut_in": -1}), "cut_in must be a number of 0 or more"),
+            (json!({"cut_out": "high"}), "cut_out must be a number of 0 or more"),
+            (json!({"cut_in": 25}), "cut_out must be above cut_in"),
+            (json!({"cut_in": 4, "cut_out": 3}), "cut_out must be above cut_in"),
+            (json!({"cut_out": 0}), "cut_out must be above cut_in"),
+        ] {
+            let mut g = g.clone();
+            g.params = bad;
+            let err = turbine_params("x", &g).unwrap_err();
+            assert!(matches!(err, Error::InvalidParams { .. }) && err.to_string().contains(message), "{err}");
+        }
+    }
+
+    #[test]
     fn optional_roles_by_kind_and_members_without_rows() {
         use MemberRole::*;
         let optional = |kind, role| group(kind, &[("a", Member), ("b", Member)]).is_optional(role);
@@ -472,8 +592,10 @@ mod tests {
             (GroupKind::Related, vec![]),
             (GroupKind::Redundant, vec![]),
             (GroupKind::Balance, vec![]),
+            (GroupKind::Turbine, vec![]),
         ] {
-            for role in [Member, Input, Output, Interval, Register, Reactive, Ghi, Dni, Dhi] {
+            for role in [Member, Input, Output, Interval, Register, Reactive, Ghi, Dni, Dhi, Power, WindSpeed]
+            {
                 assert_eq!(optional(kind, role), roles.contains(&role), "{kind:?} {role:?}");
             }
         }

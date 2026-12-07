@@ -230,6 +230,123 @@ fn check_multi_runs_the_pv_checks_on_an_irradiance_group() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// Spec 044 through the CLI: a turbine's power and wind speed and a PV plant's power in one
+/// wide CSV, twelve days every ten minutes. The turbine gives no power for an hour at 8 m/s;
+/// the plant of 100 kW (the capacity is in the metas file) is cut at 80 kW.
+#[test]
+fn check_multi_runs_the_plant_checks_on_a_turbine_group_and_a_capacity() {
+    let dir = scratch("turbine");
+    let t0 = 1_704_067_200_i64; // 2024-01-01T00:00Z
+    let mut rows = vec!["ts,power,wind,pv".to_string()];
+    for i in 0..12 * 144_i64 {
+        let stopped = (300..306).contains(&i);
+        let wind = if stopped { 8.0 } else { 8.5 + 5.5 * (std::f64::consts::TAU * i as f64 / 97.0).sin() };
+        let power = if stopped { 0.0 } else { 2000.0 * ((wind - 3.0) / 9.0).clamp(0.0, 1.0).powi(3) };
+        // A sine between 06:00 and 18:00 UTC with 100 kW at its top, cut at 80 kW.
+        let minute = (i % 144) * 10;
+        let pv = (100.0 * ((minute - 360) as f64 / 720.0 * std::f64::consts::PI).sin().max(0.0)).min(80.0);
+        rows.push(format!("{},{power},{wind},{pv}", t0 + i * 600));
+    }
+    let csv = dir.join("plant.csv");
+    std::fs::write(&csv, rows.join("\n") + "\n").unwrap();
+    let groups = dir.join("groups.json");
+    std::fs::write(
+        &groups,
+        r#"[{"id": "g-wt1", "name": "WT 1", "kind": "turbine",
+             "members": [{"series_id": "power", "role": "power"}, {"series_id": "wind", "role": "wind_speed"}]}]"#,
+    )
+    .unwrap();
+    let metas = dir.join("metas.json");
+    std::fs::write(
+        &metas,
+        r#"{"power": {"id": "power", "unit": "kW"}, "wind": {"id": "wind", "unit": "m/s"},
+            "pv": {"id": "pv", "unit": "kW", "ac_capacity": 100}}"#,
+    )
+    .unwrap();
+    let config = dir.join("checks.json");
+    std::fs::write(&config, r#"[{"id": "energy.pv.clipping"}, {"id": "energy.wind.power_curve_outlier"}]"#)
+        .unwrap();
+    let run = |metas: &std::path::Path, groups: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_tabayyun"))
+            .args(["check-multi", csv.to_str().unwrap(), "--value-cols", "power,wind,pv"])
+            .args(["--groups", groups.to_str().unwrap(), "--metas", metas.to_str().unwrap()])
+            .args(["--config", config.to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
+    let out = run(&metas, &groups);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["groups_skipped"], serde_json::json!([]));
+    let ns = 1_000_000_000_i64;
+    let at = |i: i64| (t0 + i * 600) * ns;
+    // The turbine: one stop, on the power series.
+    let findings = json["reports"]["power"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0]["check_id"], "energy.wind.power_curve_outlier");
+    assert_eq!(findings[0]["window"], serde_json::json!({"start": at(300), "end": at(306)}));
+    let evidence = &findings[0]["evidence"];
+    assert_eq!((&evidence["rule"], &evidence["samples"]), (&"stopped".into(), &6.into()));
+    assert_eq!((&evidence["group_id"], &evidence["rated_power"]), (&"g-wt1".into(), &2000.0.into()));
+    assert_eq!(evidence["wind_speed_mean"], 8.0);
+    assert!(findings[0]["summary"].as_str().unwrap().contains("gives no power for 1h"));
+    assert!(json["reports"]["wind"]["findings"].as_array().unwrap().is_empty());
+    // The plant: one finding over its twelve days, with the level.
+    let findings = json["reports"]["pv"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0]["check_id"], "energy.pv.clipping");
+    assert_eq!(findings[0]["window"], serde_json::json!({"start": at(0), "end": at(12 * 144)}));
+    let evidence = &findings[0]["evidence"];
+    assert!((evidence["level"].as_f64().unwrap() - 80.0).abs() < 1e-6, "{evidence}");
+    assert_eq!((&evidence["days"], &evidence["ac_capacity"]), (&12.into(), &100.0.into()));
+    assert!(findings[0]["summary"].as_str().unwrap().starts_with("Power is cut off at 80 kW (80 % of"));
+    // The clipping check is skipped by name on the series that are no PV plant's.
+    assert_eq!(
+        json["reports"]["power"]["skipped"],
+        serde_json::json!([{"check_id": "energy.pv.clipping", "missing": "ac_capacity"}])
+    );
+    assert_eq!(
+        json["reports"]["wind"]["skipped"],
+        serde_json::json!([{"check_id": "energy.pv.clipping", "missing": "not a power series"}])
+    );
+    assert_eq!(json["reports"]["pv"]["skipped"], serde_json::json!([]));
+
+    // Wind speed in km/h: the check is skipped for the group, naming the member and its unit.
+    let other = dir.join("kmh.json");
+    std::fs::write(
+        &other,
+        r#"{"power": {"id": "power", "unit": "kW"}, "wind": {"id": "wind", "name": "Mast", "unit": "km/h"}}"#,
+    )
+    .unwrap();
+    let out = run(&other, &groups);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(json["reports"]["power"]["findings"].as_array().unwrap().is_empty());
+    let skipped = json["reports"]["power"]["skipped"].as_array().unwrap();
+    let reason = serde_json::json!({
+        "check_id": "energy.wind.power_curve_outlier", "missing": "Mast is in km/h, not m/s"
+    });
+    assert!(skipped.contains(&reason), "{skipped:?}");
+
+    // A capacity of 0 and a turbine group with two power series are refused.
+    let zero = dir.join("zero.json");
+    std::fs::write(&zero, r#"{"pv": {"id": "pv", "unit": "kW", "ac_capacity": 0}}"#).unwrap();
+    let out = run(&zero, &groups);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ac_capacity must be a number above 0"));
+    let twins = dir.join("twins.json");
+    std::fs::write(
+        &twins,
+        r#"[{"id": "g", "name": "G", "kind": "turbine",
+             "members": [{"series_id": "power", "role": "power"}, {"series_id": "pv", "role": "power"}]}]"#,
+    )
+    .unwrap();
+    let out = run(&metas, &twins);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("exactly one power and one wind_speed"));
+    std::fs::remove_dir_all(dir).ok();
+}
+
 #[test]
 fn check_multi_rejects_invalid_groups_and_unknown_columns() {
     let dir = scratch("errors");
