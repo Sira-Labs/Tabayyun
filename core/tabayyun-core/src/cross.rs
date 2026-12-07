@@ -150,6 +150,18 @@ impl SeriesGroup {
         Ok(())
     }
 
+    /// Whether a member with `role` is optional in this kind of group: the group is judged
+    /// also when such a member has no data, by the rules that do not need it. A meter's
+    /// register and reactive series are, and a site's direct and diffuse irradiance; every
+    /// member of the other kinds is required.
+    pub fn is_optional(&self, role: MemberRole) -> bool {
+        matches!(
+            (self.kind, role),
+            (GroupKind::Metering, MemberRole::Register | MemberRole::Reactive)
+                | (GroupKind::Irradiance, MemberRole::Dni | MemberRole::Dhi)
+        )
+    }
+
     /// The evidence keys every cross-series finding carries (spec 008).
     pub fn evidence_base(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut m = serde_json::Map::new();
@@ -207,14 +219,19 @@ pub fn meter_params(id: &str, group: &SeriesGroup) -> Result<MeterParams> {
     Ok(MeterParams { multiplier: positive("multiplier")?.unwrap_or(1.0), rollover: positive("rollover")? })
 }
 
-/// The frame of the first member with `role`, if the group has one. `frames` holds the
-/// group's members in declaration order.
+/// The frame of the first member with `role`, if the group has one with data. `frames` holds
+/// the group's members in declaration order. A member without a row that could count (a
+/// finite value whose quality is not bad) is absent: the registry hands an optional member
+/// without data to the checks as an empty frame ([`SeriesGroup::is_optional`]).
 pub fn member_with_role<'a>(
     frames: &[&'a SeriesFrame],
     group: &SeriesGroup,
     role: MemberRole,
 ) -> Option<&'a SeriesFrame> {
-    group.members.iter().position(|m| m.role == role).and_then(|i| frames.get(i).copied())
+    let has_rows = |f: &&SeriesFrame| {
+        f.values.iter().zip(&f.quality).any(|(v, q)| v.is_finite() && *q != crate::quality::Quality::Bad)
+    };
+    group.members.iter().position(|m| m.role == role).and_then(|i| frames.get(i).copied()).filter(has_rows)
 }
 
 /// A group the registry did not run, and why (feeds `stats.groups_skipped`).
@@ -437,6 +454,41 @@ mod tests {
         g.validate().unwrap();
         assert_eq!(g.kind.as_str(), "irradiance");
         assert_eq!(serde_json::to_value(&g.members[2]).unwrap(), json!({"series_id": "d", "role": "dhi"}));
+    }
+
+    #[test]
+    fn optional_roles_by_kind_and_members_without_rows() {
+        use MemberRole::*;
+        let optional = |kind, role| group(kind, &[("a", Member), ("b", Member)]).is_optional(role);
+        for (kind, roles) in [
+            (GroupKind::Metering, vec![Register, Reactive]),
+            (GroupKind::Irradiance, vec![Dni, Dhi]),
+            (GroupKind::Related, vec![]),
+            (GroupKind::Redundant, vec![]),
+            (GroupKind::Balance, vec![]),
+        ] {
+            for role in [Member, Input, Output, Interval, Register, Reactive, Ghi, Dni, Dhi] {
+                assert_eq!(optional(kind, role), roles.contains(&role), "{kind:?} {role:?}");
+            }
+        }
+        // A member without a row that could count is absent to the checks.
+        let frame = |id: &str, values: Vec<f64>| {
+            let ts = (0..values.len() as i64).collect();
+            SeriesFrame::with_default_quality(crate::frame::SeriesMeta::new(id), ts, values).unwrap()
+        };
+        let g = group(GroupKind::Irradiance, &[("g", Ghi), ("b", Dni), ("d", Dhi)]);
+        let (ghi, nan, empty) =
+            (frame("g", vec![1.0, 2.0]), frame("b", vec![f64::NAN; 2]), frame("d", vec![]));
+        let frames = [&ghi, &nan, &empty];
+        assert_eq!(member_with_role(&frames, &g, Ghi).map(|f| f.meta.id.as_str()), Some("g"));
+        assert!(member_with_role(&frames, &g, Dni).is_none());
+        assert!(member_with_role(&frames, &g, Dhi).is_none());
+        assert!(member_with_role(&frames, &g, Member).is_none());
+        let mut bad = frame("b", vec![5.0, 6.0]);
+        bad.quality.fill(crate::quality::Quality::Bad);
+        assert!(member_with_role(&[&ghi, &bad, &empty], &g, Dni).is_none());
+        bad.quality[1] = crate::quality::Quality::Uncertain;
+        assert!(member_with_role(&[&ghi, &bad, &empty], &g, Dni).is_some());
     }
 
     #[test]

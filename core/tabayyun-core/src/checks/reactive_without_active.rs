@@ -156,7 +156,7 @@ impl CrossCheck for ReactiveWithoutActive {
                 Dimension::Plausibility,
                 p.severity,
                 ep.window,
-                ep.window.duration() as f64 / ctx.window.duration().max(1) as f64,
+                ctx.window.overlap_fraction(&ep.window),
                 summary,
                 serde_json::Value::Object(evidence),
             ));
@@ -341,6 +341,41 @@ mod tests {
         let ctx = CheckContext::from_frame(&active);
         let out = ReactiveWithoutActive::default().run(&[&active, &reactive], &g, &ctx).unwrap();
         assert_eq!(out, CheckOutput::default());
+    }
+
+    #[test]
+    fn the_affected_fraction_is_the_part_of_the_episode_inside_the_window() {
+        // Three flagged intervals; the run's window starts with the second and is three hours long.
+        let (mut active, mut reactive) = meter();
+        active.values[100..103].fill(0.0);
+        reactive.values[100..103].fill(5.0);
+        let start = T0 + 101 * STEP;
+        let window = Window::new(start, start + 6 * STEP);
+        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let g = group(serde_json::Value::Null);
+        let out = ReactiveWithoutActive::default().run(&[&active, &reactive], &g, &ctx).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].window.duration(), 3 * STEP);
+        // One hour of three, at the weight of a medium finding (0.3).
+        assert!((out.findings[0].score_impact - 0.3 / 3.0).abs() < 1e-9, "{}", out.findings[0].score_impact);
+    }
+
+    #[test]
+    fn a_reactive_member_without_usable_rows_is_absent() {
+        let (mut active, reactive) = meter();
+        active.values[60] = 0.0;
+        let ctx = CheckContext::from_frame(&active);
+        let g = group(serde_json::Value::Null);
+        let mut all_nan = reactive.clone();
+        all_nan.values.fill(f64::NAN);
+        let mut all_bad = reactive.clone();
+        all_bad.values.fill(9.0);
+        all_bad.quality.fill(crate::quality::Quality::Bad);
+        let empty = SeriesFrame::with_default_quality(reactive.meta.clone(), vec![], vec![]).unwrap();
+        for member in [&all_nan, &all_bad, &empty] {
+            let out = ReactiveWithoutActive::default().run(&[&active, member], &g, &ctx).unwrap();
+            assert_eq!(out, CheckOutput::default());
+        }
     }
 
     #[test]

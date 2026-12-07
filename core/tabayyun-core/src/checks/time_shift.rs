@@ -300,7 +300,8 @@ impl Check for TimeShift {
             return Ok(out);
         };
         let days = daily_offsets(&f, lon, interval, self.threshold);
-        if days.len() < 2 * self.min_days {
+        // Without the product: `min_days` is any `usize`.
+        if days.len() / 2 < self.min_days {
             return Ok(out);
         }
         for &(day, offset) in &days {
@@ -341,7 +342,7 @@ impl Check for TimeShift {
                 Dimension::Integrity,
                 self.severity,
                 window,
-                window.duration() as f64 / ctx.window.duration().max(1) as f64,
+                ctx.window.overlap_fraction(&window),
                 summary,
                 serde_json::json!({
                     "offset_minutes": segment.offset, "days": segment.days(),
@@ -682,6 +683,35 @@ mod tests {
             [words(60.0), words(-125.0), words(45.4), words(1.0), words(61.0)],
             ["1 hour", "2 hours 5 minutes", "45 minutes", "1 minute", "1 hour 1 minute"]
         );
+    }
+
+    #[test]
+    fn the_affected_fraction_is_the_part_of_the_stretch_inside_the_window() {
+        // The stretch covers days 100 to 300; a run over days 250 to 350 holds 50 of its days.
+        let f = plant(0.0, 365, summer, None);
+        let window = Window::new(T0 + 250 * NS_PER_DAY, T0 + 350 * NS_PER_DAY);
+        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let out = TimeShift::default().run(&f, &ctx).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let x = &out.findings[0];
+        assert_eq!((x.window.start, x.window.end), (T0 + 100 * NS_PER_DAY, T0 + 300 * NS_PER_DAY));
+        assert!((x.score_impact - 0.5).abs() < 1e-9, "{}", x.score_impact);
+        // A window after the stretch holds none of it.
+        let window = Window::new(T0 + 320 * NS_PER_DAY, T0 + 360 * NS_PER_DAY);
+        let out = TimeShift::default().run(&f, &CheckContext { now_ns: window.end, window, profile: None });
+        assert_eq!(out.unwrap().findings[0].score_impact, 0.0);
+    }
+
+    #[test]
+    fn a_huge_min_days_gives_no_output_and_no_overflow() {
+        let f = plant(0.0, 12, |_| 2 * NS_PER_HOUR, None);
+        for min_days in [usize::MAX, usize::MAX / 2 + 1, usize::MAX / 2, 1 << 40] {
+            let out = run_with(serde_json::json!({"min_days": min_days}), &f);
+            assert_eq!(out, CheckOutput::default(), "{min_days}");
+        }
+        // Six days is the most twelve judged days allow.
+        assert_eq!(run_with(serde_json::json!({"min_days": 6}), &f).findings.len(), 1);
+        assert_eq!(run_with(serde_json::json!({"min_days": 7}), &f), CheckOutput::default());
     }
 
     #[test]

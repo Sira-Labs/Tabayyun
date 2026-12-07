@@ -454,6 +454,25 @@ def test_run_checks_multi_with_location_and_an_irradiance_group():
     ]
     with pytest.raises(ValueError, match="unknown variant"):
         judged("tilted")
+    # A declared DNI series without data is optional: the group runs, and the diffuse rule with it.
+    with_dni = dict(group, members=[*group["members"], {"series_id": "dni", "role": "dni"}])
+    consistency_only = [{"id": "energy.pv.irradiance_consistency"}]
+    out = tc.run_checks_multi(tables, metas, [with_dni], configs=consistency_only)
+    assert out["groups_skipped"] == []
+    assert [f["evidence"]["rule"] for f in out["reports"]["ghi"]["findings"]] == ["diffuse_ratio"]
+    # Without the GHI series the group is skipped, with every member that has no data.
+    without_ghi = {k: v for k, v in tables.items() if k != "ghi"}
+    out = tc.run_checks_multi(without_ghi, metas, [with_dni], configs=consistency_only)
+    assert out["groups_skipped"] == [
+        {"group_id": "g-s3", "reason": "members without data", "missing": ["ghi", "dni"]}
+    ]
+    # A member in another unit: the check is skipped for the group, naming it.
+    in_kw = dict(metas, dhi={"id": "dhi", "name": "Site 3 DHI", "unit": "kW/m2"})
+    out = tc.run_checks_multi(tables, in_kw, [group], configs=consistency_only)
+    assert out["reports"]["ghi"]["findings"] == []
+    assert out["reports"]["ghi"]["skipped"] == [
+        {"check_id": "energy.pv.irradiance_consistency", "missing": "Site 3 DHI is in kW/m2, not W/m²"}
+    ]
     with pytest.raises(ValueError, match="exactly one ghi"):
         members = [{"series_id": "pv", "role": "dni"}, {"series_id": "dhi", "role": "dhi"}]
         tc.run_checks_multi(tables, metas, [dict(group, members=members)], configs=configs)

@@ -7,15 +7,22 @@
 //! each where the members it needs have values, the sun is less than 93° from the zenith and
 //! the irradiance is above `min_irradiance`:
 //!
-//! - `component_sum` (GHI, DNI and DHI): GHI / (DNI·cos Z + DHI) deviates from 1 by more than
-//!   `sum_tolerance` (zenith below 75°) or `sum_tolerance_low_sun` (75° to 93°).
+//! - `component_sum` (GHI, DNI and DHI): GHI / (DNI·max(cos Z, 0) + DHI) deviates from 1 by
+//!   more than `sum_tolerance` (zenith below 75°) or `sum_tolerance_low_sun` (75° to 93°). With
+//!   the sun below the horizon the direct term is 0, not negative. The sum, too, must be
+//!   above `min_irradiance`.
 //! - `diffuse_ratio` (GHI and DHI): DHI / GHI is above `diffuse_ratio_max` (zenith below 75°)
 //!   or `diffuse_ratio_max_low_sun` (75° to 93°).
 //!
 //! Flagged bins that follow each other form an episode of at least `min_duration`; a bin
 //! that passes, or where the comparison does not apply, ends it (`cross::runs`). The solar
 //! position of a bin is that of its start. Findings go to the GHI series.
+//!
+//! DNI and DHI are optional members: one without data is absent, and the rule that needs it
+//! does not run. Every member a rule uses must be in W/m² (the spellings of check 27; nothing
+//! is converted): otherwise the check is skipped for the group, naming the member and its unit.
 
+use super::irradiance_limits::is_irradiance_unit;
 use super::{duration_param, CheckContext, CheckOutput};
 use crate::align::align;
 use crate::cross::{
@@ -133,6 +140,17 @@ impl CrossCheck for IrradianceConsistency {
         let Some(dhi) = member_with_role(frames, group, MemberRole::Dhi) else {
             return Ok(out); // GHI and DNI alone: neither rule has what it needs
         };
+        for member in [Some(ghi), Some(dhi), dni].into_iter().flatten() {
+            let unit = member.meta.unit.as_deref().map(str::trim).filter(|u| !u.is_empty());
+            if !is_irradiance_unit(unit) {
+                let reason = match unit {
+                    Some(unit) => format!("{} is in {unit}, not W/m²", name(member)),
+                    None => format!("{} has no unit, not W/m²", name(member)),
+                };
+                out.skipped.push((ID.into(), reason));
+                return Ok(out);
+            }
+        }
         let Some((lat, lon)) = ghi.meta.location() else {
             return Err(Error::MissingMetadata { check: ID.into(), field: "latitude" });
         };
@@ -228,7 +246,7 @@ impl CrossCheck for IrradianceConsistency {
                     Dimension::Consistency,
                     p.severity,
                     ep.window,
-                    ep.window.duration() as f64 / ctx.window.duration().max(1) as f64,
+                    ctx.window.overlap_fraction(&ep.window),
                     summary,
                     serde_json::Value::Object(evidence),
                 ));
@@ -529,6 +547,93 @@ mod tests {
         (frames[0].meta.latitude, frames[0].meta.longitude) = (None, None);
         let err = check(&frames, serde_json::Value::Null).unwrap_err();
         assert!(matches!(err, Error::MissingMetadata { ref check, field: "latitude" } if check == ID));
+    }
+
+    #[test]
+    fn the_affected_fraction_is_the_part_of_the_episode_inside_the_window() {
+        // Two hours of a scaled DHI; the run's window starts in their middle and is four hours long.
+        let mut frames = site(0.4);
+        for v in &mut frames[2].values[MORNING..MORNING + 12] {
+            *v *= 1.3;
+        }
+        let start = T0 + (MORNING as i64 + 6) * STEP;
+        let window = crate::finding::Window::new(start, start + 24 * STEP);
+        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let refs: Vec<&SeriesFrame> = frames.iter().collect();
+        let out = IrradianceConsistency::default().run(&refs, &group(serde_json::Value::Null), &ctx).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].window.duration(), 12 * STEP);
+        // One hour of four, at the weight of a medium finding (0.3).
+        assert!((out.findings[0].score_impact - 0.3 * 0.25).abs() < 1e-9, "{}", out.findings[0].score_impact);
+    }
+
+    #[test]
+    fn a_member_in_another_unit_skips_the_group_with_its_name_and_unit() {
+        let mut scaled = site(0.4);
+        for v in &mut scaled[2].values[MORNING..MORNING + 12] {
+            *v *= 1.3;
+        }
+        assert_eq!(run(&scaled).findings.len(), 1);
+        // Each member in turn in kW/m²: nothing is compared, and the skip names it.
+        for (k, name) in [(0, "Site 3 GHI"), (1, "Site 3 DNI"), (2, "Site 3 DHI")] {
+            let mut frames = scaled.clone();
+            frames[k].meta.unit = Some("kW/m2".into());
+            let out = run(&frames);
+            assert_eq!(out.skipped, vec![(ID.to_string(), format!("{name} is in kW/m2, not W/m²"))]);
+            assert!(out.findings.is_empty() && out.metrics.is_empty());
+        }
+        let mut frames = scaled.clone();
+        frames[2].meta.unit = None;
+        assert_eq!(run(&frames).skipped[0].1, "Site 3 DHI has no unit, not W/m²");
+        frames[2].meta.unit = Some("  ".into());
+        assert_eq!(run(&frames).skipped[0].1, "Site 3 DHI has no unit, not W/m²");
+        // The unit comes before the location.
+        (frames[0].meta.latitude, frames[0].meta.longitude) = (None, None);
+        assert_eq!(run(&frames).skipped.len(), 1);
+        // The spellings of check 27 are all W/m².
+        let mut frames = scaled.clone();
+        for (f, unit) in frames.iter_mut().zip(["W/m²", "w m-2", "W·m-2"]) {
+            f.meta.unit = Some(unit.into());
+        }
+        assert_eq!(run(&frames).findings.len(), 1);
+        // A member no rule uses may be in any unit: DNI without data is absent.
+        let mut frames = site(0.9);
+        for v in &mut frames[2].values[MORNING..MORNING + 12] {
+            *v *= 1.3;
+        }
+        frames[1].meta.unit = Some("kW".into());
+        frames[1].values.fill(f64::NAN);
+        let out = run(&frames);
+        assert!(out.skipped.is_empty());
+        assert_eq!(rules(&out), vec!["diffuse_ratio"]);
+    }
+
+    #[test]
+    fn an_optional_member_without_usable_rows_is_absent() {
+        // An overcast sky with DHI 30 % high: both rules find it with all three members.
+        let mut frames = site(0.9);
+        for v in &mut frames[2].values[MORNING..MORNING + 12] {
+            *v *= 1.3;
+        }
+        assert_eq!(rules(&run(&frames)), vec!["component_sum", "diffuse_ratio"]);
+        let empty =
+            |f: &SeriesFrame| SeriesFrame::with_default_quality(f.meta.clone(), vec![], vec![]).unwrap();
+        // DNI declared but empty, all NaN or all of bad quality: the diffuse rule still runs.
+        let mut no_rows = frames.clone();
+        no_rows[1] = empty(&frames[1]);
+        let mut all_nan = frames.clone();
+        all_nan[1].values.fill(f64::NAN);
+        let mut all_bad = frames.clone();
+        all_bad[1].quality.fill(crate::Quality::Bad);
+        for variant in [&no_rows, &all_nan, &all_bad] {
+            let out = run(variant);
+            assert_eq!(rules(&out), vec!["diffuse_ratio"], "{:?}", out.findings);
+            assert!(out.skipped.is_empty());
+        }
+        // DHI without rows: neither rule has what it needs, and nothing is reported.
+        let mut no_dhi = frames.clone();
+        no_dhi[2] = empty(&frames[2]);
+        assert_eq!(run(&no_dhi), CheckOutput::default());
     }
 
     #[test]

@@ -157,7 +157,7 @@ impl UsagePlausibility {
                 Dimension::Plausibility,
                 self.severity,
                 window,
-                window.duration() as f64 / ctx.window.duration().max(1) as f64,
+                ctx.window.overlap_fraction(&window),
                 summary,
                 serde_json::json!({
                     "rule": "zeros", "day": day * NS_PER_DAY, "zero_intervals": zeros,
@@ -220,7 +220,7 @@ impl UsagePlausibility {
             Dimension::Plausibility,
             self.severity,
             window,
-            window.duration() as f64 / ctx.window.duration().max(1) as f64,
+            ctx.window.overlap_fraction(&window),
             summary,
             serde_json::json!({
                 "rule": "high_low", "direction": direction,
@@ -623,6 +623,36 @@ mod tests {
         let out = UsagePlausibility::default().run(&f, &ctx).unwrap();
         assert!(out.findings.is_empty(), "{:?}", out.findings);
         assert_eq!(out.metrics.len(), 20);
+    }
+
+    #[test]
+    fn the_affected_fraction_is_the_part_of_the_finding_inside_the_window() {
+        // Zeros on day 20; the run's window starts at its noon and is two days long.
+        let mut f = meter(30, 0, |_| 1.0);
+        for v in &mut f.values[20 * PER_DAY + 10..20 * PER_DAY + 22] {
+            *v = 0.0;
+        }
+        let start = T0 + 20 * NS_PER_DAY + NS_PER_DAY / 2;
+        let window = Window::new(start, start + 2 * NS_PER_DAY);
+        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let out = UsagePlausibility::default().run(&f, &ctx).unwrap();
+        let zeros = rule(&out, "zeros");
+        assert_eq!(zeros.len(), 1, "{:?}", out.findings);
+        assert_eq!(zeros[0].window.duration(), NS_PER_DAY);
+        // Half a day of two, at the weight of a medium finding (0.3).
+        assert!((zeros[0].score_impact - 0.3 * 0.25).abs() < 1e-9, "{}", zeros[0].score_impact);
+        // Usage 30 % low for the last 30 days; the window holds the last 15 of them and as
+        // many days after the data.
+        let days = 400;
+        let f = meter(days, 0, move |day| if day >= days - 30 { 0.7 } else { 1.0 });
+        let start = T0 + (days as i64 - 15) * NS_PER_DAY;
+        let window = Window::new(start, start + 30 * NS_PER_DAY);
+        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let out = UsagePlausibility::default().run(&f, &ctx).unwrap();
+        let low = rule(&out, "high_low");
+        assert_eq!(low.len(), 1, "{:?}", out.findings);
+        assert_eq!(low[0].window.duration(), 30 * NS_PER_DAY);
+        assert!((low[0].score_impact - 0.3 * 0.5).abs() < 1e-9, "{}", low[0].score_impact);
     }
 
     #[test]

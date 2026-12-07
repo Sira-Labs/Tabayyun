@@ -316,7 +316,7 @@ impl Check for IrradianceLimits {
                 Dimension::Validity,
                 severity,
                 window,
-                window.duration() as f64 / ctx.window.duration().max(1) as f64,
+                ctx.window.overlap_fraction(&window),
                 Self::summary(&flag, &name, f.values[worst], f.ts[worst], e - s, window),
                 serde_json::json!({
                     "rule": first.rule.as_str(), "component": component.as_str(),
@@ -741,6 +741,21 @@ mod tests {
         meta.expected_interval_ns = Some(STEP);
         let far = SeriesFrame::with_default_quality(meta, vec![i64::MIN, 0, i64::MAX], vec![9e3; 3]).unwrap();
         assert_eq!(run(&far).findings.len(), 3);
+    }
+
+    #[test]
+    fn the_affected_fraction_is_the_part_of_the_episode_inside_the_window() {
+        // An hour above the limit; the run's window starts in its middle and is two hours long.
+        let mut f = site(Component::Ghi);
+        f.values[NOON..NOON + 6].fill(3000.0);
+        let start = T0 + (NOON as i64 + 3) * STEP;
+        let window = Window::new(start, start + 2 * NS_PER_HOUR);
+        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let out = IrradianceLimits::default().run(&f, &ctx).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].window.duration(), NS_PER_HOUR);
+        // Half an hour of two, at the weight of a high finding (0.6).
+        assert!((out.findings[0].score_impact - 0.6 * 0.25).abs() < 1e-9, "{}", out.findings[0].score_impact);
     }
 
     #[test]
