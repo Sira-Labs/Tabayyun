@@ -790,6 +790,21 @@ starts; the plan is the backlog until then.
       - The downgrade of migration 0025 was changed so that 0026 and 0025 go down together.
       - Open: a large shift is found in pieces and most of its summer days are not judged;
         check 27 on true GHI and 27b are not yet measured on public data.
+- [x] **044 PV clipping and the wind power curve** — `docs/specs/044-pv-clipping-and-wind-power-curve.md`,
+      ADR-0023 (S12-5, 7 Dec). Every criterion is met; measured on PVDAQ system 4 and
+      Kelmarsh turbine 1.
+      - `ac_capacity` is a key of a series' metadata and the gate of check 29; a turbine is
+        a series group of kind `turbine` (power, wind speed) with `rated_power` in its params.
+      - "Flagged" is a sample's quality (`uncertain`, `estimated`): there are no status series.
+      - Check 30's statistics rule (minimum above mean, negative standard deviation) is not
+        built: it needs a signal's statistics channels, which come with assets.
+      - Defaults differ from the catalogue after the measurements: `slope_max` 0.0001 and
+        `min_flat` 1h (the catalogue's values found clipping on a plant that has none), `k` 3.
+      - Open: episodes above the power curve at low wind are the largest group of findings
+        on Kelmarsh; the browser was not checked for turbine groups.
+- [x] Dependencies, 7 Dec: `serde_json` 1.0.157 for two RustSec advisories that turned
+      `rust core` red in every pull request (#147, v0.5.5); Dependabot #144 (npm minor),
+      #145 (python minor), #146 (cryptography 51) merged after bringing `main` into each.
 - [ ] Dependabot's rebase command cannot be posted from the nightly run (the comment is
       defused by the session's GitHub filter, seen 30 Nov). A Dependabot PR that is green
       and has no conflict is merged as it is; one with a conflict is redone on an own

@@ -33,10 +33,10 @@ and passed to the core.
 
 | Param | Default | Meaning |
 |---|---|---|
-| `slope_max` | `0.0035` | largest slope of the daily curve inside a flat top, per minute, as a share of capacity |
+| `slope_max` | `0.0001` | largest slope of the daily curve inside a flat top, per minute, as a share of capacity |
 | `power_min` | `0.75` | a flat top lies above this share of capacity |
 | `power_quantile` | `0.995` | quantile over days that makes the daily curve |
-| `min_flat` | `"30m"` | shortest flat top of the daily curve |
+| `min_flat` | `"1h"` | shortest flat top of the daily curve |
 | `margin` | `0.01` | a sample is clipped at or above the level minus this share of it |
 | `min_duration` | `"30m"` | shortest unflagged clipping of a day that is reported |
 | `min_days` | `10` | days with data needed for the daily curve |
@@ -61,7 +61,7 @@ Group kind `turbine`: roles `power` and `wind_speed`, exactly one each. Group pa
 
 | Param | Default | Meaning |
 |---|---|---|
-| `k` | `2` | distance from a bin's centre, in robust standard deviations, beyond which a point is off the curve |
+| `k` | `3` | distance from a bin's centre, in robust standard deviations, beyond which a point is off the curve |
 | `bin_width` | `0.5` | width of a wind-speed bin, m/s |
 | `min_bin` | `20` | points a bin needs to have a centre |
 | `zero_power` | `0.01` | power at or below this share of rated power counts as none |
@@ -108,8 +108,9 @@ Check 30:
    flagged, with its direction. Runs of flagged points of one direction that follow each
    other for at least `min_duration` give findings; runs are not joined across points on the
    curve. Points in bins without a centre are not judged.
-8. `stopped`: wind speed inside `[cut_in, cut_out]` and power at or below `zero_power ×
-   rated_power`, of quality `good`, for at least `min_duration`, gives a finding. A point that
+8. `stopped`: wind speed inside `[cut_in, cut_out]`, power at or below `zero_power ×
+   rated_power` and below its bin's centre by more than `k`, of quality `good`, for at least
+   `min_duration`, gives a finding. A point that
    is `stopped` is not also judged for `off_curve`.
 9. Parameters outside their range are invalid parameters; a group with a member in another
    unit is skipped with the reason.
@@ -122,27 +123,27 @@ Registration:
 
 ## Acceptance criteria
 
-- [ ] A synthetic PV plant of 100 kW whose inverter cuts at 80 kW: the level is found within
+- [x] A synthetic PV plant of 100 kW whose inverter cuts at 80 kW: the level is found within
       1 % of 80, `clipped_share` is above 0 on clear days and 0 on overcast ones, and one
       finding covers the clear stretch; the same plant without clipping gives no finding and
       shares of 0.
-- [ ] Clipped samples marked `uncertain` count in the metric and give no finding.
-- [ ] Fewer than `min_days` days, a series in W/m² and a series without `ac_capacity` give no
+- [x] Clipped samples marked `uncertain` count in the metric and give no finding.
+- [x] Fewer than `min_days` days, a series in W/m² and a series without `ac_capacity` give no
       output or the skip with its reason.
-- [ ] A synthetic turbine on its curve passes; power at half the curve for two hours gives
+- [x] A synthetic turbine on its curve passes; power at half the curve for two hours gives
       `off_curve` `below`; a point pattern above the curve gives `above`; single off points
       give nothing.
-- [ ] Power 0 for an hour at 8 m/s gives `stopped`; the same marked `estimated` gives
+- [x] Power 0 for an hour at 8 m/s gives `stopped`; the same marked `estimated` gives
       nothing; 0 below cut-in or above cut-out gives nothing.
-- [ ] A group with wind speed in km/h is skipped with the member's name and unit.
-- [ ] Group validation for `turbine`; other kinds unchanged.
-- [ ] API: `ac_capacity` validated on write and passed to the core; a turbine group is
+- [x] A group with wind speed in km/h is skipped with the member's name and unit.
+- [x] Group validation for `turbine`; other kinds unchanged.
+- [x] API: `ac_capacity` validated on write and passed to the core; a turbine group is
       created and run; migration 0027 up and down (also with a relative target); catalogue
       count 32.
-- [ ] `deploy/examples/seed.py` has scenarios for both ids.
-- [ ] Catalogue rows 29 and 30 marked ✅ with params and evidence keys; the statistics rule
+- [x] `deploy/examples/seed.py` has scenarios for both ids.
+- [x] Catalogue rows 29 and 30 marked ✅ with params and evidence keys; the statistics rule
       of check 30 marked as not built.
-- [ ] Measured on public data with the numbers recorded below: check 29 on PVDAQ system 4
+- [x] Measured on public data with the numbers recorded below: check 29 on PVDAQ system 4
       (the files of spec 043's measurement), check 30 on a Kelmarsh turbine or the nearest
       reachable wind SCADA set, or the reason it could not be fetched.
 
@@ -154,6 +155,66 @@ criterion, `bad_params_are_invalid`, the fraction inside the window, registry), 
 in the metas and a turbine group. CLI: `check_multi` with a turbine group. API
 (`api/tests/db/`): metadata validation, groups, dataset run with a turbine group,
 `test_migrations.py::test_0027_…`, counts.
+
+## Measurement (7 Dec 2026)
+
+Nothing of either dataset is in the repository.
+
+**Check 29, PVDAQ system 4** (NREL Golden CO, 2015, one-minute `ac_power` in W, the files of
+spec 043's measurement; capacity 1800 W from the PVDAQ metadata's inverter model). The system
+does not clip.
+
+| Parameters | Level | Days with clipped share above 0 | Findings |
+|---|---|---|---|
+| catalogue values (`slope_max` 0.0035, `min_flat` 30m) | 873 W | 222 | 24 |
+| defaults as built (`slope_max` 0.0001, `min_flat` 1h) | none | 0 | 0 |
+| defaults, series cut at 800 W by hand | 800.0 W | — | 49 |
+| defaults, cut at 800 W with ±0.3 % jitter | 802.2 W | — | 50 |
+
+The catalogue's slope is pvanalytics' value for a normalised curve of another shape; on a
+quantile curve over a year it calls the rounded top of a clear-sky day flat.
+
+**Check 30, Kelmarsh turbine 1** (Zenodo record 8252025, CC-BY-4.0, year 2016: 48,485
+ten-minute points with power and wind speed, 34 of 45 wind bins with a centre; `rated_power`
+2050 kW; 0.08 s).
+
+| `k` | Findings | `stopped` | `off_curve` below | `off_curve` above |
+|---|---|---|---|---|
+| 2 (catalogue) | 263 | 80 | 23 | 160 |
+| 3 (default as built) | 151 | 92 | 16 | 43 |
+| 4 | 88 | 72 | 8 | 8 |
+
+At `k` 3 the stops cover 280 hours of the year, the points below the curve 24 hours and those
+above 31 hours; all 43 episodes above the curve are at 2 to 5 m/s, where the curve is nearly
+flat and a bin's spread is small. `off_curve_share` is 1.9 % of a day on average and above 0
+on 125 of 344 days.
+
+## Implementation edits
+
+- **Defaults after the measurement:** `slope_max` 0.0001 and `min_flat` 1h for check 29, `k`
+  3 for check 30 (catalogue: 0.0035, 30 minutes, 2). The catalogue records both.
+- **`stopped` also needs the point to be below its bin's centre by more than `k`:** between
+  cut-in and about 5 m/s a turbine on its own curve gives less than 1 % of rated power.
+- **Check 29:** positions of the daily curve are at least 5 minutes wide; an expected
+  interval above 30 minutes gives no output; "usable" is finite and not `bad`, so that
+  `uncertain` samples count for the curve and the metric; the skip order is unit, then
+  capacity; `clipping_level` is written only when a level exists.
+- **Known limits of check 29:** a plant that clips for less than an hour on its best days is
+  not found; a tracker's plateau may read as a flat top.
+- **Check 30:** bin centres use every point; no power outside `[cut_in, cut_out]` is not
+  judged; a stopped point whose power is not `good` gives no finding under either rule;
+  `rated_power` defaults to the largest usable sample; `cut_in ≥ 0` and `cut_out > cut_in`,
+  else invalid parameters; wind speed is accepted as `m/s` or `m s-1`.
+- **Known limit of check 30:** episodes above the curve at low wind are the largest group of
+  findings on real data; a floor on a bin's spread that follows the curve's slope would
+  remove most of them.
+- **The API validates `ac_capacity` on `PATCH`**; a turbine group's params are checked by the
+  core when a run starts, as metering params are.
+- **The seed's turbine** also gets two `tby.rate_of_change` findings and one `tby.spikes` at
+  the edges of its planted faults; the seed's docstring says so. The seed was run against a
+  local stack: 20 of 20 planted faults found.
+- **Left alone:** the browser was not checked for turbine groups or the new ids (no web file
+  changed); the compare page's residual for a group of two also shows for a turbine group.
 
 ## Out of scope
 

@@ -7,6 +7,14 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- PV clipping and the wind power curve (spec 044, ADR-0023): `energy.pv.clipping` (check 29)
+  finds the level at which a PV plant's power is cut off, writes the clipped share of each
+  day and reports clipping the data does not flag; it runs on power series that carry
+  `ac_capacity` in their metadata. `energy.wind.power_curve_outlier` (check 30) compares a
+  turbine's power with the wind speed of a series group of the new kind `turbine`: episodes
+  off the turbine's own power curve, and stretches with wind but no power. Measured on PVDAQ
+  system 4 and Kelmarsh turbine 1; the defaults follow those measurements. All 30 catalogue
+  checks are built (check 30 without its statistics rule). Migration 0027.
 - PV checks against the sun (spec 043, ADR-0022): the core computes the solar position from
   a site's latitude and longitude, which a series carries in its metadata (`latitude`,
   `longitude`, and `irradiance_component` for irradiance). `energy.pv.irradiance_limits`
