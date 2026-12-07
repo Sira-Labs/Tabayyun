@@ -97,6 +97,12 @@ const AUTO_PARAMS: &[(&str, &str, &str, &str)] = &[
         "the series' resolution, or the baseline's noise floor when that is larger",
     ),
     (
+        checks::irradiance_limits::ID,
+        "component",
+        "metadata",
+        "the series' `irradiance_component`, else `ghi`",
+    ),
+    (
         checks::redundant_disagreement::ID,
         "tolerance",
         "baseline",
@@ -144,6 +150,8 @@ impl Registry {
             checks::changepoint::ID,
             checks::seasonality_break::ID,
             checks::usage_plausibility::ID,
+            checks::irradiance_limits::ID,
+            checks::time_shift::ID,
         ]
     }
 
@@ -193,6 +201,8 @@ impl Registry {
             checks::usage_plausibility::ID => {
                 parse::<checks::usage_plausibility::UsagePlausibility>(id, params)
             }
+            checks::irradiance_limits::ID => parse::<checks::irradiance_limits::IrradianceLimits>(id, params),
+            checks::time_shift::ID => parse::<checks::time_shift::TimeShift>(id, params),
             other => Err(Error::UnknownCheck(other.to_string())),
         }
     }
@@ -238,6 +248,11 @@ impl Registry {
             checks::reactive_without_active::ID => {
                 d::<checks::reactive_without_active::ReactiveWithoutActive>()
             }
+            checks::irradiance_limits::ID => d::<checks::irradiance_limits::IrradianceLimits>(),
+            checks::irradiance_consistency::ID => {
+                d::<checks::irradiance_consistency::IrradianceConsistency>()
+            }
+            checks::time_shift::ID => d::<checks::time_shift::TimeShift>(),
             _ => None,
         }
     }
@@ -306,6 +321,7 @@ impl Registry {
             checks::balance_residual::ID,
             checks::register_reconciliation::ID,
             checks::reactive_without_active::ID,
+            checks::irradiance_consistency::ID,
         ]
     }
 
@@ -333,6 +349,9 @@ impl Registry {
             }
             checks::reactive_without_active::ID => {
                 parse::<checks::reactive_without_active::ReactiveWithoutActive>(id, params)
+            }
+            checks::irradiance_consistency::ID => {
+                parse::<checks::irradiance_consistency::IrradianceConsistency>(id, params)
             }
             other => Err(Error::UnknownCheck(other.to_string())),
         }
@@ -375,10 +394,12 @@ impl Registry {
 
     /// [`Registry::run_multi`] with the cross-series checks supplied by the caller.
     ///
-    /// Frame ids must be unique. A group is skipped (and reported) when a member has no frame
-    /// or an empty one; otherwise every cross check whose kinds include the group's kind runs
-    /// on the members in declaration order. A cross check that lacks metadata is reported as
-    /// skipped on the group's first member.
+    /// Frame ids must be unique. A group is skipped (and reported) when a required member has
+    /// no frame or an empty one; otherwise every cross check whose kinds include the group's
+    /// kind runs on the members in declaration order. A member that is optional in its kind
+    /// ([`SeriesGroup::is_optional`]) and has no data is handed to the checks as an empty
+    /// frame, and the rules that need it do not run. A cross check that lacks metadata is
+    /// reported as skipped on the group's first member with data.
     pub fn run_multi_with(
         configs: &[CheckConfig],
         cross: &[Box<dyn CrossCheck>],
@@ -401,12 +422,12 @@ impl Registry {
         }
         for group in groups {
             group.validate()?;
-            let missing: Vec<String> = group
-                .member_ids()
-                .filter(|id| by_id.get(id).is_none_or(|f| f.is_empty()))
-                .map(str::to_string)
-                .collect();
-            if !missing.is_empty() {
+            let without_data = |id: &str| by_id.get(id).is_none_or(|f| f.is_empty());
+            let missing: Vec<String> =
+                group.member_ids().filter(|id| without_data(id)).map(str::to_string).collect();
+            let required_missing =
+                group.members.iter().any(|m| without_data(&m.series_id) && !group.is_optional(m.role));
+            if required_missing {
                 out.groups_skipped.push(GroupSkip {
                     group_id: group.id.clone(),
                     reason: "members without data".into(),
@@ -414,8 +435,16 @@ impl Registry {
                 });
                 continue;
             }
-            let members: Vec<&SeriesFrame> = group.member_ids().map(|id| by_id[id]).collect();
-            let first = members[0].meta.id.as_str();
+            // Optional members without a frame get an empty one, so that every member has its
+            // place in the list the checks read by position.
+            let absent: HashMap<&str, SeriesFrame> = missing
+                .iter()
+                .filter(|id| !by_id.contains_key(id.as_str()))
+                .map(|id| (id.as_str(), empty(id)))
+                .collect();
+            let members: Vec<&SeriesFrame> =
+                group.member_ids().map(|id| by_id.get(id).copied().unwrap_or_else(|| &absent[id])).collect();
+            let first = members.iter().find(|f| !f.is_empty()).map_or("", |f| f.meta.id.as_str());
             for check in cross.iter().filter(|c| c.kinds().contains(&group.kind)) {
                 let result = match check.run(&members, group, ctx) {
                     Ok(result) => result,
@@ -428,6 +457,17 @@ impl Registry {
             }
         }
         Ok(out)
+    }
+}
+
+/// A frame without samples for series `id`.
+fn empty(id: &str) -> SeriesFrame {
+    SeriesFrame {
+        meta: crate::frame::SeriesMeta::new(id),
+        ts: Vec::new(),
+        values: Vec::new(),
+        quality: Vec::new(),
+        ingest_ts: None,
     }
 }
 
@@ -470,8 +510,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 27);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (22, 5));
+        assert_eq!(catalogue.len(), 30);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (24, 6));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);
@@ -581,6 +621,9 @@ mod tests {
             GroupKind::Metering if i == 0 => MemberRole::Interval,
             GroupKind::Metering if i == 1 => MemberRole::Register,
             GroupKind::Metering => MemberRole::Reactive,
+            GroupKind::Irradiance if i == 0 => MemberRole::Ghi,
+            GroupKind::Irradiance if i == 1 => MemberRole::Dni,
+            GroupKind::Irradiance => MemberRole::Dhi,
             _ => MemberRole::Member,
         };
         SeriesGroup {
@@ -698,6 +741,201 @@ mod tests {
             Registry::run_multi(&unknown, &frames, &none(), &groups, &ctx),
             Err(Error::UnknownCheck(_))
         ));
+    }
+
+    #[test]
+    fn the_pv_checks_are_registered_and_irradiance_groups_run_only_their_check() {
+        use crate::solar::testutil::sky;
+        let (lat, lon) = (48.137, 11.575);
+        let t0 = 1_718_841_600_000_000_000 / HOUR * HOUR; // 2024-06-20T00:00Z
+        let ts: Vec<i64> = (0..3 * 144).map(|i| t0 + i * HOUR / 6).collect();
+        let series = |id: &str, pick: fn((f64, f64, f64)) -> f64, scale: f64| {
+            let mut meta = SeriesMeta::new(id);
+            meta.unit = Some("W/m2".into());
+            (meta.latitude, meta.longitude) = (Some(lat), Some(lon));
+            let values = ts.iter().map(|&t| pick(sky(t, lat, lon, 0.4))).collect();
+            let mut f = SeriesFrame::with_default_quality(meta, ts.clone(), values).unwrap();
+            // Two hours before noon of the second day.
+            for v in &mut f.values[144 + 54..144 + 66] {
+                *v *= scale;
+            }
+            f
+        };
+        let frames =
+            vec![series("ghi", |s| s.0, 1.0), series("dni", |s| s.1, 1.0), series("dhi", |s| s.2, 1.3)];
+        let ctx = CheckContext::from_frame(&frames[0]);
+        let groups = vec![
+            group("site", GroupKind::Irradiance, &["ghi", "dni", "dhi"]),
+            group("twins", GroupKind::Redundant, &["ghi", "dni"]),
+            group("meter", GroupKind::Metering, &["ghi", "dni", "dhi"]),
+        ];
+        let only = |ids: &[&str]| -> Vec<CheckConfig> {
+            Registry::default_multi_configs().into_iter().filter(|c| ids.contains(&c.id.as_str())).collect()
+        };
+        // The consistency check runs on the irradiance group only, and finds the scaled DHI.
+        let consistency = checks::irradiance_consistency::ID;
+        let out = Registry::run_multi(&only(&[consistency]), &frames, &none(), &groups, &ctx).unwrap();
+        let found: Vec<(&str, &serde_json::Value)> = out
+            .per_series
+            .iter()
+            .flat_map(|(id, o)| o.findings.iter().map(move |f| (id.as_str(), &f.evidence["group_id"])))
+            .collect();
+        assert_eq!(found, vec![("ghi", &serde_json::json!("site"))]);
+        // No other cross check takes the kind.
+        let others: Vec<&str> =
+            Registry::cross_builtin_ids().iter().copied().filter(|id| *id != consistency).collect();
+        for id in Registry::cross_builtin_ids() {
+            let check = Registry::build_cross(id, &serde_json::Value::Null).unwrap();
+            assert_eq!(check.kinds().contains(&GroupKind::Irradiance), *id == consistency, "{id}");
+        }
+        let out = Registry::run_multi(&only(&others), &frames, &none(), &groups[..1], &ctx).unwrap();
+        assert!(out.per_series.values().all(|o| o.findings.is_empty() && o.skipped.is_empty()));
+        // The two single-series checks are built by id, with dimension and severity.
+        let limits = Registry::build(checks::irradiance_limits::ID, &serde_json::Value::Null).unwrap();
+        let shift = Registry::build(checks::time_shift::ID, &serde_json::Value::Null).unwrap();
+        use crate::finding::{Dimension, Severity};
+        assert_eq!((limits.dimension(), limits.default_severity()), (Dimension::Validity, Severity::High));
+        assert_eq!((shift.dimension(), shift.default_severity()), (Dimension::Integrity, Severity::Critical));
+        let cross = Registry::build_cross(consistency, &serde_json::Value::Null).unwrap();
+        assert_eq!((cross.dimension(), cross.default_severity()), (Dimension::Consistency, Severity::Medium));
+        // A default run of a series that is neither reports both as skipped, with the reason.
+        let out = Registry::run(&Registry::default_configs(), &frame("t", 48), &ctx).unwrap();
+        let reason = |id: &str| out.skipped.iter().find(|s| s.0 == id).map(|s| s.1.as_str());
+        assert_eq!(reason(checks::irradiance_limits::ID), Some("not an irradiance series"));
+        assert_eq!(reason(checks::time_shift::ID), Some("not a PV or irradiance series"));
+        // The defaults are the spec's.
+        assert_eq!(
+            Registry::defaults(checks::irradiance_limits::ID).unwrap(),
+            serde_json::json!({
+                "component": null, "night_zenith": 95.0, "night_max": 6.0, "rare": false,
+                "min_duration": "30m", "severity": "high",
+            })
+        );
+        assert_eq!(
+            Registry::defaults(consistency).unwrap(),
+            serde_json::json!({
+                "sum_tolerance": 0.08, "sum_tolerance_low_sun": 0.15, "diffuse_ratio_max": 1.05,
+                "diffuse_ratio_max_low_sun": 1.1, "min_irradiance": 50.0, "min_duration": "30m",
+                "severity": "medium",
+            })
+        );
+        assert_eq!(
+            Registry::defaults(checks::time_shift::ID).unwrap(),
+            serde_json::json!({
+                "shift_min": "30m", "zscore_cutoff": 2.0, "threshold": 0.05, "min_days": 5,
+                "penalty": 3.0, "severity": "critical",
+            })
+        );
+    }
+
+    #[test]
+    fn an_optional_member_without_data_does_not_stop_the_rules_that_do_not_need_it() {
+        use crate::solar::testutil::sky;
+        let (lat, lon) = (48.137, 11.575);
+        let t0 = 1_718_841_600_000_000_000 / HOUR * HOUR; // 2024-06-20T00:00Z
+        let ts: Vec<i64> = (0..3 * 144).map(|i| t0 + i * HOUR / 6).collect();
+        let series = |id: &str, pick: fn((f64, f64, f64)) -> f64, scale: f64| {
+            let mut meta = SeriesMeta::new(id);
+            meta.unit = Some("W/m2".into());
+            (meta.latitude, meta.longitude) = (Some(lat), Some(lon));
+            let values = ts.iter().map(|&t| pick(sky(t, lat, lon, 0.9))).collect();
+            let mut f = SeriesFrame::with_default_quality(meta, ts.clone(), values).unwrap();
+            for v in &mut f.values[144 + 54..144 + 66] {
+                *v *= scale;
+            }
+            f
+        };
+        let (ghi, dni, dhi) =
+            (series("ghi", |s| s.0, 1.0), series("dni", |s| s.1, 1.0), series("dhi", |s| s.2, 1.3));
+        let none_of =
+            |f: &SeriesFrame| SeriesFrame::with_default_quality(f.meta.clone(), vec![], vec![]).unwrap();
+        let site = vec![group("site", GroupKind::Irradiance, &["ghi", "dni", "dhi"])];
+        let configs: Vec<CheckConfig> = Registry::default_multi_configs()
+            .into_iter()
+            .filter(|c| Registry::cross_builtin_ids().contains(&c.id.as_str()))
+            .collect();
+        let rules = |frames: &[SeriesFrame]| {
+            let ctx = CheckContext::from_frame(&frames[0]);
+            let out = Registry::run_multi(&configs, frames, &none(), &site, &ctx).unwrap();
+            let found: Vec<String> = out
+                .per_series
+                .get("ghi")
+                .map(|o| {
+                    o.findings.iter().map(|f| f.evidence["rule"].as_str().unwrap().to_string()).collect()
+                })
+                .unwrap_or_default();
+            (found, out.groups_skipped)
+        };
+        // All three with data: both rules.
+        let (found, skipped) = rules(&[ghi.clone(), dni.clone(), dhi.clone()]);
+        assert_eq!(
+            (found, skipped.len()),
+            (vec!["component_sum".to_string(), "diffuse_ratio".to_string()], 0)
+        );
+        // DNI declared and empty, or not among the frames at all: the diffuse rule runs, and
+        // the group is not skipped.
+        for frames in [vec![ghi.clone(), none_of(&dni), dhi.clone()], vec![ghi.clone(), dhi.clone()]] {
+            let (found, skipped) = rules(&frames);
+            assert_eq!((found, skipped.len()), (vec!["diffuse_ratio".to_string()], 0));
+        }
+        // DHI without data: the group runs and has nothing to compare.
+        let (found, skipped) = rules(&[ghi.clone(), dni.clone(), none_of(&dhi)]);
+        assert!(found.is_empty() && skipped.is_empty());
+        // GHI is required: without it the group is skipped and reported as before, with every
+        // member that lacks data.
+        let (found, skipped) = rules(&[dni.clone(), dhi.clone()]);
+        assert!(found.is_empty());
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(
+            (skipped[0].reason.as_str(), &skipped[0].missing),
+            ("members without data", &vec!["ghi".to_string()])
+        );
+        let (_, skipped) = rules(&[none_of(&ghi), none_of(&dni), dhi.clone()]);
+        assert_eq!(skipped[0].missing, vec!["ghi".to_string(), "dni".to_string()]);
+
+        // A meter: the interval series is required, the register and the reactive series are not.
+        let meter = vec![group("meter", GroupKind::Metering, &["kwh", "reg", "kvarh"])];
+        let half_hours: Vec<i64> = (0..96).map(|i| t0 + i * HOUR / 2).collect();
+        let energy = |id: &str, unit: &str, value: f64| {
+            let mut meta = SeriesMeta::new(id);
+            meta.unit = Some(unit.into());
+            SeriesFrame::with_default_quality(meta, half_hours.clone(), vec![value; 96]).unwrap()
+        };
+        let (mut kwh, mut kvarh) = (energy("kwh", "kWh", 3.0), energy("kvarh", "kvarh", 1.0));
+        (kwh.values[40], kvarh.values[40]) = (0.0, 9.0);
+        let reactive = checks::reactive_without_active::ID;
+        let run = |frames: &[SeriesFrame]| {
+            let ctx = CheckContext::from_frame(&frames[0]);
+            let out = Registry::run_multi(&configs, frames, &none(), &meter, &ctx).unwrap();
+            let found: Vec<String> =
+                out.per_series.values().flat_map(|o| &o.findings).map(|f| f.check_id.clone()).collect();
+            (found, out.groups_skipped)
+        };
+        // No register (absent, or declared and empty): the reactive rule still runs.
+        for frames in [
+            vec![kwh.clone(), kvarh.clone()],
+            vec![kwh.clone(), none_of(&energy("reg", "kWh", 0.0)), kvarh.clone()],
+        ] {
+            let (found, skipped) = run(&frames);
+            assert_eq!((found, skipped.len()), (vec![reactive.to_string()], 0));
+        }
+        // Neither optional member: the group runs and reports nothing.
+        let (found, skipped) = run(std::slice::from_ref(&kwh));
+        assert!(found.is_empty() && skipped.is_empty());
+        // No interval series: skipped.
+        let (found, skipped) = run(std::slice::from_ref(&kvarh));
+        assert!(found.is_empty());
+        assert_eq!(skipped[0].missing, vec!["kwh".to_string(), "reg".to_string()]);
+
+        // The other kinds need every member, as before.
+        for kind in [GroupKind::Related, GroupKind::Redundant, GroupKind::Balance] {
+            let groups = vec![group("g", kind, &["a", "b"])];
+            let frames = vec![frame("a", 48)];
+            let ctx = CheckContext::from_frame(&frames[0]);
+            let out = Registry::run_multi(&configs, &frames, &none(), &groups, &ctx).unwrap();
+            assert_eq!(out.groups_skipped.len(), 1, "{kind:?}");
+            assert_eq!(out.groups_skipped[0].missing, vec!["b".to_string()]);
+        }
     }
 
     #[test]

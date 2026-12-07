@@ -126,6 +126,60 @@ fn cross_checks_survive_extreme_timestamps() {
     }
 }
 
+#[test]
+fn pv_checks_survive_extreme_timestamps() {
+    // The checks that need a location (spec 043): solar position, solar days and the grid of an
+    // irradiance group, at the ends of the longitude range too.
+    let pv = ["energy.pv.irradiance_limits", "energy.pv.irradiance_consistency", "energy.pv.time_shift"];
+    let narrowest =
+        serde_json::json!({"min_duration": "", "min_days": 1, "shift_min": "1ns", "min_irradiance": 0});
+    let member = |id: &str, role| GroupMember { series_id: id.into(), role };
+    let site = SeriesGroup {
+        id: "site".into(),
+        name: "Site".into(),
+        kind: GroupKind::Irradiance,
+        members: vec![
+            member("ghi", MemberRole::Ghi),
+            member("dni", MemberRole::Dni),
+            member("dhi", MemberRole::Dhi),
+        ],
+        params: serde_json::Value::Null,
+    };
+    for (name, ts) in layouts() {
+        for (lat, lon, unit) in [(48.1, 11.6, "W/m2"), (-90.0, 180.0, "kW"), (90.0, -180.0, "W/m2")] {
+            let frames: Vec<SeriesFrame> = [("ghi", 0.0), ("dni", 0.5), ("dhi", 1.0)]
+                .into_iter()
+                .map(|(id, offset)| {
+                    let mut f = frame(id, ts.clone(), offset);
+                    f.meta.unit = Some(unit.into());
+                    (f.meta.latitude, f.meta.longitude) = (Some(lat), Some(lon));
+                    f.meta.irradiance_component = serde_json::from_value(id.into()).ok();
+                    f
+                })
+                .collect();
+            for params in [serde_json::Value::Null, narrowest.clone()] {
+                let configs: Vec<CheckConfig> = pv
+                    .iter()
+                    .map(|id| CheckConfig { id: id.to_string(), params: params.clone(), enabled: true })
+                    .collect();
+                for ctx in [
+                    CheckContext::from_frame(&frames[0]),
+                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                ] {
+                    let groups = std::slice::from_ref(&site);
+                    let out = Registry::run_multi(&configs, &frames, &BTreeMap::new(), groups, &ctx)
+                        .unwrap_or_else(|e| panic!("{name} at {lat}, {lon}: {e}"));
+                    for (id, o) in &out.per_series {
+                        assert_windows(&format!("{name}: {id}"), &o.findings);
+                        let skipped = o.skipped.iter().any(|s| s.1 == "latitude");
+                        assert!(!skipped, "{name}: {id} has a location");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Checks that report findings on a series.
 fn firing(ts: Vec<i64>, values: Vec<f64>) -> std::collections::BTreeSet<String> {
     let f = SeriesFrame::with_default_quality(SeriesMeta::new("x"), ts, values).unwrap();

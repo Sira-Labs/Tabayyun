@@ -5,10 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 from alembic import context
+from alembic.migration import MigrationContext
+from alembic.util import CommandError
 from sqlalchemy import engine_from_config, pool
 
 from tabayyun.db import Base
 from tabayyun.db import models as _models  # noqa: F401  (registers every table on Base.metadata)
+from tabayyun.db.migrate import effective_destination
 from tabayyun.settings import Settings
 
 config = context.config
@@ -53,6 +56,20 @@ def run_migrations_online() -> None:
     with connectable.connect() as connection:
         connection.exec_driver_sql("SELECT pg_advisory_lock(%s)", (MIGRATION_LOCK_KEY,))
         connection.commit()  # ends the autobegun transaction; the session lock stays held
+        # Where this command ends, as a revision: a migration whose downgrade depends on it
+        # (0025, 0026) reads `config.attributes["destination"]`, a one-tuple so that the base
+        # (None) is told from "not resolved". A target that names no revision is left to
+        # Alembic to refuse.
+        try:
+            current = MigrationContext.configure(connection).get_current_revision()
+            target = context.get_revision_argument()
+            destination = effective_destination(context.script, current, target)  # type: ignore[arg-type]
+            config.attributes["destination"] = (destination,)
+        except KeyError:  # a command without a destination (check, autogenerate)
+            config.attributes.pop("destination", None)
+        except (ValueError, CommandError):  # a target that names no revision: Alembic reports it below
+            config.attributes.pop("destination", None)
+        connection.commit()
         context.configure(
             connection=connection,
             target_metadata=target_metadata,

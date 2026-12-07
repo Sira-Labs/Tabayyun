@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 SeriesKind = Literal["measurement", "counter", "setpoint", "status"]
 TsUnit = Literal["auto", "s", "ms", "us", "ns"]
+IrradianceComponent = Literal["ghi", "dni", "dhi", "poa"]
 
 # Epoch integer timestamps (ADR-0014): the unit is declared or inferred from the magnitude of
 # the median value with the same thresholds as `tabayyun_core::time::infer_epoch_unit`, then
@@ -103,6 +104,11 @@ class SeriesMetaIn(BaseModel):
     physical_max: float | None = None
     resolution: float | None = Field(default=None, gt=0)
     non_negative: bool | None = None
+    # Site location in degrees, north and east positive; both or neither (ADR-0022).
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    # Which irradiance a W/m² series measures (spec 043); None: not said.
+    irradiance_component: IrradianceComponent | None = None
 
 
 class CheckConfigIn(BaseModel):

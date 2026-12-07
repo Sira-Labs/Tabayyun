@@ -47,8 +47,15 @@ def _replace_checks(kinds: tuple[str, ...], roles: tuple[str, ...]) -> None:
 
 
 def _tables_go() -> bool:
-    """Whether this downgrade ends below 0003, whose downgrade drops the two tables."""
-    return context.get_revision_argument() in (None, "base", "0001", "0002")
+    """Whether this downgrade ends below 0003, whose downgrade drops the two tables.
+
+    `env.py` resolves where the command ends (`config.attributes["destination"]`), so a
+    relative target such as `-24` or `head-24` counts as the revision it reaches. Without it
+    (another environment), the target as typed decides.
+    """
+    resolved = context.config.attributes.get("destination")
+    destination = resolved[0] if resolved else context.get_revision_argument()
+    return destination in (None, "base", "0001", "0002")
 
 
 def upgrade() -> None:
@@ -62,12 +69,14 @@ def downgrade() -> None:
     Raises:
         RuntimeError: metering groups, or members with a metering role, exist.
     """
+    # Counted as "what the old checks cannot hold", not as "what this revision added": on the
+    # way below 0003 a later revision leaves its own kinds in place, and they are in the way too.
     conn = op.get_bind()
     groups = conn.execute(
-        sa.text(f"SELECT count(*) FROM series_groups WHERE {_in('kind', NEW_KINDS)}")  # noqa: S608
+        sa.text(f"SELECT count(*) FROM series_groups WHERE NOT ({_in('kind', OLD_KINDS)})")  # noqa: S608
     ).scalar_one()
     members = conn.execute(
-        sa.text(f"SELECT count(*) FROM series_group_members WHERE {_in('role', NEW_ROLES)}")  # noqa: S608
+        sa.text(f"SELECT count(*) FROM series_group_members WHERE NOT ({_in('role', OLD_ROLES)})")  # noqa: S608
     ).scalar_one()
     if groups or members:
         if _tables_go():

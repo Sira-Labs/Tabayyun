@@ -10,6 +10,7 @@
 //! - [`score`] turns findings into per-dimension and overall scores.
 //! - [`repair`] holds the repair operations: each returns a new frame and the lineage of what
 //!   it changed, and never touches the raw frame (ADR-0010, spec 034).
+//! - [`solar`] computes the sun's position for the PV checks (spec 043, ADR-0022).
 //! - [`seasonal`] detects a series' dominant period and seasonal strength (spec 012).
 //! - [`cache`] stores raw observations as Parquet on local disk or S3 (spec 006); it is the
 //!   only module that does I/O.
@@ -35,6 +36,7 @@ pub mod residual;
 pub mod scatter;
 pub mod score;
 pub mod seasonal;
+pub mod solar;
 pub mod synth;
 pub mod time;
 
@@ -42,7 +44,7 @@ pub use checks::{Check, CheckContext, CheckOutput};
 pub use cross::{CrossCheck, GroupKind, GroupMember, GroupSkip, MemberRole, SeriesGroup};
 pub use error::{Error, Result};
 pub use finding::{Dimension, Finding, Metric, Severity, Window};
-pub use frame::{SeriesFrame, SeriesKind, SeriesMeta};
+pub use frame::{IrradianceComponent, SeriesFrame, SeriesKind, SeriesMeta};
 pub use profile::Profile;
 pub use quality::Quality;
 pub use registry::{CheckConfig, MultiOutput, Registry};

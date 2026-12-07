@@ -145,7 +145,6 @@ impl CrossCheck for RegisterReconciliation {
         let step = iv.expected_interval_ns().filter(|s| *s > 0);
         let anchor = iv.ts.first().copied().unwrap_or(0);
         let unit = interval.meta.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default();
-        let window_ns = ctx.window.duration().max(1) as f64;
 
         let mut periods: Vec<Period> = Vec::new();
         let (mut incomplete, mut backwards) = (0usize, 0usize);
@@ -186,7 +185,7 @@ impl CrossCheck for RegisterReconciliation {
                     Dimension::Consistency,
                     p.severity,
                     Window::new(from, to),
-                    (to - from) as f64 / window_ns,
+                    ctx.window.overlap_fraction(&Window::new(from, to)),
                     format!(
                         "{}: register went backwards from {} to {} between {} and {}",
                         name(register),
@@ -299,7 +298,7 @@ impl CrossCheck for RegisterReconciliation {
                 Dimension::Consistency,
                 p.severity,
                 window,
-                window.duration() as f64 / window_ns,
+                ctx.window.overlap_fraction(&window),
                 summary,
                 serde_json::Value::Object(evidence),
             ));
@@ -704,6 +703,71 @@ mod tests {
         let ctx = CheckContext::from_frame(&interval);
         let out = RegisterReconciliation::default().run(&[&interval, &register], &g, &ctx).unwrap();
         assert_eq!(out, CheckOutput::default());
+    }
+
+    #[test]
+    fn the_affected_fraction_is_the_part_of_the_finding_inside_the_window() {
+        // Days 5 to 7 do not reconcile; the run's window starts with day 7 and is four days long.
+        let (mut interval, register) = meter(14, 1, 1.0, 5000.0, None);
+        for v in &mut interval.values[5 * PER_DAY..8 * PER_DAY] {
+            *v *= 0.9;
+        }
+        let window = Window::new(T0 + 7 * NS_PER_DAY, T0 + 11 * NS_PER_DAY);
+        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let g = group(serde_json::Value::Null);
+        let out = RegisterReconciliation::default().run(&[&interval, &register], &g, &ctx).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].window.duration(), 3 * NS_PER_DAY);
+        // One day of four, at the weight of a high finding (0.6).
+        assert!((out.findings[0].score_impact - 0.6 * 0.25).abs() < 1e-9, "{}", out.findings[0].score_impact);
+        // The same for a register that goes backwards between the reads of days 4 and 5.
+        let (interval, mut register) = meter(10, 1, 1.0, 5000.0, None);
+        let base = register.values[5] - 12.0;
+        for r in &mut register.values[5..] {
+            *r -= base;
+        }
+        let window = Window::new(T0 + 4 * NS_PER_DAY + NS_PER_DAY / 2, T0 + 6 * NS_PER_DAY + NS_PER_DAY / 2);
+        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let out = RegisterReconciliation::default().run(&[&interval, &register], &g, &ctx).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].series_id, "reg");
+        assert!((out.findings[0].score_impact - 0.6 * 0.25).abs() < 1e-9, "{}", out.findings[0].score_impact);
+    }
+
+    #[test]
+    fn an_interval_member_of_bad_quality_does_not_hide_a_register_that_goes_backwards() {
+        // The interval series is required: with rows that cannot count it is still there, and
+        // the register's fall from 100 to 0 is reported.
+        let mut meta = SeriesMeta::new("kwh");
+        meta.unit = Some("kWh".into());
+        let mut interval = SeriesFrame::with_default_quality(meta, vec![T0 + STEP], vec![1.0]).unwrap();
+        interval.quality.fill(Quality::Bad);
+        let register = SeriesFrame::with_default_quality(
+            SeriesMeta::new("reg"),
+            vec![T0, T0 + NS_PER_DAY, T0 + 2 * NS_PER_DAY],
+            vec![100.0, 0.0, 5.0],
+        )
+        .unwrap();
+        let out = run(&interval, &register, serde_json::Value::Null);
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].series_id, "reg");
+    }
+
+    #[test]
+    fn a_register_member_without_usable_rows_is_absent() {
+        let (mut interval, register) = meter(6, 1, 1.0, 5000.0, None);
+        for v in &mut interval.values[2 * PER_DAY..3 * PER_DAY] {
+            *v *= 0.9;
+        }
+        assert_eq!(run(&interval, &register, serde_json::Value::Null).findings.len(), 1);
+        let mut all_nan = register.clone();
+        all_nan.values.fill(f64::NAN);
+        let mut all_bad = register.clone();
+        all_bad.quality.fill(Quality::Bad);
+        let empty = SeriesFrame::with_default_quality(register.meta.clone(), vec![], vec![]).unwrap();
+        for member in [&all_nan, &all_bad, &empty] {
+            assert_eq!(run(&interval, member, serde_json::Value::Null), CheckOutput::default());
+        }
     }
 
     #[test]

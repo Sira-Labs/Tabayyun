@@ -778,6 +778,18 @@ starts; the plan is the backlog until then.
         skipped ("not a metering series").
       - Open: the compare page shows a residual lane for a metering group of two; the zero
         rule cannot see a meter dead for several days (the high/low rule does).
+- [x] **043 PV irradiance limits and time shift** — `docs/specs/043-pv-irradiance-and-time-shift.md`,
+      ADR-0022 (S12-4, 6 Dec). Every criterion is met; measured on PVDAQ system 4.
+      - Location and irradiance component are keys of a series' `metadata`, validated on
+        write and passed to the core; no columns until assets exist.
+      - Check 27 has two ids (limits on one series; `…irradiance_consistency` on groups of
+        kind `irradiance`, row 27b). The catalogue API lists 30 ids.
+      - Solar position is in the core without a dependency, tested against a pvlib table.
+      - Defaults differ from the catalogue after the measurement: `shift_min` 30 min, limit
+        episodes from 30 min, rare tier off; plane-of-array series are skipped.
+      - The downgrade of migration 0025 was changed so that 0026 and 0025 go down together.
+      - Open: a large shift is found in pieces and most of its summer days are not judged;
+        check 27 on true GHI and 27b are not yet measured on public data.
 - [ ] Dependabot's rebase command cannot be posted from the nightly run (the comment is
       defused by the session's GitHub filter, seen 30 Nov). A Dependabot PR that is green
       and has no conflict is merged as it is; one with a conflict is redone on an own

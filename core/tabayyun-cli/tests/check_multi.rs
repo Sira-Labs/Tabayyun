@@ -132,6 +132,104 @@ fn check_multi_runs_the_metering_checks_on_a_metering_group() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// A site from files (spec 043): ten-minute GHI and DHI of two June days at 48°N, 11.6°E in
+/// one wide CSV, the location in the metas file. GHI reads 3000 W/m² for half an hour of the
+/// second morning, and DHI is twice GHI for the two hours before that.
+#[test]
+fn check_multi_runs_the_pv_checks_on_an_irradiance_group() {
+    let dir = scratch("irradiance");
+    let t0 = 1_718_841_600_i64; // 2024-06-20T00:00Z
+    let mut rows = vec!["ts,ghi,dhi".to_string()];
+    for i in 0..2 * 144_i64 {
+        // A sine between 04:00 and 19:00 UTC, 800 W/m² at its top; a third of it diffuse.
+        let minute = (i % 144) * 10;
+        let up = ((minute - 240) as f64 / 900.0 * std::f64::consts::PI).sin().max(0.0);
+        let (mut ghi, mut dhi) = (800.0 * up, 800.0 * up / 3.0);
+        match i - 144 {
+            48..=59 => dhi = 2.0 * ghi,
+            60..=62 => ghi = 3000.0,
+            _ => {}
+        }
+        rows.push(format!("{},{ghi},{dhi}", t0 + i * 600));
+    }
+    let csv = dir.join("site.csv");
+    std::fs::write(&csv, rows.join("\n") + "\n").unwrap();
+    let groups = dir.join("groups.json");
+    std::fs::write(
+        &groups,
+        r#"[{"id": "g-s3", "name": "Site 3", "kind": "irradiance",
+             "members": [{"series_id": "ghi", "role": "ghi"}, {"series_id": "dhi", "role": "dhi"}]}]"#,
+    )
+    .unwrap();
+    let metas = dir.join("metas.json");
+    std::fs::write(
+        &metas,
+        r#"{"ghi": {"id": "ghi", "unit": "W/m2", "latitude": 48.137, "longitude": 11.575},
+            "dhi": {"id": "dhi", "unit": "W/m2"}}"#,
+    )
+    .unwrap();
+    let config = dir.join("checks.json");
+    std::fs::write(
+        &config,
+        r#"[{"id": "energy.pv.irradiance_limits"}, {"id": "energy.pv.irradiance_consistency"},
+            {"id": "energy.pv.time_shift"}]"#,
+    )
+    .unwrap();
+    let run = |metas: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_tabayyun"))
+            .args(["check-multi", csv.to_str().unwrap(), "--value-cols", "ghi,dhi"])
+            .args(["--groups", groups.to_str().unwrap(), "--metas", metas.to_str().unwrap()])
+            .args(["--config", config.to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
+    let out = run(&metas);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["groups_skipped"], serde_json::json!([]));
+    let findings = json["reports"]["ghi"]["findings"].as_array().unwrap();
+    let found: Vec<(&str, &str)> = findings
+        .iter()
+        .map(|f| (f["check_id"].as_str().unwrap(), f["evidence"]["rule"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            ("energy.pv.irradiance_limits", "possible_max"),
+            ("energy.pv.irradiance_consistency", "diffuse_ratio")
+        ],
+        "{findings:?}"
+    );
+    let ns = 1_000_000_000_i64;
+    let at = |i: i64| (t0 + (144 + i) * 600) * ns;
+    assert_eq!(findings[0]["window"], serde_json::json!({"start": at(60), "end": at(63)}));
+    assert_eq!(findings[0]["evidence"]["worst_value"], 3000.0);
+    assert_eq!(findings[0]["evidence"]["latitude"], 48.137);
+    assert_eq!(findings[1]["window"], serde_json::json!({"start": at(48), "end": at(60)}));
+    assert_eq!(findings[1]["evidence"]["group_id"], "g-s3");
+    assert_eq!(findings[1]["evidence"]["worst_ratio"], 2.0);
+    assert!(findings[1]["summary"].as_str().unwrap().contains("times the global irradiance"));
+    // The diffuse series has no location: the checks of one series are skipped on it by name.
+    assert!(json["reports"]["dhi"]["findings"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["reports"]["dhi"]["skipped"],
+        serde_json::json!([
+            {"check_id": "energy.pv.irradiance_limits", "missing": "latitude"},
+            {"check_id": "energy.pv.time_shift", "missing": "latitude"}
+        ])
+    );
+    // Two days are too few for the time shift: no output, and no skip, on the GHI series.
+    assert_eq!(json["reports"]["ghi"]["skipped"], serde_json::json!([]));
+
+    // Half a location is refused.
+    let half = dir.join("half.json");
+    std::fs::write(&half, r#"{"ghi": {"id": "ghi", "unit": "W/m2", "latitude": 48.137}}"#).unwrap();
+    let out = run(&half);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("latitude without longitude"));
+    std::fs::remove_dir_all(dir).ok();
+}
+
 #[test]
 fn check_multi_rejects_invalid_groups_and_unknown_columns() {
     let dir = scratch("errors");

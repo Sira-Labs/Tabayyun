@@ -2,7 +2,10 @@
 
 import importlib.util
 
-from tabayyun.db.migrate import MIGRATIONS_DIR
+import pytest
+from alembic.script import ScriptDirectory
+
+from tabayyun.db.migrate import MIGRATIONS_DIR, effective_destination, head_revision
 
 
 def _load_0001():
@@ -88,3 +91,28 @@ def test_function_block_reports_a_missing_function():
         m = _load(name)
         with pytest.raises(ValueError, match="no complete function"):
             m.function_block("CREATE TABLE x ();\n", "CREATE FUNCTION procrastinate_fetch_job_v2(")
+
+
+def test_effective_destination_resolves_relative_targets():
+    """Where a command ends, as a revision: `base`, ids, `head`, and the relative forms
+    Alembic takes (`-N`, `+N`, `rev-N`, `rev+N`), which it hands to a migration unresolved."""
+    script = ScriptDirectory(str(MIGRATIONS_DIR))
+    head = head_revision()
+    back = int(head) - 2  # steps from the head down to 0002
+
+    def end(current: str | None, target: str | None) -> str | None:
+        return effective_destination(script, current, target)
+
+    assert end(head, None) is None and end(head, "base") is None
+    assert end(head, "0002") == "0002" and end("0010", "head") == head
+    assert end(head, f"-{back}") == "0002"
+    assert end(head, f"-{back - 1}") == "0003"
+    assert end("0025", "-23") == "0002" and end("0025", "-1") == "0024"
+    assert end("0010", f"head-{back}") == "0002"
+    assert end(head, "0005-3") == "0002" and end(head, "0003+2") == "0005"
+    assert end(None, "+3") == "0003" and end("0003", "+2") == "0005"
+    # Below the base is the base; above the head is the head (Alembic refuses both itself).
+    assert end("0003", "-3") is None and end("0003", "-9") is None
+    assert end(head, "+5") == head
+    with pytest.raises(ValueError, match="nope"):
+        end(head, "nope")

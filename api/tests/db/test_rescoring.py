@@ -287,6 +287,7 @@ def test_checks_across_series_are_left_out():
     assert across == [
         "energy.metering.reactive_without_active",
         "energy.metering.register_reconciliation",
+        "energy.pv.irradiance_consistency",
         "tby.balance_residual",
         "tby.correlation_break",
         "tby.redundant_disagreement",
@@ -297,6 +298,12 @@ def test_checks_across_series_are_left_out():
     kept, left_out = rescoring.single_series_configs(metering, dataset_run=True)
     assert [c["id"] for c in kept] == ["energy.metering.usage_plausibility"]
     assert left_out == ["energy.metering.register_reconciliation"]
+    # Spec 043: of the PV checks, the two that look at one series are kept.
+    names = ("irradiance_limits", "irradiance_consistency", "time_shift")
+    pv = [{"id": f"energy.pv.{name}"} for name in names]
+    kept, left_out = rescoring.single_series_configs(pv, dataset_run=True)
+    assert [c["id"] for c in kept] == ["energy.pv.irradiance_limits", "energy.pv.time_shift"]
+    assert left_out == ["energy.pv.irradiance_consistency"]
 
 
 async def test_a_result_of_an_older_layer_is_not_stored(lab, monkeypatch):  # noqa: F811

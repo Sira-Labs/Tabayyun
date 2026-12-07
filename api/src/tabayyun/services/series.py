@@ -11,11 +11,12 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import structlog
 from sqlalchemy import func, select, tuple_
@@ -32,6 +33,13 @@ log = structlog.get_logger()
 UPLOADS_SOURCE_NAME = "Uploads"
 UNRESOLVED_STATUSES = ("open", "acked")
 MAX_METADATA_BYTES = 8 * 1024
+# Keys of a series' `metadata` object that hold the site's location in degrees, with their
+# ranges (north and east positive; ADR-0022). Both or neither; the core gets them for every run.
+LOCATION_KEYS = {"latitude": 90.0, "longitude": 180.0}
+# Key of a series' `metadata` object that says which irradiance a W/m² series measures: global
+# horizontal, direct normal, diffuse horizontal or in the plane of the array (spec 043).
+COMPONENT_KEY = "irradiance_component"
+IRRADIANCE_COMPONENTS = ("ghi", "dni", "dhi", "poa")
 # Upload form fields that are series facts: saved on the series when a run succeeds.
 UPLOAD_METADATA_FIELDS = ("unit", "physical_min", "physical_max")
 # Series columns a PATCH may set.
@@ -117,6 +125,63 @@ def validate_metadata_blob(metadata: Any) -> None:
         raise MetadataError("metadata", f"larger than {MAX_METADATA_BYTES} bytes")
 
 
+def validate_location(metadata: Mapping[str, Any]) -> None:
+    """`latitude` and `longitude` of a metadata object: both or neither, numbers, in range.
+
+    Raises MetadataError naming the key (`metadata.latitude` or `metadata.longitude`).
+    """
+    present = [key for key in LOCATION_KEYS if key in metadata]
+    if not present:
+        return
+    for key, limit in LOCATION_KEYS.items():
+        field = f"metadata.{key}"
+        if key not in metadata:
+            raise MetadataError(field, f"missing: {present[0]} is set, and a location needs both")
+        value = metadata[key]
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise MetadataError(field, "must be a number of degrees")
+        # Only a float can be infinite or NaN; an integer may be too large to ask (JSON
+        # allows 10**400, and `math.isfinite` would raise on it): the range decides.
+        if isinstance(value, float) and not math.isfinite(value):
+            raise MetadataError(field, "must be a number of degrees")
+        if abs(value) > limit:
+            raise MetadataError(field, f"must be within -{limit:g}..{limit:g} degrees")
+
+
+def validate_irradiance_component(metadata: Mapping[str, Any]) -> None:
+    """`irradiance_component` of a metadata object, when present: one of the four words.
+
+    Raises MetadataError naming the key (`metadata.irradiance_component`).
+    """
+    if COMPONENT_KEY in metadata and metadata[COMPONENT_KEY] not in IRRADIANCE_COMPONENTS:
+        raise MetadataError(f"metadata.{COMPONENT_KEY}", f"must be one of {', '.join(IRRADIANCE_COMPONENTS)}")
+
+
+def irradiance_component_of(metadata: Any) -> core.IrradianceComponent | None:
+    """The irradiance component of a stored metadata object, or None when it names no valid one
+    (as `location_of`: stored objects are not trusted to be valid)."""
+    value = metadata.get(COMPONENT_KEY) if isinstance(metadata, dict) else None
+    if isinstance(value, str) and value in IRRADIANCE_COMPONENTS:
+        return cast("core.IrradianceComponent", value)
+    return None
+
+
+def location_of(metadata: Any) -> tuple[float, float] | None:
+    """`(latitude, longitude)` of a stored metadata object, or None when it holds no valid one.
+
+    Stored objects are not trusted to be valid (rows older than the validation exist): a
+    location that would be refused on write is no location, and the checks that need one are
+    skipped rather than the run failed.
+    """
+    if not isinstance(metadata, dict) or not any(key in metadata for key in LOCATION_KEYS):
+        return None
+    try:
+        validate_location(metadata)
+    except MetadataError:
+        return None
+    return float(metadata["latitude"]), float(metadata["longitude"])
+
+
 def _values(series: Series | None) -> dict[str, Any]:
     """Editable fields of a stored series as a dict (empty when there is none)."""
     if series is None:
@@ -160,7 +225,12 @@ def merged_for_run(stored: Series | None, overrides: Mapping[str, Any]) -> dict[
 
 
 def meta_for_core(external_id: str, values: Mapping[str, Any]) -> core.SeriesMetaIn:
-    """The core's series metadata from merged values; absent fields are derived by the core."""
+    """The core's series metadata from merged values; absent fields are derived by the core.
+
+    The site's location comes from the keys `latitude` and `longitude` of the series'
+    `metadata` object (ADR-0022), the irradiance component from its key `irradiance_component`.
+    """
+    latitude, longitude = location_of(values.get("metadata")) or (None, None)
     return core.SeriesMetaIn(
         id=external_id,
         name=values.get("name") or external_id,
@@ -171,6 +241,9 @@ def meta_for_core(external_id: str, values: Mapping[str, Any]) -> core.SeriesMet
         physical_max=values.get("physical_max"),
         resolution=values.get("resolution"),
         non_negative=values.get("non_negative"),
+        latitude=latitude,
+        longitude=longitude,
+        irradiance_component=irradiance_component_of(values.get("metadata")),
     )
 
 
@@ -416,6 +489,8 @@ async def patch_series(
             raise MetadataError(field, "cannot be null")
     if "metadata" in changes:
         validate_metadata_blob(changes["metadata"])
+        validate_location(changes["metadata"])
+        validate_irradiance_component(changes["metadata"])
     validate_limits({**_values(series), **changes}, changed=list(changes))
     for field, value in changes.items():
         setattr(series, "metadata_" if field == "metadata" else field, value)

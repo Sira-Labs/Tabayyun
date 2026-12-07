@@ -15,12 +15,14 @@ created or updated as a member of `tabayyun_app` (spec 007, `tabayyun.db.roles`)
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from alembic.util import CommandError
 
 from tabayyun.db.roles import ensure_app_login
 from tabayyun.settings import Settings, get_settings
@@ -46,6 +48,44 @@ def head_revision() -> str:
     if len(heads) != 1:
         raise RuntimeError(f"expected exactly one migration head, found {heads}")
     return heads[0]
+
+
+# A relative target as Alembic reads it: `-3`, `+2`, `head-1`, `0020+2`.
+_RELATIVE_TARGET = re.compile(r"(\w+)?([+-]\d+)")
+
+
+def effective_destination(script: ScriptDirectory, current: str | None, target: str | None) -> str | None:
+    """The revision an upgrade or downgrade to `target` ends at, from revision `current`.
+
+    Alembic hands a migration the target as it was typed (`EnvironmentContext.
+    get_revision_argument`): `base` as None and `head` as its id, but a relative target such
+    as `-24` or `head-3` unresolved. A migration that asks "where does this command end?"
+    needs the revision itself. None is the base (also for a target below it, which Alembic
+    refuses before it runs anything). The history is one line (`head_revision`).
+
+    Raises:
+        ValueError: `target` names no revision.
+    """
+    if target is None or target == "base":
+        return None
+    line = [rev.revision for rev in script.walk_revisions()][::-1]  # oldest first
+
+    def resolve(name: str) -> str:
+        try:
+            found = script.get_revision(name)
+        except CommandError as exc:
+            raise ValueError(f"unknown revision {name!r}") from exc
+        if found is None:
+            raise ValueError(f"unknown revision {name!r}")
+        return found.revision
+
+    relative = _RELATIVE_TARGET.fullmatch(target)
+    if relative is None:
+        return resolve(target)
+    anchor, steps = relative.group(1), int(relative.group(2))
+    start = resolve(anchor) if anchor else current
+    index = (line.index(start) if start is not None else -1) + steps
+    return line[min(index, len(line) - 1)] if index >= 0 else None
 
 
 def upgrade(

@@ -11,7 +11,7 @@ erDiagram
     SOURCE ||--o{ SERIES : provides
     SERIES ||--o{ OBSERVATION : "cached as"
     WORKSPACE ||--o{ SERIES_GROUP : defines
-    SERIES_GROUP }o--o{ SERIES : "related, redundant, balance or metering"
+    SERIES_GROUP }o--o{ SERIES : "related, redundant, balance, metering or irradiance"
     WORKSPACE ||--o{ DATASET : defines
     DATASET }o--o{ SERIES : "selects, with a window policy"
     WORKSPACE ||--o{ CHECK_SUITE : schedules
@@ -43,9 +43,9 @@ erDiagram
 | **Organisation** | Tenant. Billing, SSO, global admins. | id, name, sso_config, plan |
 | **Workspace** | Isolation unit inside an organisation (a plant, a fleet, a team). | id, org_id, name, timezone |
 | **Source** | A connector instance to an external system. | type (pi_web_api, opc_ua, parquet, csv, sql, mqtt...), credentials_ref (secret store key), poll_policy, health |
-| **Series** | One time series ("tag", "point", "channel"). | source_id, external_id, name, unit, dtype, expected_interval, physical_min/max, operational_min/max, asset_path, kind (measurement, setpoint, counter, status), quality_semantics |
+| **Series** | One time series ("tag", "point", "channel"). | source_id, external_id, name, unit, dtype, expected_interval, physical_min/max, operational_min/max, asset_path, kind (measurement, setpoint, counter, status), quality_semantics, metadata (a free JSON object; its keys `latitude` and `longitude` are the site's location and `irradiance_component` says which irradiance a W/m² series measures; they are passed to the checks, ADR-0022) |
 | **Observation** | A (timestamp, value, quality) triple. Never stored long-term by Tabayyun except as a cache. | ts, value, quality_flag |
-| **SeriesGroup** | Series that belong together, and how: `related` (usually move together), `redundant` (measure the same quantity), `balance` (inputs and outputs that should close) or `metering` (the interval, register and reactive series of one meter; spec 042). Cross-series checks run per group (spec 008). | name, kind, members (series_id, role: member / input / output / interval / register / reactive), params |
+| **SeriesGroup** | Series that belong together, and how: `related` (usually move together), `redundant` (measure the same quantity), `balance` (inputs and outputs that should close) , `metering` (the interval, register and reactive series of one meter; spec 042) or `irradiance` (the global, direct and diffuse irradiance of one site; spec 043). Cross-series checks run per group (spec 008). | name, kind, members (series_id, role: member / input / output / interval / register / reactive / ghi / dni / dhi), params |
 | **Dataset** | Named group of Series with a time-range and resampling policy used by a check suite. | series selection (explicit or query), window policy |
 | **Check** | A *definition* shipped by Tabayyun or a plugin: id, category, dimension, parameters schema, evidence schema, default thresholds, docs. | id (`tby.stale_data`), version, dimension, severity_default |
 | **CheckConfig** | A Check bound to a Dataset/Series with concrete parameters. | check_id, params, severity, enabled |

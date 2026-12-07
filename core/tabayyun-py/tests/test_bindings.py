@@ -1,3 +1,5 @@
+import math
+
 import polars as pl
 import pyarrow as pa
 import pytest
@@ -336,11 +338,151 @@ def test_run_checks_multi_with_a_metering_group():
         tc.run_checks_multi(tables, metas, [dict(group, members=group["members"][1:])], configs=configs)
 
 
+def _daily_curve(t0, days, centre_minute, peak):
+    """Ten-minute samples of `days` days from `t0` (ns): a half sine of 15 hours around `centre_minute` UTC."""
+    ten = 600 * 10**9
+    ts = [t0 + i * ten for i in range(days * 144)]
+    minutes = [(i % 144) * 10 for i in range(days * 144)]
+    values = [peak * max(0.0, math.sin((m - centre_minute + 450) / 900 * math.pi)) for m in minutes]
+    return ts, values
+
+
+def _ns_table(ts, values):
+    return pa.table({"ts": pa.array(ts, pa.timestamp("ns", tz="UTC")), "value": values})
+
+
+def test_run_checks_multi_with_location_and_an_irradiance_group():
+    """Spec 043: GHI and DHI of a site on the Greenwich meridian at 48°N and the power of its plant, twenty
+    June days. The location is in the metas. GHI reads 3000 W/m² for half an hour and DHI twice GHI for two
+    hours of the sixth day; the plant's timestamps are two hours late."""
+    t0 = 1_717_200_000 * 10**9  # 2024-06-01T00:00Z
+    day = 86400 * 10**9
+    ts, ghi = _daily_curve(t0, 20, 720, 800.0)
+    dhi = [v / 3 for v in ghi]
+    at = 5 * 144 + 48  # 08:00 of the sixth day
+    dhi[at : at + 12] = [2 * v for v in ghi[at : at + 12]]
+    ghi[at + 12 : at + 15] = [3000.0] * 3
+    _, power = _daily_curve(t0, 20, 840, 5.0)
+    tables = {"ghi": _ns_table(ts, ghi), "dhi": _ns_table(ts, dhi), "pv": _ns_table(ts, power)}
+    site = {"latitude": 48.0, "longitude": 0.0}
+    metas = {
+        "ghi": {"id": "ghi", "unit": "W/m2", **site},
+        "dhi": {"id": "dhi", "unit": "W/m²"},
+        "pv": {"id": "pv", "unit": "kW", **site},
+    }
+    group = {
+        "id": "g-s3",
+        "name": "Site 3",
+        "kind": "irradiance",
+        "members": [{"series_id": "ghi", "role": "ghi"}, {"series_id": "dhi", "role": "dhi"}],
+    }
+    configs = [
+        {"id": "energy.pv.irradiance_limits"},
+        {"id": "energy.pv.irradiance_consistency"},
+        {"id": "energy.pv.time_shift"},
+    ]
+    out = tc.run_checks_multi(tables, metas, [group], configs=configs)
+    assert out["groups_skipped"] == []
+    limits, consistency = out["reports"]["ghi"]["findings"]
+    assert limits["check_id"] == "energy.pv.irradiance_limits"
+    assert (limits["dimension"], limits["severity"]) == ("validity", "high")
+    assert limits["window"] == {"start": ts[at + 12], "end": ts[at + 15]}
+    evidence = limits["evidence"]
+    assert (evidence["rule"], evidence["component"], evidence["samples"]) == ("possible_max", "ghi", 3)
+    assert (evidence["worst_value"], evidence["latitude"], evidence["longitude"]) == (3000.0, 48.0, 0.0)
+    assert 20 < evidence["zenith_at_worst"] < 35 and 1500 < evidence["worst_limit"] < 2100
+    assert consistency["check_id"] == "energy.pv.irradiance_consistency"
+    assert (consistency["dimension"], consistency["severity"]) == ("consistency", "medium")
+    assert consistency["window"] == {"start": ts[at], "end": ts[at + 12]}
+    evidence = consistency["evidence"]
+    assert evidence["group_id"] == "g-s3" and evidence["members"] == ["ghi", "dhi"]
+    assert (evidence["rule"], evidence["samples"], evidence["limit"]) == ("diffuse_ratio", 12, 1.05)
+    assert evidence["worst_ratio"] == pytest.approx(2.0)
+    assert out["reports"]["ghi"]["skipped"] == []
+    # GHI's own curve is centred on noon: its offsets are a metric, and no finding.
+    offsets = [m["value"] for m in out["reports"]["ghi"]["metrics"] if m["name"] == "solar_noon_offset_minutes"]
+    assert len(offsets) == 20 and all(abs(x) < 5 for x in offsets)
+    names = {m["name"] for m in out["reports"]["ghi"]["metrics"]}
+    assert names == {"limit_violations", "clearsky_index_max", "solar_noon_offset_minutes"}
+
+    [shift] = out["reports"]["pv"]["findings"]
+    assert shift["check_id"] == "energy.pv.time_shift"
+    assert (shift["dimension"], shift["severity"]) == ("integrity", "critical")
+    assert shift["window"] == {"start": t0, "end": t0 + 20 * day}
+    evidence = shift["evidence"]
+    assert evidence["offset_minutes"] == pytest.approx(120, abs=5)
+    assert (evidence["days"], evidence["pattern"], evidence["shift_min_minutes"]) == (20, "time_zone", 30.0)
+    assert (evidence["from"], evidence["to"]) == (t0, t0 + 20 * day)
+    assert (evidence["days_judged"], evidence["days_left_out"]) == (20, 0)
+    assert "2 hours late against the sun" in shift["summary"]
+    assert out["reports"]["pv"]["skipped"] == [
+        {"check_id": "energy.pv.irradiance_limits", "missing": "not an irradiance series"}
+    ]
+    # The diffuse series has no location of its own: the group takes the GHI member's.
+    assert out["reports"]["dhi"]["findings"] == []
+    assert out["reports"]["dhi"]["skipped"] == [
+        {"check_id": "energy.pv.irradiance_limits", "missing": "latitude"},
+        {"check_id": "energy.pv.time_shift", "missing": "latitude"},
+    ]
+
+    # The same through a single-series run; without the location the check is skipped by name.
+    report = tc.run_checks(tables["pv"], metas["pv"], configs=[{"id": "energy.pv.time_shift"}])
+    assert [f["evidence"]["pattern"] for f in report["findings"]] == ["time_zone"]
+    report = tc.run_checks(tables["pv"], {"id": "pv", "unit": "kW"}, configs=[{"id": "energy.pv.time_shift"}])
+    assert report["findings"] == []
+    assert report["skipped"] == [{"check_id": "energy.pv.time_shift", "missing": "latitude"}]
+    # Half a location, or one off the globe, is refused.
+    with pytest.raises(ValueError, match="latitude without longitude"):
+        tc.run_checks(tables["pv"], {"id": "pv", "unit": "kW", "latitude": 48.0})
+    with pytest.raises(ValueError, match="longitude must be within"):
+        tc.run_checks_multi(tables, dict(metas, pv={"id": "pv", "latitude": 48.0, "longitude": 190.0}))
+    # The irradiance component is metadata too: GHI's limits are the default, a diffuse series has
+    # lower ones, and irradiance in the plane of the array is not judged.
+    limits_only = [{"id": "energy.pv.irradiance_limits"}]
+    high = _ns_table(ts, [min(2 * v, 1500.0) for v in ghi])
+
+    def judged(component):
+        meta = {"id": "x", "unit": "W/m2", **site, **({"irradiance_component": component} if component else {})}
+        return tc.run_checks(high, meta, configs=limits_only)
+
+    assert {f["evidence"]["component"] for f in judged("dhi")["findings"]} == {"dhi"}
+    assert all(f["evidence"]["component"] == "ghi" for f in judged(None)["findings"])
+    assert len(judged("dhi")["findings"]) > len(judged("ghi")["findings"]) == len(judged(None)["findings"])
+    plane = judged("poa")
+    assert plane["findings"] == [] and plane["skipped"] == [
+        {"check_id": "energy.pv.irradiance_limits", "missing": "plane-of-array irradiance is not judged"}
+    ]
+    with pytest.raises(ValueError, match="unknown variant"):
+        judged("tilted")
+    # A declared DNI series without data is optional: the group runs, and the diffuse rule with it.
+    with_dni = dict(group, members=[*group["members"], {"series_id": "dni", "role": "dni"}])
+    consistency_only = [{"id": "energy.pv.irradiance_consistency"}]
+    out = tc.run_checks_multi(tables, metas, [with_dni], configs=consistency_only)
+    assert out["groups_skipped"] == []
+    assert [f["evidence"]["rule"] for f in out["reports"]["ghi"]["findings"]] == ["diffuse_ratio"]
+    # Without the GHI series the group is skipped, with every member that has no data.
+    without_ghi = {k: v for k, v in tables.items() if k != "ghi"}
+    out = tc.run_checks_multi(without_ghi, metas, [with_dni], configs=consistency_only)
+    assert out["groups_skipped"] == [
+        {"group_id": "g-s3", "reason": "members without data", "missing": ["ghi", "dni"]}
+    ]
+    # A member in another unit: the check is skipped for the group, naming it.
+    in_kw = dict(metas, dhi={"id": "dhi", "name": "Site 3 DHI", "unit": "kW/m2"})
+    out = tc.run_checks_multi(tables, in_kw, [group], configs=consistency_only)
+    assert out["reports"]["ghi"]["findings"] == []
+    assert out["reports"]["ghi"]["skipped"] == [
+        {"check_id": "energy.pv.irradiance_consistency", "missing": "Site 3 DHI is in kW/m2, not W/m²"}
+    ]
+    with pytest.raises(ValueError, match="exactly one ghi"):
+        members = [{"series_id": "pv", "role": "dni"}, {"series_id": "dhi", "role": "dhi"}]
+        tc.run_checks_multi(tables, metas, [dict(group, members=members)], configs=configs)
+
+
 def test_check_catalogue_and_validate_configs():
     catalogue = tc.check_catalogue()
-    assert [c["id"] for c in catalogue][:22] == tc.builtin_checks()
-    assert len(catalogue) == 27 and {c["scope"] for c in catalogue[22:]} == {"group"}
-    assert {c["scope"] for c in catalogue[:22]} == {"series"}
+    assert [c["id"] for c in catalogue][:24] == tc.builtin_checks()
+    assert len(catalogue) == 30 and {c["scope"] for c in catalogue[24:]} == {"group"}
+    assert {c["scope"] for c in catalogue[:24]} == {"series"}
     by_id = {c["id"]: c for c in catalogue}
     spikes = by_id["tby.spikes"]
     assert spikes["scope"] == "series" and spikes["defaults"]["min_scale"] is None
@@ -370,6 +512,40 @@ def test_check_catalogue_and_validate_configs():
     reactive = by_id["energy.metering.reactive_without_active"]
     assert reactive["scope"] == "group"
     assert reactive["defaults"] == {"reactive_pulses": 4.0, "min_duration": "", "severity": "medium"}
+    # Spec 043: the PV checks, two for a series and one for an irradiance group.
+    limits = by_id["energy.pv.irradiance_limits"]
+    assert limits["scope"] == "series" and limits["auto"]["component"]["source"] == "metadata"
+    assert limits["defaults"] == {
+        "component": None,
+        "night_zenith": 95.0,
+        "night_max": 6.0,
+        "rare": False,
+        "min_duration": "30m",
+        "severity": "high",
+    }
+    shift = by_id["energy.pv.time_shift"]
+    assert shift["scope"] == "series" and shift["auto"] == {}
+    assert shift["defaults"] == {
+        "shift_min": "30m",
+        "zscore_cutoff": 2.0,
+        "threshold": 0.05,
+        "min_days": 5,
+        "penalty": 3.0,
+        "severity": "critical",
+    }
+    consistency = by_id["energy.pv.irradiance_consistency"]
+    assert consistency["scope"] == "group" and consistency["auto"] == {}
+    assert consistency["defaults"] == {
+        "sum_tolerance": 0.08,
+        "sum_tolerance_low_sun": 0.15,
+        "diffuse_ratio_max": 1.05,
+        "diffuse_ratio_max_low_sun": 1.1,
+        "min_irradiance": 50.0,
+        "min_duration": "30m",
+        "severity": "medium",
+    }
+    assert [c["id"] for c in catalogue][22:24] == ["energy.pv.irradiance_limits", "energy.pv.time_shift"]
+    assert catalogue[-1]["id"] == "energy.pv.irradiance_consistency"
 
     tc.validate_configs([{"id": "tby.spikes", "params": {"window": 21}}, {"id": "tby.balance_residual"}])
     with pytest.raises(ValueError, match="unknown check id: tby.nope"):
