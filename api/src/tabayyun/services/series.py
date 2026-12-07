@@ -138,7 +138,11 @@ def validate_location(metadata: Mapping[str, Any]) -> None:
         if key not in metadata:
             raise MetadataError(field, f"missing: {present[0]} is set, and a location needs both")
         value = metadata[key]
-        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise MetadataError(field, "must be a number of degrees")
+        # Only a float can be infinite or NaN; an integer may be too large to ask (JSON
+        # allows 10**400, and `math.isfinite` would raise on it): the range decides.
+        if isinstance(value, float) and not math.isfinite(value):
             raise MetadataError(field, "must be a number of degrees")
         if abs(value) > limit:
             raise MetadataError(field, f"must be within -{limit:g}..{limit:g} degrees")

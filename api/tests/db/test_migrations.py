@@ -1096,8 +1096,15 @@ def test_0025_takes_metering_groups_and_refuses_to_downgrade_while_they_exist(db
         migrate.check(db_url)
         with engine.begin() as conn:
             conn.execute(group, {"id": meter, "name": "Meter 7", "kind": "metering", **tenant})
-        # The tables go with 0003: the metering group does not stop a downgrade past it.
-        migrate.downgrade(db_url, "0002")
+        # The tables go with 0003: the metering group does not stop a downgrade past it, also
+        # when the target is relative (`-24` from 0026 ends at 0002). One step less ends at
+        # 0003, where the tables remain: refused.
+        steps = int(migrate.head_revision()) - 2
+        with pytest.raises(RuntimeError, match=r"1 metering group\(s\)"):
+            migrate.downgrade(db_url, f"-{steps - 1}")
+        assert _current_revision(db_url) == "0025"
+        migrate.upgrade(db_url, "head", timescale="auto")
+        migrate.downgrade(db_url, f"-{steps}")
         assert _current_revision(db_url) == "0002"
         assert "series_groups" not in inspect(engine).get_table_names()
     finally:
@@ -1221,8 +1228,15 @@ def test_0026_takes_irradiance_groups_and_refuses_to_downgrade_while_they_exist(
             )
             # Without a metering group 0025's downgrade is the next to meet the irradiance group.
             conn.execute(text("DELETE FROM series_groups WHERE id = :id"), {"id": meter})
-        # The tables go with 0003: the irradiance group stops no downgrade past it, in 0026 or 0025.
-        migrate.downgrade(db_url, "0002")
+        # The tables go with 0003: the irradiance group stops no downgrade past it, in 0026 or
+        # 0025, also when the target is relative. A relative target that leaves the tables is
+        # refused like an absolute one.
+        steps = int(migrate.head_revision()) - 2
+        for target in ("-1", f"head-{steps - 1}", f"-{steps - 1}"):
+            with pytest.raises(RuntimeError, match=r"1 irradiance group\(s\) and 1 member\(s\)"):
+                migrate.downgrade(db_url, target)
+            assert _current_revision(db_url) == "0026"
+        migrate.downgrade(db_url, f"head-{steps}")
         assert _current_revision(db_url) == "0002"
         assert "series_groups" not in inspect(engine).get_table_names()
     finally:

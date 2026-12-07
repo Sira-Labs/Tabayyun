@@ -50,8 +50,15 @@ def _replace_checks(kinds: tuple[str, ...], roles: tuple[str, ...]) -> None:
 
 
 def _tables_go() -> bool:
-    """Whether this downgrade ends below 0003, whose downgrade drops the two tables."""
-    return context.get_revision_argument() in (None, "base", "0001", "0002")
+    """Whether this downgrade ends below 0003, whose downgrade drops the two tables.
+
+    `env.py` resolves where the command ends (`config.attributes["destination"]`), so a
+    relative target such as `-24` or `head-24` counts as the revision it reaches. Without it
+    (another environment), the target as typed decides.
+    """
+    resolved = context.config.attributes.get("destination")
+    destination = resolved[0] if resolved else context.get_revision_argument()
+    return destination in (None, "base", "0001", "0002")
 
 
 def upgrade() -> None:

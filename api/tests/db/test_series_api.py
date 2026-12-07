@@ -132,6 +132,9 @@ async def test_patch_partial_update(client):
         ({"metadata": {"latitude": True, "longitude": 11.6}}, "metadata.latitude"),
         ({"metadata": {"latitude": 90.5, "longitude": 11.6}}, "metadata.latitude"),
         ({"metadata": {"latitude": 48.1, "longitude": -180.5}}, "metadata.longitude"),
+        # An integer too large for a float is out of range like any other, not a server error.
+        ({"metadata": {"latitude": 10**400, "longitude": 11.6}}, "metadata.latitude"),
+        ({"metadata": {"latitude": 48.1, "longitude": -(10**400)}}, "metadata.longitude"),
         # Spec 043: the irradiance component is one of four words.
         ({"metadata": {"irradiance_component": "tilted"}}, "metadata.irradiance_component"),
         ({"metadata": {"irradiance_component": None}}, "metadata.irradiance_component"),
@@ -230,6 +233,8 @@ def test_meta_for_core_reads_the_location_and_ignores_a_stored_one_that_is_not_v
         {"latitude": 91, "longitude": 0},
         {"latitude": 0, "longitude": float("nan")},
         {"latitude": True, "longitude": 1},
+        {"latitude": 10**400, "longitude": 1},
+        {"latitude": 1, "longitude": -(10**400)},
         ["latitude", "longitude"],
     ):
         assert location(stored) == (None, None), stored
