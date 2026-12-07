@@ -19,8 +19,9 @@ key set of one kind of finding stable.
 Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned. Checks 26 and 27
 have two rows and two ids each, one for a series and one for a group
 ([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md),
-[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 30 ids are
-built for numbers 1 to 28 (24 for a series, 6 for a group).
+[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 32 ids are
+built for numbers 1 to 30 (25 for a series, 7 for a group). Check 30 is built without its
+statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md)).
 
 | # | id | Title | Dim | Needs | Sev | Status |
 |---|---|---|---|---|---|---|
@@ -54,8 +55,8 @@ built for numbers 1 to 28 (24 for a series, 6 for a group).
 | 27 | `energy.pv.irradiance_limits` | Irradiance outside BSRN limits, not zero at night | validity | unit W/m², latitude and longitude, timestamps in UTC; irradiance_component (else GHI) | high | ✅ |
 | 27b | `energy.pv.irradiance_consistency` | Global, direct and diffuse irradiance do not agree | consistency | series group (irradiance): GHI with DHI and/or DNI; location of the GHI series | medium | ✅ |
 | 28 | `energy.pv.time_shift` | Timezone/DST error via solar-noon offset | integrity | unit of power or W/m², latitude and longitude, interval ≤ 30 min | critical | ✅ |
-| 29 | `energy.pv.clipping` | Inverter clipping / curtailment not flagged | plausibility | ac_capacity | low | ⬜ |
-| 30 | `energy.wind.power_curve_outlier` | Power vs wind speed off the curve; curtailment | plausibility | wind_speed series, rated_power | medium | ⬜ |
+| 29 | `energy.pv.clipping` | Inverter clipping / curtailment not flagged | plausibility | unit of power, ac_capacity, interval ≤ 30 min; latitude and longitude (else UTC days) | low | ✅ |
+| 30 | `energy.wind.power_curve_outlier` | Power vs wind speed off the curve; stoppages | plausibility | series group (turbine): power and wind speed in m/s; rated_power, cut_in, cut_out optional | medium | ✅ (statistics rule not built) |
 
 ## Baseline profile
 
@@ -579,19 +580,79 @@ irradiance a W/m² series measures.
 - **Sources:** pvanalytics `time.shifts_ruptures`, `has_dst`; NREL time-shift study.
 
 ### 29. `energy.pv.clipping` — Inverter clipping / curtailment not flagged
-- **Dim:** plausibility. **Sev:** low. **Needs:** ac_capacity.
-- **Algorithm:** daily 99.5th-percentile power curve; flat top where slope < `slope_max` and
-  power > `power_min` × capacity → clipped periods. Emits a metric (clipped share) and a
-  finding when clipping periods exist but no curtailment/status flag accompanies them.
-- **Params:** `slope_max` 0.0035; `power_min` 0.75; `power_quantile` 0.995.
+- **Dim:** plausibility. **Sev:** low. **Needs:** unit of power (`W`, `kW`, `MW`, `GW`; any
+  other series is skipped with the reason "not a power series"), `ac_capacity` in the series'
+  metadata (a number above 0 in the series' unit; without it the check is skipped as missing
+  metadata), an expected interval of at most 30 minutes.
+- **Algorithm:** days are solar days of the site when the series has latitude and longitude,
+  else UTC days. The daily curve has one value per position of the day (the expected
+  interval, at least five minutes wide): the `power_quantile` of the samples at that position
+  over all days, as a share of the capacity. A flat top is the longest run of neighbouring
+  positions whose curve is above `power_min` and whose slope to the next position is below
+  `slope_max` per minute; one of at least `min_flat` means the plant clips, and its mean
+  times the capacity is the clipping level. A sample at or above the level × (1 − `margin`)
+  is clipped. A day has unflagged clipping when clipped samples of quality `good` follow each
+  other for at least `min_duration`; a sample its source marked `uncertain` or `estimated`
+  counts as flagged (there are no status series yet, ADR-0023) and ends such a run, as a
+  sample below the level does. Days with unflagged clipping that follow each other give one
+  finding over those days. Samples of quality `bad` are left out everywhere; `uncertain`
+  ones count for the curve and the metric. Fewer than `min_days` days with data give no
+  output; without a flat top `clipped_share` is 0 for every day.
+- **Params:** `slope_max` 0.0001 (share of capacity per minute), `power_min` 0.75,
+  `power_quantile` 0.995, `min_flat` `1h`, `margin` 0.01, `min_duration` `30m`, `min_days`
+  10, `severity` low.
+- **Evidence:** `level` (in the series' unit), `level_share` (of capacity), `ac_capacity`,
+  `days` (days of the finding), `clipped_samples`, `unflagged_samples` (of quality `good`),
+  `longest_minutes` (longest unflagged run of one day), `flat_top_from`, `flat_top_to`
+  (minutes after the start of the day), `from`, `to`.
+- **Metrics:** per day `clipped_share` (clipped samples over samples above 1 % of capacity);
+  once per run, at the end of the window, `clipping_level`.
+- **Limits:** the round top of a clear day is flat as well, by a wider measure: with
+  pvanalytics' `slope_max` of 0.0035 and a flat top of 30 minutes a plant that does not clip
+  was given a level at its maximum (PVDAQ system 4: 873 W of 1000, 24 findings in a year),
+  hence the tighter slope and the hour. A plant that clips for less than an hour on its best
+  days is not found; a tracker's plateau above `power_min` of the capacity may read as one.
+  The energy lost to clipping is not estimated.
 - **Sources:** pvanalytics `clipping.threshold`.
 
-### 30. `energy.wind.power_curve_outlier` — Off the power curve; curtailment
-- **Dim:** plausibility. **Sev:** medium. **Needs:** wind_speed series, rated_power.
-- **Algorithm:** bin power by wind speed (0.5 m/s bins); flag points > `k`σ from the bin
-  mean (`bin_filter`); curtailment/stoppage: wind in [cut-in, cut-out] and power ≈ 0 for ≥
-  `min_duration` without a matching status code; implausible stats: 10-min min > mean, std < 0.
-- **Params:** `k` 2; `min_duration` 30 min.
+### 30. `energy.wind.power_curve_outlier` — Off the power curve; stoppages
+- **Dim:** plausibility. **Sev:** medium. **Needs:** a turbine group: one `power` member in
+  a unit of power and one `wind_speed` member in m/s (`m/s`, `m s-1`); otherwise the check
+  is skipped for the group with the reason "<name> is in <unit>, not m/s" (or "not a unit of
+  power (W, kW, MW, GW)"), and nothing is converted. Group `params`: `rated_power` (above 0,
+  in the power series' unit; default: the largest usable power in the frame), `cut_in` (m/s,
+  default 3), `cut_out` (m/s, default 25).
+- **Algorithm:** on the aligned grid of the two members (spec 008), wind speed is binned in
+  `bin_width` steps; a bin with at least `min_bin` points has a centre (the median power)
+  and a robust standard deviation (1.4826 × the median absolute deviation, at least 1 % of
+  rated power): the turbine's own data makes the curve. (a) `off_curve`: a point further
+  than `k` robust standard deviations from its bin's centre, `below` or `above`. (b)
+  `stopped`: a point off the curve below whose power is at or below `zero_power` × rated
+  power, with the wind speed inside [`cut_in`, `cut_out`], and whose power sample is of
+  quality `good` (one marked `estimated` or `uncertain` by its source counts as flagged,
+  ADR-0023, and gives no finding under either rule). No power outside [`cut_in`,
+  `cut_out`], and points in bins without a centre, are not judged. Points of one rule and
+  direction that follow each other for at least `min_duration` give a finding on the power
+  series; runs are not joined across a point on the curve, a point that is not judged or a
+  bin without both values.
+- **Params:** `k` 3, `bin_width` 0.5, `min_bin` 20, `zero_power` 0.01, `min_duration` `30m`,
+  `severity` medium; group `params` override them.
+- **Evidence:** `group_id`, `group_name`, `members`, `rule` (`off_curve`, `stopped`),
+  `samples`, `from`, `to`, `rated_power`; for `off_curve`: `direction` (`below`, `above`),
+  `worst_power`, `worst_expected` (the bin's centre), `worst_wind_speed`, `worst_sigmas`,
+  `k`; for `stopped`: `wind_speed_mean`, `cut_in`, `cut_out`, `unflagged_samples`.
+- **Metrics:** per UTC day on the power series, `off_curve_share` (points off the curve
+  over points judged for it) and `stopped_minutes` (points without power in wind to
+  produce, flagged or not, times the grid).
+- **Not built:** the statistics rule (10-minute minimum above the mean, standard deviation
+  below 0): it needs a signal's minimum and standard-deviation channels as series with a
+  known relation to the mean, which comes with the asset model (ADR-0023). Status-code
+  series as the flag, density correction and a manufacturer's curve are not used either.
+- **Limits:** `k` 2, the first default, gave 183 `off_curve` findings in a year of one
+  Kelmarsh turbine, most of them above the curve at 2 to 5 m/s, where a bin holds idling and
+  producing points and its deviation is at the floor; `k` 3 gives 59. A turbine that stands
+  still for most of the points of a bin has a centre of no power there, and is not reported
+  as stopped in it.
 - **Sources:** OpenOA `bin_filter`, `cluster_mahalanobis_2d(3.0)`; CARE dataset filters; IEC 61400-12-1 method of bins.
 
 ---

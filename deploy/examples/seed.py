@@ -7,8 +7,8 @@ The data is synthetic and deterministic, with known faults planted, so a fresh i
     python3 deploy/examples/seed.py --url https://tabayyun-stg.siralabs.org
 
 It uploads the series below through `POST /api/runs`, creates one series group per kind
-(`related`, `redundant`, `balance`, `metering`, `irradiance`), puts all group members and the
-PV plant in a dataset, runs it, and prints which checks found something. It exits non-zero
+(`related`, `redundant`, `balance`, `metering`, `irradiance`, `turbine`), puts all group members
+and the two PV plants in a dataset, runs it, and prints which checks found something. It exits non-zero
 when a run fails or a planted fault goes unfound.
 Standard library only. Run it once per install (a second run re-uploads the series and adds
 another set of groups and a dataset), and never against production, whose data belongs to
@@ -38,12 +38,21 @@ checked before anything else, so a missing or stale one fails at once.
 | `site-ghi` | 3000 W/m² for the hour around noon of day 17 | `energy.pv.irradiance_limits` |
 | `site-ghi`, `site-dni`, `site-dhi` | diffuse 60 % high around noon of day 21 | `…irradiance_consistency` |
 | `pv-power` | timestamps one hour late for twelve days from day 23 | `energy.pv.time_shift` |
+| `pv-inverter` | power cut off at the inverters' 100 kW every day | `energy.pv.clipping` |
+| `wt-power`, `wt-wind` | no power for three hours of day 13 in strong wind | `…power_curve_outlier` |
+| `wt-power`, `wt-wind` | power held at 500 kW for four hours of day 27 | `…power_curve_outlier` |
 
-`…` stands for `energy.metering.` (spec 042) and `energy.pv.` (spec 043). The four PV series
+`…` stands for `energy.metering.` (spec 042), `energy.pv.` (spec 043) and `energy.wind.`
+(spec 044). The four PV series
 are a site at 24.45°N, 54.38°E; their location and, for the three irradiance series, which
 component each measures (`irradiance_component`) are set in the series' metadata after the
 upload, so the dataset run is the one that judges them against the sun. The hour of
 3000 W/m² does not agree with the other two components either: it is found by both checks.
+`pv-inverter` is a second plant: its AC capacity (`ac_capacity`, 100 kW) is set in its
+metadata after the upload too, and it has no location, so its days are UTC days. It clips
+every day, which is one finding over the whole window. The turbine's rated power is a
+parameter of its group; its stop and its hold at 500 kW are abrupt, and two generic checks
+see their edges as well (`tby.rate_of_change`, `tby.spikes`).
 
 For real data instead of planted faults, `public.py` beside this file loads well-known
 public series (NAB, ETT, OPSD, UCI household power, Jena weather; spec 019).
@@ -325,6 +334,58 @@ def pv_site(ts: list[datetime], rng: random.Random) -> tuple[list[Row], list[Row
     return ghi, dni, dhi, power
 
 
+# The second PV plant of the example (spec 044): 100 kW of inverters behind 125 kW of modules.
+PLANT_CAPACITY = 100.0
+PLANT_DC = 125.0
+
+
+def pv_inverter(ts: list[datetime], rng: random.Random) -> list[Row]:
+    """A PV plant that clips (spec 044): its modules give up to 125 kW at noon, a half sine
+    over the fifteen hours around the site's mean solar noon, and its inverters cut the power
+    at their 100 kW for about six hours of every day (the limit moves by some tens of watts,
+    as a real one does). Every day is the same, and most of a day's samples are daylight, so
+    that no day's noise looks odd beside the others'."""
+    rows: list[Row] = []
+    for t in ts:
+        local = t + SITE_SOLAR_OFFSET
+        up = max(0.0, math.sin((local.hour + local.minute / 60 - 4.5) / 15 * math.pi))
+        dc = PLANT_DC * up * (1 + rng.gauss(0, 0.005))
+        rows.append((t, round(min(dc, PLANT_CAPACITY + rng.uniform(-0.05, 0.05)), 3)))
+    return rows
+
+
+# The turbine of the example (spec 044): rated power in kW, and the two planted faults as
+# (first day, last day) of the timeline. Both lie around a top of the wave of the wind.
+TURBINE_RATED = 2000.0
+TURBINE_STOPPED = (12.0625, 12.1875)
+TURBINE_CURTAILED = (26.54, 26.71)
+
+
+def turbine(ts: list[datetime], rng: random.Random) -> tuple[list[Row], list[Row]]:
+    """A wind turbine (spec 044): the wind speed at it, a wave of twelve hours between 4 and
+    12 m/s with gusts on top (every day has the same wind, so that no day looks like another
+    scale), and its power on a cubic curve from 3 m/s to the rated 2000 kW at 12 m/s. Planted:
+    the turbine stands still for three hours of day 13 (it draws a few kW), and its power is
+    held at 500 kW for four hours of day 27; neither is flagged. Their edges are also changes
+    faster than the turbine's usual ones (`tby.rate_of_change`, `tby.spikes`)."""
+    power: list[Row] = []
+    wind: list[Row] = []
+    gust = 0.0
+    for i, t in enumerate(ts):
+        d = day_of(ts, i)
+        gust = 0.99 * gust + rng.gauss(0, 0.03)
+        speed = max(0.5, 8 + 4 * math.sin(d * 4 * math.pi) + gust)
+        kw = TURBINE_RATED * min(max((speed - 3) / 9, 0.0), 1.0) ** 3
+        kw = kw * (1 + rng.gauss(0, 0.005)) + rng.gauss(0, 3)
+        if TURBINE_STOPPED[0] <= d < TURBINE_STOPPED[1]:
+            kw = -8 + rng.gauss(0, 1)
+        elif TURBINE_CURTAILED[0] <= d < TURBINE_CURTAILED[1]:
+            kw = min(kw, 500 + rng.gauss(0, 3))
+        power.append((t, round(kw, 2)))
+        wind.append((t, round(speed, 2)))
+    return power, wind
+
+
 def demo_flow(ts: list[datetime], rng: random.Random) -> list[Row]:
     """A flow meter with the single-series faults of `make demo`."""
     rows: list[Row] = []
@@ -419,6 +480,9 @@ PLANTED = [
     ("site-ghi", "energy.pv.irradiance_limits", 16.0, 17.0),  # 3000 W/m² around noon
     ("site-ghi", "energy.pv.irradiance_consistency", 20.0, 21.0),  # diffuse 60 % high
     ("pv-power", "energy.pv.time_shift", SHIFTED_DAYS[1], SHIFTED_DAYS[-1]),  # one hour late
+    ("pv-inverter", "energy.pv.clipping", 1.0, DAYS - 1.0),  # cut off at 100 kW every day
+    ("wt-power", "energy.wind.power_curve_outlier", *TURBINE_STOPPED),  # no power in strong wind
+    ("wt-power", "energy.wind.power_curve_outlier", *TURBINE_CURTAILED),  # held at 500 kW
 ]
 
 
@@ -471,6 +535,10 @@ def main(argv: list[str] | None = None) -> int:
     feeder, outs = balance(ts, rng)
     kwh, register, kvarh = meter(ts, rng)
     ghi, dni, dhi, pv_power = pv_site(ts, rng)
+    # A generator of their own, so that the series above stay what they were before spec 044.
+    plant_rng = random.Random(args.seed + 44)
+    clipped = pv_inverter(ts, plant_rng)
+    wt_power, wt_wind = turbine(ts, plant_rng)
 
     uploads: dict[str, tuple[list[Row], str, dict[str, str] | None]] = {
         "demo-flow": (demo_flow(ts, rng), "m3/h", {"physical_min": "0", "physical_max": "200"}),
@@ -492,6 +560,9 @@ def main(argv: list[str] | None = None) -> int:
         "site-dni": (dni, "W/m2", None),
         "site-dhi": (dhi, "W/m2", None),
         "pv-power": (pv_power, "kW", None),
+        "pv-inverter": (clipped, "kW", None),
+        "wt-power": (wt_power, "kW", None),
+        "wt-wind": (wt_wind, "m/s", None),
     }
     print("uploading series")
     findings: list[dict] = []
@@ -512,6 +583,11 @@ def main(argv: list[str] | None = None) -> int:
         stored = api.get(f"/api/series/{ids[name]}").get("metadata") or {}
         said = {"irradiance_component": component} if component else {}
         api.patch_json(f"/api/series/{ids[name]}", {"metadata": {**stored, **SITE, **said}})
+    # The clipping check runs on power series that say they are a PV plant's: the plant's AC
+    # capacity, in the series' unit, is a key of the metadata as well (ADR-0023).
+    stored = api.get(f"/api/series/{ids['pv-inverter']}").get("metadata") or {}
+    plant = {**stored, "ac_capacity": PLANT_CAPACITY}
+    api.patch_json(f"/api/series/{ids['pv-inverter']}", {"metadata": plant})
     member: Callable[[str, str], dict[str, str]] = lambda name, role="member": {  # noqa: E731
         "series_id": ids[name],
         "role": role,
@@ -551,6 +627,12 @@ def main(argv: list[str] | None = None) -> int:
             "kind": "irradiance",
             "members": [member("site-ghi", "ghi"), member("site-dni", "dni"), member("site-dhi", "dhi")],
         },
+        {
+            "name": "Turbine WT-1",
+            "kind": "turbine",
+            "members": [member("wt-power", "power"), member("wt-wind", "wind_speed")],
+            "params": {"rated_power": TURBINE_RATED},
+        },
     ]
     print("creating series groups")
     in_groups: list[str] = []
@@ -558,8 +640,9 @@ def main(argv: list[str] | None = None) -> int:
         group = api.post_json("/api/series-groups", body)
         print(f"  {group['kind']:10} {group['name']} ({group['id']})")
         in_groups += [m["series_id"] for m in body["members"]]
-    # The plant's power is in no group: it joins the dataset to be run with its location.
-    in_dataset = [*in_groups, ids["pv-power"]]
+    # The two plants are in no group: they join the dataset to be run with their location and
+    # capacity.
+    in_dataset = [*in_groups, ids["pv-power"], ids["pv-inverter"]]
 
     start = ts[0].strftime("%Y-%m-%dT%H:%M:%SZ")
     stop = (ts[-1] + STEP).strftime("%Y-%m-%dT%H:%M:%SZ")
