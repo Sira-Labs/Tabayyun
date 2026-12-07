@@ -49,6 +49,10 @@ All notable changes to this project are documented here. The format follows
   revokes a workspace's shares, and a workspace can switch links off. The edge serves
   `/share/*` with `no-referrer`, `noindex` and `no-store`.
 
+### Security
+- `serde_json` 1.0.157 in the core (RUSTSEC-2026-0649: a `RawValue` taken from a map skipped
+  JSON validation; RUSTSEC-2026-0650: parsing a deeply nested value could overflow the stack).
+
 ## [0.5.0] - 2026-12-01
 
 Sprint 11: corrections v1. A window of a series can be repaired as a versioned layer above
