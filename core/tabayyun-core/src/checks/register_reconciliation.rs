@@ -735,6 +735,25 @@ mod tests {
     }
 
     #[test]
+    fn an_interval_member_of_bad_quality_does_not_hide_a_register_that_goes_backwards() {
+        // The interval series is required: with rows that cannot count it is still there, and
+        // the register's fall from 100 to 0 is reported.
+        let mut meta = SeriesMeta::new("kwh");
+        meta.unit = Some("kWh".into());
+        let mut interval = SeriesFrame::with_default_quality(meta, vec![T0 + STEP], vec![1.0]).unwrap();
+        interval.quality.fill(Quality::Bad);
+        let register = SeriesFrame::with_default_quality(
+            SeriesMeta::new("reg"),
+            vec![T0, T0 + NS_PER_DAY, T0 + 2 * NS_PER_DAY],
+            vec![100.0, 0.0, 5.0],
+        )
+        .unwrap();
+        let out = run(&interval, &register, serde_json::Value::Null);
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].series_id, "reg");
+    }
+
+    #[test]
     fn a_register_member_without_usable_rows_is_absent() {
         let (mut interval, register) = meter(6, 1, 1.0, 5000.0, None);
         for v in &mut interval.values[2 * PER_DAY..3 * PER_DAY] {

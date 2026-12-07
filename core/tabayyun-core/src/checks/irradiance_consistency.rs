@@ -136,8 +136,12 @@ impl CrossCheck for IrradianceConsistency {
         let Some(ghi) = member_with_role(frames, group, MemberRole::Ghi) else {
             return Ok(out);
         };
-        let dni = member_with_role(frames, group, MemberRole::Dni);
-        let Some(dhi) = member_with_role(frames, group, MemberRole::Dhi) else {
+        // DNI and DHI count when they have a row the alignment would use: one whose rows are
+        // all of uncertain quality is absent, before its unit is looked at.
+        let aligns =
+            |f: &&SeriesFrame| f.values.iter().zip(&f.quality).any(|(v, q)| v.is_finite() && q.is_usable());
+        let dni = member_with_role(frames, group, MemberRole::Dni).filter(aligns);
+        let Some(dhi) = member_with_role(frames, group, MemberRole::Dhi).filter(aligns) else {
             return Ok(out); // GHI and DNI alone: neither rule has what it needs
         };
         for member in [Some(ghi), Some(dhi), dni].into_iter().flatten() {
@@ -630,6 +634,14 @@ mod tests {
             assert_eq!(rules(&out), vec!["diffuse_ratio"], "{:?}", out.findings);
             assert!(out.skipped.is_empty());
         }
+        // DNI in another unit and with rows of uncertain quality only: absent before its unit
+        // is looked at, so the diffuse rule still runs and nothing is skipped.
+        let mut uncertain = frames.clone();
+        uncertain[1].quality.fill(crate::Quality::Uncertain);
+        uncertain[1].meta.unit = Some("kW/m2".into());
+        let out = run(&uncertain);
+        assert_eq!(rules(&out), vec!["diffuse_ratio"], "{:?}", out.findings);
+        assert!(out.skipped.is_empty());
         // DHI without rows: neither rule has what it needs, and nothing is reported.
         let mut no_dhi = frames.clone();
         no_dhi[2] = empty(&frames[2]);

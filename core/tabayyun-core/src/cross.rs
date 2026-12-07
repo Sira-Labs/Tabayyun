@@ -220,9 +220,10 @@ pub fn meter_params(id: &str, group: &SeriesGroup) -> Result<MeterParams> {
 }
 
 /// The frame of the first member with `role`, if the group has one with data. `frames` holds
-/// the group's members in declaration order. A member without a row that could count (a
-/// finite value whose quality is not bad) is absent: the registry hands an optional member
-/// without data to the checks as an empty frame ([`SeriesGroup::is_optional`]).
+/// the group's members in declaration order. An optional member ([`SeriesGroup::is_optional`])
+/// without a row that could count (a finite value whose quality is not bad) is absent: the
+/// registry hands such a member without data to the checks as an empty frame. A required
+/// member is returned as it is, also when none of its rows could count.
 pub fn member_with_role<'a>(
     frames: &[&'a SeriesFrame],
     group: &SeriesGroup,
@@ -231,7 +232,12 @@ pub fn member_with_role<'a>(
     let has_rows = |f: &&SeriesFrame| {
         f.values.iter().zip(&f.quality).any(|(v, q)| v.is_finite() && *q != crate::quality::Quality::Bad)
     };
-    group.members.iter().position(|m| m.role == role).and_then(|i| frames.get(i).copied()).filter(has_rows)
+    let frame = group.members.iter().position(|m| m.role == role).and_then(|i| frames.get(i).copied());
+    if group.is_optional(role) {
+        frame.filter(has_rows)
+    } else {
+        frame
+    }
 }
 
 /// A group the registry did not run, and why (feeds `stats.groups_skipped`).
