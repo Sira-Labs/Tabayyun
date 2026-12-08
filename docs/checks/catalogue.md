@@ -588,10 +588,11 @@ irradiance a W/m² series measures.
   else UTC days. The daily curve has one value per position of the day (the expected
   interval, at least five minutes wide): the `power_quantile` of the samples at that position
   over all days, as a share of the capacity. A flat top is the longest run of neighbouring
-  positions whose curve is above `power_min` and whose slope to the next position is below
-  `slope_max` per minute; one of at least `min_flat` means the plant clips, and its mean
-  times the capacity is the clipping level. A sample at or above the level × (1 − `margin`)
-  is clipped. A day has unflagged clipping when clipped samples of quality `good` follow each
+  positions whose curve is above `power_min` and between which its slope is below
+  `slope_max` per minute; every position of the run counts for its length (two neighbouring
+  positions of 30 minutes are an hour). One of at least `min_flat` means the plant clips, and
+  the mean of the curve over it, in the series' unit, is the clipping level. A sample at or
+  above the level × (1 − `margin`) is clipped; with a margin of 0, a sample at the level. A day has unflagged clipping when clipped samples of quality `good` follow each
   other for at least `min_duration`; a sample its source marked `uncertain` or `estimated`
   counts as flagged (there are no status series yet, ADR-0023) and ends such a run, as a
   sample below the level does. Days with unflagged clipping that follow each other give one
@@ -609,7 +610,7 @@ irradiance a W/m² series measures.
   once per run, at the end of the window, `clipping_level`.
 - **Limits:** the round top of a clear day is flat as well, by a wider measure: with
   pvanalytics' `slope_max` of 0.0035 and a flat top of 30 minutes a plant that does not clip
-  was given a level at its maximum (PVDAQ system 4: 873 W of 1000, 24 findings in a year),
+  was given a level at its maximum (PVDAQ system 4 with a capacity of 1000 W: 876 W, 22 findings in a year),
   hence the tighter slope and the hour. A plant that clips for less than an hour on its best
   days is not found; a tracker's plateau above `power_min` of the capacity may read as one.
   The energy lost to clipping is not estimated.
@@ -628,10 +629,12 @@ irradiance a W/m² series measures.
   rated power): the turbine's own data makes the curve. (a) `off_curve`: a point further
   than `k` robust standard deviations from its bin's centre, `below` or `above`. (b)
   `stopped`: a point off the curve below whose power is at or below `zero_power` × rated
-  power, with the wind speed inside [`cut_in`, `cut_out`], and whose power sample is of
-  quality `good` (one marked `estimated` or `uncertain` by its source counts as flagged,
-  ADR-0023, and gives no finding under either rule). No power outside [`cut_in`,
-  `cut_out`], and points in bins without a centre, are not judged. Points of one rule and
+  power, with the wind speed inside [`cut_in`, `cut_out`]. A point whose power sample is not
+  of quality `good` counts as flagged by its source (ADR-0023): it gives no finding under
+  either rule and ends a run, and it stays in its bin's centre and in the day's metrics. A
+  bin whose power is `uncertain` or `bad` only has no usable value on the grid and is not
+  judged at all. No power outside [`cut_in`, `cut_out`], and points in bins without a
+  centre, are not judged. Points of one rule and
   direction that follow each other for at least `min_duration` give a finding on the power
   series; runs are not joined across a point on the curve, a point that is not judged or a
   bin without both values.
@@ -642,8 +645,9 @@ irradiance a W/m² series measures.
   `worst_power`, `worst_expected` (the bin's centre), `worst_wind_speed`, `worst_sigmas`,
   `k`; for `stopped`: `wind_speed_mean`, `cut_in`, `cut_out`, `unflagged_samples`.
 - **Metrics:** per UTC day on the power series, `off_curve_share` (points off the curve
-  over points judged for it) and `stopped_minutes` (points without power in wind to
-  produce, flagged or not, times the grid).
+  over points judged for it) and `stopped_minutes` (stopped points whose power is `good` or
+  `estimated`, times the grid; bins whose power is `uncertain` or `bad` are not usable on the
+  grid, are not judged and count for no metric).
 - **Not built:** the statistics rule (10-minute minimum above the mean, standard deviation
   below 0): it needs a signal's minimum and standard-deviation channels as series with a
   known relation to the mean, which comes with the asset model (ADR-0023). Status-code

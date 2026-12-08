@@ -120,6 +120,19 @@ async def test_validation_422_409(admin_env, tmp_path):
             ({"checks": [flatline, flatline]}, "checks"),
             ({"checks": [flatline | {"params": {"no_such": 1}}]}, "checks"),
             ({"checks": [flatline | {"params": {"min_run": "many"}}]}, "checks"),
+            # Values of the right type that the check itself refuses (review of spec 044): the
+            # suite is not saved, instead of every run of it failing.
+            ({"checks": [{"id": "energy.pv.clipping", "params": {"margin": 1}}]}, "checks"),
+            ({"checks": [{"id": "energy.wind.power_curve_outlier", "params": {"k": 0}}]}, "checks"),
+            ({"checks": [{"id": "energy.pv.time_shift", "params": {"threshold": 1}}]}, "checks"),
+            (
+                {
+                    "checks": [
+                        {"id": "energy.metering.reactive_without_active", "params": {"reactive_pulses": -1}}
+                    ]
+                },
+                "checks",
+            ),
             ({"checks": [flatline | {"enabled": False}]}, "checks"),  # nothing would run
         ]:
             r = await alice.post("/api/suites", json=base | change)

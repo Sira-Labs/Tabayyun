@@ -161,15 +161,19 @@ in the metas and a turbine group. CLI: `check_multi` with a turbine group. API
 Nothing of either dataset is in the repository.
 
 **Check 29, PVDAQ system 4** (NREL Golden CO, 2015, one-minute `ac_power` in W, the files of
-spec 043's measurement; capacity 1800 W from the PVDAQ metadata's inverter model). The system
-does not clip.
+spec 043's measurement). The system does not clip. Its capacity from the PVDAQ metadata's
+inverter model is 1800 W; the series never passes 1127 W, which is below `power_min` of
+that, so the rows that need a flat top to be possible use 1000 W, the modules' rating.
+Measured again after the review (flat tops with both ends of each step).
 
-| Parameters | Level | Days with clipped share above 0 | Findings |
-|---|---|---|---|
-| catalogue values (`slope_max` 0.0035, `min_flat` 30m) | 873 W | 222 | 24 |
-| defaults as built (`slope_max` 0.0001, `min_flat` 1h) | none | 0 | 0 |
-| defaults, series cut at 800 W by hand | 800.0 W | — | 49 |
-| defaults, cut at 800 W with ±0.3 % jitter | 802.2 W | — | 50 |
+| Parameters | Capacity | Level | Days with clipped share above 0 | Findings |
+|---|---|---|---|---|
+| defaults as built (`slope_max` 0.0001, `min_flat` 1h) | 1800 W | none | 0 of 366 | 0 |
+| defaults as built | 1000 W | none | 0 of 366 | 0 |
+| catalogue values (`slope_max` 0.0035, `min_flat` 30m) | 1800 W | none | 0 | 0 |
+| catalogue values | 1000 W | 876 W | 219 | 22 |
+| defaults, series cut at 800 W by hand | 1000 W | 800.0 W | 290 | 49 |
+| defaults, cut at 800 W with ±0.3 % jitter | 1000 W | 802.2 W | 290 | 50 |
 
 The catalogue's slope is pvanalytics' value for a normalised curve of another shape; on a
 quantile curve over a year it calls the rounded top of a clear-sky day flat.
@@ -215,6 +219,22 @@ on 125 of 344 days.
   local stack: 20 of 20 planted faults found.
 - **Left alone:** the browser was not checked for turbine groups or the new ids (no web file
   changed); the compare page's residual for a group of two also shows for a turbine group.
+- **After review: a marked power sample gives no `off_curve` finding either.** A point whose
+  power sample is not `good` ends a run under every rule of check 30; it stays in its bin's
+  centre and in the day's metrics.
+- **After review: a flat top holds both ends of each flat step.** Two neighbouring positions
+  of 30 minutes are an hour and both count for the level, and both ends of a step must be
+  above `power_min` (before, the last position was left out of length and level).
+- **After review: the level is the mean of the curve's values in the series' unit**, not of
+  their shares times the capacity, and with `margin` 0 the threshold is the level itself: a
+  sample at an 81 kW plateau is clipped.
+- **After review: `Registry::validate` refuses what a check refuses without data.** The
+  checks of specs 042 to 044 validate their parameters when they are built (a `margin` of 1,
+  a `k` of 0), so a suite with such a value is a 422 and not a run that fails; a group's own
+  params are still checked when the group runs.
+- **After review: `stopped_minutes` counts stopped points whose power is `good` or
+  `estimated`.** A bin whose power is `uncertain` or `bad` is not usable on the grid, is not
+  judged and counts for no metric.
 
 ## Out of scope
 

@@ -799,7 +799,8 @@ starts; the plan is the backlog until then.
       - Check 30's statistics rule (minimum above mean, negative standard deviation) is not
         built: it needs a signal's statistics channels, which come with assets.
       - Defaults differ from the catalogue after the measurements: `slope_max` 0.0001 and
-        `min_flat` 1h (the catalogue's values found clipping on a plant that has none), `k` 3.
+        `min_flat` 1h (with the DC rating as capacity, the catalogue's values found clipping
+        on a plant that has none), `k` 3.
       - Open: episodes above the power curve at low wind are the largest group of findings
         on Kelmarsh; the browser was not checked for turbine groups.
 - [x] Dependencies, 7 Dec: `serde_json` 1.0.157 for two RustSec advisories that turned
