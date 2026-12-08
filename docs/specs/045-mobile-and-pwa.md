@@ -91,24 +91,24 @@ unchanged (`default-src 'self'` covers the worker and the manifest).
 
 ## Acceptance criteria
 
-- [ ] Phone layout: bottom bar, menu with every destination, no wrapped link row; desktop
+- [x] Phone layout: bottom bar, menu with every destination, no wrapped link row; desktop
       unchanged (tests and screenshots at 390 px and 1280 px, light and dark).
-- [ ] No sideways scroll at 390 px on the pages of Behaviour 1 (checked in Chromium by the
+- [x] No sideways scroll at 390 px on the pages of Behaviour 1 (checked in Chromium by the
       script, `document.documentElement.scrollWidth ≤ innerWidth`, with seeded data).
-- [ ] Menu and bar meet Behaviour 2 and 3 (tests: Escape, focus return, `aria-current`).
-- [ ] The worker's routing is unit-tested: API and health never intercepted, navigation
+- [x] Menu and bar meet Behaviour 2 and 3 (tests: Escape, focus return, `aria-current`).
+- [x] The worker's routing is unit-tested: API and health never intercepted, navigation
       falls back to the shell, assets from the cache, a `/share/` URL never a cache key.
-- [ ] `pnpm build` emits `sw.js` with the built assets in its precache list; a second build
+- [x] `pnpm build` emits `sw.js` with the built assets in its precache list; a second build
       with a changed asset gives another build id.
-- [ ] Offline notice, update notice and install button behave as specified (tests with
+- [x] Offline notice, update notice and install button behave as specified (tests with
       mocked `navigator.onLine`, a fake registration and a fake `beforeinstallprompt`).
-- [ ] In Chromium against the production build: `Page.getInstallabilityErrors` is empty, the
+- [x] In Chromium against the production build: `Page.getInstallabilityErrors` is empty, the
       worker controls the page, an offline reload renders the shell with the offline notice
       and makes no cached API answer (script `web/scripts/pwa-check.mjs`, output recorded
       below).
-- [ ] The edge serves `/sw.js` and the manifest with `no-cache` (edge-header test; checked on
+- [x] The edge serves `/sw.js` and the manifest with `no-cache` (edge-header test; checked on
       staging after the merge).
-- [ ] Screenshots in `docs/assets/screenshots/` (`mobile-*.png`).
+- [x] Screenshots in `docs/assets/screenshots/` (`mobile-*.png`).
 
 ## Test cases
 
@@ -117,6 +117,54 @@ Escape, share page without bar), `pwa.sw.test.ts` (routing as a pure function),
 `pwa.notices.test.tsx` (offline, update, install). API: `test_edge_headers.py` for the two
 paths. Script: `web/scripts/pwa-check.mjs` (Playwright against `vite preview`; not in CI,
 which has no browser).
+
+## Check in Chromium (8 Dec 2026)
+
+`node web/scripts/pwa-check.mjs` against `pnpm build && pnpm preview`, proxied to a local API
+in dev sign-in mode with the demo seed: every check passed.
+
+- Manifest: served as `application/manifest+json` with `id`, `scope`, `start_url` `/`,
+  `display` `standalone`, icons 192 and 512 (`any`) and 512 (`maskable`), two shortcuts;
+  Chromium parses it without errors and `Page.getInstallabilityErrors` is empty.
+- Worker: `/sw.js` controls the page after a reload; one cache named with the build id, 38
+  entries (index.html and the built files), no API answer and no `/share/` URL in it.
+- Online, 148 API responses and none from the worker. Offline, a reload renders the shell
+  with the offline notice, 12 API requests fail and none is answered; an offline `/share/…`
+  navigation renders the shell and the cache is unchanged.
+- At 390 px, 23 pages (the pages of Behaviour 1, the admin tabs and three detail pages) have
+  a scroll width of exactly 390; bar, `Menu` button and menu items are at least 44 px high;
+  the bar is fixed and the content ends above it.
+- Build id: the same for two builds of the same source, another with one CSS rule changed.
+
+## Implementation notes
+
+- **No page scrolled sideways before this spec**; the only change to pages is that the 17
+  table scroll regions are named and focusable.
+- **The script requires `scrollWidth` and `innerWidth` to equal 390**: with an emulated
+  phone an overflowing page widens `innerWidth` too, so "≤" would always pass.
+- **Phone or desktop is decided in script** (`matchMedia("(min-width: 48rem)")`), so only
+  one navigation is in the document; without `matchMedia` it is the desktop.
+- **Focus returns to the button that opened the menu**, `Menu` or the bar's `More`.
+- **A loop was fixed that Behaviour 5 exposed:** offline, the layout went back and forth
+  between "Checking your session…" and the page, with hundreds of failed requests for the
+  session; "checking" is now the first check only. The loop existed for any failing session
+  request.
+- **Every built file is precached** (about 0.9 MB with the lazy route chunks), so any route
+  renders offline; the worker itself and `version.json` are not.
+- **The worker is a second Vite build** after the app's (one file, the asset list and a
+  build id injected; the id is a SHA-256 over names and contents of the precached files).
+- **The offline shell of a `/share/…` navigation is answered with `Referrer-Policy:
+  no-referrer`**, as the edge answers online. Registration also asks for an update when the
+  tab becomes visible again.
+- **The notices also show on "No access"**, which shares its frame with the sign-in page.
+- **The Safari hint shows wherever no install prompt is held** and the app is not running
+  standalone, so also in a Chromium that already has the app installed.
+- **The edge** has one new block for the two paths, in the form of the share page's block.
+  It was not run through Caddy before the merge; the web image validates the Caddyfile when
+  it is built, and the headers are checked on staging.
+- **Not seen in a browser:** a real install prompt and standalone display, the update notice
+  with two deployed versions (both covered with fakes in Vitest), Safari and iOS with their
+  safe-area insets, dark mode beyond the findings page and the menu.
 
 ## Out of scope
 

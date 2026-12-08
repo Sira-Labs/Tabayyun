@@ -806,6 +806,19 @@ starts; the plan is the backlog until then.
 - [x] Dependencies, 7 Dec: `serde_json` 1.0.157 for two RustSec advisories that turned
       `rust core` red in every pull request (#147, v0.5.5); Dependabot #144 (npm minor),
       #145 (python minor), #146 (cryptography 51) merged after bringing `main` into each.
+- [x] **045 Mobile layouts and the installable app** — `docs/specs/045-mobile-and-pwa.md`,
+      ADR-0024 (S12-6, 8 Dec; the sprint's last story, v0.6.0). Every criterion is met;
+      checked in Chromium with `web/scripts/pwa-check.mjs`.
+      - The service worker caches the shell only and never an API answer; offline the app
+        opens and says so. Written by hand, no Workbox.
+      - "Done" is installability as Chromium reports it: Lighthouse has no PWA audit any more
+        (the roadmap's wording is changed with the reason).
+      - Phone or desktop navigation is decided in script, one navigation in the document.
+      - A session-check loop that only showed offline was fixed with it.
+      - Open: a real install and the update notice were tested with fakes only; Safari and
+        iOS were not seen; the Caddy block for `/sw.js` is verified by the image build and
+        on staging.
+- [x] Sprint 12 closed, 8 Dec: `[minor]` → v0.6.0; sprint row, forecast and roadmap log updated.
 - [ ] Dependabot's rebase command cannot be posted from the nightly run (the comment is
       defused by the session's GitHub filter, seen 30 Nov). A Dependabot PR that is green
       and has no conflict is merged as it is; one with a conflict is redone on an own
