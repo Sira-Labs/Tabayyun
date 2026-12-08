@@ -54,7 +54,10 @@ async function ready(page, { heading, ready: selector, says }) {
     const alerts = await main.locator("[role=alert]").allTextContents().catch(() => []);
     return `expected content did not appear (${selector})${alerts.length ? `; the page says: ${alerts.join(" | ")}` : ""}`;
   }
-  const loading = () => /Loading|Checking your session|Opening…/.test(document.querySelector("main")?.textContent ?? "");
+  // A loading indicator is an element whose whole text is one ("Loading runs…"); the word in
+  // a name the page shows ("Loading bay alarm") is not.
+  const loading = () =>
+    [...document.querySelectorAll("main *")].some((node) => /^(Loading[^…]*…|Checking your session…|Opening…)$/.test(node.textContent?.trim() ?? ""));
   const stillLoading = await page.waitForFunction(`!(${loading})()`, null, { timeout: 10_000 }).then(() => false, () => true);
   if (stillLoading) return "still loading after 10 s";
   await page.waitForTimeout(400);
