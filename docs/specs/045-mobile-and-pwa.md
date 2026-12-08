@@ -121,7 +121,8 @@ which has no browser).
 ## Check in Chromium (8 Dec 2026)
 
 `node web/scripts/pwa-check.mjs` against `pnpm build && pnpm preview`, proxied to a local API
-in dev sign-in mode with the demo seed: every check passed.
+in dev sign-in mode with the demo seed plus one suite and one alert rule made through the
+API (the seed makes neither, and their detail pages are measured): every check passed.
 
 - Manifest: served as `application/manifest+json` with `id`, `scope`, `start_url` `/`,
   `display` `standalone`, icons 192 and 512 (`any`) and 512 (`maskable`), two shortcuts;
@@ -133,7 +134,10 @@ in dev sign-in mode with the demo seed: every check passed.
   navigation renders the shell and the cache is unchanged.
 - At 390 px, 23 pages (the pages of Behaviour 1, the admin tabs and three detail pages) have
   a scroll width of exactly 390; bar, `Menu` button and menu items are at least 44 px high;
-  the bar is fixed and the content ends above it.
+  the bar is fixed and the content ends above it. A page is measured only once its heading
+  and a piece of its content are visible, nothing is loading and it shows no error; a page
+  that does not get there, or a list the pages need that is missing, fails the run (added
+  after review; the check was seen failing before two expectations were corrected).
 - Build id: the same for two builds of the same source, another with one CSS rule changed.
 
 ## Implementation notes
