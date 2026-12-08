@@ -60,7 +60,7 @@ function DaysTable({ days }: { days: Overview["findings"]["days"] }) {
   return (
     <details className="text-sm">
       <summary className="cursor-pointer font-medium text-sky-800 underline underline-offset-2 dark:text-sky-300">Show as a table</summary>
-      <div className="mt-2 max-h-80 overflow-auto">
+      <div role="region" aria-label="New findings per day by severity" tabIndex={0} className="mt-2 max-h-80 overflow-auto">
         <table aria-label="New findings per day by severity" className="w-full text-left text-sm tabular-nums">
           <thead className="text-xs uppercase tracking-wide text-slate-600 dark:text-slate-400">
             <tr>

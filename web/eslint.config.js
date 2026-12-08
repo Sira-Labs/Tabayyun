@@ -7,6 +7,15 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    // Node scripts (run by hand, spec 045); the callbacks they hand to the browser name its globals.
+    files: ["scripts/**/*.mjs"],
+    languageOptions: {
+      globals: Object.fromEntries(
+        ["console", "process", "URL", "document", "window", "navigator", "location", "caches", "fetch", "Image", "getComputedStyle"].map((name) => [name, "readonly"]),
+      ),
+    },
+  },
+  {
     files: ["**/*.{ts,tsx}"],
     plugins: { "react-hooks": reactHooks },
     rules: {

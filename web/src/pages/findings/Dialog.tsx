@@ -4,7 +4,7 @@ const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]), selec
 
 /** Where Tab stops inside `box`: not in a part that is hidden, not what was taken out of the
  * order, and of a radio group only the checked button. */
-function tabStops(box: HTMLElement | null): HTMLElement[] {
+export function tabStops(box: HTMLElement | null): HTMLElement[] {
   const items = [...(box?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
   const isRadio = (el: HTMLElement): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === "radio";
   return items.filter((el) => {

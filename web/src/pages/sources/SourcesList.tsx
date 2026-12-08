@@ -31,7 +31,7 @@ export function SourcesList() {
       <ErrorLine error={sources.error} prefix="Could not load sources" />
       {sources.isSuccess && items.length === 0 && <p className="text-slate-600 dark:text-slate-400">No sources yet.</p>}
       {items.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div role="region" aria-label="Sources by name" tabIndex={0} className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Sources by name</caption>
             <thead className="bg-slate-100 text-xs uppercase tracking-wide text-slate-700 dark:bg-slate-800 dark:text-slate-300">

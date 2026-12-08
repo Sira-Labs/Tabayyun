@@ -150,7 +150,7 @@ function Notifications({ ruleId }: { ruleId: string }) {
         <p className={`text-sm ${mutedClass}`}>No notifications yet. One is made when a run matches the rule, or with "Send test".</p>
       )}
       {items.length > 0 && (
-        <div className="overflow-x-auto">
+        <div role="region" aria-label="The rule's notifications, newest first" tabIndex={0} className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">The rule's notifications, newest first</caption>
             <thead className={`text-xs uppercase tracking-wide ${mutedClass}`}>
