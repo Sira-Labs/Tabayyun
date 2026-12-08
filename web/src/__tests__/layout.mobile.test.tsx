@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ME, json, makeRun, renderApp, stubFetch } from "./helpers";
@@ -16,7 +16,7 @@ afterEach(() => {
 
 /** The app on a phone, on the runs list (which is quick to answer). */
 async function phone(path = "/runs", options: Parameters<typeof stubFetch>[1] = {}) {
-  stubMedia({ phone: true });
+  const setPhone = stubMedia({ phone: true });
   stubFetch((url) => {
     if (url.startsWith("/api/runs")) return { items: [], next_cursor: null };
     if (url === "/api/auth/sessions") return [];
@@ -26,7 +26,7 @@ async function phone(path = "/runs", options: Parameters<typeof stubFetch>[1] = 
   const user = userEvent.setup();
   const app = renderApp(path);
   await screen.findByRole("button", { name: "Menu" });
-  return { user, app };
+  return { user, app, setPhone };
 }
 
 const EVERYWHERE = ["Overview", "Runs", "New run", "Findings", "Series", "Compare", "Sources", "Suites", "Alerts", "Shared with me", "Admin", "Account"];
@@ -163,6 +163,42 @@ describe("the layout on a phone (spec 045)", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(more);
+  });
+
+  it("returns focus to the button that opened it even when the click did not focus it (Safari)", async () => {
+    await phone();
+    for (const name of ["Menu", "More"]) {
+      const opener = screen.getByRole("button", { name });
+      // A click as Safari makes it: the button is not focused by it.
+      act(() => (document.activeElement as HTMLElement | null)?.blur());
+      expect(document.activeElement).toBe(document.body);
+      fireEvent.click(opener);
+      const menu = screen.getByRole("dialog", { name: "Menu" });
+      expect(menu.contains(document.activeElement)).toBe(true);
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(opener);
+    }
+  });
+
+  it("does not open the menu again by itself after the window was wide in between", async () => {
+    const { user, setPhone } = await phone();
+    await user.click(screen.getByRole("button", { name: "Menu" }));
+    expect(screen.getByRole("dialog", { name: "Menu" })).toBeTruthy();
+
+    act(() => setPhone(false));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("navigation", { name: "Main" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Menu" })).toBeNull();
+
+    act(() => setPhone(true));
+    const button = screen.getByRole("button", { name: "Menu" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("false");
+    // It still opens when asked.
+    await user.click(button);
+    expect(screen.getByRole("dialog", { name: "Menu" })).toBeTruthy();
   });
 
   it("signs out from the menu", async () => {

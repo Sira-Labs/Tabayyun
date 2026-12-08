@@ -8,8 +8,9 @@
 // worker, that an offline reload renders the shell under the offline notice, and that at
 // 390 px no page of the spec's Behaviour 1 scrolls sideways. The page checks need a session
 // and data: run them against a local API in dev sign-in mode (TABAYYUN_AUTH_MODE=dev) filled
-// by deploy/examples/seed.py. Without a session they are reported as skipped and the script
-// fails. Not in CI, which has no browser. Uses the Playwright installed on the machine, which
+// by deploy/examples/seed.py, with a suite and an alert rule besides. Without a session, with
+// a list the script cannot read, with data missing or with a page that does not show its
+// content, the script fails and says which. Not in CI, which has no browser. Uses the Playwright installed on the machine, which
 // is not a dependency of the web app. Exit code 0 when every check passed.
 import { createRequire } from "node:module";
 
@@ -35,14 +36,31 @@ const skip = (name, why) => {
 /** The app has rendered something in its root: the shell is up. */
 const shellUp = (page) => page.waitForFunction(() => (document.getElementById("root")?.childElementCount ?? 0) > 0, null, { timeout: 15_000 });
 
-/** The page has settled: its heading is there and no "Loading…" is left (the live event
- * stream keeps a request open, so the network never goes idle). */
-async function settled(page) {
-  await page.waitForSelector("main h1, main h2, main [role=alert]", { timeout: 15_000 }).catch(() => undefined);
-  await page
-    .waitForFunction(() => !/Loading|Checking your session|Opening…/.test(document.querySelector("main")?.textContent ?? ""), null, { timeout: 10_000 })
-    .catch(() => undefined);
+/** Wait until `page` shows what the page at hand is expected to show: its heading, the
+ * content named by `ready`, no "Loading…" left, and no error state (an alert other than `says`). Returns null when it
+ * does, else why not: an error or loading screen must not be measured as if it were the
+ * page. (The live event stream keeps a request open, so the network never goes idle.) */
+async function ready(page, { heading, ready: selector, says }) {
+  const main = page.locator("main");
+  try {
+    await main.locator("h1").filter({ hasText: heading }).first().waitFor({ state: "visible", timeout: 15_000 });
+  } catch {
+    const found = await main.locator("h1").allTextContents().catch(() => []);
+    return `no heading ${heading}; h1: ${found.join(" | ") || "none"}`;
+  }
+  try {
+    await main.locator(selector).first().waitFor({ state: "visible", timeout: 15_000 });
+  } catch {
+    const alerts = await main.locator("[role=alert]").allTextContents().catch(() => []);
+    return `expected content did not appear (${selector})${alerts.length ? `; the page says: ${alerts.join(" | ")}` : ""}`;
+  }
+  const loading = () => /Loading|Checking your session|Opening…/.test(document.querySelector("main")?.textContent ?? "");
+  const stillLoading = await page.waitForFunction(`!(${loading})()`, null, { timeout: 10_000 }).then(() => false, () => true);
+  if (stillLoading) return "still loading after 10 s";
   await page.waitForTimeout(400);
+  // `says`: what the page says in an alert when nothing is wrong (compare, with no series chosen).
+  const alerts = (await main.locator("[role=alert]").allTextContents()).filter((text) => !says?.test(text));
+  return alerts.length ? `the page shows an error: ${alerts.join(" | ")}` : null;
 }
 
 const browser = await chromium.launch();
@@ -135,43 +153,69 @@ try {
   // ---- the app's pages, online: API answers come from the network ------------------------
   const me = await context.request.get(`${BASE}/api/auth/me`);
   const signedIn = me.ok();
+  const table = (name) => `[role=region][aria-label="${name}"] tbody tr`;
+  // Each page of Behaviour 1 with what it must show before it is measured: its heading and
+  // a piece of its content (`ready`, a Playwright selector inside <main>).
   const pages = [
-    ["overview", "/"],
-    ["findings", "/findings"],
-    ["series list", "/series"],
-    ["runs", "/runs"],
-    ["new run", "/runs/new"],
-    ["compare (empty)", "/compare"],
-    ["sources", "/sources"],
-    ["suites", "/suites"],
-    ["alerts", "/alerts"],
-    ["shared", "/shared"],
-    ["account", "/settings/account"],
-    ["admin members", "/admin?tab=members"],
-    ["admin workspaces", "/admin?tab=workspaces"],
-    ["admin teams", "/admin?tab=teams"],
-    ["admin publish", "/admin?tab=publish"],
-    ["admin shares", "/admin?tab=shares"],
-    ["admin audit", "/admin?tab=audit"],
+    { name: "overview", path: "/", heading: /^Overview$/, ready: table("Worst series, lowest value first") },
+    { name: "findings", path: "/findings", heading: /^Findings$/, ready: '[role=region][aria-label="Findings"] [role=row] a' },
+    { name: "series list", path: "/series", heading: /^Series$/, ready: table("Series by name") },
+    { name: "runs", path: "/runs", heading: /^Runs$/, ready: table("Runs, newest first") },
+    { name: "new run", path: "/runs/new", heading: /^New run$/, ready: "form input[type=file]" },
+    { name: "compare (empty)", path: "/compare", heading: /^Compare series$/, ready: '[aria-label="Series to compare"]', says: /^Choose at least 2 series to compare/ },
+    { name: "sources", path: "/sources", heading: /^Sources$/, ready: table("Sources by name") },
+    { name: "suites", path: "/suites", heading: /^Suites$/, ready: table("Suites, newest first") },
+    { name: "alerts", path: "/alerts", heading: /^Alerts$/, ready: table("Alert rules by name") },
+    // What was shared with the caller: an install's own user has nothing, the page is its empty state.
+    { name: "shared", path: "/shared", heading: /^Shared with me$/, ready: "h1 ~ *" },
+    { name: "account", path: "/settings/account", heading: /^Account$/, ready: 'h2:text-is("Signed-in devices")' },
+    { name: "admin members", path: "/admin?tab=members", heading: /^Admin$/, ready: 'h2:text-is("Members")' },
+    { name: "admin workspaces", path: "/admin?tab=workspaces", heading: /^Admin$/, ready: 'h2:text-is("New workspace")' },
+    { name: "admin teams", path: "/admin?tab=teams", heading: /^Admin$/, ready: 'h2:text-is("New team")' },
+    { name: "admin publish", path: "/admin?tab=publish", heading: /^Admin$/, ready: 'h2:text-is("Add a target")' },
+    { name: "admin shares", path: "/admin?tab=shares", heading: /^Admin$/, ready: 'h2:has-text("Shares of")' },
+    { name: "admin audit", path: "/admin?tab=audit", heading: /^Admin$/, ready: table("Audit events, newest first") },
   ];
   if (signedIn) {
-    const series = (await (await context.request.get(`${BASE}/api/series?limit=3`)).json()).items ?? [];
-    if (series[0]) pages.splice(3, 0, ["series detail", `/series/${series[0].id}`]);
-    if (series.length >= 2) pages.splice(7, 0, ["compare (two series)", `/compare?series=${series[0].id},${series[1].id}`]);
-    const runs = (await (await context.request.get(`${BASE}/api/runs?limit=1`)).json()).items ?? [];
-    if (runs[0]) pages.splice(6, 0, ["run report", `/runs/${runs[0].id}`]);
-    // The first source, suite and alert rule, where the install has one.
-    for (const [name, list, path] of [["source", "sources", "/sources/"], ["suite", "suites", "/suites/"], ["alert rule", "alerts", "/alerts/"]]) {
-      const first = ((await (await context.request.get(`${BASE}/api/${list}`)).json()).items ?? [])[0];
-      if (first) pages.push([`${name} detail`, path + first.id]);
+    // The data the pages need. A list that cannot be read, or holds too little, fails the
+    // check by name: a page that was not measured is not a page that passed.
+    const missing = [];
+    const fixture = async (what, path, atLeast, pagesLost) => {
+      const response = await context.request.get(BASE + path);
+      const items = response.ok() ? (await response.json().catch(() => ({}))).items : undefined;
+      if (Array.isArray(items) && items.length >= atLeast) return items;
+      const why = !response.ok() ? `GET ${path} answered ${response.status()}` : !Array.isArray(items) ? `GET ${path} has no items` : `${items.length} of ${atLeast} needed`;
+      missing.push(`${what} (${why}; not measured: ${pagesLost})`);
+      return null;
+    };
+    const series = await fixture("two series", "/api/series?limit=3", 2, "series detail, compare (two series)");
+    const runs = await fixture("a run", "/api/runs?limit=1", 1, "run report");
+    const sources = await fixture("a source", "/api/sources", 1, "source detail");
+    const suites = await fixture("a suite", "/api/suites", 1, "suites with rows, suite detail");
+    const rules = await fixture("an alert rule", "/api/alerts", 1, "alerts with rows, alert rule detail");
+    report(missing.length === 0, "the install has the data the pages need", missing.length ? `missing: ${missing.join("; ")}` : "two series, a run, a source, a suite, an alert rule");
+    const escape = (text) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
+    if (series) {
+      pages.push({ name: "series detail", path: `/series/${series[0].id}`, heading: escape(series[0].name), ready: "canvas" });
+      pages.push({ name: "compare (two series)", path: `/compare?series=${series[0].id},${series[1].id}`, heading: /^Compare .+ and /, ready: "canvas" });
     }
+    if (runs) pages.push({ name: "run report", path: `/runs/${runs[0].id}`, heading: /^Run /, ready: 'h2:has-text("Findings")' });
+    if (sources) pages.push({ name: "source detail", path: `/sources/${sources[0].id}`, heading: escape(sources[0].name), ready: 'h2:text-is("History")' });
+    if (suites) pages.push({ name: "suite detail", path: `/suites/${suites[0].id}`, heading: escape(suites[0].name), ready: 'h2:text-is("Run history")' });
+    if (rules) pages.push({ name: "alert rule detail", path: `/alerts/${rules[0].id}`, heading: escape(rules[0].name), ready: 'h2:text-is("Notifications")' });
 
     const wide = [];
     const checked = [];
     let small = [];
-    for (const [name, path] of pages) {
+    const notReady = [];
+    for (const expected of pages) {
+      const { name, path } = expected;
       await page.goto(BASE + path);
-      await settled(page);
+      const problem = await ready(page, expected);
+      if (problem) {
+        notReady.push(`${name}: ${problem}`);
+        continue;
+      }
       const size = await page.evaluate((width) => ({
         scroll: document.documentElement.scrollWidth,
         inner: window.innerWidth,
@@ -196,7 +240,8 @@ try {
         report(links >= 11, "the menu lists the destinations", `${links} links`);
       }
     }
-    report(wide.length === 0, `no sideways scroll at ${WIDTH} px on ${pages.length} pages`, wide.length ? wide.join("; ") : `scrollWidth = innerWidth = ${WIDTH}; scrollWidth: ${checked.join(", ")}`);
+    report(notReady.length === 0, `all ${pages.length} pages showed their content`, notReady.join("; "));
+    report(wide.length === 0 && checked.length > 0, `no sideways scroll at ${WIDTH} px on the ${checked.length} pages measured`, wide.length ? wide.join("; ") : `scrollWidth = innerWidth = ${WIDTH}; scrollWidth: ${checked.join(", ")}`);
     report(small.length === 0, "bar, Menu button and menu items are at least 44 px high", small.join(", "));
     const bar = await page.evaluate(() => {
       const nav = document.querySelector('nav[aria-label="Primary"]');
@@ -220,7 +265,8 @@ try {
     if (new URL(request.url()).pathname.startsWith("/api/")) failedApi.push(request.url());
   });
   await page.goto(`${BASE}/findings`);
-  await settled(page);
+  await shellUp(page);
+  await page.waitForTimeout(1500);
   const onlineCount = apiResponses.length;
   await context.setOffline(true);
   await page.reload();

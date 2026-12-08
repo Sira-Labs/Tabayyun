@@ -170,6 +170,23 @@ describe("the update notice (spec 045)", () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  it("shows for a version that was still installing when the page started to watch", () => {
+    // Another tab found the update: this one's registration has it under `installing` already,
+    // and no `updatefound` will be fired for it here.
+    const container = Object.assign(new EventTarget(), { controller: {} as ServiceWorker });
+    const worker = Object.assign(new EventTarget(), { state: "installing", postMessage: vi.fn() });
+    const registration = Object.assign(new EventTarget(), { waiting: null, installing: worker });
+    watchRegistration(registration as unknown as ServiceWorkerRegistration, container as unknown as ServiceWorkerContainer, vi.fn());
+    render(<UpdateNotice />);
+    expect(screen.queryByRole("status")).toBeNull();
+
+    worker.state = "installed";
+    act(() => void worker.dispatchEvent(new Event("statechange")));
+    expect(screen.getByRole("status").textContent).toContain("A new version of Tabayyun is ready.");
+    // Let go of the module's state.
+    act(() => void container.dispatchEvent(new Event("controllerchange")));
+  });
+
   it("shows nothing without a service worker", async () => {
     await account();
     expect(screen.queryByRole("status")).toBeNull();

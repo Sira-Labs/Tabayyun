@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useRouter, useRouterState } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ORG_ADMIN_ROLES } from "../admin";
 import { ApiError, api, apiGet } from "../api";
 import { authApi, signOut } from "../auth";
@@ -56,7 +56,17 @@ export function Layout() {
 
   const phone = useIsPhone();
   const [menuWanted, setMenuWanted] = useState(false);
+  // Leaving the phone layout closes the menu for good: it must not come back by itself when
+  // the window is narrow again (state adjusted while rendering, not in an effect).
+  if (!phone && menuWanted) setMenuWanted(false);
   const menuOpen = phone && menuWanted;
+  // The button the menu was opened with, to give focus back to: Safari does not focus a
+  // button that is clicked, so `document.activeElement` would not name it.
+  const opener = useRef<HTMLElement | null>(null);
+  const openMenu = (from: HTMLElement) => {
+    opener.current = from;
+    setMenuWanted(true);
+  };
   // Any navigation closes the menu, also one that was not a choice in it (back, a redirect).
   const router = useRouter();
   useEffect(() => router.subscribe("onBeforeNavigate", () => setMenuWanted(false)), [router]);
@@ -104,7 +114,7 @@ export function Layout() {
               className={`${navClass} min-h-11 border border-slate-300 dark:border-slate-700`}
               aria-expanded={menuOpen}
               aria-controls={MENU_ID}
-              onClick={() => setMenuWanted(true)}
+              onClick={(e) => openMenu(e.currentTarget)}
             >
               Menu
             </button>
@@ -195,11 +205,12 @@ export function Layout() {
         {version.isError && <span className="text-red-700 dark:text-red-400">API unreachable: {version.error.message}</span>}
         {version.data && `API ${version.data.version} · ${version.data.env}`}
       </footer>
-      {phone && <BottomBar menuOpen={menuOpen} onMore={() => setMenuWanted(true)} />}
+      {phone && <BottomBar menuOpen={menuOpen} onMore={openMenu} />}
       {menuOpen && (
         <Menu
           isAdmin={!!isAdmin}
           who={me.data ? `${me.data.user.display_name} · ${me.data.org.name}` : null}
+          returnTo={opener}
           onClose={() => setMenuWanted(false)}
           onSignOut={canSignOut ? doSignOut : undefined}
           signOutName={me.data?.user.display_name}

@@ -34,14 +34,16 @@ export function watchRegistration(
   container: ServiceWorkerContainer,
   reload: () => void = () => window.location.reload(),
 ) {
-  if (registration.waiting && container.controller) setWaiting(registration.waiting);
-  registration.addEventListener("updatefound", () => {
-    const worker = registration.installing;
-    if (!worker) return;
-    worker.addEventListener("statechange", () => {
+  const follow = (worker: ServiceWorker | null) => {
+    worker?.addEventListener("statechange", () => {
       if (worker.state === "installed" && container.controller) setWaiting(worker);
     });
-  });
+  };
+  if (registration.waiting && container.controller) setWaiting(registration.waiting);
+  // A worker that is already installing when the page starts to watch (another tab found
+  // the update first): its `updatefound` is over, its `installed` is still to come.
+  follow(registration.installing);
+  registration.addEventListener("updatefound", () => follow(registration.installing));
   container.addEventListener("controllerchange", () => {
     setWaiting(null);
     if (!reloadAsked) return;

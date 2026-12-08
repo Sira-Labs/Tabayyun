@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { InstallButton } from "../pwa/Notices";
 import { tabStops } from "./findings/Dialog";
 
@@ -28,17 +28,21 @@ const itemClass = `${menuButton} w-full`;
 const itemActive = "bg-slate-200 text-slate-900 dark:bg-slate-800 dark:text-white";
 
 /** The phone's menu (spec 045): every destination, the account, sign-out and "Install app".
- * A modal panel as the dialogs are: focus moves in and returns to the button that opened it,
+ * A modal panel as the dialogs are: focus moves in and returns to the button that opened it
+ * (`returnTo`, which the layout sets at the click),
  * Tab stays inside, Escape or a tap beside it closes it. The layout closes it on navigation. */
 export function Menu({
   isAdmin,
   who,
+  returnTo,
   onClose,
   onSignOut,
   signOutName,
 }: {
   isAdmin: boolean;
   who: ReactNode;
+  /** The button the menu was opened with; focus goes back to it on close. */
+  returnTo: RefObject<HTMLElement | null>;
   onClose: () => void;
   /** Absent where there is no sign-out (dev mode). */
   onSignOut?: () => void;
@@ -47,11 +51,12 @@ export function Menu({
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // The button that opened it, as the layout recorded it at the click, before this ran.
+    const opener = returnTo.current;
     const node = box.current;
     (tabStops(node)[0] ?? node)?.focus();
-    return () => before?.focus();
-  }, []);
+    return () => opener?.focus();
+  }, [returnTo]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape") {
@@ -156,7 +161,7 @@ const barActive = "text-teal-700 dark:text-teal-300";
 
 /** The phone's bottom bar (spec 045): the four places an operator goes to, and the menu.
  * Fixed above the home indicator; the layout pads the page so that nothing ends behind it. */
-export function BottomBar({ menuOpen, onMore }: { menuOpen: boolean; onMore: () => void }) {
+export function BottomBar({ menuOpen, onMore }: { menuOpen: boolean; onMore: (from: HTMLElement) => void }) {
   return (
     <nav
       aria-label="Primary"
@@ -188,7 +193,7 @@ export function BottomBar({ menuOpen, onMore }: { menuOpen: boolean; onMore: () 
           </Link>
         </li>
         <li>
-          <button type="button" className={barItem} aria-expanded={menuOpen} aria-controls={MENU_ID} onClick={onMore}>
+          <button type="button" className={barItem} aria-expanded={menuOpen} aria-controls={MENU_ID} onClick={(e) => onMore(e.currentTarget)}>
             <Icon name="more" />
             More
           </button>
