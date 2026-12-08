@@ -29,11 +29,11 @@ for user-facing stories, a screenshot or curl transcript in the PR.
 
 ## Milestones
 
-| Milestone | Sprints | Original plan | Forecast (2026-11-15) | Exit criteria |
+| Milestone | Sprints | Original plan | Forecast (2026-12-08) | Exit criteria |
 |---|---|---|---|---|
-| **R1 core, release 0.1** | 5–13 | 21 Nov 2026 | feature-complete 11–24 Dec; release when the pilot install is validated | 30 checks; persisted runs, findings, scores; PI Web API and OPC UA connectors; Google login, workspace RBAC; overview, series detail, findings inbox; alerts; corrections with lineage and a corrected layer; share links; pilot install on Hetzner; ≥95 % of injected faults detected at ≤2 % false positives per check |
-| **R2 domain depth** | 14–18 | 26 Dec 2026 | 2–26 Jan 2027 | metering, PV, wind, grid, oil and gas packs; RepairFlows with regulatory estimation; write-back; public benchmark corpus |
-| **R3 platform, release 1.0** | 19–22 | 23 Jan 2027 | 15 Jan – 15 Feb 2027 | enterprise SSO and SCIM, API tokens, embeds, fleet baselines, multi-node workers, more connectors, SOC 2 pack, licensing |
+| **R1 core, release 0.1** | 5–13 | 21 Nov 2026 | feature-complete 15–24 Dec; release when the pilot install is validated | 30 checks; persisted runs, findings, scores; PI Web API and OPC UA connectors; Google login, workspace RBAC; overview, series detail, findings inbox; alerts; corrections with lineage and a corrected layer; share links; pilot install on Hetzner; ≥95 % of injected faults detected at ≤2 % false positives per check |
+| **R2 domain depth** | 14–18 | 26 Dec 2026 | 6–26 Jan 2027 | metering, PV, wind, grid, oil and gas packs; RepairFlows with regulatory estimation; write-back; public benchmark corpus |
+| **R3 platform, release 1.0** | 19–22 | 23 Jan 2027 | 19 Jan – 15 Feb 2027 | enterprise SSO and SCIM, API tokens, embeds, fleet baselines, multi-node workers, more connectors, SOC 2 pack, licensing |
 
 A forecast window is software scope only. Items that wait on people or third parties (the
 pilot site, an external pen test, test tenants, store accounts) do not compress with it;
@@ -64,7 +64,7 @@ fit: one went to the red audits, the next delivered the dependency migration and
 **Sprint 12 ended on 8 Dec 2026.** Its six stories merged in seven nights (1–8 Dec; one of them
 also took two RustSec advisories and three Dependabot updates): a story a night, as forecast.
 Sprint 13 has seven stories, so its early end is 15 Dec and its window 15–24 Dec; the later
-bars move by the same four days at their early ends, the late ends of the table stand.
+bars and the early ends in both tables move by the same four days; the late ends stand.
 
 ```mermaid
 gantt
@@ -121,15 +121,15 @@ The chart is the table below drawn on a calendar; when a sprint ends, update bot
 | 11 | corrections v1 | 1–7 Nov | done 1 Dec (v0.5.0) | |
 | 12 | sharing and the energy pack | 8–14 Nov | done 8 Dec (v0.6.0; six stories in seven nights, one night's upkeep) | #140–#143, #148 and the spec 045 pull request |
 | 13 | hardening and release 0.1 | 15–21 Nov | 15–24 Dec | |
-| 14 | metering pack and RepairFlows | 22–28 Nov | 16 Dec 2026 – 1 Jan 2027 | |
-| 15 | PV and wind packs | 29 Nov – 5 Dec | 19 Dec 2026 – 5 Jan 2027 | |
-| 16 | oil and gas pack 1 | 6–12 Dec | 24 Dec 2026 – 13 Jan 2027 | |
-| 17 | oil and gas pack 2 | 13–19 Dec | 29 Dec 2026 – 20 Jan 2027 | |
-| 18 | grid pack, write-back, benchmark corpus | 20–26 Dec | 2–26 Jan 2027 | |
-| 19 | enterprise identity | 27 Dec – 2 Jan | 6 Jan – 1 Feb 2027 | |
-| 20 | fleet baselines and scale | 3–9 Jan | 9 Jan – 6 Feb 2027 | |
-| 21 | connectors and mobile | 10–16 Jan | 12 Jan – 10 Feb 2027 | |
-| 22 | compliance and release 1.0 | 17–23 Jan | 15 Jan – 15 Feb 2027 | |
+| 14 | metering pack and RepairFlows | 22–28 Nov | 20 Dec 2026 – 1 Jan 2027 | |
+| 15 | PV and wind packs | 29 Nov – 5 Dec | 23 Dec 2026 – 5 Jan 2027 | |
+| 16 | oil and gas pack 1 | 6–12 Dec | 28 Dec 2026 – 13 Jan 2027 | |
+| 17 | oil and gas pack 2 | 13–19 Dec | 2–20 Jan 2027 | |
+| 18 | grid pack, write-back, benchmark corpus | 20–26 Dec | 6–26 Jan 2027 | |
+| 19 | enterprise identity | 27 Dec – 2 Jan | 10 Jan – 1 Feb 2027 | |
+| 20 | fleet baselines and scale | 3–9 Jan | 13 Jan – 6 Feb 2027 | |
+| 21 | connectors and mobile | 10–16 Jan | 16 Jan – 10 Feb 2027 | |
+| 22 | compliance and release 1.0 | 17–23 Jan | 19 Jan – 15 Feb 2027 | |
 
 ## Owner and external dependencies
 

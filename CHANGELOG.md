@@ -11,7 +11,8 @@ All notable changes to this project are documented here. The format follows
 Sprint 12: sharing and the energy pack. Results can be shared with people, teams or by a link
 that shows one thing and nothing else; the catalogue's 30 checks are all built, with metering,
 PV and wind checks measured on public data; the app works on a phone and can be installed.
-The patch releases v0.5.1 to v0.5.8 carried these changes to staging as they merged.
+The patch releases v0.5.1 to v0.5.8 carried the sprint's earlier changes to staging as they
+merged; the phone layout and the installable app arrive with this release.
 
 ### Added
 - Phone layout and installable app (spec 045, ADR-0024): below 768 px the navigation is a
