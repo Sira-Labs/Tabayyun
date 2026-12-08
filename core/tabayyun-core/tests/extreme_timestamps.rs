@@ -180,6 +180,58 @@ fn pv_checks_survive_extreme_timestamps() {
     }
 }
 
+#[test]
+fn plant_checks_survive_extreme_timestamps() {
+    // The checks of spec 044: the days and positions of the daily curve of a PV plant, with and
+    // without a location, and the grid and wind-speed bins of a turbine group.
+    let plant = ["energy.pv.clipping", "energy.wind.power_curve_outlier"];
+    let narrowest = serde_json::json!({
+        "min_duration": "", "min_days": 1, "min_flat": "1ns", "power_min": 1e-9, "slope_max": 1e9,
+        "min_bin": 1, "bin_width": 1e-9, "k": 1e-9,
+    });
+    let member = |id: &str, role| GroupMember { series_id: id.into(), role };
+    let turbine = SeriesGroup {
+        id: "wt".into(),
+        name: "WT".into(),
+        kind: GroupKind::Turbine,
+        members: vec![member("p", MemberRole::Power), member("w", MemberRole::WindSpeed)],
+        params: serde_json::Value::Null,
+    };
+    for (name, ts) in layouts() {
+        for location in [None, Some((48.1, 11.6)), Some((-90.0, 180.0)), Some((90.0, -180.0))] {
+            let mut power = frame("p", ts.clone(), 0.0);
+            power.meta.unit = Some("kW".into());
+            power.meta.ac_capacity = Some(60.0);
+            (power.meta.latitude, power.meta.longitude) = (location.map(|l| l.0), location.map(|l| l.1));
+            let mut wind = frame("w", ts.clone(), 0.5);
+            wind.meta.unit = Some("m/s".into());
+            let frames = [power, wind];
+            for params in [serde_json::Value::Null, narrowest.clone()] {
+                let configs: Vec<CheckConfig> = plant
+                    .iter()
+                    .map(|id| CheckConfig { id: id.to_string(), params: params.clone(), enabled: true })
+                    .collect();
+                for ctx in [
+                    CheckContext::from_frame(&frames[0]),
+                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                ] {
+                    let groups = std::slice::from_ref(&turbine);
+                    let out = Registry::run_multi(&configs, &frames, &BTreeMap::new(), groups, &ctx)
+                        .unwrap_or_else(|e| panic!("{name} at {location:?}: {e}"));
+                    for (id, o) in &out.per_series {
+                        assert_windows(&format!("{name}: {id}"), &o.findings);
+                        assert!(
+                            o.skipped.iter().all(|s| s.1 == "not a power series"),
+                            "{name}: {:?}",
+                            o.skipped
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Checks that report findings on a series.
 fn firing(ts: Vec<i64>, values: Vec<f64>) -> std::collections::BTreeSet<String> {
     let f = SeriesFrame::with_default_quality(SeriesMeta::new("x"), ts, values).unwrap();

@@ -40,6 +40,9 @@ LOCATION_KEYS = {"latitude": 90.0, "longitude": 180.0}
 # horizontal, direct normal, diffuse horizontal or in the plane of the array (spec 043).
 COMPONENT_KEY = "irradiance_component"
 IRRADIANCE_COMPONENTS = ("ghi", "dni", "dhi", "poa")
+# Key of a series' `metadata` object that holds the AC capacity of the PV plant a power series
+# belongs to, in the series' unit, above 0 (ADR-0023): the clipping check runs on series with it.
+CAPACITY_KEY = "ac_capacity"
 # Upload form fields that are series facts: saved on the series when a run succeeds.
 UPLOAD_METADATA_FIELDS = ("unit", "physical_min", "physical_max")
 # Series columns a PATCH may set.
@@ -157,6 +160,38 @@ def validate_irradiance_component(metadata: Mapping[str, Any]) -> None:
         raise MetadataError(f"metadata.{COMPONENT_KEY}", f"must be one of {', '.join(IRRADIANCE_COMPONENTS)}")
 
 
+def validate_capacity(metadata: Mapping[str, Any]) -> None:
+    """`ac_capacity` of a metadata object, when present: a finite number above 0.
+
+    Raises MetadataError naming the key (`metadata.ac_capacity`).
+    """
+    if CAPACITY_KEY not in metadata:
+        return
+    field, value = f"metadata.{CAPACITY_KEY}", metadata[CAPACITY_KEY]
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise MetadataError(field, "must be a number above 0")
+    try:
+        # An integer may be too large for a float (JSON allows 10**400): the core takes floats.
+        number = float(value)
+    except OverflowError:
+        raise MetadataError(field, "must be a number above 0, and not too large for a float") from None
+    if not math.isfinite(number) or number <= 0:
+        raise MetadataError(field, "must be a number above 0")
+
+
+def capacity_of(metadata: Any) -> float | None:
+    """The AC capacity of a stored metadata object, or None when it holds no valid one (as
+    `location_of`: a stored value that would be refused on write is absent, and the clipping
+    check is skipped as missing metadata rather than the run failed)."""
+    if not isinstance(metadata, dict) or CAPACITY_KEY not in metadata:
+        return None
+    try:
+        validate_capacity(metadata)
+    except MetadataError:
+        return None
+    return float(metadata[CAPACITY_KEY])
+
+
 def irradiance_component_of(metadata: Any) -> core.IrradianceComponent | None:
     """The irradiance component of a stored metadata object, or None when it names no valid one
     (as `location_of`: stored objects are not trusted to be valid)."""
@@ -228,7 +263,8 @@ def meta_for_core(external_id: str, values: Mapping[str, Any]) -> core.SeriesMet
     """The core's series metadata from merged values; absent fields are derived by the core.
 
     The site's location comes from the keys `latitude` and `longitude` of the series'
-    `metadata` object (ADR-0022), the irradiance component from its key `irradiance_component`.
+    `metadata` object (ADR-0022), the irradiance component from its key `irradiance_component`,
+    the plant's AC capacity from its key `ac_capacity` (ADR-0023).
     """
     latitude, longitude = location_of(values.get("metadata")) or (None, None)
     return core.SeriesMetaIn(
@@ -244,6 +280,7 @@ def meta_for_core(external_id: str, values: Mapping[str, Any]) -> core.SeriesMet
         latitude=latitude,
         longitude=longitude,
         irradiance_component=irradiance_component_of(values.get("metadata")),
+        ac_capacity=capacity_of(values.get("metadata")),
     )
 
 
@@ -491,6 +528,7 @@ async def patch_series(
         validate_metadata_blob(changes["metadata"])
         validate_location(changes["metadata"])
         validate_irradiance_component(changes["metadata"])
+        validate_capacity(changes["metadata"])
     validate_limits({**_values(series), **changes}, changed=list(changes))
     for field, value in changes.items():
         setattr(series, "metadata_" if field == "metadata" else field, value)

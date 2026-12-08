@@ -69,6 +69,10 @@ pub struct SeriesMeta {
     /// take it for global horizontal irradiance).
     #[serde(default)]
     pub irradiance_component: Option<IrradianceComponent>,
+    /// AC capacity of the plant the series belongs to, in the series' unit, above 0
+    /// (ADR-0023). It is what says "this power series is a PV plant's" to the clipping check.
+    #[serde(default)]
+    pub ac_capacity: Option<f64>,
 }
 
 impl SeriesMeta {
@@ -79,14 +83,30 @@ impl SeriesMeta {
     /// The site's `(latitude, longitude)` when the metadata carries both, in range.
     pub fn location(&self) -> Option<(f64, f64)> {
         match (self.latitude, self.longitude) {
-            (Some(lat), Some(lon)) if self.validate().is_ok() => Some((lat, lon)),
+            (Some(lat), Some(lon)) if self.validate_location().is_ok() => Some((lat, lon)),
             _ => None,
         }
     }
 
+    /// The plant's AC capacity when the metadata carries one that is a number above 0.
+    pub fn capacity(&self) -> Option<f64> {
+        self.ac_capacity.filter(|c| c.is_finite() && *c > 0.0)
+    }
+
     /// What the metadata must hold wherever it enters the core: latitude and longitude come
-    /// together, as numbers within −90..90 and −180..180.
+    /// together, as numbers within −90..90 and −180..180; a capacity is a number above 0.
     pub fn validate(&self) -> Result<()> {
+        self.validate_location()?;
+        if self.ac_capacity.is_some() && self.capacity().is_none() {
+            return Err(Error::InvalidFrame(format!(
+                "series {}: ac_capacity must be a number above 0",
+                self.id
+            )));
+        }
+        Ok(())
+    }
+
+    fn validate_location(&self) -> Result<()> {
         let bad = |reason: &str| Err(Error::InvalidFrame(format!("series {}: {reason}", self.id)));
         match (self.latitude, self.longitude) {
             (None, None) => Ok(()),
@@ -510,6 +530,39 @@ mod tests {
         assert!(
             serde_json::from_str::<SeriesMeta>(r#"{"id": "pv", "irradiance_component": "tilted"}"#).is_err()
         );
+    }
+
+    #[test]
+    fn capacity_is_a_number_above_0() {
+        let meta = |capacity: Option<f64>| SeriesMeta { ac_capacity: capacity, ..SeriesMeta::new("pv") };
+        assert_eq!(meta(None).capacity(), None);
+        assert!(meta(None).validate().is_ok());
+        assert_eq!(meta(Some(100.0)).capacity(), Some(100.0));
+        assert_eq!(meta(Some(1e-9)).capacity(), Some(1e-9));
+        for bad in [0.0, -5.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let m = meta(Some(bad));
+            assert_eq!(m.capacity(), None, "{bad}");
+            let err = SeriesFrame::with_default_quality(m, vec![1], vec![1.0]).unwrap_err();
+            assert!(
+                matches!(err, Error::InvalidFrame(_))
+                    && err.to_string().contains("ac_capacity must be a number above 0"),
+                "{err}"
+            );
+        }
+        // A capacity that is refused does not take the location with it, and the other way round.
+        let mut m = meta(Some(-1.0));
+        (m.latitude, m.longitude) = (Some(48.1), Some(11.6));
+        assert_eq!(m.location(), Some((48.1, 11.6)));
+        let mut m = meta(Some(80.0));
+        m.latitude = Some(48.1);
+        assert_eq!((m.location(), m.capacity()), (None, Some(80.0)));
+        assert!(m.validate().is_err());
+        // The key reads from JSON, defaults to none and is written back.
+        let m: SeriesMeta = serde_json::from_str(r#"{"id": "pv", "ac_capacity": 250}"#).unwrap();
+        assert_eq!(m.capacity(), Some(250.0));
+        assert_eq!(serde_json::to_value(&m).unwrap()["ac_capacity"], 250.0);
+        assert_eq!(serde_json::from_str::<SeriesMeta>(r#"{"id": "pv"}"#).unwrap().ac_capacity, None);
+        assert!(serde_json::from_str::<SeriesMeta>(r#"{"id": "pv", "ac_capacity": "big"}"#).is_err());
     }
 
     #[test]

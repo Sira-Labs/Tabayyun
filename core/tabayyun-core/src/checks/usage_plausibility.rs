@@ -86,7 +86,9 @@ fn is_metering(frame: &SeriesFrame) -> bool {
 }
 
 impl UsagePlausibility {
-    fn validate(&self) -> Result<i64> {
+    /// Needs no series: the registry calls it when the check is built, so that a
+    /// configuration the check would refuse is not saved.
+    pub(crate) fn validate(&self) -> Result<i64> {
         let invalid = |reason: &str| Error::InvalidParams { check: ID.into(), reason: reason.into() };
         if !(self.zeros_quantile > 0.0 && self.zeros_quantile <= 1.0) {
             return Err(invalid("zeros_quantile must be above 0 and at most 1"));

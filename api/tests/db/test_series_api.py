@@ -140,6 +140,18 @@ async def test_patch_partial_update(client):
         ({"metadata": {"irradiance_component": None}}, "metadata.irradiance_component"),
         ({"metadata": {"irradiance_component": ["ghi"]}}, "metadata.irradiance_component"),
         ({"metadata": {"irradiance_component": "GHI"}}, "metadata.irradiance_component"),
+        # Spec 044: a capacity is a number above 0 that a float can hold.
+        ({"metadata": {"ac_capacity": 0}}, "metadata.ac_capacity"),
+        ({"metadata": {"ac_capacity": -5.5}}, "metadata.ac_capacity"),
+        ({"metadata": {"ac_capacity": "100"}}, "metadata.ac_capacity"),
+        ({"metadata": {"ac_capacity": None}}, "metadata.ac_capacity"),
+        ({"metadata": {"ac_capacity": True}}, "metadata.ac_capacity"),
+        ({"metadata": {"ac_capacity": [100]}}, "metadata.ac_capacity"),
+        ({"metadata": {"ac_capacity": 10**400}}, "metadata.ac_capacity"),
+        (
+            {"metadata": {"latitude": 48.1, "longitude": 11.6, "ac_capacity": -(10**400)}},
+            "metadata.ac_capacity",
+        ),
     ],
 )
 async def test_patch_partial_update_and_validation(client, body, field):
@@ -198,7 +210,11 @@ async def test_location_in_metadata_is_stored_and_reaches_the_core(client):
     assert (await client.get(f"/api/series/{series_id}")).json()["metadata"] == site
 
     skipped, findings = pv(await run_again())
-    assert [s["check_id"] for s in skipped] == ["energy.pv.irradiance_limits"]
+    # (Clipping, spec 044, is for a plant that states its capacity.)
+    assert [(s["check_id"], s["missing"]) for s in skipped] == [
+        ("energy.pv.irradiance_limits", "not an irradiance series"),
+        ("energy.pv.clipping", "ac_capacity"),
+    ]
     [shift] = findings
     assert shift["check_id"] == "energy.pv.time_shift"
     assert (shift["dimension"], shift["severity"]) == ("integrity", "critical")
@@ -212,6 +228,112 @@ async def test_location_in_metadata_is_stored_and_reaches_the_core(client):
     assert r.status_code == 200
     skipped, _ = pv(await run_again())
     assert {"check_id": "energy.pv.time_shift", "missing": "latitude"} in skipped
+
+
+def clipped_pv_csv(days: int = 12, *, cut: float = 80.0) -> bytes:
+    """Half-hourly PV power of a plant of 100 kW: a half sine of 12 hours around noon UTC, cut
+    off at `cut` kW."""
+    rows = ["ts,value"]
+    for i in range(days * 48):
+        ts = HOUR0 + timedelta(minutes=30 * i)
+        dc = 100 * max(0.0, math.sin(((i % 48) / 2 - 6) / 12 * math.pi))
+        rows.append(f"{ts.isoformat()},{min(dc, cut):.4f}")
+    return ("\n".join(rows) + "\n").encode()
+
+
+async def test_capacity_in_metadata_is_stored_and_reaches_the_core(client):
+    """Spec 044: `ac_capacity` of a series' `metadata` object is the AC capacity of the plant.
+    Without it the clipping check is skipped by name; with it the next run finds the level the
+    inverters cut the power at."""
+
+    def clipping(run: dict) -> tuple[list[dict], list[dict]]:
+        skipped = [s for s in run["stats"]["skipped_checks"] if s["check_id"] == "energy.pv.clipping"]
+        return skipped, [f for f in run["findings"] if f["check_id"] == "energy.pv.clipping"]
+
+    async def run_again() -> dict:
+        run = await _upload(client, "plant", clipped_pv_csv(), unit="kW")
+        r = await client.get("/api/findings", params={"series_id": series_id, "status": "all"})
+        return run | {"findings": [f for f in r.json()["items"] if f["last_run_id"] == run["id"]]}
+
+    series_id = await _series_id(client, await _upload(client, "plant", clipped_pv_csv(), unit="kW"))
+    skipped, findings = clipping(await run_again())
+    assert findings == []
+    assert skipped == [{"check_id": "energy.pv.clipping", "missing": "ac_capacity"}]
+
+    plant = {"ac_capacity": 100, "tag": "PV-1"}
+    r = await client.patch(f"/api/series/{series_id}", json={"metadata": plant})
+    assert r.status_code == 200, r.text
+    assert r.json()["metadata"] == plant
+    # A capacity that is refused leaves the stored one alone.
+    r = await client.patch(f"/api/series/{series_id}", json={"metadata": {"ac_capacity": 0}})
+    assert r.status_code == 422
+    assert r.json()["detail"][0]["loc"] == ["body", "metadata.ac_capacity"]
+    assert "must be a number above 0" in r.json()["detail"][0]["msg"]
+    r = await client.patch(f"/api/series/{series_id}", json={"metadata": {"ac_capacity": 10**400}})
+    assert r.status_code == 422
+    assert "too large for a float" in r.json()["detail"][0]["msg"]
+    assert (await client.get(f"/api/series/{series_id}")).json()["metadata"] == plant
+
+    skipped, findings = clipping(await run_again())
+    assert skipped == []
+    [found] = findings
+    assert (found["dimension"], found["severity"]) == ("plausibility", "low")
+    evidence = found["evidence"]
+    assert evidence["level"] == pytest.approx(80.0) and evidence["level_share"] == pytest.approx(0.8)
+    assert (evidence["ac_capacity"], evidence["days"]) == (100.0, 12)
+    assert evidence["clipped_samples"] == evidence["unflagged_samples"] == 12 * 11
+    assert "Power is cut off at 80 kW" in found["summary"] and "not flagged" in found["summary"]
+    # Without the key the series is no plant's again.
+    r = await client.patch(f"/api/series/{series_id}", json={"metadata": {"tag": "PV-1"}})
+    assert r.status_code == 200
+    skipped, _ = clipping(await run_again())
+    assert skipped == [{"check_id": "energy.pv.clipping", "missing": "ac_capacity"}]
+
+
+def test_meta_for_core_reads_the_capacity_and_ignores_a_stored_one_that_is_not_valid():
+    """Rows written before the key was validated may hold anything: such a capacity is none,
+    and the clipping check is skipped rather than the run failed."""
+    from tabayyun.services import series as series_service
+    from tabayyun.services.series import MetadataError
+
+    def capacity(metadata: object) -> float | None:
+        return series_service.meta_for_core("s", {"metadata": metadata}).ac_capacity
+
+    assert capacity({"ac_capacity": 100, "pi_web_api": {"x": 1}}) == 100.0
+    assert capacity({"ac_capacity": 0.5}) == 0.5
+    assert capacity({"ac_capacity": 10**300}) == 1e300
+    for stored in (
+        None,
+        {},
+        {"ac_capacity": 0},
+        {"ac_capacity": -3},
+        {"ac_capacity": "100"},
+        {"ac_capacity": None},
+        {"ac_capacity": True},
+        {"ac_capacity": float("nan")},
+        {"ac_capacity": float("inf")},
+        {"ac_capacity": 10**400},
+        {"ac_capacity": -(10**400)},
+        ["ac_capacity"],
+    ):
+        assert capacity(stored) is None, stored
+        if isinstance(stored, dict) and stored:
+            with pytest.raises(MetadataError) as refused:
+                series_service.validate_capacity(stored)
+            assert refused.value.field == "metadata.ac_capacity"
+    series_service.validate_capacity({"ac_capacity": 2.5})
+    series_service.validate_capacity({"latitude": 1})
+    # The capacity does not depend on the location, and the other way round.
+    meta = series_service.meta_for_core(
+        "s", {"metadata": {"ac_capacity": 80, "latitude": 95, "longitude": 0}}
+    )
+    assert (meta.ac_capacity, meta.latitude, meta.longitude) == (80.0, None, None)
+    meta = series_service.meta_for_core("s", {"metadata": {"ac_capacity": -1, "latitude": 5, "longitude": 0}})
+    assert (meta.ac_capacity, meta.latitude, meta.longitude) == (None, 5.0, 0.0)
+    dumped = series_service.meta_for_core("s", {"metadata": {"ac_capacity": 80}}).model_dump(
+        exclude_none=True
+    )
+    assert dumped["ac_capacity"] == 80.0 and "latitude" not in dumped
 
 
 def test_meta_for_core_reads_the_location_and_ignores_a_stored_one_that_is_not_valid():

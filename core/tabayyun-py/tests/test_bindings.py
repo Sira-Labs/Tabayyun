@@ -478,11 +478,126 @@ def test_run_checks_multi_with_location_and_an_irradiance_group():
         tc.run_checks_multi(tables, metas, [dict(group, members=members)], configs=configs)
 
 
+def test_run_checks_multi_with_a_capacity_and_a_turbine_group():
+    """Spec 044: a PV plant of 100 kW that its inverters cut at 80 kW, twelve days, with the capacity in the
+    metas; and a turbine on its curve that gives no power for an hour at 8 m/s."""
+    t0 = 1_717_200_000 * 10**9  # 2024-06-01T00:00Z
+    day, step = 86400 * 10**9, 600 * 10**9
+    ts, dc = _daily_curve(t0, 12, 720, 100.0)
+    pv = [min(v, 80.0) for v in dc]
+    wind = [8.5 + 5.5 * math.sin(math.tau * i / 97) for i in range(len(ts))]
+    at = 2 * 144 + 12
+    wind[at : at + 6] = [8.0] * 6
+    power = [2000.0 * min(max((w - 3) / 9, 0.0), 1.0) ** 3 for w in wind]
+    power[at : at + 6] = [0.0] * 6
+    tables = {"pv": _ns_table(ts, pv), "p": _ns_table(ts, power), "w": _ns_table(ts, wind)}
+    metas = {
+        "pv": {"id": "pv", "unit": "kW", "ac_capacity": 100.0},
+        "p": {"id": "p", "name": "WT 1 power", "unit": "kW"},
+        "w": {"id": "w", "name": "WT 1 wind speed", "unit": "m/s"},
+    }
+    group = {
+        "id": "g-wt1",
+        "name": "WT 1",
+        "kind": "turbine",
+        "members": [{"series_id": "p", "role": "power"}, {"series_id": "w", "role": "wind_speed"}],
+    }
+    configs = [{"id": "energy.pv.clipping"}, {"id": "energy.wind.power_curve_outlier"}]
+    out = tc.run_checks_multi(tables, metas, [group], configs=configs)
+    assert out["groups_skipped"] == []
+    (clipping,) = out["reports"]["pv"]["findings"]
+    assert (clipping["check_id"], clipping["dimension"], clipping["severity"]) == (
+        "energy.pv.clipping",
+        "plausibility",
+        "low",
+    )
+    assert clipping["window"] == {"start": t0, "end": t0 + 12 * day}
+    evidence = clipping["evidence"]
+    assert evidence["level"] == pytest.approx(80.0) and evidence["level_share"] == pytest.approx(0.8)
+    assert (evidence["ac_capacity"], evidence["days"]) == (100.0, 12)
+    assert evidence["clipped_samples"] == evidence["unflagged_samples"] > 12 * 20
+    assert set(evidence) == {
+        "level",
+        "level_share",
+        "ac_capacity",
+        "days",
+        "clipped_samples",
+        "unflagged_samples",
+        "longest_minutes",
+        "flat_top_from",
+        "flat_top_to",
+        "from",
+        "to",
+    }
+    metrics = [m for m in out["reports"]["pv"]["metrics"] if m["check_id"] == "energy.pv.clipping"]
+    assert [m["name"] for m in metrics] == ["clipped_share"] * 12 + ["clipping_level"]
+    assert all(m["value"] > 0.3 for m in metrics[:12]) and metrics[-1]["value"] == pytest.approx(80.0)
+    (stopped,) = out["reports"]["p"]["findings"]
+    assert (stopped["check_id"], stopped["severity"]) == ("energy.wind.power_curve_outlier", "medium")
+    assert stopped["window"] == {"start": t0 + at * step, "end": t0 + (at + 6) * step}
+    assert stopped["evidence"] == {
+        "group_id": "g-wt1",
+        "group_name": "WT 1",
+        "members": ["p", "w"],
+        "rule": "stopped",
+        "samples": 6,
+        "from": t0 + at * step,
+        "to": t0 + (at + 6) * step,
+        "rated_power": 2000.0,
+        "wind_speed_mean": 8.0,
+        "cut_in": 3.0,
+        "cut_out": 25.0,
+        "unflagged_samples": 6,
+    }
+    assert stopped["summary"].startswith("WT 1 power gives no power for 1h from 2024-06-03 02:00Z")
+    names = {m["name"] for m in out["reports"]["p"]["metrics"] if m["check_id"] == stopped["check_id"]}
+    assert names == {"off_curve_share", "stopped_minutes"}
+    assert out["reports"]["w"]["findings"] == []
+    # The clipping check is skipped by name on the series that are no PV plant's.
+    assert out["reports"]["p"]["skipped"] == [{"check_id": "energy.pv.clipping", "missing": "ac_capacity"}]
+    assert out["reports"]["w"]["skipped"] == [{"check_id": "energy.pv.clipping", "missing": "not a power series"}]
+    # Without the capacity the plant is skipped the same way; the same plant without clipping passes.
+    report = tc.run_checks(tables["pv"], {"id": "pv", "unit": "kW"}, configs=configs[:1])
+    assert report["findings"] == []
+    assert report["skipped"] == [{"check_id": "energy.pv.clipping", "missing": "ac_capacity"}]
+    report = tc.run_checks(_ns_table(ts, dc), metas["pv"], configs=configs[:1])
+    assert report["findings"] == [] and report["skipped"] == []
+    assert {m["value"] for m in report["metrics"]} == {0.0}
+    # A capacity that is no number above 0 is refused wherever a frame is built.
+    for bad in (0, -5.0):
+        with pytest.raises(ValueError, match="ac_capacity must be a number above 0"):
+            tc.run_checks(tables["pv"], {"id": "pv", "unit": "kW", "ac_capacity": bad})
+    for bad in (float("nan"), float("inf")):  # no JSON numbers: refused before the frame is built
+        with pytest.raises(ValueError):
+            tc.run_checks(tables["pv"], {"id": "pv", "unit": "kW", "ac_capacity": bad})
+    with pytest.raises(ValueError, match="expected f64"):
+        tc.run_checks_multi(tables, dict(metas, pv={"id": "pv", "ac_capacity": "big"}))
+    # The group's params set the turbine: with a cut-out below 8 m/s no power there is what it does.
+    quiet = tc.run_checks_multi(tables, metas, [dict(group, params={"cut_out": 7.5})], configs=configs)
+    assert quiet["reports"]["p"]["findings"] == []
+    with pytest.raises(ValueError, match="rated_power must be a number above 0"):
+        tc.run_checks_multi(tables, metas, [dict(group, params={"rated_power": 0})], configs=configs)
+    # A member in another unit: the check is skipped for the group with the member's name and unit.
+    other = dict(metas, w={"id": "w", "name": "WT 1 wind speed", "unit": "km/h"})
+    out = tc.run_checks_multi(tables, other, [group], configs=configs)
+    assert out["reports"]["p"]["findings"] == []
+    assert {"check_id": stopped["check_id"], "missing": "WT 1 wind speed is in km/h, not m/s"} in out["reports"]["p"][
+        "skipped"
+    ]
+    # A turbine group takes one power and one wind-speed series, and nothing else.
+    with pytest.raises(ValueError, match="exactly one power and one wind_speed"):
+        members = [{"series_id": "p", "role": "power"}, {"series_id": "pv", "role": "power"}]
+        tc.run_checks_multi(tables, metas, [dict(group, members=members)], configs=configs)
+    with pytest.raises(ValueError, match="`power` and `wind_speed` only"):
+        members = [{"series_id": "p", "role": "power"}, {"series_id": "w", "role": "member"}]
+        tc.run_checks_multi(tables, metas, [dict(group, members=members)], configs=configs)
+
+
 def test_check_catalogue_and_validate_configs():
     catalogue = tc.check_catalogue()
-    assert [c["id"] for c in catalogue][:24] == tc.builtin_checks()
-    assert len(catalogue) == 30 and {c["scope"] for c in catalogue[24:]} == {"group"}
-    assert {c["scope"] for c in catalogue[:24]} == {"series"}
+    assert [c["id"] for c in catalogue][:25] == tc.builtin_checks()
+    assert len(catalogue) == 32 and {c["scope"] for c in catalogue[25:]} == {"group"}
+    assert {c["scope"] for c in catalogue[:25]} == {"series"}
     by_id = {c["id"]: c for c in catalogue}
     spikes = by_id["tby.spikes"]
     assert spikes["scope"] == "series" and spikes["defaults"]["min_scale"] is None
@@ -545,7 +660,32 @@ def test_check_catalogue_and_validate_configs():
         "severity": "medium",
     }
     assert [c["id"] for c in catalogue][22:24] == ["energy.pv.irradiance_limits", "energy.pv.time_shift"]
-    assert catalogue[-1]["id"] == "energy.pv.irradiance_consistency"
+    assert catalogue[-2]["id"] == "energy.pv.irradiance_consistency"
+    # Spec 044: clipping for a series with a capacity, the power curve for a turbine group.
+    clipping = by_id["energy.pv.clipping"]
+    assert clipping["scope"] == "series" and clipping["auto"] == {}
+    assert clipping["defaults"] == {
+        "slope_max": 0.0001,
+        "power_min": 0.75,
+        "power_quantile": 0.995,
+        "min_flat": "1h",
+        "margin": 0.01,
+        "min_duration": "30m",
+        "min_days": 10,
+        "severity": "low",
+    }
+    curve = by_id["energy.wind.power_curve_outlier"]
+    assert curve["scope"] == "group" and curve["auto"] == {}
+    assert curve["defaults"] == {
+        "k": 3.0,
+        "bin_width": 0.5,
+        "min_bin": 20,
+        "zero_power": 0.01,
+        "min_duration": "30m",
+        "severity": "medium",
+    }
+    assert catalogue[24]["id"] == "energy.pv.clipping"
+    assert catalogue[-1]["id"] == "energy.wind.power_curve_outlier"
 
     tc.validate_configs([{"id": "tby.spikes", "params": {"window": 21}}, {"id": "tby.balance_residual"}])
     with pytest.raises(ValueError, match="unknown check id: tby.nope"):

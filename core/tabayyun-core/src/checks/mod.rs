@@ -19,6 +19,8 @@ pub mod noise_level;
 pub mod non_negative;
 pub mod operational_range;
 pub mod physical_range;
+pub mod power_curve_outlier;
+pub mod pv_clipping;
 pub mod quality_flags;
 pub mod rate_of_change;
 pub mod reactive_without_active;

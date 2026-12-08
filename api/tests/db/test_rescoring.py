@@ -288,6 +288,7 @@ def test_checks_across_series_are_left_out():
         "energy.metering.reactive_without_active",
         "energy.metering.register_reconciliation",
         "energy.pv.irradiance_consistency",
+        "energy.wind.power_curve_outlier",
         "tby.balance_residual",
         "tby.correlation_break",
         "tby.redundant_disagreement",
@@ -304,6 +305,11 @@ def test_checks_across_series_are_left_out():
     kept, left_out = rescoring.single_series_configs(pv, dataset_run=True)
     assert [c["id"] for c in kept] == ["energy.pv.irradiance_limits", "energy.pv.time_shift"]
     assert left_out == ["energy.pv.irradiance_consistency"]
+    # Spec 044: clipping looks at one series and is kept; the power curve needs a turbine group.
+    plant = [{"id": "energy.pv.clipping"}, {"id": "energy.wind.power_curve_outlier"}]
+    kept, left_out = rescoring.single_series_configs(plant, dataset_run=True)
+    assert [c["id"] for c in kept] == ["energy.pv.clipping"]
+    assert left_out == ["energy.wind.power_curve_outlier"]
 
 
 async def test_a_result_of_an_older_layer_is_not_stored(lab, monkeypatch):  # noqa: F811

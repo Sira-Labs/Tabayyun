@@ -109,6 +109,8 @@ class SeriesMetaIn(BaseModel):
     longitude: float | None = Field(default=None, ge=-180, le=180)
     # Which irradiance a W/m² series measures (spec 043); None: not said.
     irradiance_component: IrradianceComponent | None = None
+    # AC capacity of the PV plant a power series belongs to, in the series' unit (ADR-0023).
+    ac_capacity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 class CheckConfigIn(BaseModel):

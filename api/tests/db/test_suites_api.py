@@ -50,7 +50,7 @@ def _field(response) -> str:
 async def test_crud_and_defaults(admin_env, tmp_path):
     async with admin_env.client(ALICE, cache_url=str(tmp_path)) as alice:
         catalogue = (await alice.get("/api/checks/catalogue")).json()
-        assert len(catalogue) == 30
+        assert len(catalogue) == 32
         for check in catalogue:
             assert check["scope"] in ("series", "group")
             assert {p for p, v in check["defaults"].items() if v is None} == set(check["auto"]), check["id"]
@@ -120,6 +120,19 @@ async def test_validation_422_409(admin_env, tmp_path):
             ({"checks": [flatline, flatline]}, "checks"),
             ({"checks": [flatline | {"params": {"no_such": 1}}]}, "checks"),
             ({"checks": [flatline | {"params": {"min_run": "many"}}]}, "checks"),
+            # Values of the right type that the check itself refuses (review of spec 044): the
+            # suite is not saved, instead of every run of it failing.
+            ({"checks": [{"id": "energy.pv.clipping", "params": {"margin": 1}}]}, "checks"),
+            ({"checks": [{"id": "energy.wind.power_curve_outlier", "params": {"k": 0}}]}, "checks"),
+            ({"checks": [{"id": "energy.pv.time_shift", "params": {"threshold": 1}}]}, "checks"),
+            (
+                {
+                    "checks": [
+                        {"id": "energy.metering.reactive_without_active", "params": {"reactive_pulses": -1}}
+                    ]
+                },
+                "checks",
+            ),
             ({"checks": [flatline | {"enabled": False}]}, "checks"),  # nothing would run
         ]:
             r = await alice.post("/api/suites", json=base | change)
@@ -207,7 +220,7 @@ async def test_roles_and_audit(admin_env, tmp_path):
     async with admin_env.client(MIA, **settings) as mia:
         assert (await mia.get(f"/api/suites/{sid}")).json()["name"] == "renamed"
         assert [s["id"] for s in (await mia.get("/api/suites")).json()["items"]] == [sid]
-        assert len((await mia.get("/api/checks/catalogue")).json()) == 30
+        assert len((await mia.get("/api/checks/catalogue")).json()) == 32
         body = {"name": "mine", "dataset_id": dataset}
         assert (await mia.post("/api/suites", json=body)).status_code == 403
         assert (await mia.patch(f"/api/suites/{sid}", json={"enabled": False})).status_code == 403
