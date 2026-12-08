@@ -148,7 +148,9 @@ struct Flag {
 }
 
 impl IrradianceLimits {
-    fn validate(&self) -> Result<i64> {
+    /// Needs no series: the registry calls it when the check is built, so that a
+    /// configuration the check would refuse is not saved.
+    pub(crate) fn validate(&self) -> Result<i64> {
         let invalid = |reason: &str| Error::InvalidParams { check: ID.into(), reason: reason.into() };
         if !(0.0..=180.0).contains(&self.night_zenith) {
             return Err(invalid("night_zenith must be within 0..180 degrees"));

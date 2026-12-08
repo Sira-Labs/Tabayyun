@@ -10,8 +10,8 @@
 use super::{duration_param, CheckContext, CheckOutput};
 use crate::align::align;
 use crate::cross::{
-    member_name as name, member_with_role, meter_params, num, with_group_params, CrossCheck, Episode,
-    GroupKind, MemberRole, SeriesGroup,
+    in_group, member_name as name, member_with_role, meter_params, num, with_group_params, CrossCheck,
+    Episode, GroupKind, MemberRole, SeriesGroup,
 };
 use crate::error::{Error, Result};
 use crate::finding::{Dimension, Finding, Severity, Window};
@@ -62,6 +62,24 @@ fn runs(ts: &[i64], flagged: &[bool], grid_ns: i64, min_duration: i64) -> Vec<Ep
     out
 }
 
+impl ReactiveWithoutActive {
+    /// What the check refuses whatever the group: the registry calls it when the check is
+    /// built, so that such a configuration is not saved; `run` calls it again on the check's
+    /// params with the group's on top. Returns `min_duration` in ns.
+    pub(crate) fn validate(&self) -> Result<i64> {
+        if !(self.reactive_pulses.is_finite() && self.reactive_pulses >= 0.0) {
+            return Err(Error::InvalidParams {
+                check: ID.into(),
+                reason: "reactive_pulses must be a number of 0 or more".into(),
+            });
+        }
+        if self.min_duration.trim().is_empty() {
+            return Ok(0);
+        }
+        duration_param(ID, "min_duration", &self.min_duration)
+    }
+}
+
 impl CrossCheck for ReactiveWithoutActive {
     fn id(&self) -> &'static str {
         ID
@@ -78,17 +96,7 @@ impl CrossCheck for ReactiveWithoutActive {
 
     fn run(&self, frames: &[&SeriesFrame], group: &SeriesGroup, ctx: &CheckContext) -> Result<CheckOutput> {
         let p = with_group_params(self, ID, group)?;
-        if !(p.reactive_pulses.is_finite() && p.reactive_pulses >= 0.0) {
-            return Err(Error::InvalidParams {
-                check: ID.into(),
-                reason: format!("group {}: reactive_pulses must be a number of 0 or more", group.id),
-            });
-        }
-        let min_duration = if p.min_duration.trim().is_empty() {
-            0
-        } else {
-            duration_param(ID, "min_duration", &p.min_duration)?
-        };
+        let min_duration = p.validate().map_err(in_group(group))?;
         let meter = meter_params(ID, group)?;
 
         let mut out = CheckOutput::default();

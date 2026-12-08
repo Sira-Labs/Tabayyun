@@ -252,7 +252,9 @@ fn words(minutes: f64) -> String {
 
 impl TimeShift {
     /// The smallest reported offset in minutes.
-    fn validate(&self) -> Result<f64> {
+    /// Needs no series: the registry calls it when the check is built, so that a
+    /// configuration the check would refuse is not saved.
+    pub(crate) fn validate(&self) -> Result<f64> {
         let invalid = |reason: &str| Error::InvalidParams { check: ID.into(), reason: reason.into() };
         let shift_min = duration_param(ID, "shift_min", &self.shift_min)?;
         if shift_min <= 0 {

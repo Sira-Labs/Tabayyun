@@ -169,6 +169,21 @@ impl Registry {
                 .map_err(|e| Error::InvalidParams { check: id.to_string(), reason: e.to_string() })?;
             Ok(Box::new(t))
         }
+        /// As `parse`, and then the check's own validation of its parameters.
+        fn checked<T: for<'de> Deserialize<'de> + Default + Check + 'static>(
+            id: &str,
+            p: &serde_json::Value,
+            validate: impl Fn(&T) -> Result<()>,
+        ) -> Result<Box<dyn Check>> {
+            let t: T = if p.is_null() {
+                T::default()
+            } else {
+                serde_json::from_value(p.clone())
+                    .map_err(|e| Error::InvalidParams { check: id.to_string(), reason: e.to_string() })?
+            };
+            validate(&t)?;
+            Ok(Box::new(t))
+        }
         match id {
             checks::completeness::ID => parse::<checks::completeness::Completeness>(id, params),
             checks::staleness::ID => parse::<checks::staleness::Staleness>(id, params),
@@ -199,12 +214,22 @@ impl Registry {
             }
             checks::changepoint::ID => parse::<checks::changepoint::Changepoint>(id, params),
             checks::seasonality_break::ID => parse::<checks::seasonality_break::SeasonalityBreak>(id, params),
+            // The energy checks refuse some values that deserialize (a margin of 1, a quantile
+            // of 0): they are refused here, when the check is built, and not at the first run.
             checks::usage_plausibility::ID => {
-                parse::<checks::usage_plausibility::UsagePlausibility>(id, params)
+                checked(id, params, |c: &checks::usage_plausibility::UsagePlausibility| {
+                    c.validate().map(drop)
+                })
             }
-            checks::irradiance_limits::ID => parse::<checks::irradiance_limits::IrradianceLimits>(id, params),
-            checks::time_shift::ID => parse::<checks::time_shift::TimeShift>(id, params),
-            checks::pv_clipping::ID => parse::<checks::pv_clipping::PvClipping>(id, params),
+            checks::irradiance_limits::ID => {
+                checked(id, params, |c: &checks::irradiance_limits::IrradianceLimits| c.validate().map(drop))
+            }
+            checks::time_shift::ID => {
+                checked(id, params, |c: &checks::time_shift::TimeShift| c.validate().map(drop))
+            }
+            checks::pv_clipping::ID => {
+                checked(id, params, |c: &checks::pv_clipping::PvClipping| c.validate().map(drop))
+            }
             other => Err(Error::UnknownCheck(other.to_string())),
         }
     }
@@ -343,23 +368,44 @@ impl Registry {
                 .map_err(|e| Error::InvalidParams { check: id.to_string(), reason: e.to_string() })?;
             Ok(Box::new(t))
         }
+        /// As `parse`, and then the check's own validation of its parameters.
+        fn checked<T: for<'de> Deserialize<'de> + Default + CrossCheck + 'static>(
+            id: &str,
+            p: &serde_json::Value,
+            validate: impl Fn(&T) -> Result<()>,
+        ) -> Result<Box<dyn CrossCheck>> {
+            let t: T = if p.is_null() {
+                T::default()
+            } else {
+                serde_json::from_value(p.clone())
+                    .map_err(|e| Error::InvalidParams { check: id.to_string(), reason: e.to_string() })?
+            };
+            validate(&t)?;
+            Ok(Box::new(t))
+        }
         match id {
             checks::correlation_break::ID => parse::<checks::correlation_break::CorrelationBreak>(id, params),
             checks::redundant_disagreement::ID => {
                 parse::<checks::redundant_disagreement::RedundantDisagreement>(id, params)
             }
             checks::balance_residual::ID => parse::<checks::balance_residual::BalanceResidual>(id, params),
+            // The part of each energy check's validation that needs no group runs here, when
+            // the check is built; a group's own params are checked when it runs.
             checks::register_reconciliation::ID => {
-                parse::<checks::register_reconciliation::RegisterReconciliation>(id, params)
+                type T = checks::register_reconciliation::RegisterReconciliation;
+                checked(id, params, |c: &T| c.validate().map(drop))
             }
             checks::reactive_without_active::ID => {
-                parse::<checks::reactive_without_active::ReactiveWithoutActive>(id, params)
+                type T = checks::reactive_without_active::ReactiveWithoutActive;
+                checked(id, params, |c: &T| c.validate().map(drop))
             }
             checks::irradiance_consistency::ID => {
-                parse::<checks::irradiance_consistency::IrradianceConsistency>(id, params)
+                type T = checks::irradiance_consistency::IrradianceConsistency;
+                checked(id, params, |c: &T| c.validate().map(drop))
             }
             checks::power_curve_outlier::ID => {
-                parse::<checks::power_curve_outlier::PowerCurveOutlier>(id, params)
+                type T = checks::power_curve_outlier::PowerCurveOutlier;
+                checked(id, params, |c: &T| c.validate().map(drop))
             }
             other => Err(Error::UnknownCheck(other.to_string())),
         }
@@ -1045,6 +1091,93 @@ mod tests {
             assert_eq!(out.groups_skipped.len(), 1, "{kind:?}");
             assert_eq!(out.groups_skipped[0].missing, vec!["b".to_string()]);
         }
+    }
+
+    #[test]
+    fn validate_refuses_the_values_the_energy_checks_refuse_at_run_time() {
+        let cfg = |id: &str, params: serde_json::Value| CheckConfig { id: id.into(), params, enabled: true };
+        // Values that deserialize and that each check refuses whatever the series or group.
+        for (id, params, message) in [
+            ("energy.pv.clipping", serde_json::json!({"margin": 1}), "margin must be"),
+            ("energy.pv.clipping", serde_json::json!({"slope_max": 0}), "slope_max must be"),
+            ("energy.pv.clipping", serde_json::json!({"min_flat": "soon"}), "cannot parse duration"),
+            ("energy.pv.clipping", serde_json::json!({"min_days": 0}), "min_days must be"),
+            ("energy.wind.power_curve_outlier", serde_json::json!({"k": 0}), "k must be"),
+            ("energy.wind.power_curve_outlier", serde_json::json!({"bin_width": -1}), "bin_width must be"),
+            ("energy.wind.power_curve_outlier", serde_json::json!({"min_bin": 0}), "min_bin must be"),
+            ("energy.wind.power_curve_outlier", serde_json::json!({"zero_power": 1}), "zero_power must be"),
+            (
+                "energy.wind.power_curve_outlier",
+                serde_json::json!({"min_duration": "soon"}),
+                "cannot parse duration",
+            ),
+            (
+                "energy.metering.usage_plausibility",
+                serde_json::json!({"zeros_quantile": 0}),
+                "zeros_quantile",
+            ),
+            ("energy.metering.usage_plausibility", serde_json::json!({"recent": "1h"}), "recent must be"),
+            ("energy.metering.register_reconciliation", serde_json::json!({"pct": -1}), "pct must be"),
+            ("energy.metering.register_reconciliation", serde_json::json!({"period": "x"}), "cannot parse"),
+            (
+                "energy.metering.reactive_without_active",
+                serde_json::json!({"reactive_pulses": -1}),
+                "reactive_pulses must be",
+            ),
+            (
+                "energy.metering.reactive_without_active",
+                serde_json::json!({"min_duration": "soon"}),
+                "cannot parse duration",
+            ),
+            ("energy.pv.irradiance_limits", serde_json::json!({"night_zenith": 200}), "night_zenith must be"),
+            ("energy.pv.irradiance_limits", serde_json::json!({"night_max": -1}), "night_max must be"),
+            ("energy.pv.irradiance_consistency", serde_json::json!({"sum_tolerance": -0.1}), "sum_tolerance"),
+            (
+                "energy.pv.irradiance_consistency",
+                serde_json::json!({"diffuse_ratio_max": 0}),
+                "diffuse_ratio_max must be",
+            ),
+            ("energy.pv.time_shift", serde_json::json!({"threshold": 1}), "threshold must be"),
+            ("energy.pv.time_shift", serde_json::json!({"shift_min": "0m"}), "shift_min must be"),
+        ] {
+            let err = Registry::validate(&[cfg(id, params.clone())]).unwrap_err();
+            assert!(
+                matches!(err, Error::InvalidParams { ref check, .. } if check == id)
+                    && err.to_string().contains(message),
+                "{id} {params}: {err}"
+            );
+            // Disabled, the check is validated all the same.
+            let mut off = cfg(id, params);
+            off.enabled = false;
+            assert!(Registry::validate(&[off]).is_err());
+        }
+        // Values at the edge of what each check takes still build, as do null and empty params.
+        for (id, params) in [
+            ("energy.pv.clipping", serde_json::json!({"margin": 0.5})),
+            ("energy.pv.clipping", serde_json::json!({"margin": 0, "power_quantile": 1, "min_duration": ""})),
+            ("energy.wind.power_curve_outlier", serde_json::json!({"k": 0.1, "zero_power": 0, "min_bin": 1})),
+            ("energy.wind.power_curve_outlier", serde_json::json!({"min_duration": ""})),
+            ("energy.metering.usage_plausibility", serde_json::json!({"zeros_quantile": 1, "recent": "1d"})),
+            ("energy.metering.register_reconciliation", serde_json::json!({"pct": 0, "period": ""})),
+            ("energy.metering.reactive_without_active", serde_json::json!({"reactive_pulses": 0})),
+            ("energy.pv.irradiance_limits", serde_json::json!({"night_zenith": 180, "min_duration": ""})),
+            ("energy.pv.irradiance_consistency", serde_json::json!({"sum_tolerance": 0})),
+            ("energy.pv.time_shift", serde_json::json!({"threshold": 0.5, "penalty": 0})),
+            ("energy.pv.clipping", serde_json::Value::Null),
+            ("energy.wind.power_curve_outlier", serde_json::json!({})),
+        ] {
+            Registry::validate(&[cfg(id, params.clone())]).unwrap_or_else(|e| panic!("{id} {params}: {e}"));
+        }
+        // A run with such a configuration fails as it did, before any frame is read.
+        let frames = vec![frame("a", 24)];
+        let ctx = CheckContext::from_frame(&frames[0]);
+        let bad = [cfg("energy.pv.clipping", serde_json::json!({"margin": 1}))];
+        assert!(matches!(Registry::run(&bad, &frames[0], &ctx), Err(Error::InvalidParams { .. })));
+        let bad = [cfg("energy.wind.power_curve_outlier", serde_json::json!({"k": 0}))];
+        assert!(matches!(
+            Registry::run_multi(&bad, &frames, &none(), &[], &ctx),
+            Err(Error::InvalidParams { .. })
+        ));
     }
 
     #[test]

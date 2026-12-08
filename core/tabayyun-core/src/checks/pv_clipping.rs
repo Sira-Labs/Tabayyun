@@ -11,8 +11,9 @@
 //!    slope between two of them is not a single sample's noise): the `power_quantile` of the
 //!    samples at that position over all days, as a share of the capacity.
 //! 2. A flat top is the longest run of neighbouring positions whose curve is above
-//!    `power_min` and whose slope to the next position is below `slope_max` per minute. One
-//!    of at least `min_flat` means the plant clips; its mean is the clipping level.
+//!    `power_min` and between which its slope is below `slope_max` per minute; every position
+//!    of the run counts for its length and its mean (two neighbouring positions of 30 minutes
+//!    are an hour). One of at least `min_flat` means the plant clips; its mean is the level.
 //! 3. A sample at or above the level minus `margin` is clipped. `clipped_share` of a day is
 //!    its clipped samples over its samples above 1 % of the capacity.
 //! 4. A day has unflagged clipping when clipped samples of quality `good` follow each other
@@ -98,29 +99,42 @@ struct Day {
     longest: i64,
 }
 
-/// The longest run of neighbouring positions of `curve` (position, share of capacity) that
-/// are above `power_min` and whose slope to the next position is below `slope_max` per
-/// minute: its first and last index, the first of equals.
-fn flat_top(curve: &[(i64, f64)], minutes: f64, power_min: f64, slope_max: f64) -> Option<(usize, usize)> {
+/// The longest flat run of `curve` (position, power in the series' unit): neighbouring
+/// positions that are both above `power_min` of `capacity` and between which the curve's
+/// slope is below `slope_max` of the capacity per minute. Returns the first and last index
+/// of the run's positions, both included (a run of one flat step is two positions); the
+/// first of equals.
+fn flat_top(
+    curve: &[(i64, f64)],
+    capacity: f64,
+    minutes: f64,
+    power_min: f64,
+    slope_max: f64,
+) -> Option<(usize, usize)> {
+    let high = |p: &(i64, f64)| p.1 / capacity > power_min;
+    // Whether the step from position `i` to the next one is flat.
     let flat = |i: usize| {
         let (Some(here), Some(next)) = (curve.get(i), curve.get(i + 1)) else {
             return false;
         };
-        here.1 > power_min
+        high(here)
+            && high(next)
             && i128::from(next.0) - i128::from(here.0) == 1
-            && (next.1 - here.1).abs() / minutes < slope_max
+            && (next.1 - here.1).abs() / capacity / minutes < slope_max
     };
+    // Steps `s..e` join the positions `s..=e`.
     super::runs_where(curve.len(), flat).into_iter().fold(None, |best: Option<(usize, usize)>, (s, e)| {
         match best {
-            Some((bs, be)) if be - bs + 1 >= e - s => best,
-            _ => Some((s, e - 1)),
+            Some((first, last)) if last - first >= e - s => best,
+            _ => Some((s, e)),
         }
     })
 }
 
 impl PvClipping {
-    /// `(min_flat, min_duration)` in ns.
-    fn validate(&self) -> Result<(i64, i64)> {
+    /// `(min_flat, min_duration)` in ns. Needs no series: the registry calls it when the
+    /// check is built, so that a configuration the check would refuse is not saved.
+    pub(crate) fn validate(&self) -> Result<(i64, i64)> {
         let invalid = |reason: &str| Error::InvalidParams { check: ID.into(), reason: reason.into() };
         if !(self.slope_max.is_finite() && self.slope_max > 0.0) {
             return Err(invalid("slope_max must be a number above 0"));
@@ -207,13 +221,13 @@ impl Check for PvClipping {
             .chunk_by(|a, b| a.0 == b.0)
             .map(|at| {
                 let values: Vec<f64> = at.iter().map(|p| p.1).collect();
-                (at[0].0, quantile_f64(&values, self.power_quantile) / capacity)
+                (at[0].0, quantile_f64(&values, self.power_quantile))
             })
             .collect();
         drop(points);
 
         let minutes = width as f64 / NS_PER_MIN as f64;
-        let top = flat_top(&curve, minutes, self.power_min, self.slope_max)
+        let top = flat_top(&curve, capacity, minutes, self.power_min, self.slope_max)
             .filter(|(first, last)| ((last - first + 1) as i128) * i128::from(width) >= i128::from(min_flat));
         let Some((first, last)) = top else {
             // The plant does not clip.
@@ -222,9 +236,15 @@ impl Check for PvClipping {
             }
             return Ok(out);
         };
-        let level_share = curve[first..=last].iter().map(|p| p.1).sum::<f64>() / (last - first + 1) as f64;
-        let level = level_share * capacity;
-        let threshold = level * (1.0 - self.margin);
+        // The level is the mean of the curve over the flat top, in the series' unit and never
+        // outside the values it is the mean of: a plateau of one value is that value exactly,
+        // so that with a margin of 0 the samples at the plateau are at the level.
+        let top_values = curve[first..=last].iter().map(|p| p.1);
+        let (lowest, highest) =
+            top_values.clone().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        let level = (top_values.sum::<f64>() / (last - first + 1) as f64).clamp(lowest, highest);
+        let level_share = level / capacity;
+        let threshold = if self.margin > 0.0 { level * (1.0 - self.margin) } else { level };
         let (top_from, top_to) = (curve[first].0 as f64 * minutes, (curve[last].0 as f64 + 1.0) * minutes);
         // Two samples follow each other when no more than one and a half intervals apart.
         let follows = |a: i64, b: i64| b.abs_diff(a) <= (interval as u64) + (interval as u64) / 2;
@@ -700,13 +720,86 @@ mod tests {
         let out = run_with(serde_json::json!({"slope_max": 1e300, "power_min": 1e300}), &f);
         assert!(out.findings.is_empty() && level(&out).is_none());
         // Timestamps a day apart at the ends of the range are no neighbours on the curve.
-        assert_eq!(flat_top(&[(i64::MIN, 0.9), (i64::MAX, 0.9)], 15.0, 0.75, 0.01), None);
-        assert_eq!(
-            flat_top(&[(3, 0.9), (4, 0.9), (5, 0.9), (7, 0.9), (8, 0.9)], 15.0, 0.75, 0.01),
-            Some((0, 1))
-        );
-        assert_eq!(flat_top(&[(3, 0.9), (4, 0.7), (5, 0.7)], 15.0, 0.75, 0.001), None);
-        assert_eq!(flat_top(&[], 15.0, 0.75, 1.0), None);
+        assert_eq!(flat_top(&[(i64::MIN, 0.9), (i64::MAX, 0.9)], 1.0, 15.0, 0.75, 0.01), None);
+        assert_eq!(flat_top(&[], 1.0, 15.0, 0.75, 1.0), None);
+    }
+
+    #[test]
+    fn a_flat_top_holds_both_ends_of_its_steps() {
+        let top = |curve: &[(i64, f64)]| flat_top(curve, 1.0, 30.0, 0.75, 0.001);
+        // Two neighbouring positions at the plateau are one flat step and two positions.
+        assert_eq!(top(&[(20, 0.5), (21, 0.9), (22, 0.9), (23, 0.5)]), Some((1, 2)));
+        assert_eq!(top(&[(3, 0.9), (4, 0.9), (5, 0.9), (7, 0.9), (8, 0.9)]), Some((0, 2)));
+        // A position missing between them: no step, no flat top.
+        assert_eq!(top(&[(20, 0.5), (21, 0.9), (23, 0.9), (24, 0.5)]), None);
+        // Both ends of a step must be above `power_min`: a step down to a position below it,
+        // flat by its slope, does not count.
+        assert_eq!(flat_top(&[(3, 0.76), (4, 0.74), (5, 0.74)], 1.0, 30.0, 0.75, 0.01), None);
+        assert_eq!(top(&[(3, 0.9), (4, 0.7), (5, 0.7)]), None);
+        // One position alone is no top.
+        assert_eq!(top(&[(3, 0.9)]), None);
+    }
+
+    /// `days` days of half-hourly power (kW, UTC days, no location) of a plant of 100 kW: 20 kW
+    /// from 06:00 to 18:00, and `plateau` kW at the two positions starting at `at` (hours).
+    fn two_positions(days: usize, at: [f64; 2], plateau: f64) -> SeriesFrame {
+        let ts: Vec<i64> = (0..(days * 48) as i64).map(|i| T0 + i * 30 * NS_PER_MIN).collect();
+        let values = (0..days * 48)
+            .map(|i| {
+                let hour = (i % 48) as f64 / 2.0;
+                if at.contains(&hour) {
+                    plateau
+                } else if (6.0..18.0).contains(&hour) {
+                    20.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mut meta = SeriesMeta::new("pv");
+        meta.unit = Some("kW".into());
+        meta.ac_capacity = Some(100.0);
+        SeriesFrame::with_default_quality(meta, ts, values).unwrap()
+    }
+
+    #[test]
+    fn two_adjacent_half_hour_positions_at_the_plateau_are_an_hour() {
+        // 12:00 and 12:30 at 81 kW: one flat step, two positions, an hour.
+        let out = run(&two_positions(12, [12.0, 12.5], 81.0));
+        assert_eq!(level(&out), Some(81.0));
+        assert_eq!(shares(&out), vec![2.0 / 24.0; 12]);
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let e = &out.findings[0].evidence;
+        assert_eq!((&e["flat_top_from"], &e["flat_top_to"]), (&720.0.into(), &780.0.into()));
+        assert_eq!((&e["clipped_samples"], &e["longest_minutes"]), (&24.into(), &60.0.into()));
+        // The same two positions with one at 20 kW between them: no flat top.
+        let out = run(&two_positions(12, [12.0, 13.0], 81.0));
+        assert_eq!(level(&out), None);
+        assert_eq!(shares(&out), vec![0.0; 12]);
+        assert!(out.findings.is_empty());
+    }
+
+    #[test]
+    fn with_a_margin_of_0_samples_at_the_plateau_are_clipped() {
+        // 81 / 100 × 100 is 81.00000000000001: the level is the mean of the values themselves.
+        for (plateau, power_min) in [(81.0, 0.75), (56.0, 0.5)] {
+            let f = two_positions(12, [12.0, 12.5], plateau);
+            let out = run_with(serde_json::json!({"margin": 0, "power_min": power_min}), &f);
+            assert_eq!(level(&out), Some(plateau));
+            assert_eq!(shares(&out), vec![2.0 / 24.0; 12], "{plateau}");
+            assert_eq!(out.findings.len(), 1, "{plateau}");
+            assert_eq!(out.findings[0].evidence["level"], plateau);
+            assert_eq!(out.findings[0].evidence["level_share"], plateau / 100.0);
+            assert_eq!(out.findings[0].evidence["clipped_samples"], 24);
+        }
+        // A sample just below the plateau is not clipped at a margin of 0, and is at 1 %.
+        let mut f = two_positions(12, [12.0, 12.5], 81.0);
+        for day in 0..12 {
+            f.values[day * 48 + 26] = 80.5; // 13:00
+        }
+        let out = run_with(serde_json::json!({"margin": 0}), &f);
+        assert_eq!(out.findings[0].evidence["clipped_samples"], 24);
+        assert_eq!(run(&f).findings[0].evidence["clipped_samples"], 36);
     }
 
     #[test]

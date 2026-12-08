@@ -26,8 +26,8 @@ use super::irradiance_limits::is_irradiance_unit;
 use super::{duration_param, CheckContext, CheckOutput};
 use crate::align::align;
 use crate::cross::{
-    member_name as name, member_with_role, num, runs, with_group_params, CrossCheck, GroupKind, MemberRole,
-    SeriesGroup,
+    in_group, member_name as name, member_with_role, num, runs, with_group_params, CrossCheck, GroupKind,
+    MemberRole, SeriesGroup,
 };
 use crate::error::{Error, Result};
 use crate::finding::{Dimension, Finding, Severity};
@@ -85,11 +85,11 @@ struct Bin {
 }
 
 impl IrradianceConsistency {
-    fn validate(&self, group: &SeriesGroup) -> Result<i64> {
-        let invalid = |reason: &str| Error::InvalidParams {
-            check: ID.into(),
-            reason: format!("group {}: {reason}", group.id),
-        };
+    /// What the check refuses whatever the group: the registry calls it when the check is
+    /// built, so that such a configuration is not saved; `run` calls it again on the check's
+    /// params with the group's on top. Returns `min_duration` in ns.
+    pub(crate) fn validate(&self) -> Result<i64> {
+        let invalid = |reason: &str| Error::InvalidParams { check: ID.into(), reason: reason.into() };
         for (key, v) in
             [("sum_tolerance", self.sum_tolerance), ("sum_tolerance_low_sun", self.sum_tolerance_low_sun)]
         {
@@ -131,7 +131,7 @@ impl CrossCheck for IrradianceConsistency {
 
     fn run(&self, frames: &[&SeriesFrame], group: &SeriesGroup, ctx: &CheckContext) -> Result<CheckOutput> {
         let p = with_group_params(self, ID, group)?;
-        let min_duration = p.validate(group)?;
+        let min_duration = p.validate().map_err(in_group(group))?;
         let mut out = CheckOutput::default();
         let Some(ghi) = member_with_role(frames, group, MemberRole::Ghi) else {
             return Ok(out);

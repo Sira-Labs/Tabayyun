@@ -207,6 +207,17 @@ pub fn with_group_params<T: Serialize + DeserializeOwned>(
         .map_err(|e| Error::InvalidParams { check: id.into(), reason: format!("group {}: {e}", group.id) })
 }
 
+/// An `InvalidParams` error of a check's own validation, naming the group whose params (on
+/// top of the check's) were refused. Other errors pass unchanged.
+pub fn in_group(group: &SeriesGroup) -> impl Fn(Error) -> Error + '_ {
+    move |e| match e {
+        Error::InvalidParams { check, reason } => {
+            Error::InvalidParams { check, reason: format!("group {}: {reason}", group.id) }
+        }
+        other => other,
+    }
+}
+
 /// A metering group's own parameters (ADR-0021): `multiplier` (register units × multiplier =
 /// the interval series' unit, default 1) and `rollover` (the value at which the register
 /// starts again at 0, default none). Both must be numbers above 0.

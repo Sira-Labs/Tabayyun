@@ -16,8 +16,8 @@
 
 use super::{duration_param, CheckContext, CheckOutput};
 use crate::cross::{
-    member_name as name, member_with_role, meter_params, num, with_group_params, CrossCheck, GroupKind,
-    MemberRole, SeriesGroup,
+    in_group, member_name as name, member_with_role, meter_params, num, with_group_params, CrossCheck,
+    GroupKind, MemberRole, SeriesGroup,
 };
 use crate::error::{Error, Result};
 use crate::finding::{Dimension, Finding, Metric, Severity, Window};
@@ -96,6 +96,27 @@ fn expected_count(anchor: i64, step: i64, from: i64, to: i64, stamp: Stamp) -> i
     }
 }
 
+impl RegisterReconciliation {
+    /// What the check refuses whatever the group: the registry calls it when the check is
+    /// built, so that such a configuration is not saved; `run` calls it again on the check's
+    /// params with the group's on top. Returns the shortest period in ns.
+    pub(crate) fn validate(&self) -> Result<i64> {
+        let invalid = |reason: &str| Error::InvalidParams { check: ID.into(), reason: reason.into() };
+        if !(self.multipliers.is_finite() && self.multipliers >= 0.0) {
+            return Err(invalid("multipliers must be a number of 0 or more"));
+        }
+        if !(self.pct.is_finite() && self.pct >= 0.0) {
+            return Err(invalid("pct must be a number of 0 or more"));
+        }
+        let min_span =
+            if self.period.trim().is_empty() { 0 } else { duration_param(ID, "period", &self.period)? };
+        if min_span < 0 {
+            return Err(invalid("period must not be negative"));
+        }
+        Ok(min_span)
+    }
+}
+
 impl CrossCheck for RegisterReconciliation {
     fn id(&self) -> &'static str {
         ID
@@ -112,20 +133,7 @@ impl CrossCheck for RegisterReconciliation {
 
     fn run(&self, frames: &[&SeriesFrame], group: &SeriesGroup, ctx: &CheckContext) -> Result<CheckOutput> {
         let p = with_group_params(self, ID, group)?;
-        let invalid = |reason: &str| Error::InvalidParams {
-            check: ID.into(),
-            reason: format!("group {}: {reason}", group.id),
-        };
-        if !(p.multipliers.is_finite() && p.multipliers >= 0.0) {
-            return Err(invalid("multipliers must be a number of 0 or more"));
-        }
-        if !(p.pct.is_finite() && p.pct >= 0.0) {
-            return Err(invalid("pct must be a number of 0 or more"));
-        }
-        let min_span = if p.period.trim().is_empty() { 0 } else { duration_param(ID, "period", &p.period)? };
-        if min_span < 0 {
-            return Err(invalid("period must not be negative"));
-        }
+        let min_span = p.validate().map_err(in_group(group))?;
         let meter = meter_params(ID, group)?;
 
         let mut out = CheckOutput::default();

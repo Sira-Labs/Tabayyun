@@ -17,7 +17,9 @@
 //!    (ADR-0023). No power outside `[cut_in, cut_out]` is what a turbine does, and not judged.
 //! 4. Points of one rule (and one direction) that follow each other on the grid for at least
 //!    `min_duration` give a finding on the power series; a point on the curve, a point that
-//!    is not judged or a bin without both values ends a run (`cross::runs`).
+//!    is not judged or a bin without both values ends a run (`cross::runs`). So does a point
+//!    whose power sample is not of quality `good`, under `off_curve` as under `stopped`: it
+//!    is counted in the day's metrics and in its bin's centre, and gives no finding.
 //!
 //! `rated_power`, `cut_in` and `cut_out` are the group's params. Power must be in a unit of
 //! power and wind speed in m/s (nothing is converted): otherwise the check is skipped for
@@ -28,8 +30,8 @@ use super::pv_clipping::is_power_unit;
 use super::{duration_param, metric, CheckContext, CheckOutput};
 use crate::align::align;
 use crate::cross::{
-    member_name as name, member_with_role, num, runs, turbine_params, with_group_params, CrossCheck,
-    GroupKind, MemberRole, SeriesGroup,
+    in_group, member_name as name, member_with_role, num, runs, turbine_params, with_group_params,
+    CrossCheck, GroupKind, MemberRole, SeriesGroup,
 };
 use crate::error::{Error, Result};
 use crate::finding::{Dimension, Finding, Severity};
@@ -82,10 +84,8 @@ enum Mark {
     OnCurve,
     Below,
     Above,
-    /// No power with wind to produce; `flagged` when the power sample's quality is not good.
-    Stopped {
-        flagged: bool,
-    },
+    /// No power with wind to produce.
+    Stopped,
 }
 
 /// One bin of the grid in which both members have a value.
@@ -95,6 +95,8 @@ struct Point {
     wind: f64,
     power: f64,
     mark: Mark,
+    /// The power sample's quality is not `good`: its source marked it, and it gives no finding.
+    marked: bool,
     /// The centre of its wind-speed bin and its distance from it in robust standard
     /// deviations (signed); 0 when the bin has none.
     expected: f64,
@@ -114,11 +116,11 @@ fn is_wind_speed_unit(unit: Option<&str>) -> bool {
 }
 
 impl PowerCurveOutlier {
-    fn validate(&self, group: &SeriesGroup) -> Result<i64> {
-        let invalid = |reason: &str| Error::InvalidParams {
-            check: ID.into(),
-            reason: format!("group {}: {reason}", group.id),
-        };
+    /// What the check refuses whatever the group: the registry calls it when the check is
+    /// built, so that such a configuration is not saved; `run` calls it again on the check's
+    /// params with the group's on top. Returns `min_duration` in ns.
+    pub(crate) fn validate(&self) -> Result<i64> {
+        let invalid = |reason: &str| Error::InvalidParams { check: ID.into(), reason: reason.into() };
         if !(self.k.is_finite() && self.k > 0.0) {
             return Err(invalid("k must be a number above 0"));
         }
@@ -154,7 +156,7 @@ impl CrossCheck for PowerCurveOutlier {
 
     fn run(&self, frames: &[&SeriesFrame], group: &SeriesGroup, ctx: &CheckContext) -> Result<CheckOutput> {
         let p = with_group_params(self, ID, group)?;
-        let min_duration = p.validate(group)?;
+        let min_duration = p.validate().map_err(in_group(group))?;
         let turbine = turbine_params(ID, group)?;
         let mut out = CheckOutput::default();
         // Both members are required: they are taken as they are.
@@ -209,6 +211,7 @@ impl CrossCheck for PowerCurveOutlier {
                 power: aligned.columns[0][i],
                 wind: aligned.columns[1][i],
                 mark: Mark::NotJudged,
+                marked: marked.contains(&aligned.ts[i].div_euclid(grid)),
                 expected: 0.0,
                 sigmas: 0.0,
             })
@@ -236,7 +239,7 @@ impl CrossCheck for PowerCurveOutlier {
             point.expected = centre;
             point.sigmas = (point.power - centre) / sigma;
             point.mark = if point.sigmas < -p.k && none {
-                Mark::Stopped { flagged: marked.contains(&point.ts.div_euclid(grid)) }
+                Mark::Stopped
             } else if point.sigmas < -p.k {
                 Mark::Below
             } else if point.sigmas > p.k {
@@ -254,7 +257,7 @@ impl CrossCheck for PowerCurveOutlier {
                 Mark::NotJudged => {}
                 Mark::OnCurve => day.0 += 1,
                 Mark::Below | Mark::Above => (day.0, day.1) = (day.0 + 1, day.1 + 1),
-                Mark::Stopped { .. } => day.2 += 1,
+                Mark::Stopped => day.2 += 1,
             }
         }
         let grid_minutes = grid as f64 / NS_PER_MIN as f64;
@@ -270,9 +273,11 @@ impl CrossCheck for PowerCurveOutlier {
         for (rule, direction, wanted) in [
             ("off_curve", Some("below"), Mark::Below),
             ("off_curve", Some("above"), Mark::Above),
-            ("stopped", None, Mark::Stopped { flagged: false }),
+            ("stopped", None, Mark::Stopped),
         ] {
-            let flagged: Vec<bool> = points.iter().map(|x| x.mark == wanted).collect();
+            // A point its source marked gives no finding and ends a run, under every rule; it
+            // stays in the curve and in the day's metrics.
+            let flagged: Vec<bool> = points.iter().map(|x| x.mark == wanted && !x.marked).collect();
             for ep in runs(&ts, &flagged, grid, min_duration) {
                 let Some(worst) = ep.bins.iter().map(|&k| points[k]).reduce(|a, b| {
                     if b.sigmas.abs() > a.sigmas.abs() {
@@ -577,6 +582,35 @@ mod tests {
         assert_eq!(rules(&run(&frames)), vec!["stopped"]);
         frames[0].values[AT..AT + 6].fill(0.02 * RATED);
         assert_eq!(rules(&run(&frames)), vec!["off_curve below"]);
+    }
+
+    #[test]
+    fn an_off_curve_run_of_marked_samples_gives_no_finding_in_either_direction() {
+        for (wind, factor, rule) in [(10.0, 0.5, "off_curve below"), (7.0, 2.0, "off_curve above")] {
+            let mut frames = turbine();
+            set(&mut frames, AT, 12, wind, curve(wind) * factor);
+            let clean = run(&frames);
+            assert_eq!(rules(&clean), vec![rule]);
+            // The same two hours marked by the source: no finding; the points stay off the
+            // curve in the day's share, and in their bin's centre.
+            let mut marked = frames.clone();
+            marked[0].quality[AT..AT + 12].fill(Quality::Estimated);
+            let out = run(&marked);
+            assert!(out.findings.is_empty(), "{rule}: {:?}", out.findings);
+            assert_eq!(metric_values(&out, "off_curve_share"), metric_values(&clean, "off_curve_share"));
+            assert!(metric_values(&out, "off_curve_share")[5] > 0.05);
+            // One marked sample in the middle ends the run: 50 and 60 minutes remain.
+            let mut one = frames.clone();
+            one[0].quality[AT + 5] = Quality::Estimated;
+            let out = run(&one);
+            assert_eq!(rules(&out), vec![rule, rule]);
+            let samples: Vec<_> = out.findings.iter().map(|f| f.evidence["samples"].clone()).collect();
+            assert_eq!(samples, vec![serde_json::json!(5), serde_json::json!(6)]);
+            // The wind speed's quality is not the power's flag.
+            let mut wind_marked = frames.clone();
+            wind_marked[1].quality[AT..AT + 12].fill(Quality::Estimated);
+            assert_eq!(rules(&run(&wind_marked)), vec![rule]);
+        }
     }
 
     #[test]
