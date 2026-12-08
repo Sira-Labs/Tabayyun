@@ -46,6 +46,11 @@ Progress log:
   file-drop source for air-gapped sites (026) and the compare view with the residual lane
   (018), released as v0.3.0. Six stories merged by 12 Oct; the seventh followed on 15 Nov,
   after the dependency audits were green again (SQLAlchemy 2.1, Procrastinate 3.11).
+- **2026-12-08** sprint 12 (v0.6.0): shares with their own read routes, link pages without
+  login and the share dialog (specs 040, 041); the energy pack, checks 25 to 30 with metering,
+  irradiance and turbine groups, solar position in the core and site metadata on series (specs
+  042 to 044), each measured on public data where one could be fetched (PVDAQ, Kelmarsh); phone
+  layout, installable app and offline shell (spec 045). All 30 catalogue checks are built.
 
 Goal: a self-hosted install that ingests from Parquet/CSV, PI Web API and OPC UA, runs the
 30 checks on a schedule, scores series, shows findings in a dashboard, lets a user correct a
