@@ -220,8 +220,9 @@ on 125 of 344 days.
 - **Left alone:** the browser was not checked for turbine groups or the new ids (no web file
   changed); the compare page's residual for a group of two also shows for a turbine group.
 - **After review: a marked power sample gives no `off_curve` finding either.** A point whose
-  power sample is not `good` ends a run under every rule of check 30; it stays in its bin's
-  centre and in the day's metrics.
+  power sample is not `good` ends a run under every rule of check 30. An `estimated` sample
+  stays in its bin's centre and in the day's metrics; `uncertain` and `bad` samples are not
+  usable on the grid and count for neither.
 - **After review: a flat top holds both ends of each flat step.** Two neighbouring positions
   of 30 minutes are an hour and both count for the level, and both ends of a step must be
   above `power_min` (before, the last position was left out of length and level).
