@@ -6,7 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-08
+
+Sprint 12: sharing and the energy pack. Results can be shared with people, teams or by a link
+that shows one thing and nothing else; the catalogue's 30 checks are all built, with metering,
+PV and wind checks measured on public data; the app works on a phone and can be installed.
+The patch releases v0.5.1 to v0.5.8 carried the sprint's earlier changes to staging as they
+merged; the phone layout and the installable app arrive with this release.
+
 ### Added
+- Phone layout and installable app (spec 045, ADR-0024): below 768 px the navigation is a
+  bottom bar (Overview, Findings, Series, Runs, More) and a menu; table regions are named and
+  can be scrolled with the keyboard. The manifest is complete (id, scope, maskable icon,
+  shortcuts), "Install app" is offered where the browser allows it, and a service worker
+  caches the application shell only: offline, Tabayyun opens and says it is offline; API
+  answers are never cached. A notice offers a reload when a new version is ready.
 - PV clipping and the wind power curve (spec 044, ADR-0023): `energy.pv.clipping` (check 29)
   finds the level at which a PV plant's power is cut off, writes the clipped share of each
   day and reports clipping the data does not flag; it runs on power series that carry
@@ -422,7 +436,8 @@ Sprint 8: sign-in, tenants and the first security baseline pass.
 - A dataset window lying wholly outside 1677–2262, fixed or resolved at a run's `now`, is a
   422 instead of a run that fails in the worker.
 
-[Unreleased]: https://github.com/Sira-Labs/Tabayyun/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Sira-Labs/Tabayyun/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.2.0...v0.3.0

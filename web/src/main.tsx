@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
+import { registerServiceWorker } from "./pwa/register";
 import { router } from "./router";
 import "./index.css";
 
@@ -16,3 +17,6 @@ createRoot(document.getElementById("root")!).render(
     </QueryClientProvider>
   </StrictMode>,
 );
+
+// The service worker (spec 045): production builds only, after `load`.
+registerServiceWorker();

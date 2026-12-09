@@ -29,11 +29,11 @@ for user-facing stories, a screenshot or curl transcript in the PR.
 
 ## Milestones
 
-| Milestone | Sprints | Original plan | Forecast (2026-11-15) | Exit criteria |
+| Milestone | Sprints | Original plan | Forecast (2026-12-08) | Exit criteria |
 |---|---|---|---|---|
-| **R1 core, release 0.1** | 5–13 | 21 Nov 2026 | feature-complete 11–24 Dec; release when the pilot install is validated | 30 checks; persisted runs, findings, scores; PI Web API and OPC UA connectors; Google login, workspace RBAC; overview, series detail, findings inbox; alerts; corrections with lineage and a corrected layer; share links; pilot install on Hetzner; ≥95 % of injected faults detected at ≤2 % false positives per check |
-| **R2 domain depth** | 14–18 | 26 Dec 2026 | 2–26 Jan 2027 | metering, PV, wind, grid, oil and gas packs; RepairFlows with regulatory estimation; write-back; public benchmark corpus |
-| **R3 platform, release 1.0** | 19–22 | 23 Jan 2027 | 15 Jan – 15 Feb 2027 | enterprise SSO and SCIM, API tokens, embeds, fleet baselines, multi-node workers, more connectors, SOC 2 pack, licensing |
+| **R1 core, release 0.1** | 5–13 | 21 Nov 2026 | feature-complete 15–24 Dec; release when the pilot install is validated | 30 checks; persisted runs, findings, scores; PI Web API and OPC UA connectors; Google login, workspace RBAC; overview, series detail, findings inbox; alerts; corrections with lineage and a corrected layer; share links; pilot install on Hetzner; ≥95 % of injected faults detected at ≤2 % false positives per check |
+| **R2 domain depth** | 14–18 | 26 Dec 2026 | 6–26 Jan 2027 | metering, PV, wind, grid, oil and gas packs; RepairFlows with regulatory estimation; write-back; public benchmark corpus |
+| **R3 platform, release 1.0** | 19–22 | 23 Jan 2027 | 19 Jan – 15 Feb 2027 | enterprise SSO and SCIM, API tokens, embeds, fleet baselines, multi-node workers, more connectors, SOC 2 pack, licensing |
 
 A forecast window is software scope only. Items that wait on people or third parties (the
 pilot site, an external pen test, test tenants, store accounts) do not compress with it;
@@ -61,9 +61,14 @@ after **one and a half** (the late end, which leaves room for nights spent on up
 rounds and stories that take two nights). The first two nights
 fit: one went to the red audits, the next delivered the dependency migration and S9-7.
 
+**Sprint 12 ended on 8 Dec 2026.** Its six stories merged in seven nights (1–8 Dec; one of them
+also took two RustSec advisories and three Dependabot updates): a story a night, as forecast.
+Sprint 13 has seven stories, so its early end is 15 Dec and its window 15–24 Dec; the later
+bars and the early ends in both tables move by the same four days; the late ends stand.
+
 ```mermaid
 gantt
-    title Sprints: actuals and forecast (bars end at the early end of each window, 2026-11-15)
+    title Sprints: actuals and forecast (bars end at the early end of each window, 2026-12-08)
     dateFormat YYYY-MM-DD
     axisFormat %d %b
     todayMarker off
@@ -75,28 +80,28 @@ gantt
     S7 cache and cross-series checks         :done, s7, 2026-09-23, 2026-09-24
     S8 login, tenants, RBAC                  :done, s8, 2026-09-25, 2026-10-05
     S9 connectors, series screen             :done, s9, 2026-10-05, 2026-11-15
+    S10 suites, triage, alerts, overview     :done, s10, 2026-11-15, 2026-11-22
+    S11 corrections v1                       :done, s11, 2026-11-22, 2026-12-01
+    S12 sharing, energy pack                 :done, s12, 2026-12-01, 2026-12-08
 
     section R1 core, release 0.1
-    S10 suites, triage, alerts, overview     :active, s10, 2026-11-15, 2026-11-22
-    S11 corrections v1                       :s11, 2026-11-22, 2026-11-28
-    S12 sharing, energy pack                 :s12, 2026-11-28, 2026-12-04
-    S13 hardening, release 0.1               :s13, 2026-12-04, 2026-12-11
-    R1 feature-complete                      :milestone, r1, 2026-12-11, 0d
+    S13 hardening, release 0.1               :active, s13, 2026-12-08, 2026-12-15
+    R1 feature-complete                      :milestone, r1, 2026-12-15, 0d
 
     section R2 domain depth
-    S14 metering pack, RepairFlows           :s14, 2026-12-11, 2026-12-16
-    S15 PV and wind packs                    :s15, 2026-12-16, 2026-12-19
-    S16 oil and gas pack 1                   :s16, 2026-12-19, 2026-12-24
-    S17 oil and gas pack 2                   :s17, 2026-12-24, 2026-12-29
-    S18 grid pack, write-back, corpus        :s18, 2026-12-29, 2027-01-02
-    R2 domain depth                          :milestone, r2, 2027-01-02, 0d
+    S14 metering pack, RepairFlows           :s14, 2026-12-15, 2026-12-20
+    S15 PV and wind packs                    :s15, 2026-12-20, 2026-12-23
+    S16 oil and gas pack 1                   :s16, 2026-12-23, 2026-12-28
+    S17 oil and gas pack 2                   :s17, 2026-12-28, 2027-01-02
+    S18 grid pack, write-back, corpus        :s18, 2027-01-02, 2027-01-06
+    R2 domain depth                          :milestone, r2, 2027-01-06, 0d
 
     section R3 platform, release 1.0
-    S19 enterprise identity                  :s19, 2027-01-02, 2027-01-06
-    S20 fleet baselines, scale               :s20, 2027-01-06, 2027-01-09
-    S21 connectors, mobile                   :s21, 2027-01-09, 2027-01-12
-    S22 compliance, release 1.0              :s22, 2027-01-12, 2027-01-15
-    R3 release 1.0                           :milestone, r3, 2027-01-15, 0d
+    S19 enterprise identity                  :s19, 2027-01-06, 2027-01-10
+    S20 fleet baselines, scale               :s20, 2027-01-10, 2027-01-13
+    S21 connectors, mobile                   :s21, 2027-01-13, 2027-01-16
+    S22 compliance, release 1.0              :s22, 2027-01-16, 2027-01-19
+    R3 release 1.0                           :milestone, r3, 2027-01-19, 0d
 ```
 
 The chart is the table below drawn on a calendar; when a sprint ends, update both.
@@ -112,19 +117,19 @@ The chart is the table below drawn on a calendar; when a sprint ends, update bot
 | 7 | Parquet cache and cross-series checks | 4–10 Oct | done 24 Sep | #31–#34, #36–#38, #40, #41, #43–#45 |
 | 8 | login, tenants and RBAC | 11–17 Oct | done 5 Oct (owner steps on staging open) | #60, #65–#67, #80, #81 |
 | 9 | connectors and the series screen | 18–24 Oct | done 15 Nov (six stories by 12 Oct, then a stop until 14 Nov) | #88, #90–#96, #109, #111 and the spec 018 pull request |
-| 10 | suites, triage, alerts, overview | 25–31 Oct | 22–26 Nov | |
-| 11 | corrections v1 | 1–7 Nov | 28 Nov – 5 Dec | |
-| 12 | sharing and the energy pack | 8–14 Nov | 4–14 Dec | |
-| 13 | hardening and release 0.1 | 15–21 Nov | 11–24 Dec | |
-| 14 | metering pack and RepairFlows | 22–28 Nov | 16 Dec 2026 – 1 Jan 2027 | |
-| 15 | PV and wind packs | 29 Nov – 5 Dec | 19 Dec 2026 – 5 Jan 2027 | |
-| 16 | oil and gas pack 1 | 6–12 Dec | 24 Dec 2026 – 13 Jan 2027 | |
-| 17 | oil and gas pack 2 | 13–19 Dec | 29 Dec 2026 – 20 Jan 2027 | |
-| 18 | grid pack, write-back, benchmark corpus | 20–26 Dec | 2–26 Jan 2027 | |
-| 19 | enterprise identity | 27 Dec – 2 Jan | 6 Jan – 1 Feb 2027 | |
-| 20 | fleet baselines and scale | 3–9 Jan | 9 Jan – 6 Feb 2027 | |
-| 21 | connectors and mobile | 10–16 Jan | 12 Jan – 10 Feb 2027 | |
-| 22 | compliance and release 1.0 | 17–23 Jan | 15 Jan – 15 Feb 2027 | |
+| 10 | suites, triage, alerts, overview | 25–31 Oct | done 22 Nov (v0.4.0) | |
+| 11 | corrections v1 | 1–7 Nov | done 1 Dec (v0.5.0) | |
+| 12 | sharing and the energy pack | 8–14 Nov | done 8 Dec (v0.6.0; six stories in seven nights, one night's upkeep) | #140–#143, #148 and the spec 045 pull request |
+| 13 | hardening and release 0.1 | 15–21 Nov | 15–24 Dec | |
+| 14 | metering pack and RepairFlows | 22–28 Nov | 20 Dec 2026 – 1 Jan 2027 | |
+| 15 | PV and wind packs | 29 Nov – 5 Dec | 23 Dec 2026 – 5 Jan 2027 | |
+| 16 | oil and gas pack 1 | 6–12 Dec | 28 Dec 2026 – 13 Jan 2027 | |
+| 17 | oil and gas pack 2 | 13–19 Dec | 2–20 Jan 2027 | |
+| 18 | grid pack, write-back, benchmark corpus | 20–26 Dec | 6–26 Jan 2027 | |
+| 19 | enterprise identity | 27 Dec – 2 Jan | 10 Jan – 1 Feb 2027 | |
+| 20 | fleet baselines and scale | 3–9 Jan | 13 Jan – 6 Feb 2027 | |
+| 21 | connectors and mobile | 10–16 Jan | 16 Jan – 10 Feb 2027 | |
+| 22 | compliance and release 1.0 | 17–23 Jan | 19 Jan – 15 Feb 2027 | |
 
 ## Owner and external dependencies
 
@@ -260,7 +265,7 @@ Goal: results can be shared safely; the catalogue reaches 30 of 30.
 | S12-3 | Checks 25 and 26: `energy.metering.register_reconciliation`, `energy.metering.usage_plausibility` | M | UBP/AEMO/Elexon presets tested |
 | S12-4 | Checks 27 and 28: `energy.pv.irradiance_limits` (BSRN), `energy.pv.time_shift` (solar-noon offset) with solar position in Rust | M | PVDAQ sample tests |
 | S12-5 | Checks 29 and 30: `energy.pv.clipping`, `energy.wind.power_curve_outlier` | S | synthetic tests; Kelmarsh sample |
-| S12-6 | Mobile layouts and PWA manifest, install prompt, offline shell | C | Lighthouse PWA pass |
+| S12-6 | Mobile layouts and PWA manifest, install prompt, offline shell | C | installable in Chromium, shell renders offline (spec 045; Lighthouse dropped its PWA audit) |
 
 ## Sprint 13 — hardening and release 0.1
 

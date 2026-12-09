@@ -33,6 +33,10 @@ SHARE_PAGE = {
 }
 
 
+# The service worker and the manifest (spec 045): stable names, so a browser must ask again.
+PWA_FILES = ("/sw.js", "/manifest.webmanifest")
+
+
 def block(opener: str) -> str:
     """The body of the one block of the Caddyfile that `opener` (e.g. `header {`) opens."""
     found = re.findall(
@@ -94,6 +98,32 @@ def test_the_share_page_is_not_referred_indexed_or_cached():
     # Each matcher is defined once and used once.
     assert len(re.findall(r"@share\b", text)) == 2
     assert len(re.findall(r"@notshare\b", text)) == 2
+
+
+def test_the_worker_and_the_manifest_are_revalidated():
+    """`/sw.js` and `/manifest.webmanifest` (spec 045) are served with `Cache-Control:
+    no-cache`, for those two paths only. No other block sets the header on them: the one for
+    `/share/*` cannot match, and the two that are on every other response do not set it."""
+    text = CADDYFILE.read_text()
+    assert re.search(
+        rf"^\t@pwa path {' '.join(re.escape(p) for p in PWA_FILES)}\s*$", text, flags=re.MULTILINE
+    )
+    assert pairs(block("header @pwa {")) == [("Cache-Control", "no-cache")]
+    assert not any(path.startswith("/share/") for path in PWA_FILES)
+    for opener in ("header {", "header @notshare {"):
+        assert "Cache-Control" not in dict(pairs(block(opener))), opener
+    # The matcher is defined once and used once.
+    assert len(re.findall(r"@pwa\b", text)) == 2
+    # The files are the web container's own: the api's routes do not take them.
+    assert re.search(r"^\t@api path /api/\* /healthz\s*$", text, flags=re.MULTILINE)
+
+
+def test_the_csp_lets_the_worker_and_the_manifest_load():
+    """`default-src 'self'` covers `worker-src` and `manifest-src` (spec 045): neither is
+    set to anything narrower."""
+    csp = headers()["Content-Security-Policy"]
+    assert "worker-src" not in csp and "manifest-src" not in csp
+    assert "default-src 'self'" in csp
 
 
 def test_server_header_is_removed():

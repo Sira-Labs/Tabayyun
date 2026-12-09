@@ -30,9 +30,9 @@ export function SuitesList() {
         <p className={mutedClass}>No suites yet. A suite runs chosen checks on a dataset, on a schedule or on request.</p>
       )}
       {items.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div role="region" aria-label="Suites, newest first" tabIndex={0} className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
           <table className="w-full text-left text-sm">
-            <caption className="sr-only">Suites by name</caption>
+            <caption className="sr-only">Suites, newest first</caption>
             <thead className="bg-slate-100 text-xs uppercase tracking-wide text-slate-700 dark:bg-slate-800 dark:text-slate-300">
               <tr>
                 <th scope="col" className="p-2">Name</th>

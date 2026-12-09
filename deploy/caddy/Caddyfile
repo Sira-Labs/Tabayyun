@@ -50,6 +50,14 @@
 		defer
 	}
 
+	# The service worker and the manifest (spec 045) keep their names from build to build: a
+	# browser must ask again each time, or a new version is not seen. No other block sets
+	# Cache-Control on these two paths (the share page's block is for /share/* only).
+	@pwa path /sw.js /manifest.webmanifest
+	header @pwa {
+		Cache-Control "no-cache"
+	}
+
 	@api path /api/* /healthz
 	handle @api {
 		reverse_proxy {$TABAYYUN_API_UPSTREAM:api:8000} {

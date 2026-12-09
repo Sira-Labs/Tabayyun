@@ -172,7 +172,7 @@ function PointsTable({ data, points, active, onActive }: TableProps) {
   };
   const tabStop = points.some((p) => p.ts === active) ? active : (points[0]?.ts ?? null);
   return (
-    <div className="mt-2 max-h-96 overflow-auto rounded border border-slate-200 dark:border-slate-800">
+    <div role="region" aria-label="Points of the scatter" tabIndex={0} className="mt-2 max-h-96 overflow-auto rounded border border-slate-200 dark:border-slate-800">
       <table className="w-full text-left text-xs">
         <caption className="sr-only">Points of the scatter; the arrow keys move through the rows</caption>
         <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800">

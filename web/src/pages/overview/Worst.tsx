@@ -23,7 +23,7 @@ export function WorstSeries({ worst, plain = false }: { worst: Overview["worst"]
       {worst.items.length === 0 ? (
         <p className={`text-sm ${mutedClass}`}>No scored series.</p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div role="region" aria-label="Worst series, lowest value first" tabIndex={0} className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
           <table aria-label="Worst series, lowest value first" className="w-full text-left text-sm">
             <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-600 dark:border-slate-800 dark:text-slate-400">
               <tr>

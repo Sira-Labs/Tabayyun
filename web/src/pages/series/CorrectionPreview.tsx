@@ -12,7 +12,7 @@ const mutedClass = "text-slate-600 dark:text-slate-400";
 export function RangesTable({ ranges, caption }: { ranges: CorrectionRange[]; caption: string }) {
   if (ranges.length === 0) return <p className={`text-sm ${mutedClass}`}>No sample is touched.</p>;
   return (
-    <div className="max-h-72 overflow-auto rounded border border-slate-200 dark:border-slate-800">
+    <div role="region" aria-label={caption} tabIndex={0} className="max-h-72 overflow-auto rounded border border-slate-200 dark:border-slate-800">
       <table className="w-full text-left text-xs">
         <caption className="sr-only">{caption}</caption>
         <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800">

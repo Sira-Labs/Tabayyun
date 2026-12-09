@@ -32,7 +32,7 @@ describe("suites.list", () => {
   it("lists suites with dataset, schedule in words, next run, last run and state", async () => {
     stubFetch(route, asRole("editor"));
     renderApp("/suites");
-    const table = await screen.findByRole("table", { name: "Suites by name" });
+    const table = await screen.findByRole("table", { name: "Suites, newest first" });
     const rows = within(table).getAllByRole("row").slice(1) as HTMLElement[];
     const cells = (row: HTMLElement) => within(row).getAllByRole("cell").map((c) => c.textContent);
 

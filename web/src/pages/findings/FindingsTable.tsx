@@ -66,7 +66,7 @@ export function FindingsTable({
   const all = selection ? selectionState(items.map((f) => f.id), selection.selected) : "none";
 
   return (
-    <div ref={scroller} className="max-h-[32rem] overflow-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+    <div ref={scroller} role="region" aria-label={label} tabIndex={0} className="max-h-[32rem] overflow-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
       <div role="table" aria-label={label} aria-rowcount={hasMore ? -1 : items.length + 1} className="min-w-[61rem] text-sm">
         <div role="rowgroup" className="sticky top-0 z-10 bg-slate-100 text-xs uppercase tracking-wide text-slate-700 dark:bg-slate-800 dark:text-slate-300">
           <div role="row" aria-rowindex={1} style={{ ...grid, height: HEADER_HEIGHT }}>

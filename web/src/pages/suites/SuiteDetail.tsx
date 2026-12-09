@@ -188,7 +188,7 @@ function CheckThresholds({ check }: { check: SuiteCheck }) {
       {check.thresholds.length === 0 ? (
         <p className={`text-sm ${mutedClass}`}>No parameters.</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div role="region" aria-label={`Thresholds of ${check.id}`} tabIndex={0} className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Thresholds of {check.id}</caption>
             <thead className={`text-xs uppercase tracking-wide ${mutedClass}`}>
@@ -261,7 +261,7 @@ function History({ suiteId }: { suiteId: string }) {
       <ErrorLine error={runs.error} prefix="Could not load the runs" />
       {runs.isSuccess && items.length === 0 && <p className={`text-sm ${mutedClass}`}>No runs yet.</p>}
       {items.length > 0 && (
-        <div className="overflow-x-auto">
+        <div role="region" aria-label="The suite's runs, newest first" tabIndex={0} className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <caption className="sr-only">The suite's runs, newest first</caption>
             <thead className={`text-xs uppercase tracking-wide ${mutedClass}`}>

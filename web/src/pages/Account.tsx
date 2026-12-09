@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { METHOD_NAMES, authApi, browser, deviceName, type Device } from "../auth";
 import { buttonClass } from "../components/Brand";
 import { formatLocalTime } from "../format";
+import { InstallSection } from "../pwa/Notices";
 
 const ADMIN_ROLES = new Set(["owner", "admin"]);
 
@@ -98,6 +99,8 @@ export function Account() {
           </a>
         )}
       </section>
+
+      <InstallSection />
     </section>
   );
 }

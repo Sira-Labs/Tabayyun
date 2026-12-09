@@ -1,13 +1,16 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, Outlet, useRouterState } from "@tanstack/react-router";
-import { useState } from "react";
+import { Link, Outlet, useRouter, useRouterState } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
 import { ORG_ADMIN_ROLES } from "../admin";
 import { ApiError, api, apiGet } from "../api";
 import { authApi, signOut } from "../auth";
 import { Brand, buttonClass } from "../components/Brand";
 import { WorkspacePicker } from "../components/WorkspacePicker";
+import { useIsPhone } from "../hooks/useIsPhone";
 import { useLiveEvents } from "../hooks/useLiveEvents";
+import { PwaNotices } from "../pwa/Notices";
 import { currentWorkspaceId, resolveWorkspace, setWorkspaceId } from "../workspace";
+import { BottomBar, MENU_ID, Menu } from "./MobileNav";
 import { NoAccess } from "./NoAccess";
 
 type Version = { version: string; env: string };
@@ -32,7 +35,8 @@ function LiveEvents({ workspaceId }: { workspaceId: string | null }) {
 
 /** Page frame of the signed-in app: checks the session (spec 013) and picks the workspace
  * (spec 014), then the header with navigation, the workspace, the user and sign-out, the
- * route, and the API status. A 401 goes to /login (the API client's handler); a user without
+ * route, and the API status. Below `md` (spec 045) the row of links gives way to a `Menu`
+ * button and a bottom bar. A 401 goes to /login (the API client's handler); a user without
  * access sees "No access yet", a member without a workspace "No workspace yet" (but the
  * admin panel and "Shared with me", which need none). */
 export function Layout() {
@@ -50,10 +54,36 @@ export function Layout() {
     select: (state) => /^\/(admin|shared)(\/|$)/.test(state.location.pathname),
   });
 
+  const phone = useIsPhone();
+  const [menuWanted, setMenuWanted] = useState(false);
+  // Leaving the phone layout closes the menu for good: it must not come back by itself when
+  // the window is narrow again (state adjusted while rendering, not in an effect).
+  if (!phone && menuWanted) setMenuWanted(false);
+  const menuOpen = phone && menuWanted;
+  // The button the menu was opened with, to give focus back to: Safari does not focus a
+  // button that is clicked, so `document.activeElement` would not name it.
+  const opener = useRef<HTMLElement | null>(null);
+  const openMenu = (from: HTMLElement) => {
+    opener.current = from;
+    setMenuWanted(true);
+  };
+  // Any navigation closes the menu, also one that was not a choice in it (back, a redirect).
+  const router = useRouter();
+  useEffect(() => router.subscribe("onBeforeNavigate", () => setMenuWanted(false)), [router]);
+
   const denied = noAccessEmail(me.error);
   if (denied !== undefined) return <NoAccess email={denied} />;
-  if (me.isPending || (me.error instanceof ApiError && me.error.status === 401) || (me.isSuccess && workspaces.isPending)) {
-    return <p className="p-6 text-slate-600">Checking your session…</p>;
+  // The first check only: once it has failed (offline, spec 045), a page that asks for the
+  // session again must not put this in the page's place, which would unmount the page, end
+  // its request and start over.
+  const checking = me.isPending && !me.isFetched;
+  if (checking || (me.error instanceof ApiError && me.error.status === 401) || (me.isSuccess && workspaces.isPending)) {
+    return (
+      <>
+        <PwaNotices />
+        <p className="p-6 text-slate-600">Checking your session…</p>
+      </>
+    );
   }
   const current = workspaces.data ? resolveWorkspace(workspaces.data, currentWorkspaceId()) : null;
   // Requests read the module's choice, so it must be settled before the route renders; a stored
@@ -61,13 +91,35 @@ export function Layout() {
   if (current && current.id !== currentWorkspaceId()) setWorkspaceId(current.id);
   const isAdmin =
     (me.data && ORG_ADMIN_ROLES.has(me.data.role)) || (workspaces.data ?? []).some((w) => w.role === "admin");
+  const doSignOut = () => void signOut().catch((e: Error) => setSignOutError(e.message));
+  const canSignOut = !!me.data && me.data.sign_in_method !== "dev";
 
   return (
-    <div className="min-h-dvh bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div
+      className={`min-h-dvh bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 ${
+        phone ? "pb-[calc(3.5rem+1px+env(safe-area-inset-bottom))]" : ""
+      }`}
+    >
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:rounded focus:bg-white focus:px-3 focus:py-2 dark:focus:bg-slate-900">
         Skip to content
       </a>
       <header className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        {phone ? (
+          <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-2">
+            <Link to="/" className="flex min-h-11 items-center">
+              <Brand compact />
+            </Link>
+            <button
+              type="button"
+              className={`${navClass} min-h-11 border border-slate-300 dark:border-slate-700`}
+              aria-expanded={menuOpen}
+              aria-controls={MENU_ID}
+              onClick={(e) => openMenu(e.currentTarget)}
+            >
+              Menu
+            </button>
+          </div>
+        ) : (
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <Link to="/">
             <Brand />
@@ -112,12 +164,13 @@ export function Layout() {
               Account
             </Link>
             {me.data && me.data.sign_in_method !== "dev" && (
-              <button type="button" className={navClass} onClick={() => signOut().catch((e: Error) => setSignOutError(e.message))}>
+              <button type="button" className={navClass} onClick={doSignOut}>
                 Sign out <span className="sr-only">{me.data.user.display_name}</span>
               </button>
             )}
           </nav>
         </div>
+        )}
         {me.data && (
           <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 pb-2 text-xs text-slate-600 dark:text-slate-400">
             <span>
@@ -127,6 +180,7 @@ export function Layout() {
           </div>
         )}
       </header>
+      <PwaNotices />
       <main id="main" className="mx-auto max-w-5xl space-y-6 px-4 py-6">
         {me.isError && (
           <p role="alert" className="text-red-700 dark:text-red-400">
@@ -151,6 +205,17 @@ export function Layout() {
         {version.isError && <span className="text-red-700 dark:text-red-400">API unreachable: {version.error.message}</span>}
         {version.data && `API ${version.data.version} · ${version.data.env}`}
       </footer>
+      {phone && <BottomBar menuOpen={menuOpen} onMore={openMenu} />}
+      {menuOpen && (
+        <Menu
+          isAdmin={!!isAdmin}
+          who={me.data ? `${me.data.user.display_name} · ${me.data.org.name}` : null}
+          returnTo={opener}
+          onClose={() => setMenuWanted(false)}
+          onSignOut={canSignOut ? doSignOut : undefined}
+          signOutName={me.data?.user.display_name}
+        />
+      )}
     </div>
   );
 }

@@ -41,7 +41,7 @@ export function CompareTable({ series, rows, findings }: Props) {
           Showing the first {MAX_ROWS} of {formatNumber(rows.length)} bins; the CSV holds all of them.
         </p>
       )}
-      <div className="max-h-96 overflow-auto rounded border border-slate-200 dark:border-slate-800">
+      <div role="region" aria-label="Minimum and maximum of each series per chart bin" tabIndex={0} className="max-h-96 overflow-auto rounded border border-slate-200 dark:border-slate-800">
         <table className="w-full text-left text-xs">
           <caption className="sr-only">Minimum and maximum of each series per chart bin</caption>
           <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800">
