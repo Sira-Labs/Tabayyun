@@ -20,7 +20,7 @@ flowchart TB
 
     subgraph apiapp["tabayyun-api (Python 3.12, FastAPI, SQLAlchemy 2 async, Pydantic v2)"]
         rest["REST / OpenAPI · SSE · admin · share links<br/>auth (OIDC BFF) · authorize()"]
-        worker["Procrastinate worker<br/>upload and dataset runs · connectors · scheduler<br/>plugin host (sandboxed Python checks)"]
+        worker["Procrastinate worker(s)<br/>upload and dataset runs · connectors · scheduler<br/>plugin host on the plugins queue<br/>(sandboxed child process per plugin)"]
         core["tabayyun_core (Rust, PyO3 wheel, Arrow at the boundary)<br/>check kernels and cross-series checks (ADR-0015)<br/>profiling · scoring · M4 · Parquet cache · DataFusion SQL"]
     end
 
@@ -77,7 +77,7 @@ golden fixture; every kernel has a criterion benchmark.
 | `shares` | Share grants and link tokens (spec 040): the management API for workspace admins, and the two read-only doors, `/api/share/{token}` without login and `/api/shared/{share_id}` for the grantee. |
 | `repairs` | Repair flows, corrections, approval, corrected-layer versions, publish targets and write-back jobs. |
 | `audit` | Append-only audit events. |
-| `plugins` | Manifest loading, sandboxed execution of Python checks. |
+| `plugins` | Plugin checks (spec 046, ADR-0025): manifest loading from `TABAYYUN_PLUGIN_DIR` (the api and the worker read `plugin.yaml`; neither imports plugin code), the plugin host that runs each plugin in a child process of the worker over a framed pipe protocol (samples in as Arrow IPC, findings back as JSON, every answer validated), and the sandbox the child puts on itself before it loads the plugin (resource limits, Landlock, seccomp). Runs with a plugin check go to the `plugins` queue, served by a worker of its own (`plugin-worker` in the compose bundle); their findings are scored by the core with its own. Author guide: `docs/plugins.md`. |
 | `jobs` | Procrastinate tasks: `fetch_window`, `profile_series`, `run_suite`, `compute_scores`, `deliver_alert`, `expire_shares` (every 15 minutes, across orgs through a `SECURITY DEFINER` function: ends the shares that have expired and those whose series is gone, and clears their hashes; spec 040), `publish_correction` (after an approval) and `publish_series` (a publication by hand; spec 038), `suggest_thresholds` (once a day, org by org; spec 039). |
 
 ### 3. Frontend (TypeScript)

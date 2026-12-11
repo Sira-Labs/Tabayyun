@@ -1,0 +1,14 @@
+# An example plugin (spec 046). Copy the folder under TABAYYUN_PLUGIN_DIR; the author guide
+# is docs/plugins.md. Try it with: python -m tabayyun.plugins check <this folder>
+id: example                 # ^[a-z][a-z0-9_]{0,31}$, unique among the plugins
+name: Example checks
+version: 1.0.0
+checks:
+  - id: round_numbers       # same pattern; full id plugin.example.round_numbers
+    entry: checks:round_numbers      # module:function, module is a file in this directory
+    dimension: plausibility # one of the seven dimensions
+    summary: Flags windows where most values are whole multiples of a step.
+    defaults:               # the parameters and their defaults; scalars only
+      step: 1.0
+      max_share: 0.8
+      severity: medium
