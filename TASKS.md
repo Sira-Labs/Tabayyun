@@ -403,6 +403,29 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         a copy here, and that the installed schema differs from the snapshot only in that
         function.
 
+## Sprint 13 — hardening and release 0.1 (started 9 Dec 2026)
+
+- [x] **Spec 046, plugin host** (S13-1, first half; 9–11 Dec, interrupted two days by a usage
+      limit of the nightly run). Python checks from a manifest, run in a sandboxed child of a
+      worker on the `plugins` queue; ADR-0025 amends ADR-0009.
+      - S13-1 is two specs: 046 (host, sandbox, registry) and 047 (YAML check DSL, open).
+      - The sandbox is rlimits, Landlock and a seccomp deny-list, applied by the child to
+        itself: the worker is an ordinary user in a container and can make neither cgroups
+        nor namespaces. cgroup limits sit on the `plugin-worker` container.
+      - Without every layer plugin checks are skipped (`required`); `relaxed` is refused in prod.
+      - Plugins are installed on the filesystem by the operator, never uploaded through the API.
+      - The check function takes a `pyarrow.Table` (Polars is not a dependency); findings
+        return as JSON, samples go in as Arrow IPC.
+      - Plugin findings are scored by the core (`extra_findings`), not in Python.
+      - A run with an enabled plugin check goes to the `plugins` queue as a whole; with no
+        worker serving it the run stays `queued` (the reaper only ends `running` runs).
+      - The compose `worker` names its queues, so it never takes `plugins` by accident.
+      - Re-scoring a correction and threshold suggestions leave plugin checks out.
+      - Open: not run in the published image, on aarch64, or on a kernel below Landlock
+        ABI 7; no time budget for all plugin checks of one run (the reaper's 30 minutes
+        apply); a changed plugin needs API and worker restarted; staging has no plugin worker.
+- [ ] **Spec 047, YAML check DSL** (S13-1, second half): tier 1 of ADR-0009. Next.
+
 ## Later sprints
 
 - [ ] **Scores that barely move** (26 Sep, owner: backlog for S10-6): on staging, `flow-a` had

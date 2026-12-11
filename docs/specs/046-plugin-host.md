@@ -167,27 +167,27 @@ generator; it prints the findings and exits 0, or the error and exits 1.
 
 ## Acceptance criteria
 
-- [ ] The example plugin's check is in `GET /api/checks/catalogue` with `origin: plugin`
+- [x] The example plugin's check is in `GET /api/checks/catalogue` with `origin: plugin`
       when `TABAYYUN_PLUGIN_DIR` points at `deploy/examples/plugins`, and absent without it.
-- [ ] A suite with `plugin.example.round_numbers` runs on a dataset; the run's findings
+- [x] A suite with `plugin.example.round_numbers` runs on a dataset; the run's findings
       include the plugin's, with the manifest's dimension, and the series' score differs
       from the same run without the plugin check by the amount the scorer gives that
       finding.
-- [ ] A run with an enabled plugin check is queued on `plugins`; a worker with
+- [x] A run with an enabled plugin check is queued on `plugins`; a worker with
       `TABAYYUN_WORKER_QUEUES=plugins` executes it, a worker without the plugin directory
       and without the variable does not take it (shown with two worker processes locally,
       output recorded in this spec).
-- [ ] Each denial of Behaviour 8 has a test that runs a plugin trying it, on a kernel with
+- [x] Each denial of Behaviour 8 has a test that runs a plugin trying it, on a kernel with
       Landlock and seccomp; under `GITHUB_ACTIONS` a test fails if the sandbox is not
       usable, so that those tests cannot be skipped unnoticed in CI.
-- [ ] Timeout, memory limit, crash, exception, invalid answer and "three failures" each have
+- [x] Timeout, memory limit, crash, exception, invalid answer and "three failures" each have
       a test; in each the other series and checks of the run still get their results.
-- [ ] `TABAYYUN_PLUGIN_SANDBOX=relaxed` with `TABAYYUN_ENV=prod` fails at start.
-- [ ] Invalid manifests (each rule of the Interface) are listed under `errors` and do not
+- [x] `TABAYYUN_PLUGIN_SANDBOX=relaxed` with `TABAYYUN_ENV=prod` fails at start.
+- [x] Invalid manifests (each rule of the Interface) are listed under `errors` and do not
       stop the other plugins.
-- [ ] `python -m tabayyun.plugins check deploy/examples/plugins/example` exits 0 and prints
+- [x] `python -m tabayyun.plugins check deploy/examples/plugins/example` exits 0 and prints
       a finding.
-- [ ] `make lint` and `make test` pass.
+- [x] `make lint` and `make test` pass.
 
 ## Test cases
 
@@ -211,3 +211,210 @@ Web (`web/src/__tests__/`): the suite editor shows a plugin check with its mark 
 - Running plugin checks when a correction is re-scored.
 - A plugin worker on staging: the service is in the compose file behind a profile; staging
   does not enable it.
+
+## Implementation notes
+
+Written with the implementation (2026-12-09); measured on Linux 6.18 (x86_64, Landlock ABI 7),
+Python 3.13, PyArrow 26, four cores.
+
+### Deviations from the text above, and why
+
+1. **The child's command line** is `python -I -c "<bootstrap>"`, not `python -I -m
+   tabayyun.plugins.child`. The bootstrap appends two directories to `sys.path` (where the
+   parent imports `tabayyun` and `pyarrow` from) and calls `tabayyun.plugins.child.main()`.
+   Isolated mode drops `PYTHONPATH`, so `-m` alone finds the module only when the package is
+   installed in the interpreter's own site-packages. The parent's whole `sys.path` is not
+   passed on: its first entry is the worker's working directory, which would then be on the
+   Landlock allow-list together with an `.env` file in it.
+2. **The first frame is answered.** The child replies to it with a start-up report
+   (`{"ready": true, "layers", "landlock_abi", "errors", "readable"}`, or `{"error":
+   "sandbox unavailable: <layer>", ...}` before it exits). The parent takes the layers from
+   it and refuses a child that reports a missing layer when the mode is `required`. A frame
+   is an 8-byte big-endian length and the payload.
+3. **The database tests are in `api/tests/db/test_plugins_runs.py`**, where the database
+   fixtures are, not in `api/tests/`.
+4. **A suite's checks carry `origin` and `installed`** in the API's answers. A plugin check
+   whose plugin was removed is still listed (`installed: false`, its stored parameters as
+   overrides); before, a check the catalogue did not know was left out of the answer. The
+   web's suite page shows it with a note; its edit form says that saving removes it.
+5. **The seccomp deny-list is longer than ADR-0025 names.** Added: `fork`, `vfork` and
+   `clone` without `CLONE_THREAD` (`clone3` answers `ENOSYS`, so the C library falls back to
+   `clone`), so "starting a program" fails at the fork and a plugin cannot fork-bomb the
+   worker's uid; signals to any process but itself (`kill`, `tgkill`, `rt_sigqueueinfo`,
+   `rt_tgsigqueueinfo` by pid, `tkill` and `pidfd_send_signal` entirely), which holds also on
+   kernels before Landlock's signal scoping; `chmod`, `chown`, extended attributes and file
+   times, which Landlock does not cover; `socketpair`, `connect`, `bind`, `listen`, `accept`;
+   kernel modules, `kexec`, `perf_event_open`, `userfaultfd`, `open_by_handle_at`,
+   `pidfd_getfd`, `chroot`. A call through another architecture's entry (32-bit on x86_64)
+   ends the process; the x32 numbers get `EPERM`.
+6. **One thread is outside the Landlock domain.** Landlock restricts the calling thread and
+   what it starts. Importing PyArrow starts jemalloc's purge thread (`jemalloc_bg_thd`)
+   before the sandbox is up; it opens no files and is accepted by name. Any other thread
+   that exists at that point fails the Landlock layer. seccomp is installed with `TSYNC` and
+   covers every thread. Landlock ABI 8's thread synchronisation is not used (not available
+   on the kernel this was written on).
+7. **The memory limit usually shows as an exception**, not a dead process: `bytearray(4 GiB)`
+   under a 1 GiB limit gives `MemoryError`, an Arrow allocation `ArrowMemoryError`; both are
+   recorded like any exception of the check and the child stays up. The CPU limit ends the
+   process: `plugin process ended (SIGXCPU)`. The CPU seconds are those of one child, which
+   serves all checks and series of its plugin in a run.
+8. **Two reasons the list of Behaviour 6 does not have:** `invalid parameters: …` when the
+   manifest on the worker does not take the suite's parameters (the API and the worker hold
+   different versions of the plugin), and `invalid answer: larger than 8 MiB`, for which the
+   child is killed (its stream cannot be read on) and which counts as one of the three
+   failures.
+9. **More is refused in a finding than Behaviour 5 lists**, so that one plugin cannot fail the
+   run in the core's JSON parser or in Postgres: unknown keys, text with a NUL character or
+   half a surrogate pair in `summary` or `evidence`, integers beyond 64 bits and non-finite
+   numbers in `evidence`, nesting deeper than 32 levels. NaN and Infinity in the answer's
+   JSON are refused when it is parsed.
+10. **Alert rules accept plugin check ids** by their shape (`plugin.<plugin>.<check>`). The
+    alert form lists the catalogue, which now holds the plugin checks; without this, choosing
+    one was a 422.
+11. **Threshold suggestions leave plugin checks out by not counting their signals**
+    (`suggestions.tally`); they pass no configurations to the core. Baselines needed no
+    change: `learned_thresholds` walks the core's catalogue and never sees a run's or a
+    suite's checks. Re-scoring logs the plugin checks under `left_out`.
+12. **`relaxed` in prod is refused by a validator of the settings**, so the worker refuses to
+    start as well; `require_secrets_in_prod` is called by the API only.
+13. **The harness's synthetic day** is the core generator's day with its faults `gap`,
+    `flatline`, `spikes` and `nans`, and three hours rounded to whole numbers; without the
+    rounding the example check finds nothing and the eighth acceptance criterion could not
+    hold. Findings are printed in the shape the core receives.
+14. **The child is killed with its worker** (`PR_SET_PDEATHSIG`): a worker that dies in the
+    middle of a check would otherwise leave a sleeping plugin behind.
+15. **The child's environment is empty when it starts**; CPython itself then sets
+    `LC_CTYPE=C.UTF-8` (locale coercion). No variable of the worker reaches it.
+16. **Core:** the findings join through `MultiOutput::add_extra` (called by the binding
+    between `run_multi` and scoring) instead of a new parameter of `Registry::run_multi`,
+    which the CLI also calls. It also refuses an empty or reversed window and a fraction
+    outside 0..1.
+17. **Compose:** the default `worker` service names its queues
+    (`TABAYYUN_WORKER_QUEUES=runs,maintenance,mail,fetch`), so that a `TABAYYUN_PLUGIN_DIR`
+    someone puts into `.env` does not make it serve `plugins` without the mount. The api
+    service always mounts `${TABAYYUN_PLUGINS_DIR:-./plugins}` read-only and sets
+    `TABAYYUN_PLUGIN_DIR=/plugins`; a missing host folder is created empty by Docker, which
+    loads no plugins.
+18. **The queue names are written twice** (`settings.QUEUES` and `jobs.names.QUEUES`): the
+    jobs package reads the settings when it is imported. A test keeps them equal.
+19. **Web:** in the form of a new suite plugin checks are off (the API's default list is the
+    built-in checks; the form sends its own list). The run report shows a skipped plugin
+    check as `<id> did not run: <reason>`, once per check and reason with the number of
+    series. `stats.skipped_checks` now holds two shapes: `{series_id, check_id, missing}`
+    from the core and `{series_id, check, reason}` from the plugin host.
+
+### A run that waits on `plugins` with no worker serving it
+
+It stays `queued`. The reaper (`tabayyun_reap_stale_runs`) fails only runs that have been
+`running` for more than 30 minutes; nothing ends a queued run. `GET /healthz` counts its job
+under `queue.pending`. A scheduled suite does not pile up: while a run of the suite is queued
+or running, the scheduler starts no other (`suite.skipped_busy`, spec 027). The run starts
+when a worker that serves `plugins` comes up. `deploy/README.md` says so.
+
+### Known limits of this implementation
+
+- No budget for the plugin checks of a run as a whole. They run before the core's checks,
+  one series after the other, and the run is `running` meanwhile: a suite whose plugin
+  checks need more than 30 minutes in total is ended by the reaper as `worker lost`
+  (as any run that long is). The three-failures rule bounds only what timeouts cost.
+- A worker reads the manifests once, when it starts; so does the API. A changed plugin
+  needs both restarted.
+- Plugins of one worker share its Python environment: a plugin can import whatever is
+  installed there, and can read (not change) the other files of the Python installation.
+
+### Measured
+
+`python -m tabayyun.plugins check ../deploy/examples/plugins/example` (exit 0; trimmed):
+
+```
+plugins.child_started  landlock_abi=7 layers={'rlimits': True, 'landlock': True, 'seccomp': True} plugin=example start_ms=132
+{
+  "plugin": {"id": "example", "name": "Example checks", "version": "1.0.0"},
+  "sandbox": {"mode": "required", "layers": {"rlimits": true, "landlock": true, "seccomp": true}, "landlock_abi": 7},
+  "samples": 1368,
+  "window": {"start": 1700000000000000000, "end": 1700086340000000001},
+  "checks": [{"check": "plugin.example.round_numbers", "findings": [{
+      "check_id": "plugin.example.round_numbers", "dimension": "plausibility", "severity": "medium",
+      "window": {"start": 1700060400000000000, "end": 1700071200000000000},
+      "affected_fraction": 0.12508686587908124,
+      "summary": "100% of 145 values are whole multiples of 1 over 3 h",
+      "evidence": {"step": 1.0, "max_share": 0.8, "n_round": 145, "n_values": 145, "share": 1.0}}]}]
+}
+```
+
+The same command gives the same result as uid 65534 without capabilities, and as uid 10001
+in a Docker 29.9 container with its default seccomp profile and `--pids-limit 256 --memory 6g
+--cpus 2` (the host's Python mounted into it; the published image was not built here).
+
+Child start-up (spawn, import PyArrow, the three layers, start-up report), 20 starts: median
+178 ms, 118 to 213 ms. Per series for a check that returns nothing (serialise, pipe, read,
+call, answer, validate), median of 20:
+
+| Samples | Arrow size | Per series |
+|---|---|---|
+| 1 440 | 0.03 MB | 0.5 ms |
+| 100 000 | 2.4 MB | 3.9 ms |
+| 1 000 000 | 24 MB | 41 ms |
+| 10 000 000 | 240 MB | 643 ms |
+
+### Third acceptance criterion: two workers
+
+Local Postgres (`deploy/compose.dev.yaml`), the API in dev sign-in mode without inline jobs
+and with `TABAYYUN_PLUGIN_DIR=deploy/examples/plugins`. Worker A has neither
+`TABAYYUN_PLUGIN_DIR` nor `TABAYYUN_WORKER_QUEUES`; worker B is started 25 s after the
+suite's run was created, with `TABAYYUN_WORKER_QUEUES=plugins` and the plugin directory.
+Output of the script, trimmed:
+
+```
+== worker A: no TABAYYUN_PLUGIN_DIR, no TABAYYUN_WORKER_QUEUES
+23:08:18 [info ] worker.start concurrency=2 queues=['runs', 'maintenance', 'mail', 'fetch'] revision=0027
+upload run (queue runs): succeeded - executed by worker A
+plugin checks in the catalogue: ['plugin.example.round_numbers']
+suite run created: 0b3aca9f-c303-4441-94a2-3ebd46559c75 queued
+25 s later, with worker A alone: queued
+== the job, while only worker A runs          (queue | task | status, from procrastinate_jobs)
+runs | tabayyun.run_checks | succeeded
+plugins | tabayyun.run_checks | todo
+== worker B: TABAYYUN_WORKER_QUEUES=plugins, TABAYYUN_PLUGIN_DIR set
+with worker B (TABAYYUN_WORKER_QUEUES=plugins): succeeded skipped_checks: []
+finding: plugin.example.round_numbers plausibility medium 0.3 - 100% of 360 values are whole multiples of 1 over 6 h
+== worker B log
+23:08:51 [info ] worker.start concurrency=2 queues=['plugins'] revision=0027
+23:08:51 [info ] plugins.sandbox errors={} landlock_abi=7 layers={'rlimits': True, 'landlock': True, 'seccomp': True} mode=required plugins=['example'] usable=True
+23:08:51 [info ] run.started kind=dataset run_id=0b3aca9f-c303-4441-94a2-3ebd46559c75
+23:08:51 [info ] plugins.child_started landlock_abi=7 layers={'rlimits': True, 'landlock': True, 'seccomp': True} plugin=example start_ms=193
+23:08:51 [info ] run.finished groups=0 groups_skipped=0 kind=dataset n_findings=1 n_findings_new=1 n_series=1 run_id=0b3aca9f-c303-4441-94a2-3ebd46559c75
+== lines of worker A that name the suite's run: 0
+== worker A log (runs it did take)
+23:08:22 [info ] run.started run_id=7804cae7-4a30-4eb0-b7cc-f9446953e82a
+23:08:22 [info ] run.finished cached=True n_findings=0 n_findings_merged=0 n_findings_new=0 n_samples=360 run_id=7804cae7-4a30-4eb0-b7cc-f9446953e82a
+runs | tabayyun.run_checks | succeeded
+plugins | tabayyun.run_checks | succeeded
+```
+
+The demonstration was repeated on the final code on 2026-12-11 with the same result.
+
+### Test runs on the final code (2026-12-11)
+
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`: clean; `cargo test`: 375
+  unit tests of the core and the other targets pass. Binding tests (`core/tabayyun-py`): 24 pass.
+- `ruff check`, `ruff format --check`, `mypy`: clean.
+- `pytest` with the database: 1815 passed, none skipped (17 min 37 s); without it: the
+  database tests skip and the rest pass. The plugin tests (150) also pass as uid 65534
+  without capabilities.
+- Web: `pnpm lint` (the known warning in `FindingsTable.tsx`), `pnpm test` 520 passed in 65
+  files, `pnpm build`.
+
+### Not verified
+
+- The sandbox inside the published image (`python:3.15-slim`, uid 10001): the image was not
+  built here. A Docker container with the default seccomp profile and that uid was tried
+  with the host's Python, see above.
+- aarch64: the system call numbers are checked against the kernel's generic header and the
+  filter against a small interpreter in the tests; it never ran on an ARM machine.
+- Kernels with a Landlock ABI below 7 (the smaller ruleset attributes of ABI 1 to 5) and
+  kernels without Landlock: the latter is only simulated in a test (a child that is told
+  the ABI is 0).
+- That the GitHub runner has Landlock and seccomp: `test_the_sandbox_is_usable_in_ci` fails
+  there if it does not.
+- CapRover and the staging stack: no plugin worker was deployed.

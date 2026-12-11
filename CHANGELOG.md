@@ -6,6 +6,27 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Plugin checks (spec 046, ADR-0025):** an operator puts a directory with a `plugin.yaml`
+  and a Python file under `TABAYYUN_PLUGIN_DIR`; its checks appear in the catalogue as
+  `plugin.<plugin>.<check>`, can be added to a suite with parameters, and their findings are
+  stored and scored like those of built-in checks. They run in a child process of a worker
+  that serves the `plugins` queue, behind resource limits, Landlock and a seccomp filter: no
+  network, no file writes, no reading outside the Python installation and the plugin's own
+  directory, no starting of programs. Without every layer the checks are skipped with the
+  reason, unless `TABAYYUN_PLUGIN_SANDBOX=relaxed` (refused in prod). A plugin that crashes,
+  hangs or answers nonsense costs that check on that series only.
+- `GET /api/plugins` lists the installed plugins, manifests that failed to load and the
+  sandbox layers of the host; `python -m tabayyun.plugins check <dir>` runs a plugin in the
+  sandbox on a synthetic day. Guide: `docs/plugins.md`; example:
+  `deploy/examples/plugins/example`.
+- Compose: a `plugin-worker` service behind the `plugins` profile, with its own memory, CPU
+  and process limits.
+
+### Changed
+- The default `worker` service names its queues; a suite's checks in the API carry `origin`
+  and `installed`.
+
 ## [0.6.0] - 2026-12-08
 
 Sprint 12: sharing and the energy pack. Results can be shared with people, teams or by a link
