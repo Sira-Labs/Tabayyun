@@ -26,8 +26,9 @@ export function valueText(value: unknown): string {
   return value === undefined ? "" : JSON.stringify(value);
 }
 
-/** The form's state for the catalogue's checks. Without `checks` (a new suite) every check is
- * on without overrides; with them, a check that is not listed is off. */
+/** The form's state for the catalogue's checks. Without `checks` (a new suite) every built-in
+ * check is on without overrides and plugin checks are off (spec 046: they are added by hand);
+ * with them, a check that is not listed is off. */
 export function draftOf(catalogue: CatalogueCheck[], checks: SuiteCheckInput[] | null): ChecksDraft {
   const draft: ChecksDraft = {};
   for (const info of catalogue) {
@@ -41,7 +42,8 @@ export function draftOf(catalogue: CatalogueCheck[], checks: SuiteCheckInput[] |
         if (typeof override === "boolean") pinned.push(param);
       } else values[param] = valueText(override);
     }
-    draft[info.id] = { enabled: checks === null ? true : (stored?.enabled ?? false), values, pinned };
+    const enabled = checks === null ? info.origin !== "plugin" : (stored?.enabled ?? false);
+    draft[info.id] = { enabled, values, pinned };
   }
   return draft;
 }

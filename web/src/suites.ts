@@ -5,13 +5,21 @@ import type { Page, Run, RunCreated, RunStatus } from "./types";
 export type CheckScope = "series" | "group";
 export type ThresholdSource = "override" | "default" | "metadata" | "baseline";
 
-/** One built-in check of the catalogue: its default parameters, and for those decided at run
- * time where the value comes from. */
+/** Where a check comes from: the core, or a plugin the operator installed (spec 046). */
+export type CheckOrigin = "builtin" | "plugin";
+
+/** One check of the catalogue: its default parameters, and for those decided at run time
+ * where the value comes from. A plugin check also says what it looks for (`summary`), the
+ * quality dimension its findings count on, and which plugin it belongs to. */
 export type CatalogueCheck = {
   id: string;
   scope: CheckScope;
   defaults: Record<string, unknown>;
   auto: Record<string, { source: "metadata" | "baseline"; note: string }>;
+  origin: CheckOrigin;
+  dimension?: string;
+  summary?: string;
+  plugin?: { id: string; name: string; version: string };
 };
 
 /** The value that applies for one parameter of a suite's check, and why. */
@@ -23,6 +31,9 @@ export type SuiteCheck = {
   enabled: boolean;
   params: Record<string, unknown>;
   thresholds: Threshold[];
+  origin: CheckOrigin;
+  /** False for a plugin check whose plugin is no longer installed: runs skip it. */
+  installed: boolean;
 };
 
 export type Suite = {

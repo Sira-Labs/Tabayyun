@@ -9,7 +9,7 @@ import { FindingsTimeline } from "../components/FindingsTimeline";
 import { useRunPolling } from "../hooks/useRunPolling";
 import { formatDuration, formatLocalTime, formatNumber, severityRank } from "../format";
 import { formatSpan, formatStep } from "../timeline";
-import type { Finding, Run } from "../types";
+import type { Finding, Run, SkippedCheck } from "../types";
 
 const PROGRESS_TEXT: Record<string, string> = {
   queued: "Waiting for a worker to pick up the run…",
@@ -17,6 +17,20 @@ const PROGRESS_TEXT: Record<string, string> = {
 };
 
 /** Most severe first, then earliest window. */
+/** The skipped checks as lines: a built-in check names the metadata it needs, a plugin check
+ * (spec 046) why it did not run. The same check and reason on several series is one line. */
+export function skippedLines(skipped: SkippedCheck[]): { check: string; text: string; series: number }[] {
+  const lines = new Map<string, { check: string; text: string; series: number }>();
+  for (const s of skipped) {
+    const line = "check" in s ? { check: s.check, text: `did not run: ${s.reason}` } : { check: s.check_id, text: `needs ${s.missing}` };
+    const key = `${line.check}\u0000${line.text}`;
+    const seen = lines.get(key);
+    if (seen) seen.series += 1;
+    else lines.set(key, { ...line, series: 1 });
+  }
+  return [...lines.values()];
+}
+
 function byImportance(a: Finding, b: Finding): number {
   return (severityRank[a.severity] ?? 9) - (severityRank[b.severity] ?? 9) || a.window.start - b.window.start;
 }
@@ -377,9 +391,10 @@ export function RunReport() {
                 Skipped checks ({skipped.length})
               </h2>
               <ul className="list-disc pl-5 text-sm">
-                {skipped.map((s) => (
-                  <li key={s.check_id}>
-                    <span className="font-mono text-xs">{s.check_id}</span> needs {s.missing}
+                {skippedLines(skipped).map((line) => (
+                  <li key={`${line.check} ${line.text}`}>
+                    <span className="font-mono text-xs">{line.check}</span> {line.text}
+                    {line.series > 1 && ` (${line.series} series)`}
                   </li>
                 ))}
               </ul>

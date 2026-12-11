@@ -6,7 +6,11 @@ export type RunStatus = "queued" | "running" | "succeeded" | "failed";
 export type FindingStatus = "open" | "acked" | "muted" | "resolved";
 export type NsWindow = { start: number; end: number };
 
-export type SkippedCheck = { check_id: string; missing: string };
+/** A check that did not run on a series: a built-in one names the metadata it lacks, a plugin
+ * check (spec 046) the reason. A dataset run adds the series. */
+export type SkippedCheck =
+  | { check_id: string; missing: string; series_id?: string }
+  | { check: string; reason: string; series_id?: string };
 
 export type RunStats = {
   n_series?: number;

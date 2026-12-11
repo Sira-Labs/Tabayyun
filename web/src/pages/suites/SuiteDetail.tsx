@@ -10,7 +10,7 @@ import { valueText } from "../../suiteParams";
 import { suitesApi, type Suite, type SuiteCheck } from "../../suites";
 import type { Page } from "../../types";
 import { ErrorLine, dangerButtonClass, dialogs, linkButtonClass, panelClass } from "../admin/ui";
-import { DatasetName, RunLink, ScheduleText, SourceBadge, mutedClass } from "./parts";
+import { DatasetName, PluginBadge, RunLink, ScheduleText, SourceBadge, mutedClass } from "./parts";
 
 const detailKey = (id: string) => ["suites", id, "detail"];
 const runsKey = (id: string) => ["suites", id, "runs"];
@@ -184,7 +184,13 @@ function CheckThresholds({ check }: { check: SuiteCheck }) {
       <h3 className="flex flex-wrap items-baseline gap-2 text-sm font-medium">
         <span className="font-mono">{check.id}</span>
         <span className={`text-xs font-normal ${mutedClass}`}>{check.scope === "group" ? "across series" : "per series"}</span>
+        {check.origin === "plugin" && <PluginBadge />}
       </h3>
+      {check.installed === false && (
+        <p role="status" className="text-sm text-amber-800 dark:text-amber-300">
+          This plugin check is no longer installed on this server. Runs skip it and list it under their skipped checks.
+        </p>
+      )}
       {check.thresholds.length === 0 ? (
         <p className={`text-sm ${mutedClass}`}>No parameters.</p>
       ) : (
