@@ -29,6 +29,7 @@ from tabayyun.jobs import libpq_conninfo
 from tabayyun.jobs.names import WORKER_APPLICATION_NAME
 from tabayyun.limits import RateLimitedError
 from tabayyun.limits import response_for as rate_limited_response
+from tabayyun.plugins.registry import Registry as PluginRegistry
 from tabayyun.routers import (
     admin,
     alerts,
@@ -42,6 +43,7 @@ from tabayyun.routers import (
     groups,
     invitations,
     overview,
+    plugins,
     publishing,
     runs,
     series,
@@ -109,6 +111,8 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     app.state.net_policy = NetPolicy.from_settings(settings)
     app.state.keyring = Keyring.from_settings(settings)
     app.state.files_root = settings.files_root
+    # Plugin manifests (spec 046) are read once; plugin code is never imported by this process.
+    app.state.plugins = PluginRegistry.load(settings.plugin_dir)
     app.state.schema_revision = None
     app.state.oidc = oidc
     # Live events (spec 030): the listener's connection is opened with the first stream.
@@ -144,6 +148,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         publishing,
         suggestions,
         shares,
+        plugins,
     ):
         app.include_router(router.router, dependencies=signed_in)
     app.include_router(findings.filters_router, dependencies=signed_in)

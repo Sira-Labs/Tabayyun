@@ -17,6 +17,7 @@ from tabayyun import core
 from tabayyun.alerts.matching import OVERALL
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import ALERT_CHANNELS, ALERT_KINDS, AlertNotification, AlertRule
+from tabayyun.plugins import is_full_plugin_id
 from tabayyun.secrets import Keyring, Sealed, require
 from tabayyun.services.findings import DIMENSIONS, SEVERITIES
 
@@ -82,7 +83,9 @@ def _finding_condition(raw: dict[str, Any], problem: Any) -> dict[str, Any]:
         problem("condition.check_ids", "must be a list of check ids")
     else:
         known = {check["id"] for check in core.check_catalogue()}
-        unknown = [c for c in checks if c not in known]
+        # A plugin check (spec 046) is accepted by the shape of its id: its findings are
+        # findings like any other, and a rule on a plugin that was removed simply never fires.
+        unknown = [c for c in checks if c not in known and not is_full_plugin_id(c)]
         if unknown:
             problem("condition.check_ids", f"unknown check: {', '.join(unknown)}")
     dimensions = _strings(raw.get("dimensions", []))

@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import Correction, Finding, Series, ThresholdSuggestion, User
+from tabayyun.plugins import is_plugin_id
 
 log = structlog.get_logger()
 
@@ -87,9 +88,12 @@ class Tally:
 
 
 def tally(signals: Iterable[Signal]) -> dict[Pair, Tally]:
-    """The signals counted per series and check."""
+    """The signals counted per series and check. Signals about plugin checks are left out:
+    a suggestion is about a built-in check's thresholds (spec 046)."""
     out: dict[Pair, Tally] = {}
     for signal in signals:
+        if is_plugin_id(signal.check_id):
+            continue
         counted = out.setdefault((signal.series_id, signal.check_id), Tally())
         if signal.kind == "approved":
             counted.approved_corrections += 1

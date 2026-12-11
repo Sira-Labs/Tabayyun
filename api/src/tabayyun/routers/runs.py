@@ -21,6 +21,7 @@ from tabayyun.alerts import delivery as alert_delivery
 from tabayyun.authz import ReadScope, Scope, WriteScope, get_session
 from tabayyun.db import for_org
 from tabayyun.db.models import Run
+from tabayyun.plugins import host as plugin_host
 from tabayyun.services import dataset_runs, execution, fetches
 from tabayyun.services import runs as runs_service
 from tabayyun.services import series as series_service
@@ -133,9 +134,14 @@ async def dispatch_dataset_run(
                 budget_s=float(state.settings.run_fetch_budget_s),
             ),
             inline_alerts(request),
+            # Plugin checks of an inline run start their sandboxed children from this process.
+            plugin_host.Deps.from_settings(state.settings, state.plugins),
         )
     else:
-        await runs_service.enqueue_run(session, run.id, scope.org_id)
+        # A run with an enabled plugin check waits for a worker that has the plugins (spec 046).
+        await runs_service.enqueue_run(
+            session, run.id, scope.org_id, queue=runs_service.queue_for(run.checks)
+        )
     return RunCreated(id=str(run.id), status=run.status, created_at=run.created_at)
 
 

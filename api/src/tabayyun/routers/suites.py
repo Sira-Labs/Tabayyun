@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tabayyun.auth.deps import client_ip
 from tabayyun.authz import Principal, ReadScope, WriteScope, get_principal, get_session
 from tabayyun.db.models import CheckSuite, Run
+from tabayyun.plugins import is_plugin_id
+from tabayyun.plugins.registry import Registry
 from tabayyun.routers.runs import RunCreated, dispatch_dataset_run
 from tabayyun.services import suites as suites_service
 from tabayyun.services.admin import audit
@@ -21,6 +23,15 @@ from tabayyun.services.datasets import DatasetError
 router = APIRouter(prefix="/api/suites", tags=["suites"])
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
+
+
+def _plugins(request: Request) -> Registry:
+    """The plugins this API process loaded at start (spec 046)."""
+    registry: Registry = request.app.state.plugins
+    return registry
+
+
+PluginsDep = Annotated[Registry, Depends(_plugins)]
 ActorDep = Annotated[Principal, Depends(get_principal)]
 
 
@@ -75,6 +86,12 @@ class SuiteCheckOut(BaseModel):
     enabled: bool
     params: dict[str, Any]
     thresholds: list[ThresholdOut]
+    origin: str = Field(default=suites_service.BUILTIN, description="builtin or plugin")
+    installed: bool = Field(
+        default=True,
+        description="false for a plugin check whose plugin is no longer installed on this host; "
+        "a run lists it under its skipped checks",
+    )
 
 
 class LastRunOut(BaseModel):
@@ -136,11 +153,32 @@ def _conflict() -> HTTPException:
     return HTTPException(status_code=409, detail="a suite with this name already exists")
 
 
-def _suite_out(suite: CheckSuite, dataset_name: str | None, last_run: Run | None) -> SuiteOut:
-    known = suites_service.catalogue()
+def _suite_out(
+    suite: CheckSuite, dataset_name: str | None, last_run: Run | None, plugins: Registry
+) -> SuiteOut:
+    known = suites_service.catalogue(plugins)
     checks = []
     for check in suite.checks:
         info = known.get(check["id"])
+        if info is None and is_plugin_id(check["id"]):
+            # The plugin was removed after the suite named its check: the suite still shows
+            # it, with the parameters it stored, and a run skips it as not installed.
+            params = check.get("params") or {}
+            checks.append(
+                SuiteCheckOut(
+                    id=check["id"],
+                    scope="series",
+                    enabled=bool(check.get("enabled", True)),
+                    params=params,
+                    thresholds=[
+                        ThresholdOut(param=p, value=v, source="override", note=None)
+                        for p, v in params.items()
+                    ],
+                    origin=suites_service.PLUGIN,
+                    installed=False,
+                )
+            )
+            continue
         if info is None:  # a check a later version no longer ships
             continue
         thresholds = [
@@ -154,6 +192,7 @@ def _suite_out(suite: CheckSuite, dataset_name: str | None, last_run: Run | None
                 enabled=bool(check.get("enabled", True)),
                 params=check.get("params") or {},
                 thresholds=thresholds,
+                origin=info["origin"],
             )
         )
     return SuiteOut(
@@ -174,12 +213,15 @@ def _suite_out(suite: CheckSuite, dataset_name: str | None, last_run: Run | None
     )
 
 
-async def _out(session: AsyncSession, suites: list[CheckSuite]) -> list[SuiteOut]:
+async def _out(session: AsyncSession, suites: list[CheckSuite], plugins: Registry) -> list[SuiteOut]:
     names = await suites_service.dataset_names(
         session, [s.dataset_id for s in suites if s.dataset_id is not None]
     )
     last = await suites_service.last_runs(session, [s.id for s in suites])
-    return [_suite_out(s, names.get(s.dataset_id) if s.dataset_id else None, last.get(s.id)) for s in suites]
+    return [
+        _suite_out(s, names.get(s.dataset_id) if s.dataset_id else None, last.get(s.id), plugins)
+        for s in suites
+    ]
 
 
 async def _suite_or_404(session: AsyncSession, scope: Any, suite_id: str) -> CheckSuite:
@@ -195,7 +237,12 @@ def _checks(checks: list[CheckBody] | None) -> list[dict[str, Any]] | None:
 
 @router.post("", response_model=SuiteOut, status_code=201)
 async def create_suite(
-    request: Request, session: SessionDep, scope: WriteScope, principal: ActorDep, body: SuiteCreate
+    request: Request,
+    session: SessionDep,
+    scope: WriteScope,
+    principal: ActorDep,
+    plugins: PluginsDep,
+    body: SuiteCreate,
 ) -> SuiteOut:
     """Create a suite. Without `checks` it runs every built-in check with its defaults."""
     try:
@@ -208,6 +255,7 @@ async def create_suite(
             enabled=body.enabled,
             checks=_checks(body.checks),
             now=datetime.now(UTC),
+            plugins=plugins,
         )
     except suites_service.SuiteError as exc:
         raise _unprocessable(exc) from exc
@@ -222,13 +270,14 @@ async def create_suite(
         workspace_id=scope.workspace_id,
         details={"name": suite.name, "schedule": suite.schedule},
     )
-    return (await _out(session, [suite]))[0]
+    return (await _out(session, [suite], plugins))[0]
 
 
 @router.get("", response_model=SuiteList)
 async def list_suites(
     session: SessionDep,
     scope: ReadScope,
+    plugins: PluginsDep,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     cursor: str | None = None,
 ) -> SuiteList:
@@ -237,13 +286,13 @@ async def list_suites(
         rows, next_cursor = await suites_service.list_suites(session, scope, limit=limit, cursor=cursor)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return SuiteList(items=await _out(session, rows), next_cursor=next_cursor)
+    return SuiteList(items=await _out(session, rows, plugins), next_cursor=next_cursor)
 
 
 @router.get("/{suite_id}", response_model=SuiteOut)
-async def get_suite(suite_id: str, session: SessionDep, scope: ReadScope) -> SuiteOut:
+async def get_suite(suite_id: str, session: SessionDep, scope: ReadScope, plugins: PluginsDep) -> SuiteOut:
     """One suite with its checks and thresholds."""
-    return (await _out(session, [await _suite_or_404(session, scope, suite_id)]))[0]
+    return (await _out(session, [await _suite_or_404(session, scope, suite_id)], plugins))[0]
 
 
 @router.patch("/{suite_id}", response_model=SuiteOut)
@@ -253,6 +302,7 @@ async def patch_suite(
     session: SessionDep,
     scope: WriteScope,
     principal: ActorDep,
+    plugins: PluginsDep,
     body: SuitePatch,
 ) -> SuiteOut:
     """Change any of name, dataset, schedule, enabled and checks."""
@@ -262,7 +312,9 @@ async def patch_suite(
         if field in changes and changes[field] is None:
             raise _unprocessable(suites_service.SuiteError(field, "must not be null"))
     try:
-        changed = await suites_service.patch_suite(session, scope, suite, changes, now=datetime.now(UTC))
+        changed = await suites_service.patch_suite(
+            session, scope, suite, changes, now=datetime.now(UTC), plugins=plugins
+        )
     except suites_service.SuiteError as exc:
         raise _unprocessable(exc) from exc
     except suites_service.SuiteNameTakenError as exc:
@@ -277,7 +329,7 @@ async def patch_suite(
             workspace_id=scope.workspace_id,
             details=changed,
         )
-    return (await _out(session, [suite]))[0]
+    return (await _out(session, [suite], plugins))[0]
 
 
 @router.delete("/{suite_id}", status_code=204)

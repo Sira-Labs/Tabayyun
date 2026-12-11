@@ -21,7 +21,7 @@ import structlog
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from tabayyun import core
+from tabayyun import core, plugins
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import Run, Score, Series
 from tabayyun.jobs.names import RESCORE_CORRECTED_TASK, RUNS_QUEUE
@@ -94,16 +94,20 @@ async def enqueue(session: AsyncSession, series_id: uuid.UUID, org_id: uuid.UUID
 def single_series_configs(
     checks: list[dict[str, Any]] | None, *, dataset_run: bool
 ) -> tuple[list[dict[str, Any]] | None, list[str]]:
-    """The run's checks that look at one series, as the core's configs (None is the default
-    set), and the ids of the checks across series that are left out."""
+    """The run's built-in checks that look at one series, as the core's configs (None is the
+    default set), and the ids of the checks that are left out: those across series, and the
+    run's plugin checks, which a re-scoring does not run (spec 046)."""
     scopes = {c["id"]: c.get("scope") for c in core.check_catalogue()}
+    # `run_configs` drops the plugin checks: the core knows the built-in ones only.
     configs = dataset_runs.run_configs(checks)
     if configs is None:
         # The default set runs every check; those across series only ran on a dataset's groups.
         across = sorted(i for i, scope in scopes.items() if scope != SERIES_SCOPE) if dataset_run else []
         return None, across
     kept = [c for c in configs if scopes.get(c["id"]) == SERIES_SCOPE]
-    return kept, sorted({c["id"] for c in configs if scopes.get(c["id"]) != SERIES_SCOPE})
+    left_out = {c["id"] for c in configs if scopes.get(c["id"]) != SERIES_SCOPE}
+    left_out.update(c["id"] for c in plugins.enabled_plugin_checks(checks))
+    return kept, sorted(left_out)
 
 
 def _window(run: Run) -> tuple[int, int] | None:

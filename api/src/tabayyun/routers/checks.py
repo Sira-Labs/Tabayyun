@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 
 from tabayyun import core
+from tabayyun.services import suites as suites_service
 from tabayyun.services.runs import MAX_UPLOAD_BYTES, UploadError, parse_upload
 from tabayyun.services.timeconv import CORE_NS_MAX, CORE_NS_MIN
 
@@ -24,10 +25,11 @@ async def list_checks() -> list[str]:
 
 
 @router.get("/catalogue")
-async def check_catalogue() -> list[dict[str, Any]]:
-    """Every built-in check: its scope (`series` or `group`), default parameters, and the
-    parameters decided at run time with where they come from (spec 027)."""
-    return core.check_catalogue()
+async def check_catalogue(request: Request) -> list[dict[str, Any]]:
+    """Every check: its scope (`series` or `group`), default parameters, the parameters
+    decided at run time with where they come from (spec 027), and its `origin`: `builtin`, or
+    `plugin` with the check's dimension, summary and plugin (spec 046)."""
+    return list(suites_service.catalogue(request.app.state.plugins).values())
 
 
 @router.post("/run", response_model=core.CheckReport)
