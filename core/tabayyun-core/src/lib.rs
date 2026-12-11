@@ -47,5 +47,5 @@ pub use finding::{Dimension, Finding, Metric, Severity, Window};
 pub use frame::{IrradianceComponent, SeriesFrame, SeriesKind, SeriesMeta};
 pub use profile::Profile;
 pub use quality::Quality;
-pub use registry::{CheckConfig, MultiOutput, Registry};
+pub use registry::{CheckConfig, ExtraFinding, MultiOutput, Registry, PLUGIN_PREFIX};
 pub use score::{ScoreReport, Scorer};

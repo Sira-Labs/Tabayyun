@@ -255,6 +255,40 @@ def test_run_checks_multi_uses_given_profiles():
         tc.run_checks_multi(tables, quality_col="quality", profiles={"pt-a": {"n_samples": "many"}})
 
 
+def test_run_checks_multi_extra_findings_join_the_score():
+    """Plugin findings (spec 046) are built and scored by the core like its own."""
+    batch = tc.synth(n=1440)
+    ts = batch.column("ts")
+    window = (ts[0].value, ts[len(ts) - 1].value + 1)
+    configs = [{"id": "tby.rate_of_change"}]
+    plain = tc.run_checks_multi({"a": batch}, configs=configs, window=window, quality_col="quality")
+    extra = {
+        "check_id": "plugin.example.round_numbers",
+        "dimension": "plausibility",
+        "severity": "medium",
+        "window": {"start": window[0], "end": window[1]},
+        "affected_fraction": 0.5,
+        "summary": "half of the values are whole numbers",
+        "evidence": {"share": 0.5},
+    }
+    out = tc.run_checks_multi(
+        {"a": batch}, configs=configs, window=window, quality_col="quality", extra_findings={"a": [extra]}
+    )
+    report = out["reports"]["a"]
+    (finding,) = [f for f in report["findings"] if f["check_id"] == extra["check_id"]]
+    assert finding["series_id"] == "a" and finding["dimension"] == "plausibility"
+    assert finding["score_impact"] == pytest.approx(0.15)
+    assert finding["evidence"] == {"share": 0.5}
+    before = plain["reports"]["a"]["score"]
+    assert before["dimensions"]["plausibility"] == 100.0
+    assert report["score"]["dimensions"]["plausibility"] == pytest.approx(85.0)
+    assert report["score"]["n_findings"] == before["n_findings"] + 1
+    assert report["score"]["overall"] < before["overall"]
+    for bad in ({"a": [dict(extra, check_id="tby.spikes")]}, {"b": [extra]}, {"a": [dict(extra, severity="x")]}):
+        with pytest.raises(ValueError):
+            tc.run_checks_multi({"a": batch}, configs=configs, window=window, extra_findings=bad)
+
+
 def test_run_checks_multi_window_and_errors():
     batch = tc.synth(n=60)
     start = batch.column("ts")[0].value

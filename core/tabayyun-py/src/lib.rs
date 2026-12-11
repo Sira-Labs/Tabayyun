@@ -19,8 +19,8 @@ use tabayyun_core::scatter::scatter as pair_scatter;
 use tabayyun_core::synth::{generate, inject, Rng, SynthSpec};
 use tabayyun_core::time::parse_duration;
 use tabayyun_core::{
-    CheckConfig, CheckContext, CheckOutput, Profile, Quality, Registry, Scorer, SeriesFrame, SeriesGroup,
-    SeriesMeta, Window,
+    CheckConfig, CheckContext, CheckOutput, ExtraFinding, Profile, Quality, Registry, Scorer, SeriesFrame,
+    SeriesGroup, SeriesMeta, Window,
 };
 
 fn err<E: std::fmt::Display>(e: E) -> PyErr {
@@ -113,10 +113,12 @@ fn report_json(
 /// groups. `window` is `(start_ns, end_ns)`; without it the window spans the data (extended
 /// to `now_ns`). `profiles_json` is a JSON object of series id to a stored baseline profile
 /// (spec 028): those series are checked against it, any other against the profile of its own
-/// data when `compute_profile` is set. Returns JSON `{"reports": {id: report},
-/// "groups_skipped": [...]}`.
+/// data when `compute_profile` is set. `extra_json` is a JSON object of series id to findings
+/// of plugin checks (spec 046: `check_id`, `dimension`, `severity`, `window`,
+/// `affected_fraction`, `summary`, `evidence`), added to that series' findings before it is
+/// scored. Returns JSON `{"reports": {id: report}, "groups_skipped": [...]}`.
 #[pyfunction]
-#[pyo3(signature = (tables, metas_json, groups_json, configs_json=None, now_ns=None, window=None, compute_profile=true, ts_col="ts", value_col="value", quality_col=None, ingest_col=None, profiles_json=None))]
+#[pyo3(signature = (tables, metas_json, groups_json, configs_json=None, now_ns=None, window=None, compute_profile=true, ts_col="ts", value_col="value", quality_col=None, ingest_col=None, profiles_json=None, extra_json=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_checks_multi(
     py: Python<'_>,
@@ -132,8 +134,13 @@ fn run_checks_multi(
     quality_col: Option<&str>,
     ingest_col: Option<&str>,
     profiles_json: Option<&str>,
+    extra_json: Option<&str>,
 ) -> PyResult<String> {
     let stored: BTreeMap<String, Profile> = match profiles_json {
+        Some(s) => serde_json::from_str(s).map_err(err)?,
+        None => BTreeMap::new(),
+    };
+    let extra: BTreeMap<String, Vec<ExtraFinding>> = match extra_json {
         Some(s) => serde_json::from_str(s).map_err(err)?,
         None => BTreeMap::new(),
     };
@@ -176,6 +183,7 @@ fn run_checks_multi(
             }
         }
         let mut out = Registry::run_multi(&configs, &frames, &profiles, &groups, &ctx).map_err(err)?;
+        out.add_extra(&extra).map_err(err)?;
         let reports: serde_json::Map<String, serde_json::Value> = frames
             .iter()
             .map(|f| {
