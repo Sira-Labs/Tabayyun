@@ -396,3 +396,15 @@ def test_suite_validation_of_plugin_checks(tmp_path):
     # Without the plugin directory the same id is not installed.
     with pytest.raises(suites_service.SuiteError, match="is not installed"):
         suites_service.validate_checks([builtin, {"id": "plugin.demo.first"}])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"id: a\nid: b\nname: n\nversion: 1\nchecks: []\n",
+        b"id: a\nname: n\nversion: 1\nchecks:\n  - id: c\n    defaults: {severity: high, severity: low}\n",
+    ],
+)
+def test_a_key_given_twice_is_refused_at_any_depth(text: bytes, tmp_path: Path) -> None:
+    with pytest.raises(ManifestError, match="is given twice"):
+        parse_manifest(text, tmp_path)
