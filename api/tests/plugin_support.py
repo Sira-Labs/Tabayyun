@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
+import yaml
 
 from tabayyun.plugins import host
 from tabayyun.plugins.manifest import Plugin, load_manifest
@@ -37,21 +38,25 @@ def write_plugin(
     of its function `(table, params, context)`. Returns the plugin's folder."""
     folder = root / plugin_id
     folder.mkdir(parents=True, exist_ok=True)
-    lines = [f"id: {plugin_id}", f"name: Test {plugin_id}", 'version: "1.0"', "checks:"]
     source = [PRELUDE]
+    listed = []
     for check_id, body in checks.items():
-        lines += [
-            f"  - id: {check_id}",
-            f"    entry: checks:{check_id}",
-            f"    dimension: {dimension}",
-            f"    summary: Test check {check_id}.",
-            "    defaults:" + (" {}" if not defaults else ""),
-        ]
-        lines += [f"      {name}: {value!r}" for name, value in (defaults or {}).items()]
+        listed.append(
+            {
+                "id": check_id,
+                "entry": f"checks:{check_id}",
+                "dimension": dimension,
+                "summary": f"Test check {check_id}.",
+                "defaults": dict(defaults or {}),
+            }
+        )
         source.append(
             f"def {check_id}(table, params, context):\n{textwrap.indent(textwrap.dedent(body), '    ')}\n"
         )
-    (folder / "plugin.yaml").write_text("\n".join(lines) + "\n")
+    # A YAML serializer, so that a default arrives with the type it was given (`repr(1e-9)`
+    # is `1e-09`, which YAML reads as text).
+    manifest = {"id": plugin_id, "name": f"Test {plugin_id}", "version": "1.0", "checks": listed}
+    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
     (folder / "checks.py").write_text("\n".join(source))
     return folder
 

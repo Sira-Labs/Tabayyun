@@ -239,8 +239,14 @@ author guide is [`docs/plugins.md`](../docs/plugins.md)). A plugin is a folder w
 1. Put the plugin's folder into the host folder `TABAYYUN_PLUGINS_DIR` (default
    `deploy/plugins`, created empty by Docker when it is missing). The api and the plugin worker
    mount it read-only at `/plugins`. Files there must be readable by uid 10001.
-2. Start the plugin worker: `docker compose -f deploy/compose.yaml --profile plugins up -d`
-   (or `COMPOSE_PROFILES=plugins` in `.env`). It is the `plugin-worker` service: the api image
+2. Enable the plugin worker: set `COMPOSE_PROFILES=plugins` in the bundle's `.env`, then
+   `docker compose up -d` in the bundle's folder (an install from "Run on any Docker host"
+   has `compose.yaml` there; from a checkout of the repository it is
+   `docker compose -f deploy/compose.yaml up -d`). Put the profile into `.env` rather than
+   passing `--profile plugins` by hand: a promotion from GitHub Actions and every later
+   `docker compose pull` and `up -d` run without that flag, and would then leave the plugin
+   worker on its old image while the api and the worker move on. It is the `plugin-worker`
+   service: the api image
    with `TABAYYUN_WORKER_QUEUES=plugins` and limits on memory, CPUs and processes
    (`TABAYYUN_PLUGIN_WORKER_MEMORY`, default 6g; `TABAYYUN_PLUGIN_WORKER_CPUS`, default 2).
 3. Restart the api and the plugin worker after adding, changing or removing a plugin: both
@@ -262,7 +268,8 @@ the profile is enabled.
 | `TABAYYUN_PLUGIN_MEMORY_MB` | 2048 | Address-space limit of one plugin child process. |
 | `TABAYYUN_PLUGIN_CPU_S` | 300 | CPU seconds of one plugin child process (one per plugin and run). |
 
-The sandbox needs a Linux kernel with Landlock (5.13 or later; 6.7 adds its TCP rules, 6.12
+The sandbox needs a Linux kernel with Landlock (5.13 or later; before 6.2 Landlock cannot
+forbid truncating a file and the seccomp layer does it; 6.7 adds its TCP rules, 6.12
 its signal scoping) and seccomp, and a container runtime whose own seccomp profile lets a
 process restrict itself (Docker's default does). It needs no privileges, capabilities or
 user namespaces. On a host without Landlock the checks are skipped as

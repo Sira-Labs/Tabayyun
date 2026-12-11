@@ -63,7 +63,10 @@ written:
 ## Consequences
 
 - The sandbox is as good as the kernel: Landlock needs Linux 5.13, its network rules 6.7,
-  its signal scoping 6.12. `GET /api/plugins` and the worker's log say which layers are
+  its signal scoping 6.12. Its rule against truncating a file exists from 6.2 (ABI 3);
+  the seccomp layer therefore denies `truncate` and `ftruncate` on every kernel, and
+  Landlock below ABI 3 without seccomp (possible with `relaxed` only) is reported as not
+  active. `GET /api/plugins` and the worker's log say which layers are
   active.
 - It protects the server and other tenants' data from a faulty or curious plugin; it is
   not a boundary for hostile code from the internet. The operator still chooses what to

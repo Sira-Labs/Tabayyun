@@ -28,8 +28,13 @@ def round_numbers(table: pa.Table, params: dict, context: dict) -> list[dict]:
         return []
     multiples = pc.divide(present["value"], step)
     is_round = pc.less(pc.abs(pc.subtract(multiples, pc.round(multiples))), 1e-9)
-    # Integer division: the start of the UTC hour each sample falls in.
-    hours = pc.multiply(pc.divide(present["ts"], HOUR_NS), HOUR_NS)
+    # The start of the UTC hour each sample falls in. Arrow's integer division rounds
+    # towards zero, so for timestamps before 1970 the quotient is taken one down unless the
+    # sample is exactly on the hour.
+    ts = present["ts"]
+    quotient = pc.divide(ts, HOUR_NS)
+    below = pc.less(pc.subtract(ts, pc.multiply(quotient, HOUR_NS)), 0)
+    hours = pc.multiply(pc.if_else(below, pc.subtract(quotient, 1), quotient), HOUR_NS)
     per_hour = (
         pa.table({"hour": hours, "round": pc.cast(is_round, pa.int64())})
         .group_by("hour")
@@ -62,7 +67,10 @@ def round_numbers(table: pa.Table, params: dict, context: dict) -> list[dict]:
         evidence["share"] = round(share, 4)
         span = finding["window"]["end"] - finding["window"]["start"]
         # The part of the run's window this finding covers; the score weighs it by severity.
-        finding["affected_fraction"] = min(1.0, span / (window["end"] - window["start"]))
+        # Only what lies inside the window counts: the host clips the finding to it, and the
+        # first and last hour of a run are rarely whole.
+        inside = min(finding["window"]["end"], window["end"]) - max(finding["window"]["start"], window["start"])
+        finding["affected_fraction"] = max(0.0, min(1.0, inside / (window["end"] - window["start"])))
         finding["summary"] = (
             f"{share:.0%} of {evidence['n_values']} values are whole multiples of {step:g} "
             f"over {span // HOUR_NS} h"

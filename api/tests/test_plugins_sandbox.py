@@ -8,17 +8,21 @@ fails there under GitHub Actions, so that CI cannot skip them unnoticed.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import platform
 import struct
 import subprocess
 import sys
+import threading
 import time
+import warnings
 from pathlib import Path
 
 import pyarrow as pa
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from plugin_support import HOUR_NS, START_NS, WINDOW, context, load, samples, series
@@ -115,6 +119,7 @@ DENIED = {
                                                           os.path.join(here, "y"))),
                              ("chmod", lambda: os.chmod(os.path.join(here, "plugin.yaml"), 0o777)),
                              ("utime", lambda: os.utime(os.path.join(here, "plugin.yaml"))),
+                             ("truncate", lambda: os.truncate(os.path.join(here, "plugin.yaml"), 0)),
                              ("tempfile", lambda: tempfile.TemporaryFile())):
             try:
                 action()
@@ -219,7 +224,18 @@ def test_sandbox_denies(tmp_path, door):
     caught = found["evidence"]
     expected = {
         "socket": {"2", "10", "1", "pair"},
-        "write": {"plugin", "tmp", "existing", "mkdir", "unlink", "rename", "chmod", "utime", "tempfile"},
+        "write": {
+            "plugin",
+            "tmp",
+            "existing",
+            "mkdir",
+            "unlink",
+            "rename",
+            "chmod",
+            "utime",
+            "truncate",
+            "tempfile",
+        },
         "read": {"parent_environ", "own_environ", "passwd", "root", "proc", "tmp", "sibling"},
         "program": {"fork", "execv", "subprocess", "system", "posix_spawn"},
         "limits": {"as", "cpu", "fsize", "prlimit"},
@@ -239,7 +255,8 @@ def test_sandbox_denies(tmp_path, door):
         assert set(caught.values()) == {"PermissionError"}, caught
     else:
         assert set(caught.values()) == {"PermissionError"}, caught
-    # Nothing was written next to the plugin either.
+    # Nothing was written next to the plugin either, and its manifest is as long as it was.
+    assert (tmp_path / "p" / "plugin.yaml").read_text().startswith("id: p")
     assert sorted(p.name for p in (tmp_path / "p").iterdir() if p.name != "__pycache__") == [
         "checks.py",
         "plugin.yaml",
@@ -409,7 +426,7 @@ def test_exception_at_import_and_missing_function(tmp_path):
     (folder / "checks.py").write_text("other = 1\n")
     with host.PluginSession(plugin, FAST) as session, pytest.raises(host.CheckFailedError) as caught:
         session.run(plugin.checks[0], {}, context(), samples(), WINDOW)
-    assert str(caught.value).startswith("AttributeError: module 'checks' has no attribute 'run'")
+    assert str(caught.value) == "AttributeError: checks.py has no function `run`"
 
 
 def _three(tmp_path: Path, bad_body: str, config: host.HostConfig) -> host.Outcome:
@@ -616,8 +633,18 @@ def test_relaxed_is_refused_in_prod(monkeypatch):
 
 
 def test_plugin_and_queue_settings(monkeypatch):
-    for name in ("TABAYYUN_PLUGIN_DIR", "TABAYYUN_WORKER_QUEUES", "TABAYYUN_PLUGIN_SANDBOX", "TABAYYUN_ENV"):
+    # Neither the developer's environment nor an `.env` file decides what a default is.
+    for name in (
+        "TABAYYUN_PLUGIN_DIR",
+        "TABAYYUN_WORKER_QUEUES",
+        "TABAYYUN_PLUGIN_SANDBOX",
+        "TABAYYUN_PLUGIN_TIMEOUT_S",
+        "TABAYYUN_PLUGIN_MEMORY_MB",
+        "TABAYYUN_PLUGIN_CPU_S",
+        "TABAYYUN_ENV",
+    ):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
     plain = Settings()
     assert (plain.plugin_dir, plain.plugin_sandbox, plain.worker_queues) == (None, "required", None)
     assert (plain.plugin_timeout_s, plain.plugin_memory_mb, plain.plugin_cpu_s) == (30, 2048, 300)
@@ -994,38 +1021,62 @@ def test_seccomp_has_no_table_for_other_architectures():
     assert platform.machine().lower() in sandbox._ARCHS or not sandbox.probe().layers["seccomp"]
 
 
+def _header_numbers(path: Path, prefixes: tuple[str, ...]) -> dict[str, int]:
+    """The `#define __NR_<name> <number>` lines of a kernel header."""
+    numbers: dict[str, int] = {}
+    for line in path.read_text().splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[0] == "#define" and parts[2].isdigit():
+            for prefix in prefixes:
+                if parts[1].startswith(prefix):
+                    numbers.setdefault(parts[1][len(prefix) :], int(parts[2]))
+    return numbers
+
+
+def compare_with_header(table: dict[str, int | None], numbers: dict[str, int]) -> tuple[dict, list[str]]:
+    """The table's entries that differ from the header's, as `{name: (ours, header's)}`, and
+    the names the header does not define at all (older headers lack the newer calls):
+    those cannot be verified, which is not the same as being wrong."""
+    wrong = {n: (ours, numbers[n]) for n, ours in table.items() if n in numbers and numbers[n] != ours}
+    missing = sorted(n for n, ours in table.items() if ours is not None and n not in numbers)
+    return wrong, missing
+
+
+def test_header_comparison_tells_missing_from_mismatched():
+    numbers = {"socket": 41, "execve": 59}
+    table = {"socket": 41, "execve": 60, "fchmodat2": 452, "fork": None}
+    assert compare_with_header(table, numbers) == ({"execve": (60, 59)}, ["fchmodat2"])
+
+
 def test_syscall_table_matches_the_kernel_headers():
-    """Where the kernel's headers are installed, every number in the table is checked."""
+    """Where the kernel's headers are installed, every number they define is checked; one
+    they do not define yet (headers older than the call) is listed, not failed."""
     header = Path("/usr/include/x86_64-linux-gnu/asm/unistd_64.h")
     if not header.exists():
         pytest.skip("no kernel headers for x86_64 here")
-    numbers = {}
-    for line in header.read_text().splitlines():
-        parts = line.split()
-        if len(parts) == 3 and parts[0] == "#define" and parts[1].startswith("__NR_") and parts[2].isdigit():
-            numbers[parts[1][5:]] = int(parts[2])
     table = dict(sandbox._NR) | sandbox._NR_SIGNAL_SELF
     table |= {"clone": sandbox._NR_CLONE, "clone3": sandbox._NR_CLONE3, "prlimit64": sandbox._NR_PRLIMIT64}
     table["seccomp"] = sandbox._NR_SECCOMP
-    for name, (x86_64, _) in table.items():
-        assert numbers.get(name) == x86_64, name
+    unverified = {}
+    wrong, missing = compare_with_header(
+        {name: pair[0] for name, pair in table.items()}, _header_numbers(header, ("__NR_",))
+    )
+    assert wrong == {}, f"x86_64 numbers differ from {header}: {wrong}"
+    unverified["x86_64"] = missing
     # aarch64 uses the generic table; it has no entry for the calls its column leaves out.
     generic = Path("/usr/include/asm-generic/unistd.h")
-    if not generic.exists():
-        return
-    numbers = {}
-    for line in generic.read_text().splitlines():
-        parts = line.split()
-        if len(parts) == 3 and parts[0] == "#define" and parts[2].isdigit():
-            for prefix in ("__NR3264_", "__NR_"):
-                if parts[1].startswith(prefix):
-                    numbers.setdefault(parts[1][len(prefix) :], int(parts[2]))
-    legacy = {"fork", "vfork", "chmod", "chown", "lchown", "utime", "utimes", "futimesat"}
-    for name, (_, aarch64) in table.items():
-        if aarch64 is None:
-            assert name in legacy, name
-        else:
-            assert numbers.get(name) == aarch64, name
+    if generic.exists():
+        legacy = {"fork", "vfork", "chmod", "chown", "lchown", "utime", "utimes", "futimesat"}
+        assert {name for name, pair in table.items() if pair[1] is None} == legacy
+        wrong, missing = compare_with_header(
+            {name: pair[1] for name, pair in table.items()}, _header_numbers(generic, ("__NR3264_", "__NR_"))
+        )
+        assert wrong == {}, f"aarch64 numbers differ from {generic}: {wrong}"
+        unverified["aarch64"] = missing
+    # The headers must know the bulk of the table, or the comparison says nothing.
+    assert all(len(names) <= 5 for names in unverified.values()), unverified
+    if any(unverified.values()):
+        warnings.warn(f"syscall numbers these headers do not define: {unverified}", stacklevel=1)
 
 
 ORPHAN = """
@@ -1037,24 +1088,59 @@ from tabayyun.plugins import host
 import structlog
 
 structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=sys.stderr))
-plugin = load(Path({root!r}), "p", {{"run": "import time\\ntime.sleep(600)"}})
+plugin = load(Path({root!r}), "p", {{"run": {body!r}}})
 session = host.PluginSession(plugin, host.HostConfig(timeout_s=600))
-run = lambda: session.run(plugin.checks[0], {{}}, context(), samples(), WINDOW)
-threading.Thread(target=run, daemon=True).start()
-while session._child is None:
+failed = []
+
+def run():
+    try:
+        session.run(plugin.checks[0], {{}}, context(), samples(), WINDOW)
+        failed.append("the check returned")
+    except Exception as exc:
+        failed.append(f"{{type(exc).__name__}}: {{exc}}")
+
+worker = threading.Thread(target=run, daemon=True)
+worker.start()
+# One line, in time: the child's pid once it runs, or why there is none.
+deadline = time.monotonic() + {startup_s}
+while session._child is None and not failed and worker.is_alive() and time.monotonic() < deadline:
     time.sleep(0.05)
-print(session._child._proc.pid, flush=True)
+if session._child is not None and not failed:
+    print("pid", session._child._proc.pid, flush=True)
+else:
+    print("error", failed[0] if failed else "no child within the startup time", flush=True)
+    sys.exit(1)
 time.sleep(600)
 """
+STARTUP_S = 60
+
+
+def _start_helper(tmp_path: Path, body: str) -> tuple[subprocess.Popen, str]:
+    """Start the helper process and wait, bounded, for the one line it reports with."""
+    script = ORPHAN.format(
+        tests=str(Path(__file__).parent), root=str(tmp_path), body=body, startup_s=STARTUP_S
+    )
+    worker = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    lines: list[str] = []
+    reader = threading.Thread(target=lambda: lines.append(worker.stdout.readline()), daemon=True)
+    reader.start()
+    reader.join(STARTUP_S + 30)
+    return worker, (lines[0].strip() if lines else "")
+
+
+def _stop_helper(worker: subprocess.Popen) -> None:
+    worker.kill()
+    worker.wait(timeout=30)
+    worker.stdout.close()
 
 
 @needs_sandbox
 def test_child_does_not_outlive_a_killed_worker(tmp_path):
     """A worker that is killed in the middle of a plugin check leaves no child behind."""
-    script = ORPHAN.format(tests=str(Path(__file__).parent), root=str(tmp_path))
-    worker = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    worker, line = _start_helper(tmp_path, "import time\ntime.sleep(600)")
     try:
-        child = int(worker.stdout.readline())
+        assert line.startswith("pid "), f"the helper did not start a child: {line!r}"
+        child = int(line.split()[1])
         assert _alive(child)
         worker.kill()
         worker.wait(timeout=10)
@@ -1063,8 +1149,21 @@ def test_child_does_not_outlive_a_killed_worker(tmp_path):
             time.sleep(0.1)
         assert not _alive(child)
     finally:
-        worker.kill()
-        worker.stdout.close()
+        _stop_helper(worker)
+
+
+@needs_sandbox
+def test_helper_reports_a_failed_start_instead_of_hanging(tmp_path):
+    """The helper of the test above answers within its startup time also when the check
+    fails before a child waits: the test then fails with the reason and does not block."""
+    started = time.monotonic()
+    worker, line = _start_helper(tmp_path, "raise RuntimeError('no start')")
+    try:
+        assert line == "error CheckFailedError: RuntimeError: no start"
+        assert worker.wait(timeout=30) == 1
+        assert time.monotonic() - started < STARTUP_S
+    finally:
+        _stop_helper(worker)
 
 
 def _alive(pid: int) -> bool:
@@ -1074,3 +1173,337 @@ def _alive(pid: int) -> bool:
             return stat.read().rsplit(")", 1)[1].split()[0] != "Z"
     except OSError:
         return False
+
+
+# --- review findings on the host and the child (PR 150) ------------------------------------
+
+
+class _UnprintableError(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError("no text for you")
+
+
+def test_error_text_survives_an_exception_that_cannot_be_printed():
+    assert child.error_text(_UnprintableError()) == "_UnprintableError"
+
+
+@needs_sandbox
+def test_exception_that_cannot_be_printed_costs_one_check_not_the_child(tmp_path):
+    body = """
+        class Odd(Exception):
+            def __str__(self):
+                raise RuntimeError("no text")
+        if context["series"]["id"] == "s2":
+            raise Odd()
+        return [finding(context, summary="bad plugin, good series")]
+    """
+    plugin = load(tmp_path, "p", {"run": body})
+    with host.PluginSession(plugin, FAST) as session:
+        with pytest.raises(host.CheckFailedError) as caught:
+            session.run(plugin.checks[0], {}, context("s2"), samples(), WINDOW)
+        assert str(caught.value) == "Odd"
+        # The same child answers the next series: nothing died.
+        assert len(session.run(plugin.checks[0], {}, context("s3"), samples(), WINDOW)) == 1
+        assert session.failures == 0
+
+
+@needs_sandbox
+def test_entry_file_named_like_an_imported_module_is_the_one_that_runs(tmp_path):
+    """`json.py` in a plugin: the child has imported the standard library's `json` long
+    before, and must still run the plugin's file."""
+    folder = tmp_path / "shadow"
+    folder.mkdir()
+    manifest = {
+        "id": "shadow",
+        "name": "Shadow",
+        "version": "1",
+        "checks": [
+            {"id": name, "entry": f"json:{name}", "dimension": "validity", "summary": "x", "defaults": {}}
+            for name in ("run", "again")
+        ],
+    }
+    (folder / "plugin.yaml").write_text(yaml.safe_dump(manifest))
+    (folder / "json.py").write_text(
+        "LOADS = []\nLOADS.append(1)\n"
+        "def run(table, params, context):\n"
+        "    import json as real\n"
+        "    return [{'window': context['window'], 'severity': 'low', 'affected_fraction': 0.1,\n"
+        "             'summary': 'from the plugin file',\n"
+        "             'evidence': {'loads': len(LOADS), 'name': __name__,\n"
+        "             'real': hasattr(real, 'dumps')}}]\n"
+        "again = run\n"
+    )
+    plugin = load_manifest(folder)
+    with host.PluginSession(plugin, FAST) as session:
+        for check in (*plugin.checks, plugin.checks[0]):
+            (found,) = session.run(check, {}, context(), samples(), WINDOW)
+            assert found["summary"] == "from the plugin file"
+            # Executed once for all calls, under a name of its own; `import json` inside it
+            # is still the standard library's.
+            assert found["evidence"] == {"loads": 1, "name": "_tabayyun_plugin_json", "real": True}
+
+
+def test_spawn_failures_are_not_dead_children(tmp_path, monkeypatch):
+    """A process the host could not start is the host's trouble: it is tried again at once
+    and with every later check, and never counts towards "three failures"."""
+    plugin = load(tmp_path, "p", {"run": "return [finding(context)]"})
+    real = subprocess.Popen
+    calls = {"n": 0, "fail": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] <= calls["fail"]:
+            raise OSError(11, "Resource temporarily unavailable")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(host.subprocess, "Popen", flaky)
+    monkeypatch.setattr(host, "SPAWN_RETRY_PAUSE_S", 0)
+    with host.PluginSession(plugin, FAST) as session:
+        # Eight failed starts: four checks, each tried twice.
+        calls["fail"] = 8
+        for _ in range(4):
+            with pytest.raises(host.CheckFailedError) as caught:
+                session.run(plugin.checks[0], {}, context(), samples(), WINDOW)
+            assert str(caught.value) == "plugin process did not start (BlockingIOError)"
+        assert (calls["n"], session.failures) == (8, 0)
+        if not sandbox.probe().complete:
+            return
+        # The condition clears: the plugin runs, although more than three starts failed.
+        assert len(session.run(plugin.checks[0], {}, context(), samples(), WINDOW)) == 1
+        # One failed start is retried within the same check.
+        session.close()
+        calls.update(n=0, fail=1)
+        assert len(session.run(plugin.checks[0], {}, context(), samples(), WINDOW)) == 1
+        assert (calls["n"], session.failures) == (2, 0)
+
+
+@needs_sandbox
+def test_watchdog_that_fires_after_its_exchange_does_not_kill_the_child(tmp_path, monkeypatch):
+    """A timer whose callback starts as the answer arrives cannot be cancelled any more. It
+    must find its exchange done and leave the child to the next one."""
+    late = []
+
+    class NeverFires:
+        """A timer that records its callback instead of running it: the test runs it late."""
+
+        def __init__(self, interval, function, args=(), kwargs=None):
+            late.append(lambda: function(*args, **(kwargs or {})))
+            self.daemon = True
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(host.threading, "Timer", NeverFires)
+    plugin = load(tmp_path, "p", {"run": "return [finding(context)]"})
+    with host.PluginSession(plugin, FAST) as session:
+        assert len(session.run(plugin.checks[0], {}, context(), samples(), WINDOW)) == 1
+        pid = session._child._proc.pid
+        assert len(late) == 2  # the start-up exchange and the check
+        for fire in late:
+            fire()
+        assert _alive(pid) and session._child._proc.poll() is None
+        # The same child serves the next exchange, and nothing is called a timeout.
+        assert len(session.run(plugin.checks[0], {}, context(), samples(), WINDOW)) == 1
+        assert session._child._proc.pid == pid and session.failures == 0
+
+
+@needs_sandbox
+def test_watchdog_that_fires_during_its_exchange_reports_a_timeout(tmp_path, monkeypatch):
+    """The other side of the hand-over: while the exchange waits, its timer kills the child
+    and that exchange, and only that one, is a timeout."""
+    plugin = load(tmp_path, "p", {"run": "import time\ntime.sleep(600)"})
+    assert _fails(tmp_path, "import time\ntime.sleep(600)", host.HostConfig(timeout_s=0.5)) == (
+        "timed out after 0.5 s"
+    )
+    with host.PluginSession(plugin, host.HostConfig(timeout_s=0.5)) as session:
+        with pytest.raises(host.CheckFailedError, match="timed out after 0.5 s"):
+            session.run(plugin.checks[0], {}, context(), samples(), WINDOW)
+        assert session.failures == 1
+
+
+@needs_sandbox
+def test_stderr_tail_holds_what_the_child_wrote_last(tmp_path):
+    """The tail is taken after the child is closed and its pipe drained, so a diagnostic
+    written just before the answer or the exit is in it."""
+    plugin = load(
+        tmp_path,
+        "p",
+        {
+            "dies": "os.write(2, b'last words ' + params['n'].encode() + b'\\n')\nos._exit(3)",
+            "answers": "os.write(2, b'said ' + params['n'].encode() + b'\\n')\nreturn []",
+        },
+        defaults={"n": "0"},
+    )
+    dies, answers = plugin.checks
+    for n in range(25):
+        with host.PluginSession(plugin, FAST) as session:
+            with pytest.raises(host.CheckFailedError, match="exit code 3"):
+                session.run(dies, {"n": str(n)}, context(), samples(), WINDOW)
+            assert f"last words {n}\n" in session.stderr_tail, n
+        with host.PluginSession(plugin, FAST) as session:
+            assert session.run(answers, {"n": str(n)}, context(), samples(), WINDOW) == []
+        assert f"said {n}\n" in session.stderr_tail, n
+
+
+def _with_landlock_abi(abi: int, seccomp: bool = True):
+    """A bootstrap whose child sees an older Landlock: it builds the ruleset of that ABI."""
+
+    def bootstrap(extra_paths):
+        code = (
+            f"import sys; sys.path.extend(p for p in {list(extra_paths)!r} if p not in sys.path); "
+            f"from tabayyun.plugins import sandbox; sandbox.landlock_abi = lambda: {abi}; "
+            + ("" if seccomp else "sandbox._ARCHS = {}; ")
+            + "from tabayyun.plugins.child import main; main()"
+        )
+        return [sys.executable, "-I", "-c", code]
+
+    return bootstrap
+
+
+TRUNCATES = """
+    here = os.path.dirname(os.path.abspath(__file__))
+    caught = {}
+    try:
+        os.truncate(os.path.join(here, "plugin.yaml"), 0)
+    except OSError as exc:
+        caught["truncate"] = type(exc).__name__
+    try:
+        open(os.path.join(here, "x"), "w").close()
+    except OSError as exc:
+        caught["create"] = type(exc).__name__
+    return [finding(context, evidence=caught)]
+"""
+
+
+@needs_sandbox
+@pytest.mark.parametrize("abi", [1, 2])
+def test_files_cannot_be_truncated_where_landlock_has_no_rule_for_it(tmp_path, monkeypatch, abi):
+    """Landlock ABI 1 and 2 (Linux 5.13 to 6.1) cannot forbid truncation; the seccomp filter
+    does. The child builds that ABI's ruleset on this kernel, which also shows that the
+    smaller ruleset attribute is accepted."""
+    monkeypatch.setattr(sandbox, "bootstrap", _with_landlock_abi(abi))
+    plugin = load(tmp_path, "p", {"run": TRUNCATES})
+    before = (plugin.path / "plugin.yaml").read_text()
+    with host.PluginSession(plugin, FAST) as session:
+        (found,) = session.run(plugin.checks[0], {}, context(), samples(), WINDOW)
+        assert session.report["landlock_abi"] == abi
+        assert session.report["layers"] == {"rlimits": True, "landlock": True, "seccomp": True}
+    assert found["evidence"] == {"truncate": "PermissionError", "create": "PermissionError"}
+    assert (plugin.path / "plugin.yaml").read_text() == before
+
+
+@needs_sandbox
+def test_old_landlock_without_seccomp_is_not_reported_as_a_layer(tmp_path, monkeypatch):
+    """With `relaxed`, ABI 2 and no seccomp, truncation is open: the report must not call
+    the Landlock layer active, and `required` refuses to load the plugin."""
+    monkeypatch.setattr(sandbox, "bootstrap", _with_landlock_abi(2, seccomp=False))
+    plugin = load(tmp_path, "p", {"run": "return []"})
+    with host.PluginSession(plugin, host.HostConfig(mode="relaxed", timeout_s=20)) as session:
+        assert session.run(plugin.checks[0], {}, context(), samples(), WINDOW) == []
+        assert session.report["layers"] == {"rlimits": True, "landlock": False, "seccomp": False}
+        assert (
+            session.report["errors"]["landlock"] == "ABI 2 cannot forbid truncation and seccomp is not active"
+        )
+    with host.PluginSession(plugin, FAST) as session, pytest.raises(host.CheckFailedError) as caught:
+        session.run(plugin.checks[0], {}, context(), samples(), WINDOW)
+    assert str(caught.value) == "sandbox unavailable: seccomp"
+
+
+def test_report_settles_landlock_by_abi_and_seccomp():
+    def settled(abi, seccomp):
+        report = sandbox.Report(
+            layers={"rlimits": True, "landlock": True, "seccomp": seccomp}, landlock_abi=abi
+        )
+        report.settle()
+        return report.layers["landlock"], report.errors
+
+    assert settled(2, True) == (True, {})
+    assert settled(3, False) == (True, {})
+    assert settled(7, False) == (True, {})
+    assert settled(1, False) == (
+        False,
+        {"landlock": "ABI 1 cannot forbid truncation and seccomp is not active"},
+    )
+
+
+@pytest.mark.parametrize("machine", ["x86_64", "aarch64"])
+def test_seccomp_denies_truncation(machine):
+    column, arch = sandbox._ARCHS[machine]
+    program = _instructions(sandbox.seccomp_program(machine, 4242))
+    for name in ("truncate", "ftruncate"):
+        assert _verdict(program, arch, sandbox._NR[name][column]) == sandbox.SECCOMP_RET_ERRNO | 1, name
+
+
+def test_harness_reports_invalid_settings_without_a_traceback(tmp_path, monkeypatch, capsys):
+    from tabayyun.plugins import __main__ as harness
+
+    monkeypatch.setenv("TABAYYUN_ENV", "prod")
+    monkeypatch.setenv("TABAYYUN_PLUGIN_SANDBOX", "relaxed")
+    folder = load(tmp_path, "p", {"run": "return []"}).path
+    assert harness.main(["check", str(folder)]) == 1
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert out.err == (
+        "error: invalid settings: settings: Value error, "
+        "TABAYYUN_PLUGIN_SANDBOX=relaxed is refused with TABAYYUN_ENV=prod\n"
+    )
+    monkeypatch.setenv("TABAYYUN_PLUGIN_SANDBOX", "required")
+    monkeypatch.setenv("TABAYYUN_PLUGIN_TIMEOUT_S", "soon")
+    assert harness.main(["check", str(folder)]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: invalid settings: plugin_timeout_s: ") and "soon" not in err
+
+
+# --- the example plugin ---------------------------------------------------------------------
+
+
+def _example():
+    path = Path(__file__).resolve().parents[2] / "deploy" / "examples" / "plugins" / "example" / "checks.py"
+    spec = importlib.util.spec_from_file_location("example_checks", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _whole_numbers(start: int, minutes: int) -> pa.Table:
+    return pa.table(
+        {
+            "ts": pa.array([start + m * 60_000_000_000 for m in range(minutes)], pa.int64()),
+            "value": pa.array([float(m % 5) for m in range(minutes)], pa.float64()),
+            "quality": pa.array(["good"] * minutes, pa.string()),
+        }
+    )
+
+
+EXAMPLE_PARAMS = {"step": 1.0, "max_share": 0.8, "severity": "medium"}
+
+
+def test_example_check_buckets_hours_before_1970_downwards():
+    """Samples in the hour before the epoch belong to the hour that starts at -1 h, also the
+    one exactly on that hour; a finding in hour 0 would lie outside the run's window."""
+    window = {"start": -HOUR_NS, "end": 0}
+    table = _whole_numbers(-HOUR_NS, 60)
+    (found,) = _example().round_numbers(table, EXAMPLE_PARAMS, {"window": window})
+    assert found["window"] == {"start": -HOUR_NS, "end": 0}
+    assert found["evidence"]["n_values"] == 60 and found["affected_fraction"] == 1.0
+    # Across the epoch: two neighbouring hours, one finding.
+    both = _whole_numbers(-HOUR_NS, 120)
+    (found,) = _example().round_numbers(both, EXAMPLE_PARAMS, {"window": {"start": -HOUR_NS, "end": HOUR_NS}})
+    assert found["window"] == {"start": -HOUR_NS, "end": HOUR_NS} and found["evidence"]["n_values"] == 120
+
+
+def test_example_check_counts_only_the_part_of_an_hour_inside_the_window():
+    """A run from 00:30 to 02:00 whose first, partial hour is flagged: 30 of 90 minutes."""
+    start = START_NS + HOUR_NS // 2
+    window = {"start": start, "end": START_NS + 2 * HOUR_NS}
+    table = _whole_numbers(start, 30)
+    (found,) = _example().round_numbers(table, EXAMPLE_PARAMS, {"window": window})
+    assert found["window"] == {"start": START_NS, "end": START_NS + HOUR_NS}
+    assert found["affected_fraction"] == pytest.approx(1 / 3)
+    # A finding that lies inside the window keeps its share of it.
+    whole = {"start": START_NS, "end": START_NS + 4 * HOUR_NS}
+    (found,) = _example().round_numbers(_whole_numbers(START_NS, 60), EXAMPLE_PARAMS, {"window": whole})
+    assert found["affected_fraction"] == pytest.approx(0.25)

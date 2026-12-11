@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ from tabayyun.plugins.manifest import (
     ParamError,
     load_manifest,
     merged_params,
+    parse_manifest,
     validate_params,
 )
 from tabayyun.plugins.registry import Registry
@@ -188,7 +190,46 @@ def test_not_yaml_not_a_mapping_and_no_file(tmp_path):
 def test_yaml_is_loaded_safely(tmp_path):
     """A tag that would build a Python object is refused, not executed."""
     manifest = VALID.replace("name: Demo checks", "name: !!python/object/apply:os.getcwd []")
-    assert "is not YAML" in _error(tmp_path, manifest)
+    assert "tags are not allowed" in _error(tmp_path, manifest)
+
+
+def test_yaml_aliases_merges_and_tags_are_refused_before_anything_is_built(tmp_path):
+    """Thirty lines of nested merges of aliases would grow to a billion entries when the
+    loader expands them, in the API and the worker themselves. A manifest needs none."""
+    levels = ["a0: &a0 {x: 0}"] + [f"a{n}: &a{n} {{<<: [*a{n - 1}, *a{n - 1}]}}" for n in range(1, 40)]
+    bomb = "\n".join(levels) + "\n" + VALID
+    assert len(bomb) < 4096
+    started = time.monotonic()
+    assert "line 1: anchors and aliases are not allowed" in _error(tmp_path, bomb)
+    assert time.monotonic() - started < 2
+    # The same through the registry: listed as an error, the other plugin loads.
+    _plugin(tmp_path, name="good", manifest=VALID.replace("id: demo", "id: good"))
+    registry = Registry.load(tmp_path)
+    assert list(registry.plugins) == ["good"]
+    assert [e.dir for e in registry.errors] == ["demo"]
+    for extra, message in [
+        ("x: &one 1\n", "anchors and aliases are not allowed"),
+        ("base: {a: 1}\nmore:\n  <<: {b: 2}\n", "line 17: merge keys are not allowed"),
+        ("x: !!str 5\n", "tags are not allowed"),
+        ("x: !custom {a: 1}\n", "tags are not allowed"),
+        ("x: !!timestamp 2026-02-30\n", "tags are not allowed"),
+    ]:
+        with pytest.raises(ManifestError) as caught:
+            parse_manifest((VALID + extra).encode(), tmp_path / "demo")
+        assert message in str(caught.value), extra
+    # A quoted "<<" is a key like any other (and then an unknown one).
+    with pytest.raises(ManifestError, match="unknown key `<<`"):
+        parse_manifest((VALID + '"<<": 1\n').encode(), tmp_path / "demo")
+
+
+@pytest.mark.parametrize("value", ["2026-02-30", "2026-13-01 00:00:00", "2026-01-01T25:00:00Z"])
+def test_a_date_that_does_not_exist_is_a_manifest_error_not_a_crash(tmp_path, value):
+    """YAML reads such a plain value as a date and `datetime` refuses it with a ValueError,
+    which used to escape the loader and stop the API from starting."""
+    manifest = VALID.replace("version: 1.2.0", f"version: {value}")
+    assert "holds a value YAML cannot read" in _error(tmp_path, manifest)
+    registry = Registry.load(tmp_path)
+    assert registry.plugins == {} and "cannot read" in registry.errors[0].error
 
 
 def test_manifest_larger_than_64_kib(tmp_path):

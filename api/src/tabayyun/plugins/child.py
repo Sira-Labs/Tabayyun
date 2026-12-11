@@ -20,6 +20,7 @@ Standard library and PyArrow only; nothing of the API is imported here.
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import json
 import os
 import struct
@@ -32,6 +33,8 @@ HEADER = struct.Struct("!Q")
 EXIT_SANDBOX = 3
 EXIT_PROTOCOL = 4
 MAX_ERROR = 300
+# Entry modules live in `sys.modules` under this prefix, apart from what Python imports.
+PRIVATE_PREFIX = "_tabayyun_plugin_"
 
 
 def read_frame(stream: BinaryIO) -> bytes | None:
@@ -57,9 +60,14 @@ def write_frame(stream: BinaryIO, payload: bytes) -> None:
 
 def error_text(exc: BaseException) -> str:
     """`<Type>: <first line>` of an exception, at most 300 characters."""
-    lines = str(exc).strip().splitlines()
-    text = f"{type(exc).__name__}: {lines[0]}" if lines else type(exc).__name__
-    return text[:MAX_ERROR]
+    name = type(exc).__name__
+    try:
+        lines = str(exc).strip().splitlines()
+    # The exception is the plugin's, and so is its `__str__`: whatever that raises, the check
+    # is reported by the type's name and the child stays up.
+    except Exception:  # noqa: BLE001
+        lines = []
+    return (f"{name}: {lines[0]}" if lines else name)[:MAX_ERROR]
 
 
 def _private_streams() -> tuple[BinaryIO, BinaryIO]:
@@ -76,10 +84,40 @@ def _private_streams() -> tuple[BinaryIO, BinaryIO]:
     return rx, tx
 
 
-def _run_check(pa: Any, request: dict[str, Any], samples: bytes) -> list[Any]:
-    """Load the entry function (the import is cached per module) and call it on the samples."""
-    module_name, _, function_name = str(request["entry"]).partition(":")
-    function = getattr(importlib.import_module(module_name), function_name)
+def load_entry(plugin_dir: str, entry: str) -> Any:
+    """The function a manifest's `module:function` names, from `<plugin_dir>/<module>.py`.
+
+    The file is loaded under a name of its own and kept in `sys.modules` under it, so that
+    a plugin file called like a module this process already imported (`json.py`) is the one
+    that runs, and so that it is executed once per child.
+    """
+    module_name, _, function_name = entry.partition(":")
+    private = f"{PRIVATE_PREFIX}{module_name}"
+    module = sys.modules.get(private)
+    if module is None:
+        path = os.path.join(plugin_dir, f"{module_name}.py")
+        spec = importlib.util.spec_from_file_location(private, path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load {module_name}.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[private] = module
+        loaded = False
+        try:
+            spec.loader.exec_module(module)
+            loaded = True
+        finally:
+            if not loaded:
+                # Not half a module for the next series: it is loaded again, and fails again.
+                del sys.modules[private]
+    try:
+        return getattr(module, function_name)
+    except AttributeError:
+        raise AttributeError(f"{module_name}.py has no function `{function_name}`") from None
+
+
+def _run_check(pa: Any, plugin_dir: str, request: dict[str, Any], samples: bytes) -> list[Any]:
+    """Load the entry function (once per module) and call it on the samples."""
+    function = load_entry(plugin_dir, str(request["entry"]))
     table = pa.ipc.open_stream(samples).read_all()
     findings = function(table, request["params"], request["context"])
     if not isinstance(findings, list):
@@ -123,7 +161,7 @@ def serve(rx: BinaryIO, tx: BinaryIO) -> int:
             return EXIT_PROTOCOL
         request = json.loads(header)
         try:
-            reply = json.dumps({"findings": _run_check(pa, request, samples)}, allow_nan=False)
+            reply = json.dumps({"findings": _run_check(pa, plugin_dir, request, samples)}, allow_nan=False)
         # The one place that must take whatever plugin code raises, at import or in the call,
         # and whatever its result does to the JSON encoder: the error goes back as a frame
         # and the child stays up for the next series. SystemExit and KeyboardInterrupt end it.

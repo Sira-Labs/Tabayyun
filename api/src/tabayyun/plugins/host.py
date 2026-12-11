@@ -49,6 +49,8 @@ MAX_EVIDENCE_BYTES = 16 * 1024
 MAX_REASON = 300
 MAX_FAILURES = 3
 START_TIMEOUT_S = 30.0
+SPAWN_ATTEMPTS = 2
+SPAWN_RETRY_PAUSE_S = 0.2
 STDERR_TAIL_BYTES = 8 * 1024
 MAX_EVIDENCE_DEPTH = 32
 I64_MIN, I64_MAX = -(2**63), 2**63 - 1
@@ -121,6 +123,20 @@ class InvalidAnswerError(CheckFailedError):
 
 class _ChildGoneError(Exception):
     """The child died, was killed for a timeout or sent a frame that cannot be read on."""
+
+
+class _SpawnError(Exception):
+    """The child process could not be started at all: the host's trouble (no memory, no
+    process slot, the plugin's folder gone), not something the plugin did."""
+
+
+class _Exchange:
+    """One request and its answer on a child: what the watchdog of that exchange may still
+    act on. `done` and `expired` change under the child's lock."""
+
+    def __init__(self) -> None:
+        self.done = False
+        self.expired = False
 
 
 class _SandboxUnavailableError(Exception):
@@ -307,12 +323,14 @@ class _Child:
 
         Raises:
             _SandboxUnavailableError: a layer is missing and the mode is `required`.
-            _ChildGoneError: it did not start, died or did not answer in time.
+            _SpawnError: the process could not be started.
+            _ChildGoneError: it started, then died or did not answer in time.
         """
         self.plugin = plugin
         self.report: dict[str, Any] = {}
         self._timeout_s = config.timeout_s
-        self._expired = threading.Event()
+        # Guards the hand-over between an exchange and its watchdog, and the stderr tail.
+        self._lock = threading.Lock()
         self._stderr: deque[bytes] = deque()
         self._stderr_size = 0
         try:
@@ -327,7 +345,7 @@ class _Child:
                 start_new_session=True,
             )
         except OSError as exc:
-            raise _ChildGoneError(f"plugin process did not start ({type(exc).__name__})") from exc
+            raise _SpawnError(f"plugin process did not start ({type(exc).__name__})") from exc
         self._drain = threading.Thread(target=self._drain_stderr, name="plugin-stderr", daemon=True)
         self._drain.start()
         hello = {
@@ -363,20 +381,30 @@ class _Child:
             return
         try:
             while chunk := os.read(stream.fileno(), 4096):
-                self._stderr.append(chunk)
-                self._stderr_size += len(chunk)
-                while self._stderr_size > STDERR_TAIL_BYTES and len(self._stderr) > 1:
-                    self._stderr_size -= len(self._stderr.popleft())
+                with self._lock:
+                    self._stderr.append(chunk)
+                    self._stderr_size += len(chunk)
+                    while self._stderr_size > STDERR_TAIL_BYTES and len(self._stderr) > 1:
+                        self._stderr_size -= len(self._stderr.popleft())
         except (OSError, ValueError):  # the pipe was closed under the reader
             return
 
     def stderr_tail(self) -> str:
-        """The end of the child's stderr, for the log and the author's harness."""
-        return b"".join(self._stderr).decode("utf-8", errors="replace")[-STDERR_TAIL_BYTES:]
+        """The end of the child's stderr, for the log and the author's harness. Complete
+        once `close` has returned: the reader has then seen the end of the pipe."""
+        with self._lock:
+            data = b"".join(self._stderr)
+        return data.decode("utf-8", errors="replace")[-STDERR_TAIL_BYTES:]
 
-    def _expire(self) -> None:
-        self._expired.set()
-        self._kill()
+    def _expire(self, exchange: _Exchange) -> None:
+        """The watchdog of one exchange: kill the child if that exchange is still waiting.
+        A timer that fires as its exchange completes finds it done and does nothing, so it
+        cannot kill the child under the next exchange."""
+        with self._lock:
+            if exchange.done:
+                return
+            exchange.expired = True
+            self._kill()
 
     def _kill(self) -> None:
         """SIGKILL to the child's process group (it leads its own session)."""
@@ -409,7 +437,8 @@ class _Child:
         stdin, stdout = self._proc.stdin, self._proc.stdout
         if stdin is None or stdout is None:
             raise _ChildGoneError("plugin process has no pipes")
-        timer = threading.Timer(timeout_s, self._expire)
+        exchange = _Exchange()
+        timer = threading.Timer(timeout_s, self._expire, args=(exchange,))
         timer.daemon = True
         timer.start()
         try:
@@ -429,14 +458,21 @@ class _Child:
                     raise _ChildGoneError(f"invalid answer: larger than {megabytes} MiB")
                 payload = stdout.read(length)
                 if len(payload) == length:
-                    return payload
+                    with self._lock:
+                        # The answer is in unless the watchdog got there first; from here
+                        # on the child belongs to the next exchange.
+                        if not exchange.expired:
+                            exchange.done = True
+                            return payload
         except (OSError, ValueError) as exc:
             # A broken or closed pipe: the child is gone; how it went is read below.
             log.debug("plugins.pipe_error", plugin=self.plugin.id, error=type(exc).__name__)
         finally:
             timer.cancel()
+            with self._lock:
+                exchange.done = True
         ended = self._ended()
-        if self._expired.is_set():
+        if exchange.expired:
             raise _ChildGoneError(f"timed out after {timeout_s:g} s")
         raise _ChildGoneError(f"plugin process ended ({ended})")
 
@@ -497,8 +533,9 @@ class PluginSession:
     def close(self) -> None:
         """End the child, if one is running."""
         if self._child is not None:
-            self.stderr_tail = self._child.stderr_tail()
+            # The tail is read after the close: only then has the reader drained the pipe.
             self._child.close()
+            self.stderr_tail = self._child.stderr_tail()
             self._child = None
 
     def _failed(self, reason: str) -> CheckFailedError:
@@ -506,9 +543,9 @@ class PluginSession:
         self.failures += 1
         tail = ""
         if self._child is not None:
+            self._child.close()
             tail = self._child.stderr_tail()
             self.stderr_tail = tail
-            self._child.close()
             self._child = None
         log.warning(
             "plugins.child_failed",
@@ -534,6 +571,23 @@ class PluginSession:
             )
         return self._child
 
+    def _started(self) -> _Child:
+        """The running child, started if need be. A start the host itself could not make
+        is tried `SPAWN_ATTEMPTS` times with a short pause before it is given up for this
+        check; such failures are the host's and do not count against the plugin.
+
+        Raises:
+            _SpawnError: the process could not be started.
+        """
+        for attempt in range(1, SPAWN_ATTEMPTS + 1):
+            try:
+                return self._ensure()
+            except _SpawnError:
+                if attempt == SPAWN_ATTEMPTS:
+                    raise
+                time.sleep(SPAWN_RETRY_PAUSE_S)
+        raise _SpawnError("plugin process did not start")  # not reached: the loop returns or raises
+
     def run(
         self,
         check: PluginCheck,
@@ -552,7 +606,11 @@ class PluginSession:
         if self.failures >= MAX_FAILURES:
             raise CheckFailedError(STOPPED)
         try:
-            answer = self._ensure().call(check, params, context, table)
+            answer = self._started().call(check, params, context, table)
+        except _SpawnError as exc:
+            # Not counted among the three failures: no child ran. The next check tries again.
+            log.warning("plugins.spawn_failed", plugin=self.plugin.id, reason=str(exc))
+            raise CheckFailedError(str(exc)) from exc
         except _SandboxUnavailableError as exc:
             # No retry: the next child would meet the same kernel.
             self._unavailable = str(exc)

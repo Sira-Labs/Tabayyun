@@ -17,6 +17,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import structlog
 import tabayyun_core as tc
+from pydantic import ValidationError
 
 from tabayyun.plugins import host
 from tabayyun.plugins.manifest import ManifestError, Plugin, load_manifest
@@ -99,7 +100,15 @@ def main(argv: list[str] | None = None) -> int:
     # Standard output carries the report alone; what the host logs goes to standard error.
     structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=sys.stderr))
     # The limits and the sandbox mode come from the same variables the worker reads.
-    config = host.HostConfig.from_settings(Settings())
+    try:
+        config = host.HostConfig.from_settings(Settings())
+    except ValidationError as exc:
+        # Only what is wrong and where: a message of pydantic's repeats the value it refused.
+        problems = "; ".join(
+            f"{'.'.join(str(p) for p in e['loc']) or 'settings'}: {e['msg']}" for e in exc.errors()
+        )
+        sys.stderr.write(f"error: invalid settings: {problems}\n")
+        return 1
     try:
         report, ok = check_plugin(args.directory.resolve(), config)
     except ManifestError as exc:

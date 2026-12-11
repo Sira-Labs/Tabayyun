@@ -6,7 +6,10 @@ it loads plugin code:
 1. `setrlimit`: address space, CPU seconds, no file writes, no core dump;
 2. Landlock: an allow-list of readable paths and no writable one; with ABI 4 no TCP bind or
    connect, with ABI 6 no signals or abstract sockets out of the domain;
-3. seccomp with `no_new_privs`: a deny-list answered with `EPERM`.
+3. seccomp with `no_new_privs`: a deny-list answered with `EPERM`. It also denies `truncate`
+   and `ftruncate`, which Landlock covers only from ABI 3: on ABI 1 and 2 the two layers
+   together forbid every change to a file, and Landlock without seccomp is reported as
+   not active.
 
 `probe()` is the parent's side: it starts a short-lived child that applies the layers to
 itself and reports which ones the host supports.
@@ -79,6 +82,7 @@ FS_READ_DIR = 1 << 3
 FS_ABI1 = (1 << 13) - 1
 FS_REFER = 1 << 13  # ABI 2
 FS_TRUNCATE = 1 << 14  # ABI 3
+TRUNCATE_ABI = 3
 FS_IOCTL_DEV = 1 << 15  # ABI 5
 NET_BIND_TCP = 1 << 0  # ABI 4
 NET_CONNECT_TCP = 1 << 1
@@ -421,6 +425,11 @@ _NR: dict[str, tuple[int | None, int | None]] = {
     "utimes": (235, None),
     "utimensat": (280, 88),
     "futimesat": (261, None),
+    # Shortening a file: Landlock has a rule for it only from ABI 3 (Linux 6.2), and the
+    # file-size limit does not stop a file from shrinking. Denied on every kernel; a plugin
+    # has no file it may write, so nothing it is allowed to do needs them.
+    "truncate": (76, 45),
+    "ftruncate": (77, 46),
 }
 # Calls answered by argument: (x86_64, aarch64).
 _NR_CLONE = (56, 220)
@@ -578,6 +587,16 @@ class Report:
         """The first layer that is not active, in the order they are applied."""
         return next((layer for layer in LAYERS if not self.layers[layer]), None)
 
+    def settle(self) -> None:
+        """Take back a Landlock layer that does not keep its promise. Below ABI 3 it is the
+        seccomp filter that keeps a plugin from truncating files; where that filter is not
+        active (possible with `relaxed` only) "no writes" does not hold, and the layer is
+        reported as missing with the reason."""
+        abi = self.landlock_abi
+        if self.layers["landlock"] and abi is not None and abi < TRUNCATE_ABI and not self.layers["seccomp"]:
+            self.layers["landlock"] = False
+            self.errors["landlock"] = f"ABI {abi} cannot forbid truncation and seccomp is not active"
+
     def to_json(self) -> dict[str, Any]:
         """The report as the child sends it."""
         return {
@@ -610,6 +629,9 @@ def apply(limits: Limits, plugin_dir: str | None, mode: Mode) -> Report:
                 break
             continue
         report.layers[layer] = True
+    if mode == "relaxed":
+        # With `required` a missing seccomp layer has already refused the plugin, by its name.
+        report.settle()
     return report
 
 

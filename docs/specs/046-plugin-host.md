@@ -303,6 +303,34 @@ Python 3.13, PyArrow 26, four cores.
     series. `stats.skipped_checks` now holds two shapes: `{series_id, check_id, missing}`
     from the core and `{series_id, check, reason}` from the plugin host.
 
+### After the review of PR 150 (2026-12-11)
+
+- **Manifests:** anchors, aliases, merge keys and explicit tags are refused before
+  anything is built from the YAML. Forty lines of nested merges of aliases otherwise grow
+  until the API or the worker runs out of memory while it loads the registry (seen: the
+  test process was killed by the kernel on the old code). A plain value that looks like a
+  date but names none (`2026-02-30`) is a manifest error; before, `datetime`'s `ValueError`
+  escaped and the API did not start.
+- **Truncation:** Landlock forbids it only from ABI 3. The choice was to deny `truncate`
+  and `ftruncate` in the seccomp filter on every kernel instead of requiring ABI 3, so that
+  kernels 5.13 to 6.1 (ABI 1 and 2, Ubuntu 22.04 among them) keep a complete sandbox. With
+  `relaxed`, Landlock below ABI 3 without seccomp is reported as not active. Tested by a
+  child that is told the ABI is 1 or 2 and builds that ABI's ruleset on this kernel, which
+  also covers the smaller ruleset attribute listed under "Not verified" below.
+- **Entry modules** are loaded from the manifest's file under a private name
+  (`_tabayyun_plugin_<module>`), not through `import`: a plugin file named like a module
+  the child already imported (`json.py`) used to be ignored in favour of the cached one.
+- **A process the host cannot start** (`Popen` fails) is no longer one of the three
+  failures: the start is tried twice per check, the check is skipped with `plugin process
+  did not start (<error>)`, and the next check tries again.
+- **The watchdog** of an exchange acts only while that exchange waits: a timer that fires
+  as the answer arrives no longer kills the child under the next exchange.
+- **The stderr tail** is read after the child is closed and its pipe drained.
+- An exception whose `__str__` raises is recorded by its type name and the child stays up.
+- The harness reports invalid settings (`relaxed` in prod) as one line and exit code 1.
+- The example check buckets hours before 1970 downwards and counts as affected only the
+  part of a finding inside the run's window.
+
 ### A run that waits on `plugins` with no worker serving it
 
 It stays `queued`. The reaper (`tabayyun_reap_stale_runs`) fails only runs that have been

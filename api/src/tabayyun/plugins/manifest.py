@@ -178,6 +178,26 @@ def _check(raw: object, plugin_id: str, directory: Path, index: int) -> PluginCh
     )
 
 
+def _plain_yaml(text: bytes) -> None:
+    """Refuse what a manifest never needs before anything is built from it: anchors and
+    aliases (a few lines of nested merges of aliases grow to gigabytes when the loader
+    expands them, and the size limit of the file does not bound that), merge keys, and
+    explicit tags.
+
+    Raises:
+        ManifestError: the construct that is not allowed, with its line.
+        yaml.YAMLError: the text is not YAML.
+    """
+    for event in yaml.parse(text, Loader=yaml.SafeLoader):
+        line = event.start_mark.line + 1 if event.start_mark is not None else 0
+        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
+            raise ManifestError(f"{MANIFEST_NAME} line {line}: anchors and aliases are not allowed")
+        if getattr(event, "tag", None) is not None:
+            raise ManifestError(f"{MANIFEST_NAME} line {line}: tags are not allowed")
+        if isinstance(event, yaml.ScalarEvent) and event.value == "<<" and event.implicit[0]:
+            raise ManifestError(f"{MANIFEST_NAME} line {line}: merge keys are not allowed")
+
+
 def parse_manifest(text: bytes, directory: Path) -> Plugin:
     """Validate a manifest's bytes against the rules of spec 046; `directory` is where the
     files its entries name must be.
@@ -188,12 +208,17 @@ def parse_manifest(text: bytes, directory: Path) -> Plugin:
     if len(text) > MAX_MANIFEST_BYTES:
         raise ManifestError(f"{MANIFEST_NAME} is larger than {MAX_MANIFEST_BYTES // 1024} KiB")
     try:
+        _plain_yaml(text)
         raw = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         line = str(exc).strip().splitlines()
         raise ManifestError(f"{MANIFEST_NAME} is not YAML: {line[0] if line else 'parse error'}") from exc
     except RecursionError as exc:
         raise ManifestError(f"{MANIFEST_NAME} is nested too deeply") from exc
+    except ValueError as exc:
+        # A plain scalar that looks like a date but names none (`2026-02-30`): the loader
+        # builds dates itself and lets `datetime`'s error through.
+        raise ManifestError(f"{MANIFEST_NAME} holds a value YAML cannot read: {exc}") from exc
     data = _keys(raw, PLUGIN_KEYS, MANIFEST_NAME)
     plugin_id = _identifier(data["id"], "id")
     checks_raw = data["checks"]

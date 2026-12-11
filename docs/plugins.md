@@ -127,7 +127,7 @@ loads your module, the child has imported PyArrow and restricted itself (ADR-002
 | You cannot | Because |
 |---|---|
 | open a socket, connect, listen | seccomp denies new sockets; Landlock denies TCP |
-| write, create, rename or delete a file anywhere, or change its mode or times | Landlock allows no writes; file size limit 0 |
+| write, create, rename, delete or truncate a file anywhere, or change its mode or times | Landlock allows no writes; seccomp denies truncation and metadata changes; file size limit 0 |
 | read a file outside the Python installation and your plugin's folder (`/etc`, `/proc`, `/tmp`, the cache, other plugins) | Landlock's allow-list |
 | start a program or fork (`subprocess`, `os.system`, `multiprocessing`) | seccomp |
 | see the server's environment | the child starts with an empty one |
@@ -150,7 +150,7 @@ Limits (the operator's settings; the defaults are shown):
 |---|---|---|
 | wall clock for one check on one series, `TABAYYUN_PLUGIN_TIMEOUT_S` | 30 s | the process is killed: `timed out after 30 s` |
 | address space of the process, `TABAYYUN_PLUGIN_MEMORY_MB` | 2048 MiB | an allocation fails: `MemoryError` (or the process ends) |
-| CPU seconds of the process, `TABAYYUN_PLUGIN_CPU_S` | 300 s, over all series of a run | `plugin process ended (SIGXCPU)` |
+| CPU seconds of one child process, `TABAYYUN_PLUGIN_CPU_S` | 300 s, shared by all checks and series that child serves; a replacement started after a failure gets a fresh allowance | `plugin process ended (SIGXCPU)` |
 
 The address-space limit counts reserved memory, not used memory, which is why it is higher
 than what a check should need.
@@ -171,6 +171,7 @@ results.
 | `invalid answer: finding 0: …` | the answer broke a rule above |
 | `timed out after 30 s` | no answer in time; the process was killed |
 | `plugin process ended (SIGKILL)` / `(exit code 1)` | the process died |
+| `plugin process did not start (BlockingIOError)` | the server could not start a process (out of memory or process slots); not the plugin's fault, not counted as a failure, tried again with the next check |
 | `plugin stopped after 3 failures` | three dead or timed-out processes of this plugin in one run: its remaining checks and series were skipped |
 | `not installed` | the worker that ran the suite does not have the plugin or the check |
 | `invalid parameters: …` | the worker's manifest does not take the suite's parameters (a version that differs from the API's) |
