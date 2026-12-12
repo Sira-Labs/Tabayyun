@@ -703,7 +703,8 @@ class CheckSuite(TenantMixin, Base):
     # Five-field cron in UTC; null means the suite only runs on request.
     schedule: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
-    # `[{id, enabled, params}]` in the order given.
+    # `[{id, enabled, params}]` in the order given; a check with rules per series (spec 047)
+    # also has `rules`, `[{where, params}]` or `[{where, skip: true}]`.
     checks: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default="[]")
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

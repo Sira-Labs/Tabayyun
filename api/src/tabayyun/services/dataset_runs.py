@@ -13,6 +13,9 @@
 4. runs the enabled plugin checks of the run on every series with data, each in a sandboxed
    child process (spec 046); a check that fails on a series is listed in that series'
    skipped checks as `{check, reason}` and costs nothing else;
+   A suite's rules per series (spec 047) are resolved for every series with data first: a
+   check runs on a series with the parameters of the first rule that matches it, or not at
+   all; `stats.rules` counts the series each rule decided;
 5. runs the single-series checks on every series and the cross-series checks on every group
    whose members are all in the dataset and have data; other groups are listed in
    `stats.groups_skipped`; the plugin findings join each series' findings before it is scored;
@@ -48,7 +51,7 @@ from tabayyun.plugins.registry import Registry
 from tabayyun.services import baselines as baselines_service
 from tabayyun.services import coverage as coverage_service
 from tabayyun.services import datasets as datasets_service
-from tabayyun.services import fetches
+from tabayyun.services import fetches, suite_rules
 from tabayyun.services import findings as findings_service
 from tabayyun.services import groups as groups_service
 from tabayyun.services import overview as overview_service
@@ -83,6 +86,8 @@ class Member:
     external_id: str
     source_id: uuid.UUID
     meta: core.SeriesMetaIn
+    # What a suite's rules can ask about the series (spec 047).
+    facts: suite_rules.SeriesFacts
 
 
 @dataclass
@@ -99,6 +104,10 @@ class Plan:
     configs: list[dict[str, Any]] | None = None
     # The enabled plugin checks of the run, `[{id, params}]` (spec 046).
     plugin_checks: list[dict[str, Any]] = field(default_factory=list)
+    # The run's stored checks with their rules per series (spec 047); None without a suite.
+    checks: list[dict[str, Any]] | None = None
+    # The rules resolved for the series with data; None when the run's checks have no rules.
+    rules: suite_rules.Resolution | None = None
     # Stored baselines by series id, as `(version, profile)` (spec 028).
     baselines: dict[str, tuple[int, dict[str, Any]]] = field(default_factory=dict)
     groups: list[dict[str, Any]] = field(default_factory=list)
@@ -131,6 +140,52 @@ def plugin_configs(checks: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     return [
         {"id": c["id"], "params": c.get("params") or {}} for c in plugin_ids.enabled_plugin_checks(checks)
     ]
+
+
+def series_facts(series: Series) -> suite_rules.SeriesFacts:
+    """What a suite's rules can ask about a stored series (spec 047): name, external id,
+    unit, kind and metadata as stored."""
+    return suite_rules.SeriesFacts(
+        id=str(series.id),
+        name=series.name,
+        external_id=series.external_id,
+        unit=series.unit,
+        kind=series.kind,
+        metadata=series.metadata_ or {},
+    )
+
+
+def series_scope_ids() -> frozenset[str]:
+    """Ids of the built-in checks that look at one series."""
+    return frozenset(c["id"] for c in core.check_catalogue() if c.get("scope") == "series")
+
+
+def series_configs(
+    configs: list[dict[str, Any]] | None, rules: suite_rules.Resolution | None
+) -> dict[str, list[dict[str, Any]]]:
+    """The core's `series_configs` (spec 047): for each series whose resolved single-series
+    checks differ from the suite-wide `configs`, the list it runs instead. Empty without
+    rules; plugin checks and checks across series are never part of an entry."""
+    if rules is None or configs is None:
+        return {}
+    single = series_scope_ids()
+    suite_wide = [(c["id"], c.get("params") or None) for c in configs if c["id"] in single]
+    out: dict[str, list[dict[str, Any]]] = {}
+    for series_id, resolved in rules.per_series.items():
+        own = [(check_id, params or None) for check_id, params in resolved if check_id in single]
+        if own != suite_wide:
+            out[series_id] = [{"id": check_id, "params": params} for check_id, params in own]
+    return out
+
+
+def plugin_series_params(
+    plugin_checks: list[dict[str, Any]], rules: suite_rules.Resolution | None
+) -> dict[str, dict[str, dict[str, Any] | None]]:
+    """What the rules decided for the plugin checks (spec 047), by check id and series id:
+    the overrides the check gets on that series, None where a rule skips it."""
+    if rules is None:
+        return {}
+    return {c["id"]: {sid: rules.params_for(sid, c["id"]) for sid in rules.per_series} for c in plugin_checks}
 
 
 # Creation (request path)
@@ -204,6 +259,7 @@ async def _plan(session: AsyncSession, run: Run) -> Plan | None:
             source_id=s.source_id,
             # Keyed by series id: frames, groups and reports all use it (the name stays readable).
             meta=series_service.meta_for_core(str(s.id), series_service.merged_for_run(s, {})),
+            facts=series_facts(s),
         )
         for s in rows
     ]
@@ -216,6 +272,7 @@ async def _plan(session: AsyncSession, run: Run) -> Plan | None:
         members=members,
         configs=run_configs(run.checks),
         plugin_checks=plugin_configs(run.checks),
+        checks=run.checks,
     )
     in_dataset = {m.id for m in members}
     stored = await baselines_service.current_for(session, list(in_dataset))
@@ -349,7 +406,12 @@ def _run_plugins(
         if (sid := str(m.id)) in batches
     ]
     return plugin_host.run_checks(
-        deps, plan.plugin_checks, series, window=(plan.start_ns, plan.end_ns), now_ns=plan.now_ns
+        deps,
+        plan.plugin_checks,
+        series,
+        window=(plan.start_ns, plan.end_ns),
+        now_ns=plan.now_ns,
+        series_params=plugin_series_params(plan.plugin_checks, plan.rules),
     )
 
 
@@ -374,6 +436,7 @@ def _check(
         # A series without a stored baseline is judged against its own data in the window.
         profiles={sid: profile for sid, (_, profile) in plan.baselines.items() if sid in batches},
         extra_findings=plugins.findings if plugins else None,
+        series_configs=series_configs(plan.configs, plan.rules),
     )
     for sid, skipped in (plugins.skipped if plugins else {}).items():
         if sid in report.reports:
@@ -428,6 +491,11 @@ async def execute_dataset_run(
             raise runs_service.RunFailureError(f"cache read failed: {exc}") from exc
         if not batches:
             raise runs_service.RunFailureError("no cached data in window")
+        if suite_rules.has_rules(plan.checks):
+            # Off the event loop: many series times many rules is seconds of matching.
+            plan.rules = await asyncio.to_thread(
+                suite_rules.resolve, plan.checks, [m.facts for m in plan.members if str(m.id) in batches]
+            )
         # Off the event loop: the plugin host waits for its child processes.
         plugin_outcome = await asyncio.to_thread(_run_plugins, plan, batches, plugins)
         report = await asyncio.to_thread(_check, plan, batches, plugin_outcome)
@@ -545,6 +613,7 @@ async def _persist(
             "baselines": {
                 str(m.id): plan.baselines[str(m.id)][0] for m in checked if str(m.id) in plan.baselines
             },
+            **({"rules": plan.rules.counts} if plan.rules is not None else {}),
             **({"fetched": plan.fetched} if plan.fetched else {}),
             **({"fetch_errors": plan.fetch_errors} if plan.fetch_errors else {}),
         }

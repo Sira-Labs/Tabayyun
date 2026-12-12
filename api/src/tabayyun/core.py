@@ -215,6 +215,7 @@ def run_checks_multi(
     ingest_col: str | None = None,
     profiles: Mapping[str, dict[str, Any]] | None = None,
     extra_findings: Mapping[str, list[dict[str, Any]]] | None = None,
+    series_configs: Mapping[str, list[dict[str, Any]]] | None = None,
 ) -> MultiReport:
     """Run single-series checks on every table and cross-series checks on `groups` (spec 008).
 
@@ -227,6 +228,10 @@ def run_checks_multi(
     `{check_id, dimension, severity, window, affected_fraction, summary, evidence}`: the core
     gives them their score impact and scores them with its own findings. It raises ValueError
     for a `check_id` outside `plugin.` and for a series that has no table.
+    `series_configs` holds, by series id, the single-series checks (`[{id, params}]`) that
+    series runs instead of those in `configs` (spec 047: a suite's rules per series); checks
+    across series always come from `configs`. It raises ValueError for a series that has no
+    table and for an entry that names a check across series.
     """
     raw = tc.run_checks_multi(
         dict(tables),
@@ -239,6 +244,7 @@ def run_checks_multi(
         ingest_col=ingest_col,
         profiles=dict(profiles) if profiles else None,
         extra_findings=dict(extra_findings) if extra_findings else None,
+        series_configs=dict(series_configs) if series_configs else None,
     )
     return MultiReport.model_validate(raw)
 
