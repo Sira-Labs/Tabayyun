@@ -6,13 +6,14 @@ import { buttonClass } from "../../components/Brand";
 import { formatLocalTime } from "../../format";
 import { TERMINAL_STATUSES } from "../../hooks/useRunPolling";
 import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
-import { valueText } from "../../suiteParams";
+import { ruleText, valueText } from "../../suiteParams";
 import { suitesApi, type Suite, type SuiteCheck } from "../../suites";
 import type { Page } from "../../types";
 import { ErrorLine, dangerButtonClass, dialogs, linkButtonClass, panelClass } from "../admin/ui";
+import { SuiteYaml } from "./SuiteYaml";
 import { DatasetName, PluginBadge, RunLink, ScheduleText, SourceBadge, mutedClass } from "./parts";
+import { detailKey, yamlKey } from "./keys";
 
-const detailKey = (id: string) => ["suites", id, "detail"];
 const runsKey = (id: string) => ["suites", id, "runs"];
 
 /** `/suites/:id`: a suite's configuration, thresholds with their source, actions and run
@@ -51,6 +52,7 @@ export function SuiteDetail() {
       <Configuration suite={s} />
       {canWrite && <Actions suite={s} />}
       <Checks checks={s.checks} />
+      <SuiteYaml suiteId={s.id} canWrite={canWrite} />
       <History suiteId={s.id} />
     </section>
   );
@@ -107,6 +109,7 @@ function Actions({ suite }: { suite: Suite }) {
   const navigate = useNavigate();
   const refresh = () => {
     void client.invalidateQueries({ queryKey: detailKey(suite.id) });
+    void client.invalidateQueries({ queryKey: yamlKey(suite.id) });
     void client.invalidateQueries({ queryKey: ["suites", "list"] });
   };
   const run = useMutation({
@@ -220,6 +223,25 @@ function CheckThresholds({ check }: { check: SuiteCheck }) {
           </table>
         </div>
       )}
+      <CheckRules check={check} />
+    </div>
+  );
+}
+
+/** A check's rules per series (spec 047), in the order they are tried. */
+function CheckRules({ check }: { check: SuiteCheck }) {
+  const rules = check.rules ?? [];
+  if (rules.length === 0) return null;
+  return (
+    <div className="space-y-1 text-sm">
+      <p id={`rules-${check.id}`} className={`text-xs ${mutedClass}`}>
+        Rules per series of {check.id}: the first that matches a series decides, the others get the values above.
+      </p>
+      <ol aria-labelledby={`rules-${check.id}`} className="list-decimal space-y-0.5 pl-5">
+        {rules.map((rule, index) => (
+          <li key={`${index} ${ruleText(rule)}`}>{ruleText(rule)}</li>
+        ))}
+      </ol>
     </div>
   );
 }
@@ -239,7 +261,10 @@ function Checks({ checks }: { checks: SuiteCheck[] }) {
       ))}
       {off.length > 0 && (
         <p className={`text-sm ${mutedClass}`}>
-          Switched off: <span className="font-mono text-xs">{off.map((c) => c.id).join(", ")}</span>
+          Switched off:{" "}
+          <span className="font-mono text-xs">
+            {off.map((c) => (c.rules?.length ? `${c.id} (${c.rules.length === 1 ? "1 rule" : `${c.rules.length} rules`} kept)` : c.id)).join(", ")}
+          </span>
         </p>
       )}
     </section>

@@ -1,4 +1,5 @@
-// Check suites (spec 027): types and API calls of the suites pages.
+// Check suites (spec 027): types and API calls of the suites pages; rules per series and the
+// suite's YAML form (spec 047).
 import { ApiError, allPages, apiGet, apiSend } from "./api";
 import type { Page, Run, RunCreated, RunStatus } from "./types";
 
@@ -25,12 +26,28 @@ export type CatalogueCheck = {
 /** The value that applies for one parameter of a suite's check, and why. */
 export type Threshold = { param: string; value: unknown; source: ThresholdSource; note: string | null };
 
+/** The conditions of a rule; all of them must hold. `name` is a glob over the series' name
+ * and external id, `metadata` compares keys of the series' metadata as equal. */
+export type RuleWhere = {
+  name?: string;
+  unit?: string[];
+  kind?: string[];
+  metadata?: Record<string, string | number | boolean>;
+};
+
+/** One rule of a check (spec 047): for the series its `where` matches, the parameters laid
+ * over the check's, or `skip` when the check does not run on them. The first rule that
+ * matches a series decides. */
+export type SuiteRule = { where: RuleWhere; params?: Record<string, unknown>; skip?: boolean };
+
 export type SuiteCheck = {
   id: string;
   scope: CheckScope;
   enabled: boolean;
   params: Record<string, unknown>;
   thresholds: Threshold[];
+  /** The check's rules per series, in the order they are tried; empty or absent without any. */
+  rules?: SuiteRule[];
   origin: CheckOrigin;
   /** False for a plugin check whose plugin is no longer installed: runs skip it. */
   installed: boolean;
@@ -51,8 +68,8 @@ export type Suite = {
   updated_at: string;
 };
 
-/** A check as the API takes it. */
-export type SuiteCheckInput = { id: string; enabled: boolean; params: Record<string, unknown> };
+/** A check as the API takes it; `rules` is sent only for a check that has some. */
+export type SuiteCheckInput = { id: string; enabled: boolean; params: Record<string, unknown>; rules?: SuiteRule[] };
 
 /** What the suite form gives: every field of a suite a user sets. */
 export type SuiteInput = {
@@ -79,7 +96,9 @@ export function suitePatch(suite: Suite, input: SuiteInput): Partial<SuiteInput>
   if (input.dataset_id !== suite.dataset_id) patch.dataset_id = input.dataset_id;
   if (input.schedule !== suite.schedule) patch.schedule = input.schedule;
   if (input.enabled !== suite.enabled) patch.enabled = input.enabled;
-  const stored = suite.checks.map(({ id, enabled, params }) => ({ id, enabled, params }));
+  const stored = suite.checks.map(({ id, enabled, params, rules }) =>
+    rules && rules.length > 0 ? { id, enabled, params, rules } : { id, enabled, params },
+  );
   if (JSON.stringify(stored) !== JSON.stringify(input.checks)) patch.checks = input.checks;
   return patch;
 }
@@ -127,6 +146,21 @@ export function suiteErrors(error: unknown): SuiteErrors {
   return out;
 }
 
+/** What a refused YAML save says: the API's 422 starts with the place in the document
+ * (`checks[1].for_each[0].where.unit: …`) or carries the line of what is not YAML. */
+export function yamlErrorText(error: unknown): string | null {
+  if (!error) return null;
+  if (!(error instanceof ApiError)) return error instanceof Error ? error.message : String(error);
+  if (error.status === 409) return "suite: a suite with this name already exists.";
+  if (error.status === 403) return "You need the editor role to change suites.";
+  const detail = (error.body as { detail?: unknown } | null)?.detail;
+  if (error.status === 422 && Array.isArray(detail)) {
+    const lines = (detail as ValidationItem[]).map((item) => item.msg ?? "invalid");
+    if (lines.length) return lines.join("; ");
+  }
+  return error.message;
+}
+
 const base = (id: string) => `/api/suites/${encodeURIComponent(id)}`;
 
 /** Query string of a page of a list. */
@@ -144,6 +178,10 @@ export const suitesApi = {
   create: (body: SuiteInput) => apiSend<Suite>("POST", "/api/suites", body),
   update: (id: string, body: Partial<SuiteInput>) => apiSend<Suite>("PATCH", base(id), body),
   remove: (id: string) => apiSend<void>("DELETE", base(id)),
+  /** The suite's YAML form (spec 047). */
+  yaml: (id: string) => apiGet<{ yaml: string }>(`${base(id)}/yaml`),
+  /** Replace the suite with the YAML's name, dataset, schedule, switch and checks. */
+  saveYaml: (id: string, yaml: string) => apiSend<Suite>("PUT", `${base(id)}/yaml`, { yaml }),
   runNow: (id: string) => apiSend<RunCreated>("POST", `${base(id)}/runs`),
   catalogue: () => apiGet<CatalogueCheck[]>("/api/checks/catalogue"),
   /** Every dataset of the workspace, for the form's menu. */

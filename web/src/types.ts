@@ -12,6 +12,10 @@ export type SkippedCheck =
   | { check_id: string; missing: string; series_id?: string }
   | { check: string; reason: string; series_id?: string };
 
+/** How many series of a run one rule of a suite's check decided (spec 047). `rule` counts
+ * the check's rules from 0; `skip` says the rule keeps the check from running. */
+export type RuleCount = { check: string; rule: number; series: number; skip: boolean };
+
 export type RunStats = {
   n_series?: number;
   n_samples?: number;
@@ -21,6 +25,8 @@ export type RunStats = {
   n_findings_merged?: number;
   skipped?: number;
   skipped_checks?: SkippedCheck[];
+  /** Present on a run whose suite has rules per series (spec 047). */
+  rules?: RuleCount[];
   ts_unit?: string;
 };
 
