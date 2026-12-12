@@ -13,7 +13,7 @@ Packages: `core/tabayyun-core`, `core/tabayyun-py` (configurations per series),
 ## Goal
 
 A suite's check can carry rules: "for each series where the unit is kW and the name matches
-`feeder-*`, use `threshold: 8`; for counters, do not run it". A run resolves the rules per
+`feeder-*`, use `t: 8`; for counters, do not run it". A run resolves the rules per
 series, so one suite covers a dataset of unlike series. The whole suite, with its rules, has
 a YAML form that can be read, edited and saved through the API and on the suite's page, and
 kept in a repository. The YAML is a second notation for the same suite as the JSON API: it
@@ -36,7 +36,7 @@ most 50:
 ```json
 {"where": {"name": "feeder-*", "unit": ["kW", "MW"], "kind": "measurement",
            "metadata": {"site": "north"}},
- "params": {"threshold": 8}}
+ "params": {"t": 8}}
 ```
 
 - `where`: at least one of `name` (glob with `*` and `?`, matched case-sensitively against
@@ -60,10 +60,10 @@ enabled: true               # optional, default true
 checks:
   - check: tby.completeness
   - check: tby.spikes
-    params: {threshold: 6}
+    params: {t: 6}
     for_each:
       - where: {name: "feeder-*", unit: [kW, MW]}
-        params: {threshold: 8}
+        params: {t: 8}
       - where: {kind: status}
         skip: true
   - check: tby.flatline
@@ -143,25 +143,25 @@ validates every rule's merged parameters with it).
 
 ## Acceptance criteria
 
-- [ ] A suite with the rules of the example runs on a dataset with a feeder in kW, a second
-      measurement and a status series: the feeder's spike findings are those of threshold
-      8, the other measurement's those of threshold 6, the status series has no
+- [x] A suite with the rules of the example runs on a dataset with a feeder in kW, a second
+      measurement and a status series: the feeder's spike findings are those of `t: 8`,
+      the other measurement's those of `t: 6`, the status series has no
       `tby.spikes` result; `stats.rules` counts one series per rule.
-- [ ] Each validation rule of the Interface has a test with its 422 and the place.
-- [ ] `PUT …/yaml` with the text `GET …/yaml` returned leaves the suite unchanged (compared
+- [x] Each validation rule of the Interface has a test with its 422 and the place.
+- [x] `PUT …/yaml` with the text `GET …/yaml` returned leaves the suite unchanged (compared
       field by field); a suite written as JSON with rules exports and re-imports to the
       same checks.
-- [ ] YAML with an anchor, a duplicate key, an unknown key, an unknown check, an unknown
+- [x] YAML with an anchor, a duplicate key, an unknown key, an unknown check, an unknown
       dataset: 422 each, with the place or line; nothing is stored.
-- [ ] A plugin check with a rule gets the rule's parameters for the matching series and is
+- [x] A plugin check with a rule gets the rule's parameters for the matching series and is
       not called for a series a rule skips (test with a plugin that echoes its parameters).
-- [ ] Core: `series_configs_replace_the_single_series_checks_of_their_series`,
+- [x] Core: `series_configs_replace_the_single_series_checks_of_their_series`,
       `series_configs_refuse_unknown_series_and_cross_checks`.
-- [ ] Re-scoring a corrected series under a suite with rules uses the rule's parameters for
+- [x] Re-scoring a corrected series under a suite with rules uses the rule's parameters for
       that series.
-- [ ] The suite page shows the rules and the YAML; editing and saving works, a 422 keeps
+- [x] The suite page shows the rules and the YAML; editing and saving works, a 422 keeps
       the text and shows the place (Vitest); saving through the form keeps the rules.
-- [ ] `docs/suites-yaml.md` documents the form with the example; `make lint` and
+- [x] `docs/suites-yaml.md` documents the form with the example; `make lint` and
       `make test` pass.
 
 ## Test cases
@@ -185,3 +185,153 @@ error kept with the text, form keeps rules; run report line.
 - A CLI or Git sync that applies YAML files to a server: the API routes are what such a
   tool would call.
 - Selectors on tags or hierarchies the series model does not have.
+
+## Implementation notes
+
+Written with the implementation (2026-12-12), on Linux 6.18 (x86_64), Python 3.13, PyYAML 6.
+
+### Deviations from the text above, and why
+
+1. **The example was wrong as first written and is corrected above.** It used
+   `threshold` for `tby.spikes`, whose threshold parameter is `t`; `PUT …/yaml` with the
+   first wording answers 422 `checks[1].params.threshold: … has no parameter …` (kept in
+   the run below, as the proof that an unknown parameter is refused with its place). The
+   example, the first acceptance criterion, the tests and `docs/suites-yaml.md` now say
+   `t: 6` and `t: 8`.
+2. **`unit` and `kind` are stored and answered as lists**, also when one value was given;
+   the export writes a list of one as that value. So `where: {kind: status}` comes back from
+   the JSON API as `{"kind": ["status"]}`, and the two forms round-trip.
+3. **`rules` is stored only on a check that has rules.** A suite without rules is stored
+   byte for byte as before spec 047 (no migration; `checks` and `runs.checks` are jsonb).
+   The API's answers always carry `rules`.
+4. **`stats.rules[].rule` counts from 0**, like the places of error messages
+   (`for_each[0]`); the run report shows it from 1 ("rule 1 on 12 series"). A rule that
+   decided no series is listed with `series: 0` (the report: "rule 2 matched no series"),
+   because that is how a mistyped `where` shows. Only series with data are counted.
+5. **Globs have `*` and `?` only.** `[`, `]` and `\` stand for themselves: no character
+   classes and no escapes, so `FIC[101].PV` is that tag (`fnmatch` would read a class). A
+   pattern is never made into a regular expression: without `?` its literal pieces are
+   searched in order, with `?` it is walked character by character, at most
+   pattern × text steps (tested with the pattern a backtracking engine chokes on, and the two
+   ways against each other on every pattern and text over a small alphabet).
+6. **Metadata equality**: numbers compare by value (`3` equals `3.0`), text is never a
+   number, a boolean equals only a boolean, a stored value that is a list or object equals
+   nothing. `null` is not a value a condition can have. At most 20 keys, keys of 1 to 128
+   characters, text values up to 256.
+7. **`dataset` in a document** is required for `POST /api/suites/yaml`. For `PUT`, a
+   document without it keeps the suite's dataset: the export of a suite whose dataset was
+   deleted has no such key, and saving it must change nothing. Dataset names are not unique
+   in a workspace (no constraint): a name several datasets carry is 422
+   (`dataset: several datasets are named …`), unless one of them is the suite's current
+   dataset, which is then kept. `checks` is required in a document (the JSON API's "left out:
+   every built-in check" has no YAML form).
+8. **A `PUT` that changes nothing** leaves `updated_at` alone and writes no audit event.
+   Audit details of the YAML routes carry `"from": "yaml"` beside the changed fields.
+9. **Errors.** The YAML routes answer `detail: [{loc: ["body", "yaml"], msg: "<place>: <what>"}]`.
+   The JSON API keeps `loc: ["body", "checks"]` for rules; the message names the check and
+   the rule (`` `tby.spikes` rules[0].where.unit: … ``). `SuiteError` gained `place` and
+   `detail` for that; the messages of spec 027's refusals are unchanged. Built-in checks are
+   now validated by the core one at a time (it was one call for all), so that a refusal has
+   the place of its check.
+10. **More is refused than the Interface lists**, so that no input is a 500: a rule's
+    `skip` other than `true`, keys that are not text (YAML allows `1: x`), dates (YAML builds
+    one from an unquoted `2026-01-01`), numbers that are not finite or beyond 64 bits, text
+    with a NUL character or half a surrogate pair, text over 10 000 characters, a parameter
+    value nested deeper than 8 levels, more than one document. A suite name with a NUL
+    character is now 422 in the JSON API too (`validate_name`); before, the database refused
+    it.
+11. **The export quotes more than PyYAML would**: text a YAML 1.2 reader takes for a number,
+    boolean or null (`1e3`, `0x1F`, `true`, `~`) is written in double quotes; PyYAML itself
+    (YAML 1.1) already quotes `yes`, `on`, dates and syntax. Anchors are never written (the
+    dumper would write one for an object it meets twice, and the guard refuses them).
+    Parameters are written in alphabetical order: jsonb does not keep the order given.
+    A check the core no longer ships is left out of the export, as it is left out of the JSON
+    answer; a plugin check is exported whether or not its plugin is installed here.
+12. **The plugin host takes the decisions as data**, `run_checks(…, series_params={check:
+    {series: overrides | None}})`, not a resolver callback. A series whose parameters the
+    worker's manifest does not take is skipped alone (`invalid parameters: …`); before, with
+    one parameter set per check, all series were.
+13. **Core:** a new `Registry::run_multi_per_series` beside `run_multi` (which the CLI calls
+    and which is unchanged); the binding calls the new one. An entry that names a
+    cross-series check is refused whether it is enabled or not.
+14. **Re-scoring** resolves the rules against the series as it is stored when the correction
+    is approved, not as it was when the run ran.
+15. **Web:** the buttons are "Copy", "Edit YAML", "Save YAML" and "Cancel" (the suite page
+    already has an "Edit" link to the form). The form shows "2 rules per series. Saving this
+    form keeps them; edit them in the suite's YAML." under a check and sends the rules back
+    unchanged; it does not edit them. `SuiteCheck.rules` is optional in the web's types.
+16. **The YAML guard** moved to `tabayyun/yamlguard.py` (`plain_yaml`, `unique_keys`,
+    `YamlGuardError`); the manifest module wraps it and its messages are unchanged
+    (`plugin.yaml line 3: …`).
+
+### Measured
+
+One run by hand: local Postgres (`deploy/compose.dev.yaml`), `alembic upgrade head`, the API
+with `TABAYYUN_AUTH_MODE=dev` and `TABAYYUN_INLINE_JOBS=true`. Three uploaded series of six
+hours of minute values with two spikes each (7.4 and 23.6 robust standard deviations):
+`feeder-1` in kW, `pump-7` in bar, `breaker-1` of kind `status`; the dataset `Plant A`; a
+suite; then the example. Output of the script, trimmed:
+
+```
+== PUT the spec's example as written (tby.spikes has `t`, not `threshold`)
+422 checks[1].params.threshold: `tby.spikes` has no parameter `threshold`
+== PUT the example with `t`
+200 [('tby.completeness', True, {}, []), ('tby.spikes', True, {'t': 6}, [{'where': {'name': 'feeder-*', 'unit': ['kW', 'MW']}, 'params': {'t': 8}}, {'where': {'kind': ['status']}, 'skip': True}]), ('tby.flatline', False, {}, [])]
+== GET the YAML
+suite: Plant A, hourly
+dataset: Plant A
+schedule: 5 * * * *
+checks:
+- check: tby.completeness
+- check: tby.spikes
+  params:
+    t: 6
+  for_each:
+  - where:
+      name: feeder-*
+      unit:
+      - kW
+      - MW
+    params:
+      t: 8
+  - where:
+      kind: status
+    skip: true
+- check: tby.flatline
+  enabled: false
+== run succeeded n_series 3 n_findings 3
+stats.rules: [{"rule": 0, "skip": false, "check": "tby.spikes", "series": 1}, {"rule": 1, "skip": true, "check": "tby.spikes", "series": 1}]
+stats.skipped_checks: []
+feeder-1 (kW): checks with findings ['tby.spikes']; tby.spikes (t, peak_z): [(8.0, 23.6)]
+pump-7 (bar): checks with findings ['tby.spikes']; tby.spikes (t, peak_z): [(6.0, 7.4), (6.0, 23.6)]
+breaker-1 (status): checks with findings []; tby.spikes (t, peak_z): []
+```
+
+Resolving rules (pure Python, in a thread of the worker): 5 000 series × 5 checks × 50 rules
+whose glob matches nothing, 1.25 million rule evaluations, 1.9 s with globs of `*` only and
+7.6 s with a `?` in each.
+
+### Test runs on the final code (2026-12-12)
+
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`: clean; `cargo test`: 377
+  unit tests of the core (the two named ones among them) and the other targets pass.
+  Binding tests (`core/tabayyun-py`): 25 pass.
+- `ruff check`, `ruff format --check`, `mypy`: clean.
+- `pytest` with the database: 2094 passed, none skipped (25 min 28 s), run before the last
+  change to the glob matcher and to where the rules are resolved (in a thread); after it the
+  suite, dataset-run, re-scoring, plugin-run, schedule and plugin unit files and the four new
+  files were run again: 474 passed.
+- Web: `pnpm lint` (the known warning in `FindingsTable.tsx`), `pnpm test` 533 passed in 66
+  files, `pnpm build`.
+
+### Not verified
+
+- The suite page in a browser: the YAML section, Copy (the clipboard needs a secure page)
+  and the text area were exercised in Vitest (jsdom) only.
+- A scheduled suite with rules (the scheduler's path creates the same run as "Run now",
+  which is what the tests and the run above use), and a run on the `plugins` queue with a
+  separate plugin worker: the plugin case ran with inline jobs in the tests, with the
+  sandbox active.
+- The export read by a YAML 1.2 parser: the quoting of `1e3`, `0x1F`, `true` and the like is
+  tested against PyYAML and by looking at the text, no second parser was installed.
+- Datasets beyond a few series: the timing above is of the resolution alone, not of a run.

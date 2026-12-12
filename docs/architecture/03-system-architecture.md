@@ -72,7 +72,7 @@ golden fixture; every kernel has a criterion benchmark.
 | `orgs`, `workspaces`, `members`, `teams`, `invitations` | Tenant model and admin panel APIs. |
 | `sources`, `series`, `datasets` | Connector configuration, series catalogue, metadata import (PI AF, OPC UA address space, CSV). |
 | `connectors` | Plugin-style connector framework; each connector yields Arrow batches; runs in the job worker, never in the request path. Built in: `synthetic` (spec 021), `pi_web_api` (spec 022) and `opc_ua` (spec 023, asyncua per ADR-0018), with point search and metadata import as worker jobs. |
-| `checks`, `suites`, `runs`, `findings`, `scores` | Check registry (built-in from core + plugin manifests), suite scheduling, run execution, results persistence. |
+| `checks`, `suites`, `runs`, `findings`, `scores` | Check registry (built-in from core + plugin manifests), suite scheduling, run execution, results persistence. A suite's check can carry rules per series, and the suite has a YAML form that parameterises checks without defining any (spec 047, tier 1 of ADR-0009; `docs/suites-yaml.md`). |
 | `alerts` | Rules, channels (email, webhook, Slack/Teams), throttling. |
 | `shares` | Share grants and link tokens (spec 040): the management API for workspace admins, and the two read-only doors, `/api/share/{token}` without login and `/api/shared/{share_id}` for the grantee. |
 | `repairs` | Repair flows, corrections, approval, corrected-layer versions, publish targets and write-back jobs. |

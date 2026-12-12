@@ -208,10 +208,19 @@ parameter names of checks that suites use: a suite that sets a parameter the new
 no longer has gets `invalid parameters` instead of findings, and a suite whose check is gone
 shows it as not installed.
 
+## Parameters per series
+
+A suite can give a plugin check other parameters on some series, or leave it out on them,
+with rules per series (`for_each` in the suite's YAML form, `rules` in the JSON API):
+[`docs/suites-yaml.md`](suites-yaml.md). The rule's parameters are laid over the suite's and
+those over the manifest's defaults, and are validated against the manifest like the suite's.
+A check a rule skips for a series is not called for it.
+
 ## Not there yet
 
 - Checks across the series of a group, and plugin checks on stateless upload runs.
 - Plugin checks when a correction is re-scored: the corrected layer's score uses the
   built-in checks of the run, on both sides of the comparison.
 - Threshold suggestions for plugin checks.
-- Checks written as YAML rules (spec 047) or SQL (ADR-0009).
+- Checks written in SQL (ADR-0009). A suite's YAML form parameterises checks and defines
+  none; see below.
