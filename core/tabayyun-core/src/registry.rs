@@ -511,6 +511,45 @@ impl Registry {
         Self::run_multi_with(&single, &cross, frames, profiles, groups, ctx)
     }
 
+    /// [`Registry::run_multi`] with configurations per series (spec 047): a series with an
+    /// entry in `series_configs` (keyed by series id) runs the single-series checks of its
+    /// entry instead of those in `configs`; an empty entry runs none. Cross-series checks
+    /// always come from `configs`.
+    ///
+    /// Refused before any check runs: an entry for a series that has no frame, and an entry
+    /// that names a cross-series check (enabled or not).
+    pub fn run_multi_per_series(
+        configs: &[CheckConfig],
+        series_configs: &BTreeMap<String, Vec<CheckConfig>>,
+        frames: &[SeriesFrame],
+        profiles: &BTreeMap<String, Profile>,
+        groups: &[SeriesGroup],
+        ctx: &CheckContext,
+    ) -> Result<MultiOutput> {
+        let cross_ids = Self::cross_builtin_ids();
+        for (series_id, entry) in series_configs {
+            if !frames.iter().any(|f| &f.meta.id == series_id) {
+                return Err(Error::InvalidFrame(format!(
+                    "series_configs name series {series_id}, which is not in this run"
+                )));
+            }
+            if let Some(c) = entry.iter().find(|c| cross_ids.contains(&c.id.as_str())) {
+                return Err(Error::InvalidParams {
+                    check: c.id.clone(),
+                    reason: format!("a cross-series check cannot be configured per series ({series_id})"),
+                });
+            }
+        }
+        let (cross_configs, single): (Vec<CheckConfig>, Vec<CheckConfig>) =
+            configs.iter().cloned().partition(|c| cross_ids.contains(&c.id.as_str()));
+        let cross = cross_configs
+            .iter()
+            .filter(|c| c.enabled)
+            .map(|c| Self::build_cross(&c.id, &c.params))
+            .collect::<Result<Vec<_>>>()?;
+        Self::run_multi_inner(&single, series_configs, &cross, frames, profiles, groups, ctx)
+    }
+
     /// [`Registry::run_multi`] with the cross-series checks supplied by the caller.
     ///
     /// Frame ids must be unique. A group is skipped (and reported) when a required member has
@@ -527,12 +566,26 @@ impl Registry {
         groups: &[SeriesGroup],
         ctx: &CheckContext,
     ) -> Result<MultiOutput> {
+        Self::run_multi_inner(configs, &BTreeMap::new(), cross, frames, profiles, groups, ctx)
+    }
+
+    /// The multi run: `per_series` replaces `configs` for the series it names.
+    fn run_multi_inner(
+        configs: &[CheckConfig],
+        per_series: &BTreeMap<String, Vec<CheckConfig>>,
+        cross: &[Box<dyn CrossCheck>],
+        frames: &[SeriesFrame],
+        profiles: &BTreeMap<String, Profile>,
+        groups: &[SeriesGroup],
+        ctx: &CheckContext,
+    ) -> Result<MultiOutput> {
         let mut out = MultiOutput::default();
         let mut by_id: HashMap<&str, &SeriesFrame> = HashMap::with_capacity(frames.len());
         for frame in frames {
             if by_id.insert(frame.meta.id.as_str(), frame).is_some() {
                 return Err(Error::InvalidFrame(format!("series {} appears twice", frame.meta.id)));
             }
+            let configs = per_series.get(&frame.meta.id).map_or(configs, Vec::as_slice);
             let output = match profiles.get(&frame.meta.id) {
                 Some(p) => Self::run(configs, frame, &ctx.clone().with_profile(p.clone()))?,
                 None => Self::run(configs, frame, ctx)?,
@@ -1243,6 +1296,85 @@ mod tests {
             Registry::run_multi(&bad, &frames, &none(), &[], &ctx),
             Err(Error::InvalidParams { .. })
         ));
+    }
+
+    #[test]
+    fn series_configs_replace_the_single_series_checks_of_their_series() {
+        let frames = vec![frame("a", 48), frame("b", 48), frame("c", 48)];
+        let ctx = CheckContext::from_frame(&frames[0]);
+        let cfg = |id: &str, params: serde_json::Value| CheckConfig { id: id.into(), params, enabled: true };
+        // The frames' values run from 20 to 43: a limit of 30 is exceeded, one of 100 is not.
+        let range = |max: f64| cfg(checks::physical_range::ID, serde_json::json!({"min": 0.0, "max": max}));
+        let configs = vec![range(30.0)];
+        let mut off = range(30.0);
+        off.enabled = false;
+        let per_series = BTreeMap::from([
+            ("a".to_string(), vec![range(100.0)]),
+            // A disabled check in an entry does not run, and the suite-wide one does not either.
+            ("c".to_string(), vec![off]),
+        ]);
+        let run = |per: &BTreeMap<String, Vec<CheckConfig>>| {
+            Registry::run_multi_per_series(&configs, per, &frames, &none(), &[], &ctx).unwrap()
+        };
+        let out = run(&per_series);
+        let found = |s: &str| out.per_series[s].findings.len();
+        assert_eq!(found("a"), 0);
+        assert!(found("b") > 0);
+        assert!(out.per_series["b"].findings.iter().all(|f| f.check_id == checks::physical_range::ID));
+        assert_eq!(found("c"), 0);
+        // An empty entry runs no single-series check.
+        let nothing = run(&BTreeMap::from([("b".to_string(), vec![])]));
+        assert_eq!(nothing.per_series["b"], CheckOutput::default());
+        assert!(!nothing.per_series["a"].findings.is_empty());
+        // `b` has no entry: it is checked as a run without entries checks it.
+        let plain = Registry::run_multi(&configs, &frames, &none(), &[], &ctx).unwrap();
+        assert_eq!(out.per_series["b"], plain.per_series["b"]);
+        assert_eq!(run(&BTreeMap::new()), plain);
+        // An entry is run like a single run with those checks.
+        let single = Registry::run(&per_series["a"], &frames[0], &ctx).unwrap();
+        assert_eq!(out.per_series["a"], single);
+
+        // Cross-series checks come from `configs` whatever the entries say.
+        let redundant = checks::redundant_disagreement::ID;
+        let mut shifted = frame("b", 48);
+        shifted.values.iter_mut().for_each(|v| *v += 50.0);
+        let frames = vec![frame("a", 48), shifted];
+        let groups = vec![group("g", GroupKind::Redundant, &["a", "b"])];
+        let with_cross = vec![cfg(redundant, serde_json::json!({"tolerance": 1.0}))];
+        let entries = BTreeMap::from([("a".to_string(), vec![]), ("b".to_string(), vec![])]);
+        let out = Registry::run_multi_per_series(&with_cross, &entries, &frames, &none(), &groups, &ctx);
+        let out = out.unwrap();
+        let found: Vec<&str> =
+            out.per_series.values().flat_map(|o| &o.findings).map(|f| f.check_id.as_str()).collect();
+        assert!(!found.is_empty() && found.iter().all(|id| *id == redundant), "{found:?}");
+    }
+
+    #[test]
+    fn series_configs_refuse_unknown_series_and_cross_checks() {
+        let frames = vec![frame("a", 24), frame("b", 24)];
+        let ctx = CheckContext::from_frame(&frames[0]);
+        let cfg =
+            |id: &str, enabled: bool| CheckConfig { id: id.into(), params: serde_json::Value::Null, enabled };
+        let run = |per: BTreeMap<String, Vec<CheckConfig>>| {
+            Registry::run_multi_per_series(&Registry::default_configs(), &per, &frames, &none(), &[], &ctx)
+        };
+        let err = run(BTreeMap::from([("z".to_string(), vec![cfg("tby.spikes", true)])])).unwrap_err();
+        assert!(matches!(err, Error::InvalidFrame(_)), "{err}");
+        assert!(err.to_string().contains("series z"), "{err}");
+        // An empty entry for a series that was not given is refused too.
+        assert!(run(BTreeMap::from([("z".to_string(), vec![])])).is_err());
+
+        for enabled in [true, false] {
+            for id in Registry::cross_builtin_ids() {
+                let err = run(BTreeMap::from([("a".to_string(), vec![cfg(id, enabled)])])).unwrap_err();
+                assert!(matches!(err, Error::InvalidParams { .. }), "{id}: {err}");
+                assert!(err.to_string().contains("per series"), "{err}");
+            }
+        }
+        // An unknown single-series check in an entry fails the run as one in `configs` does.
+        let err = run(BTreeMap::from([("a".to_string(), vec![cfg("tby.nope", true)])])).unwrap_err();
+        assert!(matches!(err, Error::UnknownCheck(_)), "{err}");
+        assert!(run(BTreeMap::from([("a".to_string(), vec![cfg("tby.spikes", true)])])).is_ok());
     }
 
     #[test]
