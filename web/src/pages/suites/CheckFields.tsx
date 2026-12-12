@@ -2,7 +2,7 @@
 import { paramKey, paramKind, valueText, type CheckDraft, type ChecksDraft } from "../../suiteParams";
 import type { CatalogueCheck } from "../../suites";
 import { inputClass } from "../admin/ui";
-import { FieldError, mutedClass } from "./parts";
+import { FieldError, PluginBadge, mutedClass } from "./parts";
 
 type ParamProps = {
   check: CatalogueCheck;
@@ -83,7 +83,14 @@ function CheckField({ check, draft, errors, onChange }: CheckProps) {
         />
         <span className="font-mono font-medium">{check.id}</span>
         <span className={`text-xs ${mutedClass}`}>{check.scope === "group" ? "across series" : "per series"}</span>
+        {check.origin === "plugin" && <PluginBadge plugin={check.plugin} />}
       </label>
+      {check.origin === "plugin" && check.summary && (
+        <p className={`mt-1 text-sm ${mutedClass}`}>
+          {check.summary}
+          {check.dimension && ` Its findings count on ${check.dimension}.`}
+        </p>
+      )}
       {draft.enabled && params.length > 0 && (
         <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {params.map((param) => (

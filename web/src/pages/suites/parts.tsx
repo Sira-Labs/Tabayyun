@@ -21,6 +21,19 @@ export function SourceBadge({ source }: { source: ThresholdSource }) {
   return <span className={`rounded px-2 py-0.5 text-xs font-medium ${SOURCE_CLASS[source] ?? ""}`}>{source}</span>;
 }
 
+/** The mark of a check that comes from a plugin (spec 046), with the plugin's name and
+ * version where they are known. */
+export function PluginBadge({ plugin }: { plugin?: { name: string; version: string } }) {
+  return (
+    <span
+      title={plugin ? `${plugin.name} ${plugin.version}` : undefined}
+      className="rounded bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-900 dark:bg-violet-950 dark:text-violet-200"
+    >
+      plugin{plugin && <span className="sr-only">: {plugin.name} {plugin.version}</span>}
+    </span>
+  );
+}
+
 /** A suite's dataset by name, or that it is gone (spec 027, behaviour 6). */
 export function DatasetName({ suite }: { suite: Suite }) {
   if (suite.dataset_id === null) return <span className="text-amber-800 dark:text-amber-300">dataset deleted</span>;

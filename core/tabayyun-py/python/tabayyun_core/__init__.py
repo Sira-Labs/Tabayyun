@@ -102,6 +102,7 @@ def run_checks_multi(
     quality_col: str | None = None,
     ingest_col: str | None = None,
     profiles: dict[str, dict[str, Any]] | None = None,
+    extra_findings: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Run checks on several series and cross-series checks on their groups (spec 008).
 
@@ -121,6 +122,12 @@ def run_checks_multi(
     ``profiles`` maps series id to a stored baseline profile (as :func:`profile` returns it):
     a series listed there is checked against it, any other against the profile of its own
     data (spec 028). The report's ``profile`` is the one that was used.
+
+    ``extra_findings`` maps series id to findings of plugin checks (spec 046), each
+    ``{"check_id", "dimension", "severity", "window": {"start", "end"}, "affected_fraction",
+    "summary", "evidence"}``. They are added to that series' findings before it is scored; a
+    ``check_id`` that does not start with ``plugin.`` or a series without a table raises
+    ``ValueError``.
     """
     return json.loads(
         _native.run_checks_multi(
@@ -136,6 +143,7 @@ def run_checks_multi(
             quality_col,
             ingest_col,
             None if profiles is None else json.dumps(profiles),
+            None if not extra_findings else json.dumps(extra_findings),
         )
     )
 

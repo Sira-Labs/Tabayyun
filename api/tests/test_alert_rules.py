@@ -61,6 +61,13 @@ def test_validate_normalises_a_good_rule():
     assert (score.url, score.recipients, score.throttle_minutes) == ("https://hooks.example.org/t/abc", [], 0)
 
 
+def test_a_rule_may_name_a_plugin_check():
+    """Spec 046: a plugin check's findings alert like any other; its id is accepted by shape."""
+    ids = ["tby.spikes", "plugin.example.round_numbers"]
+    rule = rules.validate(_rule(condition={**FINDING, "check_ids": ids}))
+    assert rule.condition["check_ids"] == ids
+
+
 @pytest.mark.parametrize(
     ("changes", "field"),
     [
@@ -71,6 +78,8 @@ def test_validate_normalises_a_good_rule():
         ({"kind": "other"}, "kind"),
         ({"condition": {"min_severity": "urgent"}}, "condition.min_severity"),
         ({"condition": {**FINDING, "check_ids": ["tby.no_such_check"]}}, "condition.check_ids"),
+        ({"condition": {**FINDING, "check_ids": ["plugin.example"]}}, "condition.check_ids"),
+        ({"condition": {**FINDING, "check_ids": ["plugin.Example.round"]}}, "condition.check_ids"),
         ({"condition": {**FINDING, "dimensions": ["speed"]}}, "condition.dimensions"),
         ({"condition": {**FINDING, "asset_prefix": "x" * 201}}, "condition.asset_prefix"),
         ({"condition": {**FINDING, "extra": 1}}, "condition.extra"),

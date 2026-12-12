@@ -65,6 +65,9 @@ export function SuiteForm({ catalogue, datasets, suite, submitLabel, pending, er
   };
 
   const scheduleError = local.schedule ?? api.fields.schedule;
+  // Plugin checks the suite names whose plugin is gone: the catalogue no longer lists them,
+  // so the form cannot keep them.
+  const gone = (suite?.checks ?? []).filter((c) => c.installed === false).map((c) => c.id);
   const paramErrors = Object.keys(local.params).length;
   return (
     <form onSubmit={submit} className="space-y-4">
@@ -157,6 +160,13 @@ export function SuiteForm({ catalogue, datasets, suite, submitLabel, pending, er
         <p className={`text-sm ${mutedClass}`}>
           Checks that are off do not run. An empty parameter uses the check's default.
         </p>
+        {gone.length > 0 && (
+          <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+            {gone.length === 1 ? "This suite names a plugin check that is" : "This suite names plugin checks that are"} no longer
+            installed on this server: <span className="font-mono text-xs">{gone.join(", ")}</span>. Runs skip{" "}
+            {gone.length === 1 ? "it" : "them"}; saving this form removes {gone.length === 1 ? "it" : "them"} from the suite.
+          </p>
+        )}
         <FieldError id="suite-checks-error" message={local.checks ?? api.fields.checks} />
         <CheckFields catalogue={catalogue} draft={draft} errors={local.params} onChange={setDraft} />
       </section>

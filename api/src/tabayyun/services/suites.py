@@ -21,9 +21,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tabayyun import core
+from tabayyun import plugins as plugin_ids
 from tabayyun.authz.scope import Scope
 from tabayyun.db import for_org
 from tabayyun.db.models import CheckSuite, Dataset, Run
+from tabayyun.plugins.manifest import ParamError, validate_params
+from tabayyun.plugins.registry import Registry
 from tabayyun.services import dataset_runs
 from tabayyun.services import datasets as datasets_service
 from tabayyun.services import runs as runs_service
@@ -66,13 +69,22 @@ class Threshold:
     note: str | None
 
 
-def catalogue() -> dict[str, dict[str, Any]]:
-    """The core's check catalogue by check id, in catalogue order."""
-    return {c["id"]: c for c in core.check_catalogue()}
+BUILTIN = "builtin"
+PLUGIN = "plugin"
+NO_PLUGINS = Registry()
+
+
+def catalogue(plugins: Registry = NO_PLUGINS) -> dict[str, dict[str, Any]]:
+    """The check catalogue by check id: the core's checks in catalogue order, then the checks
+    of the installed plugins (spec 046). Every entry carries its `origin`."""
+    known = {c["id"]: {**c, "origin": BUILTIN} for c in core.check_catalogue()}
+    known.update({c["id"]: c for c in plugins.catalogue()})
+    return known
 
 
 def default_checks() -> list[dict[str, Any]]:
-    """Every built-in check, enabled, without overrides: what a new suite runs."""
+    """Every built-in check, enabled, without overrides: what a new suite runs. Plugin checks
+    are added to a suite by hand (spec 046)."""
     return [{"id": check_id, "enabled": True, "params": {}} for check_id in catalogue()]
 
 
@@ -116,9 +128,10 @@ def _shortest_gap(schedule: str) -> timedelta:
     return timedelta(minutes=min(gaps))
 
 
-def validate_checks(checks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The checks as stored: known ids, each once, parameters the check has and accepts."""
-    known = catalogue()
+def validate_checks(checks: Sequence[dict[str, Any]], plugins: Registry = NO_PLUGINS) -> list[dict[str, Any]]:
+    """The checks as stored: known ids, each once, parameters the check has and accepts.
+    Built-in checks are validated by the core, plugin checks against their manifest."""
+    known = catalogue(plugins)
     if not checks:
         raise SuiteError("checks", "a suite needs at least one check")
     stored: list[dict[str, Any]] = []
@@ -127,6 +140,8 @@ def validate_checks(checks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         check_id = check["id"]
         info = known.get(check_id)
         if info is None:
+            if plugin_ids.is_plugin_id(check_id):
+                raise SuiteError("checks", f"plugin check `{check_id}` is not installed")
             raise SuiteError("checks", f"unknown check `{check_id}`")
         if check_id in seen:
             raise SuiteError("checks", f"`{check_id}` is listed twice")
@@ -135,13 +150,21 @@ def validate_checks(checks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         unknown = sorted(set(params) - set(info["defaults"]))
         if unknown:
             raise SuiteError("checks", f"`{check_id}` has no parameter `{unknown[0]}`")
+        found = plugins.find(check_id)
+        if found is not None:
+            try:
+                validate_params(found[1], params)
+            except ParamError as exc:
+                raise SuiteError("checks", str(exc)) from exc
         stored.append({"id": check_id, "enabled": bool(check.get("enabled", True)), "params": params})
     if not any(c["enabled"] for c in stored):
         # A run with every check off would succeed with no findings and say nothing ran.
         raise SuiteError("checks", "at least one check must be switched on")
     try:
         # The core builds every check, enabled or not: a disabled one may be switched on later.
-        core.validate_configs([{"id": c["id"], "params": c["params"] or None} for c in stored])
+        # It knows the built-in checks only.
+        builtin = plugin_ids.builtin_only(stored) or []
+        core.validate_configs([{"id": c["id"], "params": c["params"] or None} for c in builtin])
     except ValueError as exc:
         raise SuiteError("checks", str(exc)) from exc
     return stored
@@ -208,14 +231,16 @@ async def create_suite(
     enabled: bool,
     checks: Sequence[dict[str, Any]] | None,
     now: datetime,
+    plugins: Registry = NO_PLUGINS,
 ) -> CheckSuite:
-    """Validate and store a new suite in the caller's transaction.
+    """Validate and store a new suite in the caller's transaction. `plugins` are the plugin
+    checks the suite may name.
 
     Raises SuiteError (422) or SuiteNameTakenError (409).
     """
     name = validate_name(name)
     schedule = validate_schedule(schedule)
-    stored = default_checks() if checks is None else validate_checks(checks)
+    stored = default_checks() if checks is None else validate_checks(checks, plugins)
     await _dataset_or_error(session, scope, dataset_id)
     if await _name_taken(session, scope, name):
         raise SuiteNameTakenError
@@ -260,10 +285,17 @@ async def list_suites(
 
 
 async def patch_suite(
-    session: AsyncSession, scope: Scope, suite: CheckSuite, changes: dict[str, Any], *, now: datetime
+    session: AsyncSession,
+    scope: Scope,
+    suite: CheckSuite,
+    changes: dict[str, Any],
+    *,
+    now: datetime,
+    plugins: Registry = NO_PLUGINS,
 ) -> dict[str, Any]:
     """Apply the fields the request sent (`changes` holds only those). Returns what changed,
-    as `{field: [before, after]}`, for the audit log.
+    as `{field: [before, after]}`, for the audit log. `plugins` are the plugin checks the
+    suite may name.
 
     Raises SuiteError (422) or SuiteNameTakenError (409).
     """
@@ -280,7 +312,7 @@ async def patch_suite(
     if "enabled" in changes:
         suite.enabled = bool(changes["enabled"])
     if "checks" in changes:
-        suite.checks = validate_checks(changes["checks"])
+        suite.checks = validate_checks(changes["checks"], plugins)
     if before["schedule"] != suite.schedule or before["enabled"] != suite.enabled:
         suite.next_run_at = next_run(suite.schedule, suite.enabled, now)
     suite.updated_at = now
@@ -381,7 +413,9 @@ async def fire_suite(
         except (NoDatasetError, datasets_service.DatasetError) as exc:
             log.warning("suite.not_started", suite_id=str(suite.id), reason=type(exc).__name__)
             return None
-        await runs_service.enqueue_run(session, run.id, suite.org_id)
+        await runs_service.enqueue_run(
+            session, run.id, suite.org_id, queue=runs_service.queue_for(run.checks)
+        )
         log.info("suite.fired", suite_id=str(suite.id), run_id=str(run.id))
         return run.id
 

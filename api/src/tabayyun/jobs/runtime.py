@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from tabayyun.alerts import delivery as alert_delivery
 from tabayyun.connectors import NetPolicy
 from tabayyun.db import make_engine, make_session_factory
+from tabayyun.plugins import host as plugin_host
+from tabayyun.plugins.registry import Registry
 from tabayyun.secrets import Keyring
 from tabayyun.services import publishing
 from tabayyun.services.cache import RunCache
@@ -17,6 +19,7 @@ from tabayyun.settings import get_settings
 _engine: AsyncEngine | None = None
 _factory: async_sessionmaker[AsyncSession] | None = None
 _cache: RunCache | None = None
+_plugins: Registry | None = None
 
 
 def engine() -> AsyncEngine:
@@ -41,6 +44,20 @@ def run_cache() -> RunCache:
     if _cache is None:
         _cache = RunCache.from_settings(get_settings())
     return _cache
+
+
+def plugin_registry() -> Registry:
+    """The worker's plugins (spec 046), read from `TABAYYUN_PLUGIN_DIR` on first call."""
+    global _plugins
+    if _plugins is None:
+        _plugins = Registry.load(get_settings().plugin_dir)
+    return _plugins
+
+
+def plugin_deps() -> plugin_host.Deps:
+    """What dataset runs in this worker need for their plugin checks: the plugins installed
+    here and the limits of the settings."""
+    return plugin_host.Deps.from_settings(get_settings(), plugin_registry())
 
 
 def fetch_deps() -> FetchDeps:

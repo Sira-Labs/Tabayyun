@@ -38,10 +38,15 @@ services:
       TABAYYUN_FILE_SOURCES_ROOT: /data/files
       # Parquet publish targets (spec 038): written by the worker; by the api with inline jobs.
       TABAYYUN_PUBLISH_ROOT: /data/published
+      # Plugin checks (spec 046): the api reads the manifests to list the checks and to validate
+      # suites; it never runs plugin code. An empty folder means no plugins.
+      TABAYYUN_PLUGIN_DIR: /plugins
     volumes:
       - cache:/data/cache
       - ${TABAYYUN_DROP_DIR:-./drop}:/data/files:ro
       - ${TABAYYUN_PUBLISH_DIR:-published}:/data/published
+      # The host folder with one sub-folder per plugin. Docker creates it empty when missing.
+      - ${TABAYYUN_PLUGINS_DIR:-./plugins}:/plugins:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -61,12 +66,43 @@ services:
       TABAYYUN_FILE_SOURCES_ROOT: /data/files
       # Parquet publish targets (spec 038) write under this folder, mounted below.
       TABAYYUN_PUBLISH_ROOT: /data/published
+      # Every queue but `plugins`: runs with a plugin check wait for the plugin-worker below.
+      TABAYYUN_WORKER_QUEUES: runs,maintenance,mail,fetch
     volumes:
       - cache:/data/cache
       # The host folder files are dropped into; Tabayyun only reads it.
       - ${TABAYYUN_DROP_DIR:-./drop}:/data/files:ro
       # Published Parquet files: the `published` volume, or a host folder the consumers read.
       - ${TABAYYUN_PUBLISH_DIR:-published}:/data/published
+    depends_on:
+      api:
+        condition: service_healthy
+
+  plugin-worker:
+    # Runs with a plugin check (spec 046, ADR-0025): a worker of its own that serves only the
+    # `plugins` queue and starts each plugin in a sandboxed child process. Off unless the
+    # profile is enabled: `docker compose --profile plugins up -d` (or COMPOSE_PROFILES=plugins
+    # in .env). Without it such runs stay queued.
+    profiles: ["plugins"]
+    image: ${TABAYYUN_API_IMAGE:-ghcr.io/sira-labs/tabayyun-api:${TABAYYUN_TAG:?set TABAYYUN_TAG (a version or sha-<short>)}}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TABAYYUN_ENV: prod
+      TABAYYUN_ROLE: worker
+      TABAYYUN_DATABASE_URL: postgresql+psycopg://tabayyun_app:${TABAYYUN_APP_DB_PASSWORD:?set TABAYYUN_APP_DB_PASSWORD in .env}@postgres:5432/tabayyun
+      TABAYYUN_TIMESCALE: ${TABAYYUN_TIMESCALE:-auto}
+      TABAYYUN_WORKER_QUEUES: plugins
+      TABAYYUN_PLUGIN_DIR: /plugins
+    # The limits of the container bound all plugin children together; the per-child limits
+    # (TABAYYUN_PLUGIN_MEMORY_MB, TABAYYUN_PLUGIN_CPU_S, TABAYYUN_PLUGIN_TIMEOUT_S) bound one check.
+    # Keep the memory above TABAYYUN_WORKER_CONCURRENCY x TABAYYUN_PLUGIN_MEMORY_MB.
+    mem_limit: ${TABAYYUN_PLUGIN_WORKER_MEMORY:-6g}
+    cpus: ${TABAYYUN_PLUGIN_WORKER_CPUS:-2}
+    pids_limit: 256
+    volumes:
+      - cache:/data/cache
+      - ${TABAYYUN_PLUGINS_DIR:-./plugins}:/plugins:ro
     depends_on:
       api:
         condition: service_healthy

@@ -7,10 +7,11 @@ export const RUN_ID = "eeeeeeee-0000-0000-0000-000000000001";
 
 /** A small catalogue with every kind of parameter: number, switch, text, list, decided at run time. */
 export const CATALOGUE: CatalogueCheck[] = [
-  { id: "spike", scope: "series", defaults: { threshold: 4, window: 25, two_sided: true }, auto: {} },
+  { id: "spike", scope: "series", defaults: { threshold: 4, window: 25, two_sided: true }, auto: {}, origin: "builtin" },
   {
     id: "range",
     scope: "series",
+    origin: "builtin",
     defaults: { min: null, max: null, mode: "physical", ignore: [] },
     auto: {
       min: { source: "metadata", note: "the series' physical minimum" },
@@ -20,10 +21,23 @@ export const CATALOGUE: CatalogueCheck[] = [
   {
     id: "drift",
     scope: "group",
+    origin: "builtin",
     defaults: { tolerance: null },
     auto: { tolerance: { source: "baseline", note: "three times the baseline's spread" } },
   },
 ];
+
+/** The catalogue entry of a plugin check (spec 046), as the API lists it after the built-in ones. */
+export const PLUGIN_CHECK: CatalogueCheck = {
+  id: "plugin.example.round_numbers",
+  scope: "series",
+  defaults: { step: 1, max_share: 0.8, severity: "medium" },
+  auto: {},
+  origin: "plugin",
+  dimension: "plausibility",
+  summary: "Flags windows where most values are whole multiples of a step.",
+  plugin: { id: "example", name: "Example checks", version: "1.0.0" },
+};
 
 export const DATASETS: { items: Dataset[]; next_cursor: null } = {
   items: [
@@ -38,6 +52,8 @@ const CHECKS: SuiteCheck[] = [
     id: "spike",
     scope: "series",
     enabled: true,
+    origin: "builtin",
+    installed: true,
     params: { threshold: 6 },
     thresholds: [
       { param: "threshold", value: 6, source: "override", note: null },
@@ -49,6 +65,8 @@ const CHECKS: SuiteCheck[] = [
     id: "range",
     scope: "series",
     enabled: true,
+    origin: "builtin",
+    installed: true,
     params: {},
     thresholds: [
       { param: "min", value: null, source: "metadata", note: "the series' physical minimum" },
@@ -61,6 +79,8 @@ const CHECKS: SuiteCheck[] = [
     id: "drift",
     scope: "group",
     enabled: false,
+    origin: "builtin",
+    installed: true,
     params: {},
     thresholds: [{ param: "tolerance", value: null, source: "baseline", note: "three times the baseline's spread" }],
   },

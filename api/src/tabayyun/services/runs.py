@@ -25,10 +25,10 @@ from sqlalchemy import delete, func, select, text, tuple_, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from tabayyun import core, events
+from tabayyun import core, events, plugins
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import Run, Score, Upload
-from tabayyun.jobs.names import RUN_CHECKS_TASK, RUNS_QUEUE
+from tabayyun.jobs.names import PLUGINS_QUEUE, RUN_CHECKS_TASK, RUNS_QUEUE
 from tabayyun.services import coverage as coverage_service
 from tabayyun.services import findings as findings_service
 from tabayyun.services import overview as overview_service
@@ -169,15 +169,22 @@ async def create_run(
     return run
 
 
-async def enqueue_run(session: AsyncSession, run_id: uuid.UUID, org_id: uuid.UUID) -> None:
+def queue_for(checks: list[dict[str, Any]] | None) -> str:
+    """The queue of a run with these stored checks: `plugins` when one of them is an enabled
+    plugin check, so that a worker that has the plugins takes it (spec 046); else `runs`."""
+    return PLUGINS_QUEUE if plugins.enabled_plugin_checks(checks) else RUNS_QUEUE
+
+
+async def enqueue_run(
+    session: AsyncSession, run_id: uuid.UUID, org_id: uuid.UUID, *, queue: str = RUNS_QUEUE
+) -> None:
     """Defer the job on the session's connection: same transaction as the run row.
 
     The job carries the run's org: the worker needs it to see the run at all (spec 007).
+    `queue` is `queue_for(run.checks)` for a run that carries checks.
     """
     args = {"run_id": str(run_id), "org_id": str(org_id)}
-    await session.execute(
-        DEFER_JOB_SQL, {"queue": RUNS_QUEUE, "task": RUN_CHECKS_TASK, "args": json.dumps(args)}
-    )
+    await session.execute(DEFER_JOB_SQL, {"queue": queue, "task": RUN_CHECKS_TASK, "args": json.dumps(args)})
 
 
 # Reads

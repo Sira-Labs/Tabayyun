@@ -221,10 +221,64 @@ Set both on the api. What to know when you run it:
 
 Runs execute in a separate process. The compose bundle starts one `worker` service from the
 api image with `TABAYYUN_ROLE=worker`; it waits until the api has migrated the schema (it
-exits with code 3 and restarts until then) and processes the `runs` and `maintenance`
-queues. Scale it with `docker compose up -d --scale worker=2`; each worker runs
+exits with code 3 and restarts until then) and processes the queues `runs`, `maintenance`,
+`mail` and `fetch`. Scale it with `docker compose up -d --scale worker=2`; each worker runs
 `TABAYYUN_WORKER_CONCURRENCY` jobs at once. `GET /healthz` on the api reports
 `queue: {pending, running}`.
+
+`TABAYYUN_WORKER_QUEUES` (comma-separated) names the queues a worker serves. Unset, a worker
+serves every queue, and the `plugins` queue only when it has a plugin directory
+(`TABAYYUN_PLUGIN_DIR`). The bundle sets it on both workers.
+
+## Plugin checks
+
+An operator can add checks written in Python without a release (spec 046, ADR-0025; the
+author guide is [`docs/plugins.md`](../docs/plugins.md)). A plugin is a folder with a
+`plugin.yaml` and its Python files; `deploy/examples/plugins/example` is one to copy.
+
+1. Put the plugin's folder into the host folder `TABAYYUN_PLUGINS_DIR` (default
+   `deploy/plugins`, created empty by Docker when it is missing). The api and the plugin worker
+   mount it read-only at `/plugins`. Files there must be readable by uid 10001.
+2. Enable the plugin worker: set `COMPOSE_PROFILES=plugins` in the bundle's `.env`, then
+   `docker compose up -d` in the bundle's folder (an install from "Run on any Docker host"
+   has `compose.yaml` there; from a checkout of the repository it is
+   `docker compose -f deploy/compose.yaml up -d`). Put the profile into `.env` rather than
+   passing `--profile plugins` by hand: a promotion from GitHub Actions and every later
+   `docker compose pull` and `up -d` run without that flag, and would then leave the plugin
+   worker on its old image while the api and the worker move on. It is the `plugin-worker`
+   service: the api image
+   with `TABAYYUN_WORKER_QUEUES=plugins` and limits on memory, CPUs and processes
+   (`TABAYYUN_PLUGIN_WORKER_MEMORY`, default 6g; `TABAYYUN_PLUGIN_WORKER_CPUS`, default 2).
+3. Restart the api and the plugin worker after adding, changing or removing a plugin: both
+   read the manifests when they start. `GET /api/plugins` lists what the api loaded, the
+   folders that failed with the reason, and the sandbox layers of the api's host; the worker
+   logs its own as `plugins.sandbox` when it starts.
+4. Add the check (`plugin.<plugin>.<check>`) to a suite in the suite editor.
+
+A run with an enabled plugin check is queued on `plugins`. **Without a worker that serves
+that queue the run stays `queued`**: nothing fails it, and the reaper only ends runs that
+were `running` for too long. If runs of a suite with a plugin check do not start, check that
+the profile is enabled.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TABAYYUN_PLUGIN_DIR` | unset | The plugin directory inside the container; the bundle sets `/plugins` on the api and the plugin worker. Unset: no plugins. |
+| `TABAYYUN_PLUGIN_SANDBOX` | `required` | `required`: plugin checks run only with every sandbox layer (resource limits, Landlock, seccomp), else they are skipped with the reason. `relaxed`: run with the layers the host has; refused at start with `TABAYYUN_ENV=prod`. |
+| `TABAYYUN_PLUGIN_TIMEOUT_S` | 30 | Wall clock of one check on one series. |
+| `TABAYYUN_PLUGIN_MEMORY_MB` | 2048 | Address-space limit of one plugin child process. |
+| `TABAYYUN_PLUGIN_CPU_S` | 300 | CPU seconds of one plugin child process (one per plugin and run). |
+
+The sandbox needs a Linux kernel with Landlock (5.13 or later; before 6.2 Landlock cannot
+forbid truncating a file and the seccomp layer does it; 6.7 adds its TCP rules, 6.12
+its signal scoping) and seccomp, and a container runtime whose own seccomp profile lets a
+process restrict itself (Docker's default does). It needs no privileges, capabilities or
+user namespaces. On a host without Landlock the checks are skipped as
+`sandbox unavailable: landlock`. It keeps a faulty or curious plugin away from the worker's
+environment, files and network; it is not a boundary for hostile code, so install only
+plugins you have read. Elsewhere (CapRover, your own orchestration): run a second worker
+from the api image with `TABAYYUN_ROLE=worker`, `TABAYYUN_WORKER_QUEUES=plugins`, the plugin
+folder mounted read-only and `TABAYYUN_PLUGIN_DIR` pointing at it, give the api the same
+folder and variable, and set the container's memory, CPU and process limits there.
 
 ## Live events
 

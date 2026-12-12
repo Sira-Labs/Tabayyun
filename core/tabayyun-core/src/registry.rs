@@ -4,6 +4,7 @@
 use crate::checks::{self, Check, CheckContext, CheckOutput};
 use crate::cross::{CrossCheck, GroupSkip, SeriesGroup};
 use crate::error::{Error, Result};
+use crate::finding::{Dimension, Finding, Severity, Window};
 use crate::frame::SeriesFrame;
 use crate::profile::Profile;
 use serde::{Deserialize, Serialize};
@@ -122,6 +123,70 @@ const AUTO_PARAMS: &[(&str, &str, &str, &str)] = &[
 pub struct MultiOutput {
     pub per_series: BTreeMap<String, CheckOutput>,
     pub groups_skipped: Vec<GroupSkip>,
+}
+
+/// Prefix of the ids of checks that run outside the core (spec 046).
+pub const PLUGIN_PREFIX: &str = "plugin.";
+
+/// A finding a plugin check produced outside the core (spec 046), before it has a score
+/// impact: [`MultiOutput::add_extra`] builds the [`Finding`] like a built-in check would.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtraFinding {
+    pub check_id: String,
+    pub dimension: Dimension,
+    pub severity: Severity,
+    pub window: Window,
+    pub affected_fraction: f64,
+    pub summary: String,
+    #[serde(default)]
+    pub evidence: serde_json::Value,
+}
+
+impl MultiOutput {
+    /// Add plugin findings, keyed by series id, to the findings of their series.
+    ///
+    /// Refused: a `check_id` outside the `plugin.` namespace (a plugin cannot pose as a
+    /// built-in check), a series this output has no entry for, an empty or reversed window
+    /// and a fraction that is not a finite number in 0..=1. Nothing is added when one entry
+    /// is refused.
+    pub fn add_extra(&mut self, extra: &BTreeMap<String, Vec<ExtraFinding>>) -> Result<()> {
+        let invalid = |check: &str, reason: String| Error::InvalidParams { check: check.to_string(), reason };
+        for (series_id, findings) in extra {
+            if !self.per_series.contains_key(series_id) {
+                return Err(Error::InvalidFrame(format!(
+                    "extra findings name series {series_id}, which is not in this run"
+                )));
+            }
+            for f in findings {
+                if !f.check_id.starts_with(PLUGIN_PREFIX) || f.check_id.len() == PLUGIN_PREFIX.len() {
+                    let reason = format!("extra findings must come from a `{PLUGIN_PREFIX}` check");
+                    return Err(invalid(&f.check_id, reason));
+                }
+                if f.window.start >= f.window.end {
+                    return Err(invalid(&f.check_id, "window start is not before its end".into()));
+                }
+                if !(0.0..=1.0).contains(&f.affected_fraction) {
+                    return Err(invalid(&f.check_id, "affected_fraction must be within 0..=1".into()));
+                }
+            }
+        }
+        for (series_id, findings) in extra {
+            let Some(output) = self.per_series.get_mut(series_id) else { continue };
+            output.findings.extend(findings.iter().map(|f| {
+                Finding::new(
+                    &f.check_id,
+                    series_id,
+                    f.dimension,
+                    f.severity,
+                    f.window,
+                    f.affected_fraction,
+                    f.summary.clone(),
+                    f.evidence.clone(),
+                )
+            }));
+        }
+        Ok(())
+    }
 }
 
 impl Registry {
@@ -1186,5 +1251,74 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
+    }
+
+    fn extra(check_id: &str, fraction: f64, window: Window) -> ExtraFinding {
+        ExtraFinding {
+            check_id: check_id.into(),
+            dimension: Dimension::Plausibility,
+            severity: Severity::Medium,
+            window,
+            affected_fraction: fraction,
+            summary: "from a plugin".into(),
+            evidence: serde_json::json!({"share": fraction}),
+        }
+    }
+
+    #[test]
+    fn extra_findings_join_the_score() {
+        let frames = vec![frame("a", 48), frame("b", 48)];
+        let window = Window::new(frames[0].ts[0], frames[0].ts[47] + HOUR);
+        let ctx = CheckContext { now_ns: window.end - 1, window, profile: None };
+        let mut out = Registry::run_multi(&[], &frames, &none(), &[], &ctx).unwrap();
+        let scorer = crate::score::Scorer::default();
+        let before = scorer.score_window("a", &out.per_series["a"].findings, window);
+        assert_eq!(before.overall, 100.0);
+
+        let given = BTreeMap::from([("a".to_string(), vec![extra("plugin.example.round", 0.5, window)])]);
+        out.add_extra(&given).unwrap();
+        let found = &out.per_series["a"].findings;
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].check_id.as_str(), found[0].series_id.as_str()), ("plugin.example.round", "a"));
+        // Built like a built-in finding: medium weighs 0.3, half the window is affected.
+        assert!((found[0].score_impact - 0.15).abs() < 1e-12);
+        assert_eq!(found[0].evidence["share"], 0.5);
+        let after = scorer.score_window("a", found, window);
+        assert_eq!(after.n_findings, 1);
+        assert!((after.dimensions[&Dimension::Plausibility] - 85.0).abs() < 1e-9);
+        assert!(after.overall < before.overall);
+        // The other series is untouched.
+        assert!(out.per_series["b"].findings.is_empty());
+    }
+
+    #[test]
+    fn extra_findings_refuse_foreign_ids_and_series() {
+        let frames = vec![frame("a", 48)];
+        let window = Window::new(frames[0].ts[0], frames[0].ts[47] + HOUR);
+        let ctx = CheckContext { now_ns: window.end - 1, window, profile: None };
+        let run = || Registry::run_multi(&[], &frames, &none(), &[], &ctx).unwrap();
+        let one = |series: &str, f: ExtraFinding| BTreeMap::from([(series.to_string(), vec![f])]);
+
+        for id in ["tby.spikes", "plugin.", "Plugin.x.y", ""] {
+            let mut out = run();
+            let err = out.add_extra(&one("a", extra(id, 0.5, window))).unwrap_err();
+            assert!(matches!(err, Error::InvalidParams { .. }), "{id}: {err}");
+            assert!(out.per_series["a"].findings.is_empty());
+        }
+        let mut out = run();
+        let err = out.add_extra(&one("z", extra("plugin.p.c", 0.5, window))).unwrap_err();
+        assert!(err.to_string().contains("not in this run"), "{err}");
+
+        // A refused entry leaves the valid ones before it out as well.
+        let mut out = run();
+        let mixed = BTreeMap::from([(
+            "a".to_string(),
+            vec![extra("plugin.p.c", 0.5, window), extra("plugin.p.c", f64::NAN, window)],
+        )]);
+        assert!(out.add_extra(&mixed).is_err());
+        assert!(out.per_series["a"].findings.is_empty());
+        for bad in [extra("plugin.p.c", 1.5, window), extra("plugin.p.c", 0.5, Window::new(5, 5))] {
+            assert!(run().add_extra(&one("a", bad)).is_err());
+        }
     }
 }

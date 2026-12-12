@@ -16,6 +16,10 @@ from pydantic import AliasChoices, Field, SecretStr, field_validator, model_vali
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SIGN_IN_METHODS = ("google", "github", "passkey")
+# The job queues, as `tabayyun.jobs.names.QUEUES` (a test pins the two together): that package
+# reads the settings when it is imported, so the names cannot come from there.
+PLUGINS_QUEUE = "plugins"
+QUEUES = ("runs", "maintenance", "mail", "fetch", PLUGINS_QUEUE)
 
 
 # The longest `TABAYYUN_SHARE_LINK_MAX_TTL` (spec 040).
@@ -190,6 +194,30 @@ class Settings(BaseSettings):
         default=timedelta(days=365), description="The longest expiry a share link may have, e.g. 365d."
     )
 
+    # Plugin checks (spec 046, ADR-0025).
+    plugin_dir: str | None = Field(
+        default=None,
+        description="Folder with one sub-folder per plugin (`plugin.yaml` and its Python files); "
+        "unset: no plugins.",
+    )
+    plugin_sandbox: Literal["required", "relaxed"] = Field(
+        default="required",
+        description="required: plugin checks run only with every sandbox layer (limits, Landlock, "
+        "seccomp); relaxed: with the layers the host has. Prod refuses relaxed.",
+    )
+    plugin_timeout_s: float = Field(
+        default=30, gt=0, le=3600, description="Wall-clock seconds of one plugin check on one series."
+    )
+    plugin_memory_mb: int = Field(
+        default=2048, ge=256, le=1_048_576, description="Address-space limit of a plugin child, in MiB."
+    )
+    plugin_cpu_s: int = Field(default=300, ge=1, le=86_400, description="CPU seconds of one plugin child.")
+    worker_queues: str | None = Field(
+        default=None,
+        description="Comma-separated queues this worker serves (runs, maintenance, mail, fetch, plugins); "
+        "unset: every queue, and `plugins` only when `plugin_dir` is set.",
+    )
+
     @field_validator(
         "session_idle",
         "session_absolute",
@@ -218,6 +246,51 @@ class Settings(BaseSettings):
             # Far beyond any use, and an expiry computed from it could leave the calendar.
             raise ValueError(f"share_link_max_ttl must be at most {SHARE_LINK_TTL_CEILING.days} days")
         return self
+
+    @field_validator("plugin_dir", "worker_queues", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        """Trimmed; an empty value (a variable a deployment form leaves blank) is unset."""
+        if not isinstance(value, str):
+            return value
+        return value.strip() or None
+
+    @field_validator("plugin_dir")
+    @classmethod
+    def _plugin_dir(cls, value: str | None) -> str | None:
+        """An absolute path: the child runs in another working directory."""
+        if value is not None and not PurePosixPath(value).is_absolute():
+            raise ValueError("must be an absolute path")
+        return value
+
+    @field_validator("worker_queues")
+    @classmethod
+    def _worker_queues(cls, value: str | None) -> str | None:
+        """Known queue names, each once; normalised and comma-joined."""
+        if value is None:
+            return None
+        names = list(dict.fromkeys(q.strip() for q in value.split(",") if q.strip()))
+        unknown = sorted(set(names) - set(QUEUES))
+        if unknown or not names:
+            raise ValueError(f"worker_queues must name some of {', '.join(QUEUES)}; got {value!r}")
+        return ",".join(names)
+
+    @model_validator(mode="after")
+    def _plugin_sandbox_in_prod(self) -> Self:
+        """Prod never runs plugin code with a partial sandbox (ADR-0025). Checked here and not
+        in `require_secrets_in_prod`, which only the API calls: the worker runs the plugins."""
+        if self.env == "prod" and self.plugin_sandbox == "relaxed":
+            raise ValueError("TABAYYUN_PLUGIN_SANDBOX=relaxed is refused with TABAYYUN_ENV=prod")
+        return self
+
+    @property
+    def served_queues(self) -> tuple[str, ...]:
+        """The queues a worker with these settings serves: `worker_queues` when set, else every
+        queue, with `plugins` only when this worker has a plugin directory (a worker without
+        one would take the run and skip every plugin check as not installed)."""
+        if self.worker_queues is not None:
+            return tuple(self.worker_queues.split(","))
+        return tuple(q for q in QUEUES if q != PLUGINS_QUEUE or self.plugin_dir is not None)
 
     @field_validator("cache_url", "s3_endpoint", "s3_region", "s3_access_key_id", mode="before")
     @classmethod

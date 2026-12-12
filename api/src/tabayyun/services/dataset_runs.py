@@ -10,10 +10,13 @@
    of the window the cache still does not cover (`stats.missing`, from the coverage rows);
 3. skips series without cached rows (`stats.series_skipped`) and fails the run when none has
    any;
-4. runs the single-series checks on every series and the cross-series checks on every group
+4. runs the enabled plugin checks of the run on every series with data, each in a sandboxed
+   child process (spec 046); a check that fails on a series is listed in that series'
+   skipped checks as `{check, reason}` and costs nothing else;
+5. runs the single-series checks on every series and the cross-series checks on every group
    whose members are all in the dataset and have data; other groups are listed in
-   `stats.groups_skipped`;
-5. persists scores and findings per series like an upload run (spec 003), in one transaction
+   `stats.groups_skipped`; the plugin findings join each series' findings before it is scored;
+6. persists scores and findings per series like an upload run (spec 003), in one transaction
    that takes the per-series locks in series-id order, so two dataset runs sharing series
    cannot deadlock.
 
@@ -37,8 +40,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tabayyun import connectors, core, events
+from tabayyun import plugins as plugin_ids
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import DatasetSeries, Run, Score, Series, Source
+from tabayyun.plugins import host as plugin_host
+from tabayyun.plugins.registry import Registry
 from tabayyun.services import baselines as baselines_service
 from tabayyun.services import coverage as coverage_service
 from tabayyun.services import datasets as datasets_service
@@ -89,8 +95,10 @@ class Plan:
     end_ns: int
     now_ns: int
     members: list[Member]
-    # The checks to run, `[{id, params}]`; None runs the core's default set.
+    # The built-in checks to run, `[{id, params}]`; None runs the core's default set.
     configs: list[dict[str, Any]] | None = None
+    # The enabled plugin checks of the run, `[{id, params}]` (spec 046).
+    plugin_checks: list[dict[str, Any]] = field(default_factory=list)
     # Stored baselines by series id, as `(version, profile)` (spec 028).
     baselines: dict[str, tuple[int, dict[str, Any]]] = field(default_factory=dict)
     groups: list[dict[str, Any]] = field(default_factory=list)
@@ -109,11 +117,20 @@ class RunFetch:
 
 
 def run_configs(checks: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
-    """The core's configs for a run's stored checks: the enabled ones with their parameters.
-    None (a run without a suite) keeps the core's default set."""
-    if checks is None:
+    """The core's configs for a run's stored checks: the enabled built-in ones with their
+    parameters (the core does not know plugin checks, spec 046). None (a run without a suite)
+    keeps the core's default set."""
+    builtin = plugin_ids.builtin_only(checks)
+    if builtin is None:
         return None
-    return [{"id": c["id"], "params": c.get("params") or None} for c in checks if c.get("enabled", True)]
+    return [{"id": c["id"], "params": c.get("params") or None} for c in builtin if c.get("enabled", True)]
+
+
+def plugin_configs(checks: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """The enabled plugin checks of a run's stored checks, `[{id, params}]`."""
+    return [
+        {"id": c["id"], "params": c.get("params") or {}} for c in plugin_ids.enabled_plugin_checks(checks)
+    ]
 
 
 # Creation (request path)
@@ -198,6 +215,7 @@ async def _plan(session: AsyncSession, run: Run) -> Plan | None:
         now_ns=run.now_ns if run.now_ns is not None else end_ns,
         members=members,
         configs=run_configs(run.checks),
+        plugin_checks=plugin_configs(run.checks),
     )
     in_dataset = {m.id for m in members}
     stored = await baselines_service.current_for(session, list(in_dataset))
@@ -306,12 +324,45 @@ def _read(cache: RunCache, plan: Plan) -> dict[str, pa.RecordBatch]:
     return batches
 
 
-def _check(plan: Plan, batches: dict[str, pa.RecordBatch]) -> core.MultiReport:
-    """Run the core over the members with data; blocking (the core releases the GIL)."""
+def _run_plugins(
+    plan: Plan, batches: dict[str, pa.RecordBatch], deps: plugin_host.Deps | None
+) -> plugin_host.Outcome:
+    """Run the plan's plugin checks on every member with data; blocking (it waits for child
+    processes), so the executor calls it from a thread. Nothing a plugin does raises here."""
+    if not plan.plugin_checks:
+        return plugin_host.Outcome()
+    # A process that was given no plugins has none installed: every check is skipped as such.
+    deps = deps or plugin_host.Deps(registry=Registry(), config=plugin_host.HostConfig())
+    series = [
+        plugin_host.SeriesInput(
+            id=sid,
+            table=plugin_host.samples_table(batches[sid]),
+            info={
+                "id": sid,
+                "name": m.meta.name,
+                "unit": m.meta.unit,
+                "kind": m.meta.kind,
+                "expected_interval_ns": m.meta.expected_interval_ns,
+            },
+        )
+        for m in plan.members
+        if (sid := str(m.id)) in batches
+    ]
+    return plugin_host.run_checks(
+        deps, plan.plugin_checks, series, window=(plan.start_ns, plan.end_ns), now_ns=plan.now_ns
+    )
+
+
+def _check(
+    plan: Plan, batches: dict[str, pa.RecordBatch], plugins: plugin_host.Outcome | None = None
+) -> core.MultiReport:
+    """Run the core over the members with data; blocking (the core releases the GIL). The
+    valid findings of the plugin checks are scored with the core's own; the plugin checks
+    that did not run join each series' skipped checks."""
     metas = {sid: m.meta for m in plan.members if (sid := str(m.id)) in batches}
     # The binding takes one ingest column for all tables: use it only when every series has one.
     has_ingest = all(INGEST_COL in b.schema.names for b in batches.values())
-    return core.run_checks_multi(
+    report = core.run_checks_multi(
         batches,
         metas,
         plan.groups,
@@ -322,7 +373,12 @@ def _check(plan: Plan, batches: dict[str, pa.RecordBatch]) -> core.MultiReport:
         ingest_col=INGEST_COL if has_ingest else None,
         # A series without a stored baseline is judged against its own data in the window.
         profiles={sid: profile for sid, (_, profile) in plan.baselines.items() if sid in batches},
+        extra_findings=plugins.findings if plugins else None,
     )
+    for sid, skipped in (plugins.skipped if plugins else {}).items():
+        if sid in report.reports:
+            report.reports[sid].skipped.extend(skipped)
+    return report
 
 
 async def execute_dataset_run(
@@ -330,8 +386,11 @@ async def execute_dataset_run(
     run_id: uuid.UUID,
     cache: RunCache | None,
     run_fetch: RunFetch | None = None,
+    plugins: plugin_host.Deps | None = None,
 ) -> None:
-    """Execute one queued dataset run to a terminal state. Never raises; failures land on the run."""
+    """Execute one queued dataset run to a terminal state. Never raises; failures land on the run.
+    `plugins` holds the plugins of this process and how to run them; without it the run's
+    plugin checks are skipped as not installed."""
     run_log = log.bind(run_id=str(run_id))
     plan: Plan | None = None
     metadata_error: str | None = None
@@ -369,7 +428,9 @@ async def execute_dataset_run(
             raise runs_service.RunFailureError(f"cache read failed: {exc}") from exc
         if not batches:
             raise runs_service.RunFailureError("no cached data in window")
-        report = await asyncio.to_thread(_check, plan, batches)
+        # Off the event loop: the plugin host waits for its child processes.
+        plugin_outcome = await asyncio.to_thread(_run_plugins, plan, batches, plugins)
+        report = await asyncio.to_thread(_check, plan, batches, plugin_outcome)
     except runs_service.RunFailureError as exc:
         await runs_service.mark_failed(factory, run_id, str(exc))
         return

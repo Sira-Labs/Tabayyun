@@ -273,7 +273,7 @@ Goal: a pilot site can install and trust it.
 
 | ID | Story | Prio | Done when |
 |---|---|---|---|
-| S13-1 | Plugin host: sandboxed Python checks with the same evidence and scoring model, YAML check DSL, manifest registry (ADR-0009) | S | example plugin runs in a dedicated worker |
+| S13-1 | Plugin host: sandboxed Python checks with the same evidence and scoring model, YAML check DSL, manifest registry (ADR-0009) | S | example plugin runs in a dedicated worker (spec 046: host, sandbox, registry; spec 047: the YAML DSL) |
 | S13-2 | Reports: scheduled quality report, CSV and PDF export, shareable | S | report emailed on schedule |
 | S13-3 | Performance run: 100k tags × 1 year synthetic on 8 cores in under one hour; criterion benchmarks per kernel; profiling fixes | M | numbers in `docs/roadmap/roadmap.md` |
 | S13-4 | Security: ASVS L2 self-assessment, threat model, pen-test prep, SBOM and image signing verified, pip-audit and cargo-audit gates | M | checklist complete, findings fixed |

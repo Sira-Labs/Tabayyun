@@ -4,6 +4,9 @@ RUNS_QUEUE = "runs"
 MAINTENANCE_QUEUE = "maintenance"
 MAIL_QUEUE = "mail"
 FETCH_QUEUE = "fetch"
+# Runs with an enabled plugin check (spec 046): served by a worker that has the plugins.
+PLUGINS_QUEUE = "plugins"
+QUEUES = (RUNS_QUEUE, MAINTENANCE_QUEUE, MAIL_QUEUE, FETCH_QUEUE, PLUGINS_QUEUE)
 RUN_CHECKS_TASK = "tabayyun.run_checks"
 REAP_STALE_RUNS_TASK = "tabayyun.reap_stale_runs"
 SEND_INVITATION_TASK = "tabayyun.send_invitation_email"

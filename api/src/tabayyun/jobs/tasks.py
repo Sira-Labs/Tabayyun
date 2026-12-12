@@ -70,13 +70,20 @@ async def run_checks_job(run_id: str, org_id: str | None = None) -> None:
     """Execute one queued run (upload or dataset); a failure is recorded on the run, never retried.
 
     Every transaction runs in the run's org (spec 007). A job queued before 0004 carries no
-    org and belongs to the default org, which held all data then.
+    org and belongs to the default org, which held all data then. A run with an enabled plugin
+    check is deferred to the `plugins` queue instead of this task's own (spec 046), so that a
+    worker which has the plugins takes it.
     """
     org = DEFAULT_ORG_ID if org_id is None else uuid.UUID(org_id)
     factory = for_org(runtime.session_factory(), org)
     # Alerts on what the run stored are evaluated here and delivered by `deliver_alert`.
     await execution.execute(
-        factory, uuid.UUID(run_id), runtime.run_cache(), runtime.run_fetch(), alert_delivery.Dispatch()
+        factory,
+        uuid.UUID(run_id),
+        runtime.run_cache(),
+        runtime.run_fetch(),
+        alert_delivery.Dispatch(),
+        runtime.plugin_deps(),
     )
 
 
