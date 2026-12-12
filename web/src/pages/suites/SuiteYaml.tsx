@@ -102,6 +102,8 @@ export function SuiteYaml({ suiteId, canWrite }: { suiteId: string; canWrite: bo
               autoCorrect="off"
               className={`${inputClass} py-2 font-mono text-xs`}
               value={draft}
+              // A change made while the save is under way would be thrown away when it ends.
+              readOnly={save.isPending}
               aria-invalid={error ? true : undefined}
               aria-describedby={error ? "suite-yaml-error" : undefined}
               onChange={(e) => setDraft(e.target.value)}

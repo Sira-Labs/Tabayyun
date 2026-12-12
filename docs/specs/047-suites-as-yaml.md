@@ -62,15 +62,17 @@ checks:
   - check: tby.spikes
     params: {t: 6}
     for_each:
-      - where: {name: "feeder-*", unit: [kW, MW]}
-        params: {t: 8}
       - where: {kind: status}
         skip: true
+      - where: {name: "feeder-*", unit: [kW, MW]}
+        params: {t: 8}
   - check: tby.flatline
     enabled: false
 ```
 
-Keys other than these are refused. The text is at most 256 KiB and goes through the guard
+Keys other than these are refused. The text is at most 256 KiB (and a suite whose checks
+alone take more than 248 KiB written as YAML is refused by the JSON API too, so every
+stored suite can be read back from its own export; added after review) and goes through the guard
 of spec 046's manifests (no anchors, aliases, merge keys, tags, duplicate keys), which moves
 to a module both use.
 
@@ -198,6 +200,10 @@ Written with the implementation (2026-12-12), on Linux 6.18 (x86_64), Python 3.1
    the run below, as the proof that an unknown parameter is refused with its place). The
    example, the first acceptance criterion, the tests and `docs/suites-yaml.md` now say
    `t: 6` and `t: 8`.
+   After review the example's two rules also changed places: with the status rule second,
+   a status series named `feeder-1` in kW would have been checked with `t: 8`, against
+   what the example says. The run below was made with the first order, so its
+   `stats.rules` lists the feeder rule as rule 0 and the status rule as rule 1.
 2. **`unit` and `kind` are stored and answered as lists**, also when one value was given;
    the export writes a list of one as that value. So `where: {kind: status}` comes back from
    the JSON API as `{"kind": ["status"]}`, and the two forms round-trip.

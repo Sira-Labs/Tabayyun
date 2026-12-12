@@ -27,10 +27,10 @@ checks:
   - check: tby.spikes
     params: {t: 6}
     for_each:
-      - where: {name: "feeder-*", unit: [kW, MW]}
-        params: {t: 8}
       - where: {kind: status}
         skip: true
+      - where: {name: "feeder-*", unit: [kW, MW]}
+        params: {t: 8}
   - check: tby.flatline
     enabled: false
 ```
@@ -179,6 +179,9 @@ and the rule: `` `tby.spikes` rules[0].where.unit: must name at least one value 
 ### What the text may hold
 
 - At most 256 KiB, one document.
+- The checks of a suite, with their rules, take at most 248 KiB written as YAML, whichever
+  way the suite is saved; the JSON API refuses a larger suite too, so what `GET …/yaml`
+  writes can always be saved again.
 - No anchors, aliases, merge keys (`<<`) or tags, and no key twice in one mapping: the guard
   of the plugin manifests (spec 046) reads the text before anything is built from it.
 - Values are text, numbers, booleans, lists and mappings. YAML reads an unquoted `yes`,

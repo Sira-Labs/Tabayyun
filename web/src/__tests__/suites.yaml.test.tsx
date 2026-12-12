@@ -147,6 +147,26 @@ describe("suites.yaml (suite page)", () => {
     expect(rules.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["where kind is status: not run"]);
   });
 
+  it("does not take changes while the save is under way", async () => {
+    const { route } = backend();
+    let finish: (suite: Suite) => void = () => {};
+    const held = new Promise<Suite>((resolve) => (finish = resolve));
+    const isPut = (url: string, init?: RequestInit) => url.endsWith("/yaml") && init?.method === "PUT";
+    stubFetch((url, init) => (isPut(url, init) ? held : route(url, init)), asRole("editor"));
+    const user = userEvent.setup();
+    renderApp(`/suites/${SUITE_ID}`);
+    const section = within(await screen.findByRole("region", { name: "YAML" }));
+    await user.click(await section.findByRole("button", { name: "Edit YAML" }));
+    const area = section.getByLabelText("Suite as YAML") as HTMLTextAreaElement;
+    await user.click(section.getByRole("button", { name: "Save YAML" }));
+
+    await waitFor(() => expect(area.readOnly).toBe(true));
+    await user.type(area, "# typed too late");
+    expect(area.value).toBe(YAML);
+    finish(ruled());
+    await waitFor(() => expect(section.queryByLabelText("Suite as YAML")).toBeNull());
+  });
+
   it("keeps the text and shows the place when the API refuses it, then saves the correction", async () => {
     const place = "checks[0].for_each[0].params.treshold: `spike` has no parameter `treshold`";
     const { route, sent } = backend((text) => (text.includes("treshold") ? refused(place) : ruled()));

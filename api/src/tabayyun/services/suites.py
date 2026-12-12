@@ -234,6 +234,11 @@ def validate_checks(checks: Sequence[dict[str, Any]], plugins: Registry = NO_PLU
     if not any(c["enabled"] for c in stored):
         # A run with every check off would succeed with no findings and say nothing ran.
         raise SuiteError("checks", "at least one check must be switched on")
+    if not suite_yaml.checks_fit(stored):
+        # One limit for both notations: a suite stored through JSON must be readable back
+        # from its own YAML form.
+        limit = (suite_yaml.MAX_BYTES - suite_yaml.HEAD_BYTES) // 1024
+        raise SuiteError("checks", f"are larger than {limit} KiB written as YAML: use fewer or shorter rules")
     return stored
 
 

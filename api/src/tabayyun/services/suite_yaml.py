@@ -22,6 +22,9 @@ import yaml
 from tabayyun.yamlguard import YamlGuardError, plain_yaml
 
 MAX_BYTES = 256 * 1024
+# What a suite's name, dataset, schedule and switch can take of a document, escapes included:
+# the checks get the rest (`checks_fit`), so every suite the API stores can be read back.
+HEAD_BYTES = 8 * 1024
 MAX_TEXT = 10_000
 MAX_CHECK_ID = 128
 TOP_KEYS = ("suite", "dataset", "schedule", "enabled", "checks")
@@ -319,3 +322,13 @@ def export(
         width=10_000,
     )
     return text
+
+
+def checks_fit(checks: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the checks leave room for the rest of the suite in a document of `MAX_BYTES`.
+
+    The JSON API asks this before it stores a suite, so the YAML form of a stored suite is
+    never one `parse` refuses for its size.
+    """
+    text = export(name="s", dataset=None, schedule=None, enabled=True, checks=checks)
+    return len(text.encode("utf-8", errors="surrogatepass")) <= MAX_BYTES - HEAD_BYTES

@@ -15,7 +15,7 @@ from tabayyun.db.models import SERIES_KINDS
 from tabayyun.jobs import names
 from tabayyun.plugins import host
 from tabayyun.plugins.registry import Registry
-from tabayyun.services import dataset_runs, rescoring, suite_rules, suites
+from tabayyun.services import dataset_runs, rescoring, suite_rules, suite_yaml, suites
 from tabayyun.services import runs as runs_service
 from tabayyun.services.suite_rules import (
     RuleError,
@@ -495,3 +495,31 @@ def test_the_plugin_host_gives_each_series_its_parameters_and_leaves_skipped_one
     )
     assert list(odd.findings) == ["b"]
     assert odd.skipped["a"][0]["reason"].startswith("invalid parameters:")
+
+
+def _wide_rules(n_rules: int) -> list[dict[str, Any]]:
+    """Rules at the limits of one rule: 20 metadata keys of 128 characters, values of 256."""
+    return [
+        {
+            "where": {"metadata": {f"{r:02d}{k:02d}".ljust(128, "k"): "v" * 256 for k in range(20)}},
+            "skip": True,
+        }
+        for r in range(n_rules)
+    ]
+
+
+def test_checks_too_large_for_their_yaml_form_are_refused():
+    # 50 such rules are within every single limit and 384 000 bytes of keys and values.
+    with pytest.raises(suites.SuiteError) as caught:
+        suites.validate_checks([{"id": SPIKES, "rules": _wide_rules(50)}])
+    assert caught.value.field == "checks"
+    assert "are larger than 248 KiB written as YAML" in caught.value.message
+
+
+def test_the_largest_checks_the_api_stores_come_back_from_their_yaml_form():
+    stored = suites.validate_checks([{"id": SPIKES, "rules": _wide_rules(30)}])
+    text = suite_yaml.export(
+        name="\U0001f600" * 256, dataset="\x07" * 256, schedule="5 * * * *", enabled=False, checks=stored
+    )
+    doc = suite_yaml.parse(text)
+    assert suites.validate_checks(doc.checks) == stored
