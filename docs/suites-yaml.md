@@ -49,7 +49,7 @@ Keys other than these are refused.
 |---|---|---|
 | `suite` | yes | The suite's name, 1 to 256 characters, unique in the workspace. |
 | `dataset` | to create a suite | The dataset's name in the workspace. When a suite is replaced and the key is left out, the suite keeps its dataset. Dataset names are not unique: a name several datasets carry is refused, unless one of them is the dataset the suite already has. |
-| `schedule` | no | A cron expression of five fields in UTC, firing at most every five minutes. Left out or `null`: the suite runs only on request. Quote it: a `*` at the start of a plain value is YAML syntax. |
+| `schedule` | no | A cron expression of five fields in UTC, at most 256 characters, firing at most every five minutes. Left out or `null`: the suite runs only on request. Quote it: a `*` at the start of a plain value is YAML syntax. |
 | `enabled` | no | `true` (the default) or `false`: a disabled suite is not started by its schedule. |
 | `checks` | yes | The checks, in order; at least one, and at least one switched on. Checks that are not listed do not run. |
 

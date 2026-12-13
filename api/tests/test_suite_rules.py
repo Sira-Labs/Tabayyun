@@ -497,6 +497,10 @@ def test_the_plugin_host_gives_each_series_its_parameters_and_leaves_skipped_one
     assert odd.skipped["a"][0]["reason"].startswith("invalid parameters:")
 
 
+# A cron expression may repeat a value, so its length has no natural end.
+LONGEST_SCHEDULE = ",".join(["5"] * 124) + " * * * *"
+
+
 def _wide_rules(n_rules: int) -> list[dict[str, Any]]:
     """Rules at the limits of one rule: 20 metadata keys of 128 characters, values of 256."""
     return [
@@ -519,7 +523,16 @@ def test_checks_too_large_for_their_yaml_form_are_refused():
 def test_the_largest_checks_the_api_stores_come_back_from_their_yaml_form():
     stored = suites.validate_checks([{"id": SPIKES, "rules": _wide_rules(30)}])
     text = suite_yaml.export(
-        name="\U0001f600" * 256, dataset="\x07" * 256, schedule="5 * * * *", enabled=False, checks=stored
+        name="\U0001f600" * 256, dataset="\x07" * 256, schedule=LONGEST_SCHEDULE, enabled=False, checks=stored
     )
     doc = suite_yaml.parse(text)
+    assert doc.schedule == LONGEST_SCHEDULE
     assert suites.validate_checks(doc.checks) == stored
+
+
+def test_a_schedule_is_limited_in_length():
+    assert len(LONGEST_SCHEDULE) == suites.MAX_SCHEDULE - 1
+    assert suites.validate_schedule(LONGEST_SCHEDULE) == LONGEST_SCHEDULE
+    with pytest.raises(suites.SuiteError) as caught:
+        suites.validate_schedule("5,5," + LONGEST_SCHEDULE)
+    assert (caught.value.field, caught.value.message) == ("schedule", "must be at most 256 characters")

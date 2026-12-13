@@ -35,6 +35,7 @@ from tabayyun.services.pagination import decode_keyset, encode_keyset
 log = structlog.get_logger()
 
 MAX_NAME = 256
+MAX_SCHEDULE = 256
 # Successive firings of a schedule must be at least this far apart.
 MIN_INTERVAL = timedelta(minutes=5)
 DAY_MINUTES = 24 * 60
@@ -115,6 +116,9 @@ def validate_schedule(schedule: str | None) -> str | None:
     if schedule is None:
         return None
     schedule = " ".join(schedule.split())
+    if len(schedule) > MAX_SCHEDULE:
+        # Also keeps the suite's head within what `suite_yaml.HEAD_BYTES` leaves for it.
+        raise SuiteError("schedule", f"must be at most {MAX_SCHEDULE} characters")
     if len(schedule.split(" ")) != 5 or not croniter.is_valid(schedule):
         raise SuiteError("schedule", "must be a cron expression of five fields, for example `5 * * * *`")
     try:

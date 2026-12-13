@@ -35,6 +35,8 @@ All notable changes to this project are documented here. The format follows
 - The default `worker` service names its queues; a suite's checks in the API carry `origin`
   and `installed`.
 - A suite's checks in the API carry `rules`; a suite name with a NUL character is refused;
+  a schedule is at most 256 characters, and checks that take more than 248 KiB written as
+  YAML are refused, so every stored suite can be saved again from its YAML form;
   a plugin check whose parameters the worker's manifest refuses for one series is skipped
   for that series only.
 
