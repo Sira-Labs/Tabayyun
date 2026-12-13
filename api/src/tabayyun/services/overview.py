@@ -139,7 +139,7 @@ async def record_score_day(
     await session.execute(stmt)
 
 
-def _series_filter(scope: Scope, filters: Filters) -> list[ColumnElement[bool]]:
+def series_filter(scope: Scope, filters: Filters) -> list[ColumnElement[bool]]:
     """Conditions on `series` for the workspace and the filters."""
     conditions: list[ColumnElement[bool]] = [Series.workspace_id == scope.workspace_id]
     if filters.asset:
@@ -153,7 +153,7 @@ def _narrowed(filters: Filters) -> bool:
     return bool(filters.asset) or filters.source is not None
 
 
-async def _latest(
+async def latest_scores(
     session: AsyncSession, scope: Scope, filters: Filters, start: date, end: date
 ) -> list[Latest]:
     """Each series' newest day in the window, both ends included.
@@ -174,7 +174,7 @@ async def _latest(
         .limit(1)
         .lateral("newest")
     )
-    stmt = select(Series.id, newest).join(newest, true()).where(*_series_filter(scope, filters))
+    stmt = select(Series.id, newest).join(newest, true()).where(*series_filter(scope, filters))
     return [
         Latest(row[0], dict(zip(METRICS, row[1 : 1 + len(METRICS)], strict=True)), row[-1])
         for row in await session.execute(stmt)
@@ -197,7 +197,7 @@ async def _trend(
         .order_by(ScoreDay.day)
     )
     if _narrowed(filters):
-        stmt = stmt.join(Series, Series.id == ScoreDay.series_id).where(*_series_filter(scope, filters))
+        stmt = stmt.join(Series, Series.id == ScoreDay.series_id).where(*series_filter(scope, filters))
     trend: dict[str, list[dict[str, Any]]] = {m: [] for m in METRICS}
     for row in await session.execute(stmt):
         means, counts = row[1 : 1 + len(METRICS)], row[1 + len(METRICS) :]
@@ -254,7 +254,7 @@ async def _findings(
     def of_workspace(stmt: Any) -> Any:
         stmt = stmt.where(Finding.workspace_id == scope.workspace_id)
         if narrowed:
-            stmt = stmt.join(Series, Series.id == Finding.series_id).where(*_series_filter(scope, filters))
+            stmt = stmt.join(Series, Series.id == Finding.series_id).where(*series_filter(scope, filters))
         return stmt
 
     unresolved = of_workspace(
@@ -306,10 +306,10 @@ async def _sources(session: AsyncSession, scope: Scope) -> list[dict[str, Any]]:
 async def overview(session: AsyncSession, scope: Scope, filters: Filters, *, today: date) -> dict[str, Any]:
     """The overview of the workspace for the window that ends `today`."""
     start, end = window_of(filters.days, today)
-    latest = await _latest(session, scope, filters, start, end)
+    latest = await latest_scores(session, scope, filters, start, end)
     n_worst, worst = rank_worst(latest)
     total = await session.scalar(
-        select(func.count()).select_from(Series).where(*_series_filter(scope, filters))
+        select(func.count()).select_from(Series).where(*series_filter(scope, filters))
     )
     return {
         "window": {"days": filters.days, "start": start.isoformat(), "end": end.isoformat()},

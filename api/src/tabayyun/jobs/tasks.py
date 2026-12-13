@@ -1,7 +1,8 @@
 """Procrastinate tasks: run execution and the stale-run reaper (spec 002), invitation email
 (spec 014), connector fetches, checks, polling and their pruning (spec 021), scans of
 file-drop sources (spec 026), and corrections with their re-scoring and publication (specs
-035, 036, 038), threshold suggestions (spec 039), and the end of expired shares (spec 040)."""
+035, 036, 038), threshold suggestions (spec 039), the end of expired shares (spec 040), and
+quality reports: the tick, making an issue and its email (spec 048)."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ from tabayyun.jobs.names import (
     EXPIRE_SHARES_TASK,
     FETCH_QUEUE,
     FETCH_WINDOW_TASK,
+    GENERATE_REPORT_TASK,
     INGEST_SOURCE_TASK,
     MAIL_QUEUE,
     MAINTENANCE_QUEUE,
@@ -38,9 +40,11 @@ from tabayyun.jobs.names import (
     REQUEUE_STUCK_ALERTS_TASK,
     RESCORE_CORRECTED_TASK,
     RUN_CHECKS_TASK,
+    RUN_DUE_REPORTS_TASK,
     RUN_DUE_SUITES_TASK,
     RUNS_QUEUE,
     SEND_INVITATION_TASK,
+    SEND_REPORT_TASK,
     SUGGEST_THRESHOLDS_TASK,
 )
 from tabayyun.mail import MailError, SmtpConfig
@@ -52,6 +56,7 @@ from tabayyun.services import (
     ingest,
     publishing,
     rate_limits,
+    reports,
     rescoring,
     shares,
     suggestions,
@@ -348,3 +353,46 @@ async def suggest_thresholds(timestamp: int) -> None:
             totals[key] += counts[key]
     if failed or any(totals.values()):
         log.info("suggestions.done", orgs=len(orgs), failed=failed, tick=timestamp, **totals)
+
+
+@app.periodic(cron="* * * * *")
+@app.task(queue=MAINTENANCE_QUEUE, name=RUN_DUE_REPORTS_TASK, retry=False)
+async def run_due_reports(timestamp: int) -> None:
+    """Every minute: a `generate_report` job for each report whose schedule is due (spec 048)."""
+    queued = await reports.fire_due_reports(runtime.session_factory(), runs_service.utc_now())
+    if queued:
+        log.info("reports.fired", count=len(queued), tick=timestamp)
+
+
+@app.task(queue=MAINTENANCE_QUEUE, name=GENERATE_REPORT_TASK, retry=False)
+async def generate_report(report_id: str, org_id: str) -> None:
+    """Store the schedule's issue of one report and queue its email when it has recipients
+    (spec 048). Not retried: a job that fails, or is lost with its worker, leaves that firing
+    without an issue, and the next firing makes the next one. One window gets one issue, so
+    a job that runs twice stores nothing the second time."""
+    await reports.generate_scheduled(
+        for_org(runtime.session_factory(), uuid.UUID(org_id)), uuid.UUID(report_id), runs_service.utc_now()
+    )
+
+
+@app.task(
+    queue=MAIL_QUEUE,
+    name=SEND_REPORT_TASK,
+    pass_context=True,
+    retry=RetryStrategy(
+        max_attempts=reports.MAIL_ATTEMPTS, exponential_wait=30, retry_exceptions=[MailError]
+    ),
+)
+async def send_report_email(context: JobContext, issue_id: str, org_id: str) -> None:
+    """Send a report issue's email with its PDF and CSV (spec 048); three attempts with
+    exponential backoff as the invitation mail, the last failure recorded on the issue. An
+    issue whose email is no longer `queued` is left alone, so a job that runs again after it
+    was sent sends nothing."""
+    settings = get_settings()
+    await reports.deliver(
+        for_org(runtime.session_factory(), uuid.UUID(org_id)),
+        SmtpConfig.from_settings(settings),
+        uuid.UUID(issue_id),
+        public_url=settings.public_url,
+        final_attempt=context.job.attempts + 1 >= reports.MAIL_ATTEMPTS,
+    )

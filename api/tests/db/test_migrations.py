@@ -1,4 +1,5 @@
-from datetime import UTC, datetime
+import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from alembic.runtime.migration import MigrationContext
@@ -66,6 +67,9 @@ EXPECTED_TABLES = {
     "threshold_suggestions",
     # Spec 040.
     "shares",
+    # Spec 048.
+    "reports",
+    "report_issues",
 }
 HYPERTABLES = {"findings", "metrics", "scores"}
 # Spec 042: every member role after migration 0025.
@@ -1234,9 +1238,11 @@ def test_0026_takes_irradiance_groups_and_refuses_to_downgrade_while_they_exist(
             conn.execute(text("DELETE FROM series_groups WHERE id = :id"), {"id": meter})
         # The tables go with 0003: the irradiance group stops no downgrade past it, in 0026 or
         # 0025, also when the target is relative. A relative target that leaves the tables is
-        # refused like an absolute one: 0027 has nothing in its way and steps down, 0026 refuses.
+        # refused like an absolute one: the migrations after 0026 have nothing in their way and
+        # step down, 0026 refuses.
         steps = int(migrate.head_revision()) - 2
-        for target in ("-2", f"head-{steps - 1}", f"-{steps - 1}"):
+        above = int(migrate.head_revision()) - 26
+        for target in (f"-{above + 1}", f"head-{steps - 1}", f"-{steps - 1}"):
             with pytest.raises(RuntimeError, match=r"1 irradiance group\(s\) and 1 member\(s\)"):
                 migrate.downgrade(db_url, target)
             assert _current_revision(db_url) == "0026"
@@ -1286,7 +1292,10 @@ def test_0027_takes_turbine_groups_and_refuses_to_downgrade_while_they_exist(db_
             )
 
     try:
-        assert _current_revision(db_url) == migrate.head_revision() == "0027"
+        assert _current_revision(db_url) == migrate.head_revision()
+        # The migrations after 0027 have nothing in the way of their downgrade: a downgrade
+        # that 0027 refuses leaves the schema at 0027.
+        above = int(migrate.head_revision()) - 27
         with engine.begin() as conn:
             conn.execute(
                 text(
@@ -1344,7 +1353,7 @@ def test_0027_takes_turbine_groups_and_refuses_to_downgrade_while_they_exist(db_
                     **tenant,
                 },
             )
-        for target in ("0026", "-1", "head-1"):
+        for target in ("0026", "-1", f"head-{above + 1}"):
             with pytest.raises(RuntimeError, match=r"0 turbine group\(s\) and 1 member\(s\)"):
                 migrate.downgrade(db_url, target)
             assert _current_revision(db_url) == "0027"
@@ -1376,8 +1385,10 @@ def test_0027_takes_turbine_groups_and_refuses_to_downgrade_while_they_exist(db_
             )
         # A target that leaves the tables in place is refused, absolute or relative, wherever
         # it ends between 0026 and 0003.
-        steps = int(migrate.head_revision()) - 2
-        for target in ("0026", "-1", "0010", f"head-{steps - 1}", f"-{steps - 1}"):
+        # The first target is tried from head and leaves the schema at 0027, where the
+        # relative ones start; `steps` counts from 0027 down to 0002.
+        steps = 27 - 2
+        for target in ("0026", "-1", "0010", f"head-{steps - 1 + above}", f"-{steps - 1}"):
             with pytest.raises(RuntimeError, match=r"1 turbine group\(s\) and 1 member\(s\)"):
                 migrate.downgrade(db_url, target)
             assert _current_revision(db_url) == "0027"
@@ -1596,5 +1607,97 @@ def test_the_migrated_queue_schema_is_procrastinates_own_plus_what_3_11_needs(db
         assert set(ours) - set(theirs) == KEPT_FOR_3_11_WORKERS
         assert set(theirs) - set(ours) == set()
         assert {key: ours[key] for key in theirs} == theirs
+    finally:
+        engine.dispose()
+
+
+def test_0028_adds_reports_and_downgrades(db_url, fresh_schema):
+    """0028 brings `reports` and `report_issues`, each with row-level security and the tenant
+    policy, their checks and indexes, and the claim function, which only the app role may
+    call and which claims a due report across orgs; its downgrade removes all of them, and a
+    second upgrade brings them back."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tables = {"reports", "report_issues"}
+    policies = text(
+        "SELECT tablename FROM pg_policies WHERE policyname = 'tenant' "
+        "AND tablename IN ('reports', 'report_issues') AND qual = with_check"
+    )
+    secured = text(
+        "SELECT relname FROM pg_class WHERE relrowsecurity AND relname IN ('reports', 'report_issues')"
+    )
+    function = text("SELECT prosecdef, proconfig FROM pg_proc WHERE proname = 'tabayyun_claim_due_reports'")
+    signature = "tabayyun_claim_due_reports(timestamptz)"
+    may_call = text("SELECT has_function_privilege(:role, :f, 'EXECUTE')")
+    report = uuid.uuid4()
+    insert = text(
+        "INSERT INTO reports (org_id, workspace_id, id, name, days, schedule, enabled, next_run_at) "
+        "VALUES (:o, :w, :id, :name, :days, :schedule, :enabled, :due)"
+    )
+    row = {
+        "o": DEFAULT_ORG_ID,
+        "w": DEFAULT_WORKSPACE_ID,
+        "id": report,
+        "name": "Weekly",
+        "days": 7,
+        "schedule": "0 6 * * 1",
+        "enabled": True,
+        "due": datetime(2026, 12, 14, 6, tzinfo=UTC),
+    }
+
+    def present() -> set[str]:
+        return set(inspect(engine).get_table_names()) & tables
+
+    def refused(**changed) -> None:
+        with pytest.raises(IntegrityError), engine.begin() as conn:
+            conn.execute(insert, row | {"id": uuid.uuid4()} | changed)
+
+    try:
+        with engine.connect() as conn:
+            assert set(conn.execute(policies).scalars()) == tables
+            assert set(conn.execute(secured).scalars()) == tables
+            assert conn.execute(function).one() == (True, ["search_path=public, pg_temp"])
+            assert conn.execute(may_call, {"role": "tabayyun_app", "f": signature}).scalar() is True
+            assert conn.execute(may_call, {"role": "public", "f": signature}).scalar() is False
+        indexes = {i["name"] for i in inspect(engine).get_indexes("reports")}
+        assert {"uq_reports_workspace_id_lower_name", "ix_reports_next_run_at"} <= indexes
+        issue_indexes = {i["name"] for i in inspect(engine).get_indexes("report_issues")}
+        assert "ix_report_issues_report_id_created_at" in issue_indexes
+        with engine.begin() as conn:
+            conn.execute(insert, row)
+        # The table's own limits: the window, the name (also in another case), its length.
+        refused(name="Other", days=8)
+        refused(name="WEEKLY")
+        refused(name="x" * 121)
+        refused(name="")
+        with pytest.raises(IntegrityError), engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO report_issues (org_id, workspace_id, id, report_id, trigger, window_start, "
+                    "window_end, content, mail_status) VALUES (:o, :w, gen_random_uuid(), :r, 'cron', "
+                    "'2026-12-07', '2026-12-13', '{}', 'none')"
+                ),
+                {"o": DEFAULT_ORG_ID, "w": DEFAULT_WORKSPACE_ID, "r": report},
+            )
+        claim = text("SELECT report_id, org_id, workspace_id FROM tabayyun_claim_due_reports(:now)")
+        with engine.begin() as conn:
+            early = datetime(2026, 12, 14, 5, 59, tzinfo=UTC)
+            assert conn.execute(claim, {"now": early}).all() == []
+            due = datetime(2026, 12, 14, 6, tzinfo=UTC)
+            assert conn.execute(claim, {"now": due}).all() == [(report, DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID)]
+            # The claim is a lease of ten minutes: a second one in the same minute finds nothing.
+            assert conn.execute(claim, {"now": due}).all() == []
+            leased = conn.execute(text("SELECT next_run_at FROM reports WHERE id = :i"), {"i": report})
+            assert leased.scalar_one() == due + timedelta(minutes=10)
+        migrate.downgrade(db_url, "0027")
+        assert _current_revision(db_url) == "0027" and present() == set()
+        with engine.connect() as conn:
+            assert conn.execute(function).first() is None
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert present() == tables
+        with engine.connect() as conn:
+            assert set(conn.execute(policies).scalars()) == tables
+            assert conn.execute(function).one()[0] is True
+            assert conn.execute(text("SELECT count(*) FROM reports")).scalar() == 0
     finally:
         engine.dispose()
