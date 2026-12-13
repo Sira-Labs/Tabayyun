@@ -445,7 +445,9 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         was tested against PyYAML only. The full database suite ran before the last two
         small edits (glob fast path, resolution in a thread); 474 tests of the touched
         areas ran after them, CI runs the rest.
-- [ ] **S13-2, reports.** Next.
+- [ ] **Spec 048, quality reports** (S13-2, first half): definition, issues, schedule, mail,
+      CSV and PDF (ADR-0026). In progress.
+- [ ] **Spec 049, sharing a report** (S13-2, second half): a share of the type `report`.
 
 ## Later sprints
 
