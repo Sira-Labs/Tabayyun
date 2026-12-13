@@ -306,6 +306,20 @@ loopback addresses are refused unless that policy allows them, and redirects are
 Links in notifications start with `TABAYYUN_PUBLIC_URL`. `python -m tabayyun.secrets rotate` (key
 rotation) re-encrypts the rules' secrets together with the sources' credentials.
 
+## Reports
+
+Quality reports (spec 048; guide: [`docs/reports.md`](../docs/reports.md)) need no setting of
+their own. What to know when you run them:
+
+- A report's schedule and its email are the **worker's** work (`run_due_reports` every
+  minute and `generate_report` on the `maintenance` queue, `send_report_email` on `mail`).
+- The email uses `TABAYYUN_SMTP_HOST` and `TABAYYUN_SMTP_FROM`, as invitations and alerts
+  do. Without them an issue is still made and its email is marked "skipped". Each email
+  carries a PDF and a CSV (the CSV only up to 5 MB): check the relay's size limit.
+- `TABAYYUN_PUBLIC_URL` puts a link to the issue's page into the email.
+- The PDF is drawn in Python (ReportLab, a dependency of the api image); no browser and no
+  system package is needed.
+
 ## Schema migrations
 
 The api image runs `python -m tabayyun.db.migrate upgrade head` (the packaged Alembic

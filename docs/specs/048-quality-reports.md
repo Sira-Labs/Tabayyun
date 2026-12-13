@@ -169,28 +169,28 @@ bytes (ReportLab's invariant mode), so a test can compare.
 
 ## Acceptance criteria
 
-- [ ] A report with a schedule and a recipient is made by the tick when it is due: an issue
+- [x] A report with a schedule and a recipient is made by the tick when it is due: an issue
       with the trigger `schedule` is stored and one email with a PDF and a CSV attachment is
       handed to the SMTP server (test with the fake server the alert tests use); the issue
       ends as `sent`.
-- [ ] Mail switched off: the issue ends as `skipped` with the reason. A refusing server:
+- [x] Mail switched off: the issue ends as `skipped` with the reason. A refusing server:
       `failed` with its reply after the retries.
-- [ ] The window ends yesterday: an issue made at 00:10 UTC does not include today.
-- [ ] `POST …/issues` makes an issue now; with `send: true` and no recipients it is 422.
-- [ ] Each validation rule of "API" has a test with its 422; the name clash is 409.
-- [ ] The CSV has the header above and one row per listed series; a series named
+- [x] The window ends yesterday: an issue made at 00:10 UTC does not include today.
+- [x] `POST …/issues` makes an issue now; with `send: true` and no recipients it is 422.
+- [x] Each validation rule of "API" has a test with its 422; the name clash is 409.
+- [x] The CSV has the header above and one row per listed series; a series named
       `=cmd|' /C calc'!A0` cannot become a formula.
-- [ ] The PDF of a fixed content is a valid PDF whose text (read back with pypdf in the
+- [x] The PDF of a fixed content is a valid PDF whose text (read back with pypdf in the
       test) holds the report's name, the window, each metric's mean and the worst series'
       names; rendering the same content twice gives the same bytes; a content without
       series, and one with a name in Arabic and an emoji, render without error.
-- [ ] An issue does not change when a series is renamed afterwards; the 31st issue removes
+- [x] An issue does not change when a series is renamed afterwards; the 31st issue removes
       the oldest.
-- [ ] RLS: another org cannot read or list a report or an issue (the routes are in the RLS
+- [x] RLS: another org cannot read or list a report or an issue (the routes are in the RLS
       route test).
-- [ ] The web shows the list, the form with field errors, the report with its issues, and
+- [x] The web shows the list, the form with field errors, the report with its issues, and
       an issue's page with the download links (Vitest).
-- [ ] `docs/reports.md` describes reports for an operator; `make lint` and `make test` pass.
+- [x] `docs/reports.md` describes reports for an operator; `make lint` and `make test` pass.
 
 ## Test cases
 
@@ -209,3 +209,205 @@ bytes (ReportLab's invariant mode), so a test can compare.
 - Time zones other than UTC for the schedule and the window; languages other than English.
 - Right-to-left text and scripts the Vera font does not have, in the PDF.
 - HTML email.
+
+## Implementation notes
+
+### What was built
+
+- `api`: migration `0028_reports.py` (both tables with RLS and the tenant policy, checks,
+  indexes, `tabayyun_claim_due_reports`), models `Report` and `ReportIssue`,
+  `services/reports.py` (validation, storing, an issue's content, schedule, email),
+  `services/report_pdf.py` and `services/report_csv.py` (both pure), `routers/reports.py`,
+  `mail.py` (`ReportMail`, `report_message`), three tasks in `jobs/tasks.py`
+  (`run_due_reports`, `generate_report`, `send_report_email`).
+- `web`: `src/reports.ts`, `src/pages/reports/` (list, form, new, edit, detail, issue),
+  five routes, "Reports" in the desktop navigation and the phone's menu.
+- `docs/reports.md` (operator guide), a row in the architecture document, a "Reports"
+  section in `deploy/README.md`.
+
+### Deviations from the spec and judgement calls
+
+1. **One issue per window for the schedule.** `generate_report` takes the report's row
+   lock and stores nothing when a `schedule` issue with the same `window_end` exists. That
+   is what makes the job safe to run twice. Consequence: a report whose schedule is edited
+   to a later time on a day it has already fired does not get a second issue for the same
+   window that day ("Generate now" still makes one).
+2. **No queue lock on the two jobs.** A Procrastinate lock would be held for good by a job
+   a dead worker left "doing" and would stop the report's later firings; the row lock and
+   point 1 do the work. Not covered: a `generate_report` job lost with its worker leaves
+   that firing without an issue, and an email job lost with its worker leaves the issue
+   `queued` (alerts have a requeue task for this; reports do not, the spec asks for none).
+3. **Recipients are read when the email is sent**, not when the issue is made. If they were
+   removed in between, the issue ends `skipped` with "the report has no recipients".
+4. **File names and the email's subject use the report's name as stored in the issue**, so
+   a renamed report does not rename old issues' files (an issue is a copy).
+5. **PDF of a window without scored series**: head, the sentence, and still the Findings
+   and Sources sections (findings and sources exist without scores). Scores and Worst
+   series are left out.
+6. **The downloads on the issue's page are buttons, not links**: the API needs the
+   workspace header, which a plain link cannot send; the page fetches the file and saves it
+   under the API's file name, as the app's other downloads do.
+7. **The issue's page names series without linking to them** (the overview components'
+   `plain` mode): the copy may name series that no longer exist.
+8. **Extra CHECK constraints** beyond the spec's (`name` 1 to 120 characters, `asset` at
+   most 200, `schedule` at most 256, at most 10 recipients, `window_start <= window_end`),
+   so the table refuses what the API refuses. The name's uniqueness is a unique index on
+   `(workspace_id, lower(name))`.
+9. **`asset` must be one line without control characters** (the spec only says "over 200
+   characters"): a NUL would otherwise be a 500 from the database.
+10. **`generated_at` is stored in whole seconds.**
+11. **Shared code was made public rather than copied**, with small changes to existing
+    modules: `alerts.rules._recipients` became `clean_recipients(…, at_least=)` and now also
+    refuses an address with a control character (a NUL passed the pattern before and would
+    have been a 500 for an alert rule too); `triage._cell` became `csv_cell`;
+    `suites.validate_schedule` takes `min_interval` and the message; `overview._latest` and
+    `_series_filter` became `latest_scores` and `series_filter`. The suite's five-minute
+    limit and the alert rule's "1 to 10" are unchanged and tested.
+12. **PostgreSQL's `jsonb` reorders an object's keys**, so everything that reads severities
+    from a stored content names them in a fixed order (found in the hand run: the email
+    listed "0 low, 2 high, 1 medium, 0 critical" before the fix).
+13. `GET …/issues` takes `limit` up to 30 (all a report keeps).
+
+Something to know, by the spec's own rule: scores are kept per UTC day of the run, and the
+window ends yesterday, so **a report made on the day of a workspace's first checks says "No
+series was scored"**. The hand run below shows it.
+
+### Dependencies, types, image
+
+- `reportlab>=4.2` (runtime; resolved to 5.1.3, brings `pillow` 13.0.0 and
+  `charset-normalizer`) and `pypdf>=5` (dev extra; 7.3.1); `uv.lock` is updated.
+- ReportLab ships no types: `pyproject.toml` has a mypy override
+  (`ignore_missing_imports`) for `reportlab` and `reportlab.*` only. No `type: ignore`.
+- `api/Dockerfile` installs from the lock (`uv export --no-dev --frozen` then
+  `uv pip install -r`), so the dependency arrives without a change. The lock has Pillow
+  wheels for CPython 3.15, the image's Python. **The image was not built here.**
+
+### Suppressions
+
+Six `noqa` lines, all in `api/tests/db/test_reports.py`: `F401` on the import of the `smtp`
+fixture and `F811` on the five tests that take it (the pattern of `test_alerts.py`). None
+in `src`, no `type: ignore`, no eslint-disable.
+
+### Measured
+
+- PDF of the test content: 15 to 25 ms; with 50 worst series and 90 days of findings
+  (3 pages) 46 ms. It is drawn in the request without a thread.
+- A workspace of 10 002 series with 30 score days each (300 002 rows), local Postgres:
+  `POST …/issues` 0.55 s (5 000 rows listed, response 1.70 MB, stored content 0.39 MB after
+  Postgres' compression), `report.pdf` 0.07 s, `series.csv` 0.05 s (0.59 MB).
+
+### Test runs
+
+```
+$ cd api && uv run ruff check . && uv run ruff format --check . && uv run mypy
+All checks passed!
+283 files already formatted
+Success: no issues found in 172 source files
+
+$ uv run pytest -q tests/test_report_pdf.py tests/test_report_csv.py tests/test_report_rules.py
+69 passed
+
+$ cd web && pnpm install --frozen-lockfile && pnpm lint && pnpm test && pnpm build
+✖ 1 problem (0 errors, 1 warning)        # the known one in FindingsTable.tsx
+ Test Files  71 passed (71)
+      Tests  561 passed (561)
+✓ built in 301ms
+```
+
+Database tests (`TABAYYUN_TEST_DATABASE_URL`, Postgres 17 with TimescaleDB from
+`deploy/compose.dev.yaml`): the full suite once on the final code,
+`pytest tests`: **2225 passed, 3 failed in 1499 s**. The three:
+
+- `test_0026_takes_irradiance_groups…` and `test_0027_takes_turbine_groups…` in
+  `tests/db/test_migrations.py` were written for a head of 0027 (relative downgrade targets
+  such as `-2` and `head-1`). They were changed to count from the head, whatever it is; no
+  code under `src` changed for it.
+- `tests/test_plugins_sandbox.py::test_helper_reports_a_failed_start_instead_of_hanging`
+  (spec 046, not touched here) failed once in the full run and passes alone and in the run
+  of the non-database tests (1323 passed); it looks like a timing test under load.
+
+After the full run only tests and comments were edited (the two migration tests, `noqa`
+reasons in `test_reports.py`, three needless `noqa` removed). Re-run afterwards:
+`pytest tests/db/test_migrations.py tests/db/test_reports.py tests/db/test_rls.py
+tests/test_plugins_sandbox.py`: **421 passed**. The full suite was not run a second time.
+
+Migration by hand on the same Postgres:
+
+```
+== alembic upgrade head            0028 (head)
+== alembic downgrade 0027          0027
+tables after downgrade: 0          claim function after downgrade: 0
+== alembic upgrade head (again)    0028 (head)
+table|rls: report_issues|t         table|rls: reports|t
+```
+
+### One run by hand (2026-12-13)
+
+Local Postgres, `alembic upgrade head`, uvicorn with `TABAYYUN_AUTH_MODE=dev`,
+`TABAYYUN_INLINE_JOBS=true`, SMTP pointed at a local aiosmtpd sink. Two uploads were checked
+(scores 98.8 and 100.0), then:
+
+```
+POST /api/reports 201 {'name': 'Plant A, weekly', 'days': 7, 'schedule': '0 6 * * 1',
+                       'next_run_at': '2026-12-14T06:00:00Z', 'recipients': [...2]}
+issue made today: 2026-12-06 to 2026-12-12 series 0      # the scores are of today
+# score_days and findings moved one day back by SQL, as if checked yesterday
+POST issues send=true 201 manual 2026-12-06 to 2026-12-12 mail queued
+  series 2 overall tile {'mean': 99.4, 'min': 98.8, 'n_series': 2}
+GET series.csv 200 attachment; filename="plant-a-weekly-2026-12-12.csv" no-store
+series_id,name,asset_path,unit,source,overall,completeness,...,open_findings,new_findings
+48e4…,feeder-1,,,Uploads,98.8,97.0,100.0,100.0,100.0,100.0,94.0,100.0,3,3
+a2a0…,pump-7,,,Uploads,100.0,100.0,100.0,100.0,100.0,100.0,100.0,100.0,0,0
+GET report.pdf 200 application/pdf attachment; filename="plant-a-weekly-2026-12-12.pdf" 44596 bytes
+PDF pages: 2 | text read back with pypdf:
+    Plant A, weekly 2026-12-06 to 2026-12-12   Page 1
+    Plant A, weekly
+    Workspace: default
+    Window: 2026-12-06 to 2026-12-12 (7 days, UTC)
+    Filters: none
+    Generated: 2026-12-13 22:57:27 UTC
+    Scores
+    Metric Mean Lowest Series
+    Overall 99.4 98.8 2
+    Completeness 98.5 97.0 2
+    ...
+same bytes on a second request: True
+SMTP sink got 1 message to ['ops@example.org', 'boss@example.org']
+  Subject: [Tabayyun] Plant A, weekly: 2026-12-06 to 2026-12-12
+    Overall score: mean 99.4, lowest 98.8, over 2 series scored.
+    Unresolved findings now: 0 critical, 2 high, 1 medium, 0 low.
+    New findings in the window: 3.
+    Attached: plant-a-weekly-2026-12-12.pdf (the summary) and plant-a-weekly-2026-12-12.csv (one row per series).
+    Open: http://localhost:8765/reports/…/issues/…
+  attachment plant-a-weekly-2026-12-12.pdf application/pdf 44596 bytes, equal to the download: True
+  attachment plant-a-weekly-2026-12-12.csv text/csv 364 bytes, equal to the download: True
+issue after the send: {'mail_status': 'sent', 'mail_error': None, 'mail_sent_at': '2026-12-13T22:57:27.409613Z'}
+  name with a newline: 422 [{'field': 'name', 'message': 'must be one line without control characters'}]
+  name with a NUL: 422 [{'field': 'name', ...}]
+  11 recipients: 422 [{'field': 'recipients', 'message': 'give at most 10 email addresses'}]
+  address with a comma: 422 [{'field': 'recipients', 'message': 'not an email address: a@example.org, b@example.org'}]
+  schedule of 300 characters: 422 [{'field': 'schedule', 'message': 'must be at most 256 characters'}]
+  schedule twice a day: 422 [{'field': 'schedule', 'message': 'must not fire more than once a day'}]
+  days 8: 422 [{'field': 'days', 'message': 'must be one of 7, 30, 90'}]
+  unknown source: 422 [{'field': 'source_id', 'message': 'unknown source'}]
+  same name in capitals: 409 {'detail': 'name_taken'}
+```
+
+The built web app was also opened in Chromium (Playwright) against this API: the list, the
+form with the API's errors at the schedule and the recipients, "Generate now" on the
+report's page, the issue's page of the 10 002-series workspace, both downloads (the browser
+received `whole-plant-monthly-2026-12-12.pdf` and `.csv`), and the four pages at 390 px
+without horizontal overflow, "Reports" in the phone's menu.
+
+### Not verified
+
+- **No worker process ran**: the three tasks were exercised through the functions they
+  call (the tick, the job, the delivery, each also a second time), and their registration,
+  queues, cron and retry strategy are asserted; Procrastinate's own retry timing with a
+  real worker was not watched.
+- The Docker image was not built; ReportLab was not run on Python 3.15 (tests ran on 3.13).
+- No real SMTP relay: the size of a message with a CSV near 5 MB against a relay's limit.
+- The PDF was looked at as rendered by poppler (`pdftoppm`) only, not in Acrobat or a
+  browser's viewer, and not printed.
+- The Mermaid diagram in `docs/reports.md` was not rendered (no renderer here).
+- The reports pages were not checked with a screen reader.

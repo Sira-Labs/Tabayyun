@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Quality reports (spec 048, ADR-0026):** a report is the overview of the last 7, 30 or 90
+  full UTC days, for the workspace or narrowed to an asset path or a source. Each issue is
+  stored as made and can be read in the web app, as a PDF summary and as a CSV with one row
+  per series (up to 5 000); the newest 30 issues of a report are kept. A report can have a
+  schedule (at most once a day) and up to ten recipients, who get the issue by email with
+  both files attached. `/api/reports` with its issues, `series.csv` and `report.pdf`; pages
+  under `/reports`; `docs/reports.md` for operators. Migration 0028.
 - **Plugin checks (spec 046, ADR-0025):** an operator puts a directory with a `plugin.yaml`
   and a Python file under `TABAYYUN_PLUGIN_DIR`; its checks appear in the catalogue as
   `plugin.<plugin>.<check>`, can be added to a suite with parameters, and their findings are
@@ -32,6 +39,8 @@ All notable changes to this project are documented here. The format follows
   Rules apply to plugin checks too. Reference: `docs/suites-yaml.md`.
 
 ### Changed
+- An email address with a control character is refused for alert rules as well (it passed
+  the pattern before and failed at the database).
 - The default `worker` service names its queues; a suite's checks in the API carry `origin`
   and `installed`.
 - A suite's checks in the API carry `rules`; a suite name with a NUL character is refused;
