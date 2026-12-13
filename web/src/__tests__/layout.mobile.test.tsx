@@ -29,7 +29,7 @@ async function phone(path = "/runs", options: Parameters<typeof stubFetch>[1] = 
   return { user, app, setPhone };
 }
 
-const EVERYWHERE = ["Overview", "Runs", "New run", "Findings", "Series", "Compare", "Sources", "Suites", "Alerts", "Shared with me", "Admin", "Account"];
+const EVERYWHERE = ["Overview", "Runs", "New run", "Findings", "Series", "Compare", "Sources", "Suites", "Alerts", "Reports", "Shared with me", "Admin", "Account"];
 
 describe("the layout on a phone (spec 045)", () => {
   it("shows a bottom bar instead of the row of links, with the current destination marked", async () => {

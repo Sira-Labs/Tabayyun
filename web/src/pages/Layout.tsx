@@ -152,6 +152,9 @@ export function Layout() {
             <Link to="/alerts" className={navClass} activeProps={{ className: navActive }}>
               Alerts
             </Link>
+            <Link to="/reports" className={navClass} activeProps={{ className: navActive }}>
+              Reports
+            </Link>
             <Link to="/shared" className={navClass} activeProps={{ className: navActive }}>
               Shared with me
             </Link>
