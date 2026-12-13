@@ -289,6 +289,35 @@ def test_run_checks_multi_extra_findings_join_the_score():
             tc.run_checks_multi({"a": batch}, configs=configs, window=window, extra_findings=bad)
 
 
+def test_run_checks_multi_series_configs_replace_a_series_checks():
+    """Spec 047: a series with an entry runs its entry's single-series checks, the others
+    those of `configs`; entries for unknown series or cross-series checks are refused."""
+    tables = {sid: tc.synth(n=1440, seed=7) for sid in ("a", "b", "c")}
+    low, high = {"min": 0.0, "max": 1.0}, {"min": -1e9, "max": 1e9}
+    configs = [{"id": "tby.physical_range", "params": low}]
+    per_series = {"b": [{"id": "tby.physical_range", "params": high}], "c": []}
+    out = tc.run_checks_multi(tables, configs=configs, quality_col="quality", series_configs=per_series)
+    found = {sid: {f["check_id"] for f in r["findings"]} for sid, r in out["reports"].items()}
+    assert found == {"a": {"tby.physical_range"}, "b": set(), "c": set()}
+    plain = tc.run_checks_multi(tables, configs=configs, quality_col="quality")
+    assert out["reports"]["a"] == plain["reports"]["a"]
+    assert plain["reports"]["b"]["findings"] != []
+    # No entries at all is a run without the argument.
+    assert tc.run_checks_multi(tables, configs=configs, quality_col="quality", series_configs={}) == plain
+    # A disabled check of an entry does not run.
+    off = {"b": [{"id": "tby.physical_range", "params": low, "enabled": False}]}
+    out = tc.run_checks_multi(tables, configs=configs, quality_col="quality", series_configs=off)
+    assert out["reports"]["b"]["findings"] == []
+    with pytest.raises(ValueError, match="series z"):
+        tc.run_checks_multi(tables, configs=configs, series_configs={"z": []})
+    with pytest.raises(ValueError, match="per series"):
+        tc.run_checks_multi(tables, configs=configs, series_configs={"a": [{"id": "tby.balance_residual"}]})
+    with pytest.raises(ValueError):
+        tc.run_checks_multi(tables, configs=configs, series_configs={"a": [{"id": "tby.nope"}]})
+    with pytest.raises(ValueError):
+        tc.run_checks_multi(tables, configs=configs, series_configs={"a": [{"id": "tby.physical_range", "params": {"min": "x"}}]})
+
+
 def test_run_checks_multi_window_and_errors():
     batch = tc.synth(n=60)
     start = batch.column("ts")[0].value

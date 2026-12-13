@@ -1,4 +1,5 @@
-"""Check suite endpoints (spec 027): suites, their thresholds, and starting a run now."""
+"""Check suite endpoints (spec 027): suites, their thresholds, and starting a run now; the
+suite's YAML form (spec 047)."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from tabayyun.db.models import CheckSuite, Run
 from tabayyun.plugins import is_plugin_id
 from tabayyun.plugins.registry import Registry
 from tabayyun.routers.runs import RunCreated, dispatch_dataset_run
+from tabayyun.services import suite_yaml
 from tabayyun.services import suites as suites_service
 from tabayyun.services.admin import audit
 from tabayyun.services.datasets import DatasetError
@@ -43,6 +45,17 @@ class CheckBody(BaseModel):
     id: str = Field(min_length=1, max_length=128)
     enabled: bool = True
     params: dict[str, Any] = Field(default_factory=dict)
+    # Rules per series (spec 047), `{where, params}` or `{where, skip: true}`; their shape is
+    # validated with the checks, so that the JSON and the YAML form answer alike.
+    rules: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SuiteYaml(BaseModel):
+    """A suite's YAML form (spec 047), as `GET …/yaml` returns and `PUT …/yaml` takes it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    yaml: str
 
 
 class SuiteCreate(BaseModel):
@@ -86,6 +99,11 @@ class SuiteCheckOut(BaseModel):
     enabled: bool
     params: dict[str, Any]
     thresholds: list[ThresholdOut]
+    rules: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="rules per series (spec 047): `{where, params}` or `{where, skip: true}`; "
+        "the first that matches a series decides",
+    )
     origin: str = Field(default=suites_service.BUILTIN, description="builtin or plugin")
     installed: bool = Field(
         default=True,
@@ -149,6 +167,18 @@ def _unprocessable(exc: suites_service.SuiteError) -> HTTPException:
     )
 
 
+def _unprocessable_yaml(exc: suites_service.SuiteError | suite_yaml.SuiteYamlError) -> HTTPException:
+    """A 422 of the YAML routes: the message starts with the place in the document
+    (`checks[1].for_each[0].where.unit: …`), or carries the line for text that is not YAML."""
+    if isinstance(exc, suites_service.SuiteError):
+        msg = f"{suite_yaml.yaml_place(exc.place)}: {exc.detail}"
+    else:
+        msg = str(exc)
+    return HTTPException(
+        status_code=422, detail=[{"loc": ["body", "yaml"], "msg": msg, "type": "value_error"}]
+    )
+
+
 def _conflict() -> HTTPException:
     return HTTPException(status_code=409, detail="a suite with this name already exists")
 
@@ -174,6 +204,7 @@ def _suite_out(
                         ThresholdOut(param=p, value=v, source="override", note=None)
                         for p, v in params.items()
                     ],
+                    rules=check.get("rules") or [],
                     origin=suites_service.PLUGIN,
                     installed=False,
                 )
@@ -192,6 +223,7 @@ def _suite_out(
                 enabled=bool(check.get("enabled", True)),
                 params=check.get("params") or {},
                 thresholds=thresholds,
+                rules=check.get("rules") or [],
                 origin=info["origin"],
             )
         )
@@ -273,6 +305,37 @@ async def create_suite(
     return (await _out(session, [suite], plugins))[0]
 
 
+@router.post("/yaml", response_model=SuiteOut, status_code=201)
+async def create_suite_from_yaml(
+    request: Request,
+    session: SessionDep,
+    scope: WriteScope,
+    principal: ActorDep,
+    plugins: PluginsDep,
+    body: SuiteYaml,
+) -> SuiteOut:
+    """Create a suite from its YAML form (spec 047). 422 names the place in the document."""
+    try:
+        doc = suite_yaml.parse(body.yaml)
+        suite = await suites_service.create_from_document(
+            session, scope, doc, now=datetime.now(UTC), plugins=plugins
+        )
+    except (suites_service.SuiteError, suite_yaml.SuiteYamlError) as exc:
+        raise _unprocessable_yaml(exc) from exc
+    except suites_service.SuiteNameTakenError as exc:
+        raise _conflict() from exc
+    await audit.record(
+        session,
+        _actor(request, principal),
+        "suite.created",
+        "suite",
+        suite.id,
+        workspace_id=scope.workspace_id,
+        details={"name": suite.name, "schedule": suite.schedule, "from": "yaml"},
+    )
+    return (await _out(session, [suite], plugins))[0]
+
+
 @router.get("", response_model=SuiteList)
 async def list_suites(
     session: SessionDep,
@@ -293,6 +356,51 @@ async def list_suites(
 async def get_suite(suite_id: str, session: SessionDep, scope: ReadScope, plugins: PluginsDep) -> SuiteOut:
     """One suite with its checks and thresholds."""
     return (await _out(session, [await _suite_or_404(session, scope, suite_id)], plugins))[0]
+
+
+@router.get("/{suite_id}/yaml", response_model=SuiteYaml)
+async def get_suite_yaml(
+    suite_id: str, session: SessionDep, scope: ReadScope, plugins: PluginsDep
+) -> SuiteYaml:
+    """The suite in its YAML form (spec 047): checks in stored order, defaults left out, the
+    dataset by name."""
+    suite = await _suite_or_404(session, scope, suite_id)
+    return SuiteYaml(yaml=await suites_service.export_yaml(session, suite, plugins))
+
+
+@router.put("/{suite_id}/yaml", response_model=SuiteOut)
+async def put_suite_yaml(
+    suite_id: str,
+    request: Request,
+    session: SessionDep,
+    scope: WriteScope,
+    principal: ActorDep,
+    plugins: PluginsDep,
+    body: SuiteYaml,
+) -> SuiteOut:
+    """Replace the suite's name, dataset, schedule, switch and checks with the YAML's, in one
+    transaction; audited as a suite update. 422 names the place in the document."""
+    suite = await _suite_or_404(session, scope, suite_id)
+    try:
+        doc = suite_yaml.parse(body.yaml)
+        changed = await suites_service.replace_from_document(
+            session, scope, suite, doc, now=datetime.now(UTC), plugins=plugins
+        )
+    except (suites_service.SuiteError, suite_yaml.SuiteYamlError) as exc:
+        raise _unprocessable_yaml(exc) from exc
+    except suites_service.SuiteNameTakenError as exc:
+        raise _conflict() from exc
+    if changed:
+        await audit.record(
+            session,
+            _actor(request, principal),
+            "suite.updated",
+            "suite",
+            suite.id,
+            workspace_id=scope.workspace_id,
+            details={**changed, "from": "yaml"},
+        )
+    return (await _out(session, [suite], plugins))[0]
 
 
 @router.patch("/{suite_id}", response_model=SuiteOut)

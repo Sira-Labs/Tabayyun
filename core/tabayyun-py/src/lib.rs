@@ -116,9 +116,12 @@ fn report_json(
 /// data when `compute_profile` is set. `extra_json` is a JSON object of series id to findings
 /// of plugin checks (spec 046: `check_id`, `dimension`, `severity`, `window`,
 /// `affected_fraction`, `summary`, `evidence`), added to that series' findings before it is
-/// scored. Returns JSON `{"reports": {id: report}, "groups_skipped": [...]}`.
+/// scored. `series_configs_json` is a JSON object of series id to a list of configurations
+/// (spec 047): such a series runs the single-series checks of its list instead of those in
+/// `configs_json`; an entry for a series without a table or one naming a cross-series check
+/// is refused. Returns JSON `{"reports": {id: report}, "groups_skipped": [...]}`.
 #[pyfunction]
-#[pyo3(signature = (tables, metas_json, groups_json, configs_json=None, now_ns=None, window=None, compute_profile=true, ts_col="ts", value_col="value", quality_col=None, ingest_col=None, profiles_json=None, extra_json=None))]
+#[pyo3(signature = (tables, metas_json, groups_json, configs_json=None, now_ns=None, window=None, compute_profile=true, ts_col="ts", value_col="value", quality_col=None, ingest_col=None, profiles_json=None, extra_json=None, series_configs_json=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_checks_multi(
     py: Python<'_>,
@@ -135,7 +138,12 @@ fn run_checks_multi(
     ingest_col: Option<&str>,
     profiles_json: Option<&str>,
     extra_json: Option<&str>,
+    series_configs_json: Option<&str>,
 ) -> PyResult<String> {
+    let per_series: BTreeMap<String, Vec<CheckConfig>> = match series_configs_json {
+        Some(s) => serde_json::from_str(s).map_err(err)?,
+        None => BTreeMap::new(),
+    };
     let stored: BTreeMap<String, Profile> = match profiles_json {
         Some(s) => serde_json::from_str(s).map_err(err)?,
         None => BTreeMap::new(),
@@ -182,7 +190,9 @@ fn run_checks_multi(
                 }
             }
         }
-        let mut out = Registry::run_multi(&configs, &frames, &profiles, &groups, &ctx).map_err(err)?;
+        let mut out =
+            Registry::run_multi_per_series(&configs, &per_series, &frames, &profiles, &groups, &ctx)
+                .map_err(err)?;
         out.add_extra(&extra).map_err(err)?;
         let reports: serde_json::Map<String, serde_json::Value> = frames
             .iter()

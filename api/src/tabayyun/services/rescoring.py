@@ -26,7 +26,7 @@ from tabayyun.authz.scope import Scope
 from tabayyun.db.models import Run, Score, Series
 from tabayyun.jobs.names import RESCORE_CORRECTED_TASK, RUNS_QUEUE
 from tabayyun.services import baselines as baselines_service
-from tabayyun.services import corrections, dataset_runs, series_chart
+from tabayyun.services import corrections, dataset_runs, series_chart, suite_rules
 from tabayyun.services import layers as layer_names
 from tabayyun.services import overview as overview_service
 from tabayyun.services import series as series_service
@@ -92,11 +92,18 @@ async def enqueue(session: AsyncSession, series_id: uuid.UUID, org_id: uuid.UUID
 
 
 def single_series_configs(
-    checks: list[dict[str, Any]] | None, *, dataset_run: bool
+    checks: list[dict[str, Any]] | None,
+    *,
+    dataset_run: bool,
+    series: suite_rules.SeriesFacts | None = None,
 ) -> tuple[list[dict[str, Any]] | None, list[str]]:
     """The run's built-in checks that look at one series, as the core's configs (None is the
     default set), and the ids of the checks that are left out: those across series, and the
-    run's plugin checks, which a re-scoring does not run (spec 046)."""
+    run's plugin checks, which a re-scoring does not run (spec 046).
+
+    With `series`, the run's rules per series (spec 047) are resolved for it: a check gets
+    the parameters of the first rule that matches the series, and a check a rule skips for
+    it is not among the configs (nor among those left out: the run did not run it either)."""
     scopes = {c["id"]: c.get("scope") for c in core.check_catalogue()}
     # `run_configs` drops the plugin checks: the core knows the built-in ones only.
     configs = dataset_runs.run_configs(checks)
@@ -105,6 +112,9 @@ def single_series_configs(
         across = sorted(i for i, scope in scopes.items() if scope != SERIES_SCOPE) if dataset_run else []
         return None, across
     kept = [c for c in configs if scopes.get(c["id"]) == SERIES_SCOPE]
+    if series is not None and suite_rules.has_rules(checks):
+        resolved = dict(suite_rules.resolve(checks, [series]).per_series[series.id])
+        kept = [{"id": c["id"], "params": resolved[c["id"]] or None} for c in kept if c["id"] in resolved]
     left_out = {c["id"] for c in configs if scopes.get(c["id"]) != SERIES_SCOPE}
     left_out.update(c["id"] for c in plugins.enabled_plugin_checks(checks))
     return kept, sorted(left_out)
@@ -146,7 +156,9 @@ async def _inputs(session: AsyncSession, series_id: uuid.UUID, max_rows: int) ->
         meta = series_service.meta_for_core(str(series_id), series_service.merged_for_run(series, {}))
     except series_service.MetadataError:
         return "check_error"
-    configs, left_out = single_series_configs(run.checks, dataset_run=run.dataset_id is not None)
+    configs, left_out = single_series_configs(
+        run.checks, dataset_run=run.dataset_id is not None, series=dataset_runs.series_facts(series)
+    )
     stored = (await baselines_service.current_for(session, [series_id])).get(series_id)
     layers = await corrections.approved_layers(session, series_id, version, *window)
     session.expunge(series)

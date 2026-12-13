@@ -25,9 +25,9 @@ from tabayyun import plugins as plugin_ids
 from tabayyun.authz.scope import Scope
 from tabayyun.db import for_org
 from tabayyun.db.models import CheckSuite, Dataset, Run
-from tabayyun.plugins.manifest import ParamError, validate_params
+from tabayyun.plugins.manifest import validate_params
 from tabayyun.plugins.registry import Registry
-from tabayyun.services import dataset_runs
+from tabayyun.services import dataset_runs, suite_rules, suite_yaml
 from tabayyun.services import datasets as datasets_service
 from tabayyun.services import runs as runs_service
 from tabayyun.services.pagination import decode_keyset, encode_keyset
@@ -35,6 +35,7 @@ from tabayyun.services.pagination import decode_keyset, encode_keyset
 log = structlog.get_logger()
 
 MAX_NAME = 256
+MAX_SCHEDULE = 256
 # Successive firings of a schedule must be at least this far apart.
 MIN_INTERVAL = timedelta(minutes=5)
 DAY_MINUTES = 24 * 60
@@ -43,12 +44,22 @@ ACTIVE_STATUSES = ("queued", "running")
 
 
 class SuiteError(ValueError):
-    """A suite field the request must change (422)."""
+    """A suite field the request must change (422).
 
-    def __init__(self, field: str, message: str) -> None:
+    `field` and `message` are what the JSON API answers. `place` says where in the suite's
+    JSON form the trouble is (`checks[1].rules[0].where.unit`; the field itself when not
+    given) and `detail` what is wrong there without naming the place again; the YAML routes
+    (spec 047) answer with those two.
+    """
+
+    def __init__(
+        self, field: str, message: str, *, place: str | None = None, detail: str | None = None
+    ) -> None:
         super().__init__(f"{field}: {message}")
         self.field = field
         self.message = message
+        self.place = place or field
+        self.detail = detail or message
 
 
 class SuiteNameTakenError(Exception):
@@ -69,6 +80,7 @@ class Threshold:
     note: str | None
 
 
+SERIES_SCOPE = "series"
 BUILTIN = "builtin"
 PLUGIN = "plugin"
 NO_PLUGINS = Registry()
@@ -89,10 +101,13 @@ def default_checks() -> list[dict[str, Any]]:
 
 
 def validate_name(name: str) -> str:
-    """The trimmed name, 1 to 256 characters."""
+    """The trimmed name, 1 to 256 characters, without a NUL character (the database cannot
+    store one)."""
     name = name.strip()
     if not 1 <= len(name) <= MAX_NAME:
         raise SuiteError("name", f"must be 1 to {MAX_NAME} characters")
+    if "\x00" in name:
+        raise SuiteError("name", "must not contain a NUL character")
     return name
 
 
@@ -101,6 +116,9 @@ def validate_schedule(schedule: str | None) -> str | None:
     if schedule is None:
         return None
     schedule = " ".join(schedule.split())
+    if len(schedule) > MAX_SCHEDULE:
+        # Also keeps the suite's head within what `suite_yaml.HEAD_BYTES` leaves for it.
+        raise SuiteError("schedule", f"must be at most {MAX_SCHEDULE} characters")
     if len(schedule.split(" ")) != 5 or not croniter.is_valid(schedule):
         raise SuiteError("schedule", "must be a cron expression of five fields, for example `5 * * * *`")
     try:
@@ -128,45 +146,103 @@ def _shortest_gap(schedule: str) -> timedelta:
     return timedelta(minutes=min(gaps))
 
 
+def _rule_error(check_id: str, place: str, rule_place: str, message: str) -> SuiteError:
+    """A 422 for a rule: the JSON API's message names the check and the rule
+    (`` `tby.spikes` rules[0].where.unit: … ``), `place` is the whole path."""
+    return SuiteError(
+        "checks", f"`{check_id}` {rule_place}: {message}", place=f"{place}.{rule_place}", detail=message
+    )
+
+
+def _validated_rules(
+    check: dict[str, Any], info: dict[str, Any], params: dict[str, Any], plugins: Registry, place: str
+) -> list[dict[str, Any]]:
+    """A check's rules as stored (spec 047): their shape, parameter names the check has, and
+    each rule's merged parameters (the check's `params` overlaid with the rule's) accepted by
+    the core, or for a plugin check by its manifest. Not allowed on a check across series."""
+    check_id = check["id"]
+    if check.get("rules") and info["scope"] != SERIES_SCOPE:
+        raise _rule_error(
+            check_id, place, "rules", "rules are not allowed on a check across the series of a group"
+        )
+    try:
+        rules = suite_rules.normalise(check.get("rules"))
+    except suite_rules.RuleError as exc:
+        raise _rule_error(check_id, place, exc.place, exc.message) from exc
+    found = plugins.find(check_id)
+    for index, rule in enumerate(rules):
+        if "params" not in rule:
+            continue
+        here = f"rules[{index}].params"
+        unknown = sorted(set(rule["params"]) - set(info["defaults"]))
+        if unknown:
+            name = unknown[0]
+            raise _rule_error(
+                check_id, place, f"{here}.{name[:64]}", f"`{check_id}` has no parameter `{name[:64]}`"
+            )
+        merged = {**params, **rule["params"]}
+        try:
+            if found is not None:
+                validate_params(found[1], merged)
+            else:
+                core.validate_configs([{"id": check_id, "params": merged}])
+        except ValueError as exc:  # the core's refusal, or a ParamError of the manifest
+            raise _rule_error(check_id, place, here, str(exc)) from exc
+    return rules
+
+
 def validate_checks(checks: Sequence[dict[str, Any]], plugins: Registry = NO_PLUGINS) -> list[dict[str, Any]]:
-    """The checks as stored: known ids, each once, parameters the check has and accepts.
-    Built-in checks are validated by the core, plugin checks against their manifest."""
+    """The checks as stored: known ids, each once, parameters the check has and accepts, and
+    rules per series (spec 047; stored only for a check that has some). Built-in checks are
+    validated by the core, plugin checks against their manifest. Every `SuiteError` carries
+    the place of the trouble (`checks[1].params.t`)."""
     known = catalogue(plugins)
     if not checks:
         raise SuiteError("checks", "a suite needs at least one check")
     stored: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for check in checks:
+    for index, check in enumerate(checks):
+        place = f"checks[{index}]"
         check_id = check["id"]
         info = known.get(check_id)
         if info is None:
             if plugin_ids.is_plugin_id(check_id):
-                raise SuiteError("checks", f"plugin check `{check_id}` is not installed")
-            raise SuiteError("checks", f"unknown check `{check_id}`")
+                raise SuiteError("checks", f"plugin check `{check_id}` is not installed", place=f"{place}.id")
+            raise SuiteError("checks", f"unknown check `{check_id}`", place=f"{place}.id")
         if check_id in seen:
-            raise SuiteError("checks", f"`{check_id}` is listed twice")
+            raise SuiteError("checks", f"`{check_id}` is listed twice", place=f"{place}.id")
         seen.add(check_id)
         params = check.get("params") or {}
         unknown = sorted(set(params) - set(info["defaults"]))
         if unknown:
-            raise SuiteError("checks", f"`{check_id}` has no parameter `{unknown[0]}`")
+            raise SuiteError(
+                "checks",
+                f"`{check_id}` has no parameter `{unknown[0]}`",
+                place=f"{place}.params.{unknown[0][:64]}",
+            )
         found = plugins.find(check_id)
-        if found is not None:
-            try:
+        try:
+            if found is not None:
                 validate_params(found[1], params)
-            except ParamError as exc:
-                raise SuiteError("checks", str(exc)) from exc
-        stored.append({"id": check_id, "enabled": bool(check.get("enabled", True)), "params": params})
+            else:
+                # The core builds the check, enabled or not: a disabled one may be switched
+                # on later. It knows the built-in checks only.
+                core.validate_configs([{"id": check_id, "params": params or None}])
+        except ValueError as exc:  # the core's refusal, or a ParamError of the manifest
+            raise SuiteError("checks", str(exc), place=f"{place}.params") from exc
+        item = {"id": check_id, "enabled": bool(check.get("enabled", True)), "params": params}
+        rules = _validated_rules(check, info, params, plugins, place)
+        if rules:
+            item["rules"] = rules
+        stored.append(item)
     if not any(c["enabled"] for c in stored):
         # A run with every check off would succeed with no findings and say nothing ran.
         raise SuiteError("checks", "at least one check must be switched on")
-    try:
-        # The core builds every check, enabled or not: a disabled one may be switched on later.
-        # It knows the built-in checks only.
-        builtin = plugin_ids.builtin_only(stored) or []
-        core.validate_configs([{"id": c["id"], "params": c["params"] or None} for c in builtin])
-    except ValueError as exc:
-        raise SuiteError("checks", str(exc)) from exc
+    if not suite_yaml.checks_fit(stored):
+        # One limit for both notations: a suite stored through JSON must be readable back
+        # from its own YAML form.
+        limit = (suite_yaml.MAX_BYTES - suite_yaml.HEAD_BYTES) // 1024
+        raise SuiteError("checks", f"are larger than {limit} KiB written as YAML: use fewer or shorter rules")
     return stored
 
 
@@ -329,6 +405,116 @@ async def patch_suite(
 
 def _plain(value: Any) -> Any:
     return str(value) if isinstance(value, uuid.UUID) else value
+
+
+# The YAML form (spec 047)
+
+
+async def _dataset_named(
+    session: AsyncSession, scope: Scope, name: str, *, current: uuid.UUID | None = None
+) -> uuid.UUID:
+    """The id of the workspace's dataset with this name. Dataset names are not unique: when
+    several carry the name, the suite's `current` dataset is taken if it is one of them (so
+    that saving an export changes nothing), else the document is refused.
+
+    Raises:
+        SuiteError: no dataset of that name, or several.
+    """
+    in_workspace = Dataset.workspace_id == scope.workspace_id
+    if current is not None:
+        kept = await session.scalar(select(Dataset.name).where(Dataset.id == current, in_workspace))
+        if kept == name:
+            return current
+    ids = list(await session.scalars(select(Dataset.id).where(in_workspace, Dataset.name == name).limit(2)))
+    shown = name if len(name) <= 80 else f"{name[:80]}…"
+    if not ids:
+        raise SuiteError("dataset_id", f"no dataset named `{shown}`")
+    if len(ids) > 1:
+        raise SuiteError("dataset_id", f"several datasets are named `{shown}`; give them distinct names")
+    return ids[0]
+
+
+async def create_from_document(
+    session: AsyncSession,
+    scope: Scope,
+    doc: suite_yaml.SuiteDocument,
+    *,
+    now: datetime,
+    plugins: Registry = NO_PLUGINS,
+) -> CheckSuite:
+    """Store a new suite from a parsed YAML document: `create_suite` with the dataset looked
+    up by name. Nothing is stored when anything is refused.
+
+    Raises SuiteError (422) or SuiteNameTakenError (409).
+    """
+    # The fields are validated before the dataset is looked up, as `create_suite` does.
+    validate_name(doc.name)
+    validate_schedule(doc.schedule)
+    validate_checks(doc.checks, plugins)
+    if doc.dataset is None:
+        raise SuiteError("dataset_id", "is required: the name of a dataset of the workspace")
+    dataset_id = await _dataset_named(session, scope, doc.dataset)
+    return await create_suite(
+        session,
+        scope,
+        name=doc.name,
+        dataset_id=dataset_id,
+        schedule=doc.schedule,
+        enabled=doc.enabled,
+        checks=doc.checks,
+        now=now,
+        plugins=plugins,
+    )
+
+
+async def replace_from_document(
+    session: AsyncSession,
+    scope: Scope,
+    suite: CheckSuite,
+    doc: suite_yaml.SuiteDocument,
+    *,
+    now: datetime,
+    plugins: Registry = NO_PLUGINS,
+) -> dict[str, Any]:
+    """Replace the suite's name, dataset, schedule, switch and checks with the document's, as
+    one `patch_suite`. A document without `dataset` keeps the suite's dataset (the export of
+    a suite whose dataset was deleted has none). Returns what changed, for the audit log; a
+    document that changes nothing leaves the suite as it was, `updated_at` included.
+
+    Raises SuiteError (422) or SuiteNameTakenError (409).
+    """
+    changes: dict[str, Any] = {
+        "name": doc.name,
+        "schedule": doc.schedule,
+        "enabled": doc.enabled,
+        "checks": doc.checks,
+    }
+    validate_name(doc.name)
+    validate_schedule(doc.schedule)
+    validate_checks(doc.checks, plugins)
+    if doc.dataset is not None:
+        changes["dataset_id"] = await _dataset_named(session, scope, doc.dataset, current=suite.dataset_id)
+    updated_at = suite.updated_at
+    changed = await patch_suite(session, scope, suite, changes, now=now, plugins=plugins)
+    if not changed:
+        suite.updated_at = updated_at
+        await session.flush()
+    return changed
+
+
+async def export_yaml(session: AsyncSession, suite: CheckSuite, plugins: Registry = NO_PLUGINS) -> str:
+    """The suite's YAML form (spec 047). A check the core no longer ships is left out, as in
+    the suite's JSON answer; a plugin check is written whether its plugin is installed here
+    or not."""
+    known = catalogue(plugins)
+    names = await dataset_names(session, [suite.dataset_id] if suite.dataset_id is not None else [])
+    return suite_yaml.export(
+        name=suite.name,
+        dataset=names.get(suite.dataset_id) if suite.dataset_id is not None else None,
+        schedule=suite.schedule,
+        enabled=suite.enabled,
+        checks=[c for c in suite.checks if c["id"] in known or plugin_ids.is_plugin_id(c["id"])],
+    )
 
 
 async def delete_suite(session: AsyncSession, suite: CheckSuite) -> None:

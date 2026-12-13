@@ -628,40 +628,61 @@ def run_checks(
     *,
     window: tuple[int, int],
     now_ns: int,
+    series_params: Mapping[str, Mapping[str, Mapping[str, Any] | None]] | None = None,
 ) -> Outcome:
     """Run the plugin checks `[{id, params}]` on every series; blocking, never raises for
     what a plugin does.
 
     One child per plugin: its checks and the series go through it one after the other. A
     check that fails on a series is listed under that series' `skipped`; the others go on.
+
+    `series_params` holds what a suite's rules decided (spec 047), by check id and series
+    id: the overrides the check gets on that series instead of its `params`, or None when
+    the check does not run there. Such a series is not sent to the child for that check and
+    is not listed as skipped. A check or series without an entry runs with the check's
+    `params`.
     """
     outcome = Outcome()
+    decided = series_params or {}
 
     def skip(series_id: str, check_id: str, reason: str) -> None:
         outcome.skipped.setdefault(series_id, []).append({"check": check_id, "reason": reason})
 
-    by_plugin: dict[str, list[tuple[Plugin, PluginCheck, dict[str, Any]]]] = {}
+    def left_out(check_id: str, series_id: str) -> bool:
+        per_series = decided.get(check_id) or {}
+        return series_id in per_series and per_series[series_id] is None
+
+    by_plugin: dict[str, list[tuple[Plugin, PluginCheck, dict[str, dict[str, Any]]]]] = {}
     for config in checks:
         check_id = str(config["id"])
         found = deps.registry.find(check_id)
         if found is None:
             for s in series:
-                skip(s.id, check_id, NOT_INSTALLED)
+                if not left_out(check_id, s.id):
+                    skip(s.id, check_id, NOT_INSTALLED)
             continue
         plugin, check = found
-        try:
-            params = merged_params(check, config.get("params"))
-        except ParamError as exc:
-            # The manifest here differs from the one the suite was validated against.
-            for s in series:
+        # The parameters per series; a series whose parameters the manifest here does not
+        # take (it differs from the one the suite was validated against) is skipped.
+        params_by_series: dict[str, dict[str, Any]] = {}
+        for s in series:
+            if left_out(check_id, s.id):
+                continue
+            overrides = (decided.get(check_id) or {}).get(s.id, config.get("params"))
+            try:
+                params_by_series[s.id] = dict(merged_params(check, overrides))
+            except ParamError as exc:
                 skip(s.id, check_id, _reason(f"invalid parameters: {exc}"))
-            continue
-        by_plugin.setdefault(plugin.id, []).append((plugin, check, dict(params)))
+        if params_by_series:
+            by_plugin.setdefault(plugin.id, []).append((plugin, check, params_by_series))
 
     for jobs in by_plugin.values():
         with PluginSession(jobs[0][0], deps.config) as session:
-            for _, check, params in jobs:
+            for _, check, params_by_series in jobs:
                 for s in series:
+                    params = params_by_series.get(s.id)
+                    if params is None:
+                        continue
                     context = {
                         "series": s.info,
                         "window": {"start": window[0], "end": window[1]},

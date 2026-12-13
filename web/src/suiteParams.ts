@@ -1,6 +1,6 @@
 // The check part of the suite form (spec 027) as plain data: what the inputs hold, and the
 // checks the API gets from them. Only parameters the user set become overrides.
-import type { CatalogueCheck, SuiteCheckInput } from "./suites";
+import type { CatalogueCheck, RuleWhere, SuiteCheckInput, SuiteRule } from "./suites";
 
 /** How a parameter is edited, from its default: numbers, text and switches have their own
  * input; lists, objects and parameters decided at run time (a null default) are JSON text. */
@@ -17,7 +17,14 @@ export function paramKind(defaultValue: unknown): ParamKind {
 /** One check in the form: its switch, and per parameter the input's text (empty = use the
  * default) or the checkbox's state. `pinned` names the switches the stored suite sets
  * explicitly: they stay overrides even where they equal the default. */
-export type CheckDraft = { enabled: boolean; values: Record<string, string | boolean>; pinned?: string[] };
+export type CheckDraft = {
+  enabled: boolean;
+  values: Record<string, string | boolean>;
+  pinned?: string[];
+  /** The stored check's rules per series (spec 047). The form does not edit them (the
+   * suite's YAML does); it carries them, so that saving the form keeps them. */
+  rules?: SuiteRule[];
+};
 export type ChecksDraft = Record<string, CheckDraft>;
 
 /** The text an input shows for a stored or default value. */
@@ -43,7 +50,7 @@ export function draftOf(catalogue: CatalogueCheck[], checks: SuiteCheckInput[] |
       } else values[param] = valueText(override);
     }
     const enabled = checks === null ? info.origin !== "plugin" : (stored?.enabled ?? false);
-    draft[info.id] = { enabled, values, pinned };
+    draft[info.id] = stored?.rules?.length ? { enabled, values, pinned, rules: stored.rules } : { enabled, values, pinned };
   }
   return draft;
 }
@@ -85,7 +92,35 @@ export function checksOf(catalogue: CatalogueCheck[], draft: ChecksDraft): { che
         }
       }
     }
-    checks.push({ id: info.id, enabled: on, params });
+    const rules = entry?.rules ?? [];
+    checks.push(rules.length > 0 ? { id: info.id, enabled: on, params, rules } : { id: info.id, enabled: on, params });
   }
   return { checks, errors };
+}
+
+/** "a", "a or b", "a, b or c". */
+function oneOf(values: string[]): string {
+  if (values.length <= 1) return values.join("");
+  return `${values.slice(0, -1).join(", ")} or ${values[values.length - 1]}`;
+}
+
+/** A rule's conditions in words: "name is feeder-*, unit is kW or MW". */
+export function whereText(where: RuleWhere): string {
+  const parts: string[] = [];
+  if (where.name !== undefined) parts.push(`name is ${where.name}`);
+  if (where.unit?.length) parts.push(`unit is ${oneOf(where.unit)}`);
+  if (where.kind?.length) parts.push(`kind is ${oneOf(where.kind)}`);
+  for (const [key, value] of Object.entries(where.metadata ?? {})) parts.push(`${key} is ${valueText(value)}`);
+  return parts.join(", ");
+}
+
+/** A rule as one line (spec 047): "where name is feeder-*, unit is kW or MW: threshold 8",
+ * "where kind is status: not run". */
+export function ruleText(rule: SuiteRule): string {
+  const decision = rule.skip
+    ? "not run"
+    : Object.entries(rule.params ?? {})
+        .map(([param, value]) => `${param} ${valueText(value)}`)
+        .join(", ");
+  return `where ${whereText(rule.where)}: ${decision}`;
 }

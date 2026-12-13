@@ -103,6 +103,7 @@ def run_checks_multi(
     ingest_col: str | None = None,
     profiles: dict[str, dict[str, Any]] | None = None,
     extra_findings: dict[str, list[dict[str, Any]]] | None = None,
+    series_configs: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Run checks on several series and cross-series checks on their groups (spec 008).
 
@@ -128,6 +129,12 @@ def run_checks_multi(
     "summary", "evidence"}``. They are added to that series' findings before it is scored; a
     ``check_id`` that does not start with ``plugin.`` or a series without a table raises
     ``ValueError``.
+
+    ``series_configs`` maps series id to a list of ``{"id", "params", "enabled"}`` (spec 047):
+    a series listed there runs the single-series checks of its list (an empty list: none)
+    instead of those in ``configs``; cross-series checks always come from ``configs``. An
+    entry for a series without a table, or one naming a cross-series check, raises
+    ``ValueError``.
     """
     return json.loads(
         _native.run_checks_multi(
@@ -144,6 +151,7 @@ def run_checks_multi(
             ingest_col,
             None if profiles is None else json.dumps(profiles),
             None if not extra_findings else json.dumps(extra_findings),
+            None if not series_configs else json.dumps(series_configs),
         )
     )
 

@@ -529,6 +529,14 @@ ROUTES = [
     ("PATCH", "/api/suites/{suite_id}", "suite", {"name": "renamed"}),
     ("DELETE", "/api/suites/{suite_id}", "suite", None),
     ("POST", "/api/suites/{suite_id}/runs", "suite", None),
+    # Spec 047: a suite's YAML form.
+    ("GET", "/api/suites/{suite_id}/yaml", "suite", None),
+    (
+        "PUT",
+        "/api/suites/{suite_id}/yaml",
+        "suite",
+        {"yaml": "suite: taken over\nchecks:\n  - check: tby.spikes\n"},
+    ),
     # Spec 028: baselines of a series.
     ("GET", "/api/series/{series_id}/baselines", "series", None),
     ("POST", "/api/series/{series_id}/baselines", "series", None),

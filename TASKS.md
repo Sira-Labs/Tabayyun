@@ -424,7 +424,28 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Open: not run in the published image, on aarch64, or on a kernel below Landlock
         ABI 7; no time budget for all plugin checks of one run (the reaper's 30 minutes
         apply); a changed plugin needs API and worker restarted; staging has no plugin worker.
-- [ ] **Spec 047, YAML check DSL** (S13-1, second half): tier 1 of ADR-0009. Next.
+- [x] **Spec 047, suites as YAML with rules per series** (S13-1, second half; 12 Dec 2026).
+      S13-1 is complete with it.
+      - YAML is a second notation of the suite, not a language: no new check ids, no
+        expressions, nothing is executed. That is tier 1 of ADR-0009, so no new ADR.
+      - Rules are resolved per series in the API and handed to the core as whole check
+        lists per series (`series_configs`); the core stays ignorant of rules. Rules are
+        refused on group-scope checks.
+      - The YAML guard of the plugin manifests (no anchors, merge keys, tags, duplicate
+        keys) moved to `tabayyun.yamlguard` and guards suite documents too.
+      - Globs know `*` and `?` only and never become a regex; `unit` and `kind` are stored
+        as lists; `rules` is stored only on checks that have some, so no migration.
+      - `stats.rules[].rule` counts from 0 like the error places; the web shows it from 1.
+      - A document names its dataset by name; names are not unique, so an ambiguous name is
+        422 unless one match is the suite's current dataset.
+      - The spec's first example said `threshold` for `tby.spikes`; the parameter is `t`.
+        Corrected in the spec, reason in its notes.
+      - Open: the form keeps rules but cannot edit them (YAML only); not tried in a real
+        browser, with the scheduler, or on a separate plugin worker; the export's quoting
+        was tested against PyYAML only. The full database suite ran before the last two
+        small edits (glob fast path, resolution in a thread); 474 tests of the touched
+        areas ran after them, CI runs the rest.
+- [ ] **S13-2, reports.** Next.
 
 ## Later sprints
 

@@ -22,10 +22,23 @@ All notable changes to this project are documented here. The format follows
   `deploy/examples/plugins/example`.
 - Compose: a `plugin-worker` service behind the `plugins` profile, with its own memory, CPU
   and process limits.
+- **Rules per series and suites as YAML (spec 047, ADR-0009 tier 1):** a check in a suite
+  can carry rules ("where the name matches `feeder-*` and the unit is kW or MW, use `t: 8`;
+  where the kind is status, do not run it"); a run and a re-scoring resolve them per series,
+  the first matching rule wins, and the run report says how many series each rule decided.
+  The whole suite has a YAML form: `GET`/`PUT /api/suites/{id}/yaml`,
+  `POST /api/suites/yaml`, and a YAML section on the suite's page with Copy, Edit and Save.
+  A refused document answers 422 with the place (`checks[1].for_each[0].where.unit`).
+  Rules apply to plugin checks too. Reference: `docs/suites-yaml.md`.
 
 ### Changed
 - The default `worker` service names its queues; a suite's checks in the API carry `origin`
   and `installed`.
+- A suite's checks in the API carry `rules`; a suite name with a NUL character is refused;
+  a schedule is at most 256 characters, and checks that take more than 248 KiB written as
+  YAML are refused, so every stored suite can be saved again from its YAML form;
+  a plugin check whose parameters the worker's manifest refuses for one series is skipped
+  for that series only.
 
 ## [0.6.0] - 2026-12-08
 

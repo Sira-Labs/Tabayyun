@@ -91,6 +91,12 @@ function CheckField({ check, draft, errors, onChange }: CheckProps) {
           {check.dimension && ` Its findings count on ${check.dimension}.`}
         </p>
       )}
+      {draft.rules && draft.rules.length > 0 && (
+        <p className={`mt-1 text-sm ${mutedClass}`}>
+          {draft.rules.length === 1 ? "1 rule per series" : `${draft.rules.length} rules per series`}. Saving this form keeps{" "}
+          {draft.rules.length === 1 ? "it" : "them"}; edit {draft.rules.length === 1 ? "it" : "them"} in the suite's YAML.
+        </p>
+      )}
       {draft.enabled && params.length > 0 && (
         <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {params.map((param) => (

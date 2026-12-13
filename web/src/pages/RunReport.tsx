@@ -9,7 +9,7 @@ import { FindingsTimeline } from "../components/FindingsTimeline";
 import { useRunPolling } from "../hooks/useRunPolling";
 import { formatDuration, formatLocalTime, formatNumber, severityRank } from "../format";
 import { formatSpan, formatStep } from "../timeline";
-import type { Finding, Run, SkippedCheck } from "../types";
+import type { Finding, RuleCount, Run, SkippedCheck } from "../types";
 
 const PROGRESS_TEXT: Record<string, string> = {
   queued: "Waiting for a worker to pick up the run…",
@@ -338,6 +338,16 @@ function Header({ run }: { run: Run }) {
   );
 }
 
+/** What a suite's rules per series decided in the run (spec 047), one line per rule:
+ * "rule 1 on 12 series", and for a rule that matched nothing "rule 2 matched no series". */
+export function ruleLines(rules: RuleCount[]): { key: string; check: string; text: string }[] {
+  return rules.map((r) => {
+    const rule = `rule ${r.rule + 1}`;
+    const text = r.series === 0 ? `${rule} matched no series` : `${rule} on ${r.series} series${r.skip ? " (not run there)" : ""}`;
+    return { key: `${r.check} ${r.rule}`, check: r.check, text };
+  });
+}
+
 /** `/runs/$runId`: polls until the run is terminal, then shows the report. */
 export function RunReport() {
   const { runId } = useParams({ from: "/_app/runs/$runId" });
@@ -357,6 +367,7 @@ export function RunReport() {
   }
   const data = run.data;
   const skipped = data.stats.skipped_checks ?? [];
+  const rules = data.stats.rules ?? [];
 
   return (
     <article className="space-y-6">
@@ -395,6 +406,20 @@ export function RunReport() {
                   <li key={`${line.check} ${line.text}`}>
                     <span className="font-mono text-xs">{line.check}</span> {line.text}
                     {line.series > 1 && ` (${line.series} series)`}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {rules.length > 0 && (
+            <section aria-labelledby="rules-heading" className="space-y-2">
+              <h2 id="rules-heading" className="text-base font-semibold">
+                Rules per series
+              </h2>
+              <ul className="list-disc pl-5 text-sm">
+                {ruleLines(rules).map((line) => (
+                  <li key={line.key}>
+                    <span className="font-mono text-xs">{line.check}</span>: {line.text}
                   </li>
                 ))}
               </ul>

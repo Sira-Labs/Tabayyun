@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from tabayyun.plugins import PLUGIN_PREFIX
+from tabayyun.yamlguard import YamlGuardError, plain_yaml
 
 MANIFEST_NAME = "plugin.yaml"
 MAX_MANIFEST_BYTES = 64 * 1024
@@ -179,43 +180,17 @@ def _check(raw: object, plugin_id: str, directory: Path, index: int) -> PluginCh
 
 
 def _plain_yaml(text: bytes) -> None:
-    """Refuse what a manifest never needs before anything is built from it: anchors and
-    aliases (a few lines of nested merges of aliases grow to gigabytes when the loader
-    expands them, and the size limit of the file does not bound that), merge keys,
-    explicit tags, and a key given twice in one mapping.
+    """The guard of `tabayyun.yamlguard` (anchors, aliases, merge keys, tags, a key given
+    twice), with the manifest's name in front of the message.
 
     Raises:
         ManifestError: the construct that is not allowed, with its line.
         yaml.YAMLError: the text is not YAML.
     """
-    for event in yaml.parse(text, Loader=yaml.SafeLoader):
-        line = event.start_mark.line + 1 if event.start_mark is not None else 0
-        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
-            raise ManifestError(f"{MANIFEST_NAME} line {line}: anchors and aliases are not allowed")
-        if getattr(event, "tag", None) is not None:
-            raise ManifestError(f"{MANIFEST_NAME} line {line}: tags are not allowed")
-        if isinstance(event, yaml.ScalarEvent) and event.value == "<<" and event.implicit[0]:
-            raise ManifestError(f"{MANIFEST_NAME} line {line}: merge keys are not allowed")
-    _unique_keys(yaml.compose(text, Loader=yaml.SafeLoader))
-
-
-def _unique_keys(node: yaml.Node | None) -> None:
-    """Refuse a mapping that names a key twice, at any depth: the loader would keep the last
-    value without a word. Called after aliases are refused, so the tree is finite."""
-    stack = [node] if node is not None else []
-    while stack:
-        current = stack.pop()
-        if isinstance(current, yaml.MappingNode):
-            seen: set[str] = set()
-            for key, value in current.value:
-                if isinstance(key, yaml.ScalarNode):
-                    if key.value in seen:
-                        line = key.start_mark.line + 1
-                        raise ManifestError(f"{MANIFEST_NAME} line {line}: key `{key.value}` is given twice")
-                    seen.add(key.value)
-                stack.extend((key, value))
-        elif isinstance(current, yaml.SequenceNode):
-            stack.extend(current.value)
+    try:
+        plain_yaml(text)
+    except YamlGuardError as exc:
+        raise ManifestError(f"{MANIFEST_NAME} {exc}") from exc
 
 
 def parse_manifest(text: bytes, directory: Path) -> Plugin:
