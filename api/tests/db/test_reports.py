@@ -18,6 +18,7 @@ from fake_smtp import smtp  # noqa: F401  (fixture)
 from tabayyun.db import for_org
 from tabayyun.db.models import DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID, Report, ReportIssue
 from tabayyun.mail import MailError, SmtpConfig
+from tabayyun.services import overview as overview_service
 from tabayyun.services import report_csv, report_pdf, reports
 
 # A fixed clock for what the services are given: a Monday, ten past midnight UTC.
@@ -430,6 +431,27 @@ async def test_an_issue_made_now_holds_the_overview_and_the_series(admin_env):
     [event] = admin_env.events("report.issue_created")
     assert event.details == {"issue_id": issue["id"], "trigger": "manual", "mail_queued": False}
     assert admin_env.scalar("SELECT created_by FROM report_issues") is not None
+
+
+async def test_the_summary_and_the_series_come_from_one_read_of_the_scores(admin_env, monkeypatch):
+    """A rescoring that commits while an issue is made must not split its two parts."""
+    reads = []
+    read = overview_service.latest_scores
+
+    async def counted(*args, **kwargs):
+        reads.append(args[2:])
+        return await read(*args, **kwargs)
+
+    monkeypatch.setattr(overview_service, "latest_scores", counted)
+    async with admin_env.client() as c:
+        world = World(admin_env, c)
+        await seeded(world, yesterday())
+        report = await world.report()
+        r = await c.post(f"/api/reports/{report['id']}/issues", json={"send": False})
+        assert r.status_code == 201, r.text
+        content = r.json()["content"]
+    assert len(reads) == 1
+    assert content["overview"]["series"]["scored"] == content["series"]["total"] == 3
 
 
 async def test_filters_narrow_the_issue(admin_env):

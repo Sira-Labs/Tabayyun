@@ -106,6 +106,26 @@ describe("reports.form (new)", () => {
     expect(screen.getByLabelText("Name").getAttribute("aria-describedby")).toBe("report-name-error");
   });
 
+  it("drops a field's error when the field is changed, and keeps the others", async () => {
+    stubFetch(backend(refusal("name_taken", 409)).route, asRole("admin"));
+    const user = userEvent.setup();
+    renderApp("/reports/new");
+    const schedule = await screen.findByLabelText("Schedule (cron, UTC, at most once a day)");
+    await user.type(schedule, "0 6 * *");
+    await user.click(screen.getByRole("button", { name: "Create report" }));
+    expect(await screen.findByText("Give the report a name.")).toBeTruthy();
+    await user.type(screen.getByLabelText("Name"), "Weekly");
+    expect(screen.queryByText("Give the report a name.")).toBeNull();
+    expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).toBeNull();
+    expect(screen.getByText("A schedule has five fields: minute, hour, day of month, month, weekday.")).toBeTruthy();
+    // The API's refusal goes the same way once the name is changed.
+    await user.type(schedule, " *");
+    await user.click(screen.getByRole("button", { name: "Create report" }));
+    expect(await screen.findByText("A report with this name already exists.")).toBeTruthy();
+    await user.type(screen.getByLabelText("Name"), " 2");
+    expect(screen.queryByText("A report with this name already exists.")).toBeNull();
+  });
+
   it("checks the name, the five fields and the ten recipients before it asks the API", async () => {
     const { route, sent } = backend();
     stubFetch(route, asRole("admin"));

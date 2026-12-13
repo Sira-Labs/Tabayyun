@@ -456,10 +456,14 @@ async def _finding_counts(
 
 
 async def _series_rows(
-    session: AsyncSession, scope: Scope, filters: overview_service.Filters, start: date, end: date
+    session: AsyncSession,
+    scope: Scope,
+    filters: overview_service.Filters,
+    latest: Sequence[overview_service.Latest],
+    start: date,
+    end: date,
 ) -> dict[str, Any]:
-    """`series` of a content: each scored series' newest day in the window."""
-    latest = await overview_service.latest_scores(session, scope, filters, start, end)
+    """`series` of a content: each scored series' newest day in the window, from `latest`."""
     listed = rank_rows(latest)
     described = {
         sid: (name, asset, unit, source)
@@ -499,13 +503,18 @@ async def build_content(session: AsyncSession, report: Report, *, now: datetime)
         name = await session.scalar(select(Source.name).where(Source.id == report.source_id))
         source = {"id": str(report.source_id), "name": name}
     workspace = await session.scalar(select(Workspace.name).where(Workspace.id == report.workspace_id))
+    # Read once and used for both parts: a rescoring that commits while the issue is made
+    # must not leave the summary and the series rows telling different scores.
+    latest = await overview_service.latest_scores(session, scope, filters, start, end)
     return {
         "version": CONTENT_VERSION,
         "report": {"name": report.name, "days": report.days, "asset": report.asset, "source": source},
         "workspace": workspace,
         "generated_at": _json_ready(now.replace(microsecond=0)),
-        "overview": _json_ready(await overview_service.overview(session, scope, filters, today=end)),
-        "series": await _series_rows(session, scope, filters, start, end),
+        "overview": _json_ready(
+            await overview_service.overview(session, scope, filters, today=end, latest=latest)
+        ),
+        "series": await _series_rows(session, scope, filters, latest, start, end),
     }
 
 

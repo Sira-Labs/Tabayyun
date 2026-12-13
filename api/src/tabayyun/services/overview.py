@@ -303,10 +303,19 @@ async def _sources(session: AsyncSession, scope: Scope) -> list[dict[str, Any]]:
     ]
 
 
-async def overview(session: AsyncSession, scope: Scope, filters: Filters, *, today: date) -> dict[str, Any]:
-    """The overview of the workspace for the window that ends `today`."""
+async def overview(
+    session: AsyncSession,
+    scope: Scope,
+    filters: Filters,
+    *,
+    today: date,
+    latest: Sequence[Latest] | None = None,
+) -> dict[str, Any]:
+    """The overview of the workspace for the window that ends `today`. A caller that also
+    lists the series itself passes the `latest` scores it read, so both tell the same."""
     start, end = window_of(filters.days, today)
-    latest = await latest_scores(session, scope, filters, start, end)
+    if latest is None:
+        latest = await latest_scores(session, scope, filters, start, end)
     n_worst, worst = rank_worst(latest)
     total = await session.scalar(
         select(func.count()).select_from(Series).where(*series_filter(scope, filters))

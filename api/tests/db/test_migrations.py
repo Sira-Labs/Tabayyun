@@ -1,5 +1,5 @@
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from alembic.runtime.migration import MigrationContext
@@ -1670,15 +1670,20 @@ def test_0028_adds_reports_and_downgrades(db_url, fresh_schema):
         refused(name="WEEKLY")
         refused(name="x" * 121)
         refused(name="")
-        with pytest.raises(IntegrityError), engine.begin() as conn:
-            conn.execute(
-                text(
-                    "INSERT INTO report_issues (org_id, workspace_id, id, report_id, trigger, window_start, "
-                    "window_end, content, mail_status) VALUES (:o, :w, gen_random_uuid(), :r, 'cron', "
-                    "'2026-12-07', '2026-12-13', '{}', 'none')"
-                ),
-                {"o": DEFAULT_ORG_ID, "w": DEFAULT_WORKSPACE_ID, "r": report},
-            )
+        issue = (
+            "INSERT INTO report_issues (org_id, workspace_id, id, report_id, trigger, window_start, "
+            "window_end, content, mail_status) VALUES (:o, :w, gen_random_uuid(), :r, :trigger, "
+            ":start, :end, '{}', 'none')"
+        )
+        week = {"start": date(2026, 12, 7), "end": date(2026, 12, 13)}
+        for constraint, odd in (
+            ("ck_report_issues_trigger", {"trigger": "cron", **week}),
+            ("ck_report_issues_window", {"trigger": "schedule", "start": week["end"], "end": week["start"]}),
+        ):
+            with pytest.raises(IntegrityError, match=constraint), engine.begin() as conn:
+                conn.execute(
+                    text(issue), {"o": DEFAULT_ORG_ID, "w": DEFAULT_WORKSPACE_ID, "r": report, **odd}
+                )
         claim = text("SELECT report_id, org_id, workspace_id FROM tabayyun_claim_due_reports(:now)")
         with engine.begin() as conn:
             early = datetime(2026, 12, 14, 5, 59, tzinfo=UTC)
