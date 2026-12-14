@@ -3,6 +3,7 @@ import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
 import { render } from "@testing-library/react";
 import { vi } from "vitest";
 import { makeRouter } from "../router";
+import { track } from "./settle";
 import type { Me } from "../auth";
 import type { Run } from "../types";
 import { setWorkspaceId, type Workspace } from "../workspace";
@@ -56,6 +57,7 @@ export function stubFetch(
 export function renderApp(path: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = makeRouter(createMemoryHistory({ initialEntries: [path] }));
+  track(router);
   const view = render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />

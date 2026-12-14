@@ -1105,6 +1105,9 @@ worker.start()
 deadline = time.monotonic() + {startup_s}
 while session._child is None and not failed and worker.is_alive() and time.monotonic() < deadline:
     time.sleep(0.05)
+# A child that exists may still be about to report its check's failure: give the check
+# `settle_s` to end before its child is called running.
+worker.join(max(0.0, min({settle_s}, deadline - time.monotonic())))
 if session._child is not None and not failed:
     print("pid", session._child._proc.pid, flush=True)
 else:
@@ -1115,10 +1118,20 @@ time.sleep(600)
 STARTUP_S = 60
 
 
-def _start_helper(tmp_path: Path, body: str) -> tuple[subprocess.Popen, str]:
-    """Start the helper process and wait, bounded, for the one line it reports with."""
+def _start_helper(tmp_path: Path, body: str, *, settle_s: float = 1.0) -> tuple[subprocess.Popen, str]:
+    """Start the helper process and wait, bounded, for the one line it reports with.
+
+    The helper sees the child before the check in it has done anything, so it waits up to
+    `settle_s` for the check to end before it reports the pid. A test whose check fails at
+    once passes the whole startup time: the wait ends with the check, and a slow machine
+    cannot make the helper report a child that is about to fail.
+    """
     script = ORPHAN.format(
-        tests=str(Path(__file__).parent), root=str(tmp_path), body=body, startup_s=STARTUP_S
+        tests=str(Path(__file__).parent),
+        root=str(tmp_path),
+        body=body,
+        startup_s=STARTUP_S,
+        settle_s=settle_s,
     )
     worker = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
     lines: list[str] = []
@@ -1157,7 +1170,7 @@ def test_helper_reports_a_failed_start_instead_of_hanging(tmp_path):
     """The helper of the test above answers within its startup time also when the check
     fails before a child waits: the test then fails with the reason and does not block."""
     started = time.monotonic()
-    worker, line = _start_helper(tmp_path, "raise RuntimeError('no start')")
+    worker, line = _start_helper(tmp_path, "raise RuntimeError('no start')", settle_s=STARTUP_S)
     try:
         assert line == "error CheckFailedError: RuntimeError: no start"
         assert worker.wait(timeout=30) == 1
