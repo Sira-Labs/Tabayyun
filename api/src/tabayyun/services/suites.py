@@ -111,8 +111,15 @@ def validate_name(name: str) -> str:
     return name
 
 
-def validate_schedule(schedule: str | None) -> str | None:
-    """A five-field cron expression whose firings are at least five minutes apart, or None."""
+def validate_schedule(
+    schedule: str | None,
+    *,
+    min_interval: timedelta = MIN_INTERVAL,
+    too_often: str = "must not fire more often than every 5 minutes",
+) -> str | None:
+    """A five-field cron expression whose firings are at least `min_interval` apart (five
+    minutes for a suite), or None. `too_often` is what a closer schedule is told; reports
+    (spec 048) ask for a day."""
     if schedule is None:
         return None
     schedule = " ".join(schedule.split())
@@ -125,8 +132,8 @@ def validate_schedule(schedule: str | None) -> str | None:
         croniter(schedule, datetime(2026, 1, 1, tzinfo=UTC)).get_next(datetime)
     except CroniterBadDateError as exc:  # fields that parse but name no date, like 31 February
         raise SuiteError("schedule", "never fires: no date matches it") from exc
-    if _shortest_gap(schedule) < MIN_INTERVAL:
-        raise SuiteError("schedule", "must not fire more often than every 5 minutes")
+    if _shortest_gap(schedule) < min_interval:
+        raise SuiteError("schedule", too_often)
     return schedule
 
 

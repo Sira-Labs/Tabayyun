@@ -17,6 +17,7 @@ export const DESTINATIONS = [
   { to: "/sources", label: "Sources" },
   { to: "/suites", label: "Suites" },
   { to: "/alerts", label: "Alerts" },
+  { to: "/reports", label: "Reports" },
   { to: "/shared", label: "Shared with me" },
   { to: "/admin", label: "Admin", admin: true },
   { to: "/settings/account", label: "Account" },

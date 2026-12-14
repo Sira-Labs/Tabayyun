@@ -328,8 +328,9 @@ async def groups(
 FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
 
 
-def _cell(value: Any) -> str:
-    """A CSV cell that a spreadsheet does not run as a formula."""
+def csv_cell(value: Any) -> str:
+    """A CSV cell that a spreadsheet does not run as a formula: one that starts like a formula
+    gets an apostrophe in front. The report's CSV (spec 048) escapes its cells here too."""
     cell = "" if value is None else str(value)
     return f"'{cell}" if cell.startswith(FORMULA_STARTS) else cell
 
@@ -373,7 +374,7 @@ async def export_csv(
                 finding.occurrences,
                 finding.created_at.isoformat(),
             )
-            writer.writerow([_cell(v) for v in values])
+            writer.writerow([csv_cell(v) for v in values])
         written += len(rows)
         if cursor is None:
             return out.getvalue(), False

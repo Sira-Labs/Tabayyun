@@ -469,8 +469,10 @@ async def test_export_csv_safe_and_truncated(inbox, monkeypatch):
     [resolved] = [row for row in parsed if row[0] == a]
     assert resolved[triage.EXPORT_COLUMNS.index("status_reason")] == "reviewed\r=1+1"
     assert not any(cell.startswith("=") for row in parsed for cell in row)
-    assert triage._cell("\t=1+1") == "'\t=1+1" and triage._cell("\r=1+1") == "'\r=1+1"
-    assert triage._cell("plain") == "plain" and triage._cell(None) == "" and triage._cell(-5) == "'-5"
+    assert triage.csv_cell("\t=1+1") == "'\t=1+1" and triage.csv_cell("\r=1+1") == "'\r=1+1"
+    assert (
+        triage.csv_cell("plain") == "plain" and triage.csv_cell(None) == "" and triage.csv_cell(-5) == "'-5"
+    )
     r = await inbox.client.patch(f"/api/findings/{a}", json={"status": "open"})
     assert r.status_code == 200, r.text
 

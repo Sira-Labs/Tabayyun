@@ -178,6 +178,11 @@ async def _seed_org(app: Any, prefix: str, org_id: uuid.UUID, grantee: uuid.UUID
             },
         )
         assert share.status_code == 201, share.text
+        # Spec 048: a report and one issue of it.
+        report = await c.post("/api/reports", json={"name": f"{prefix}-report", "days": 7})
+        assert report.status_code == 201, report.text
+        issue = await c.post(f"/api/reports/{report.json()['id']}/issues", json={"send": False})
+        assert issue.status_code == 201, issue.text
     return {
         "source": source.json()["id"],
         "run": run["id"],
@@ -192,6 +197,8 @@ async def _seed_org(app: Any, prefix: str, org_id: uuid.UUID, grantee: uuid.UUID
         "publish_target": target.json()["id"],
         "threshold_suggestion": suggested[0]["id"],
         "share": share.json()["id"],
+        "report": report.json()["id"],
+        "report_issue": issue.json()["id"],
     }
 
 
@@ -578,6 +585,16 @@ ROUTES = [
     ("GET", "/api/shares/{share_id}", "share", None),
     ("PATCH", "/api/shares/{share_id}", "share", {"label": "taken over"}),
     ("DELETE", "/api/shares/{share_id}", "share", None),
+    # Spec 048: reports and their issues. The issue id of these templates is a random one;
+    # `test_other_org_cannot_read_a_report_or_its_issues` names org A's real issue.
+    ("GET", "/api/reports/{report_id}", "report", None),
+    ("PATCH", "/api/reports/{report_id}", "report", {"days": 30}),
+    ("DELETE", "/api/reports/{report_id}", "report", None),
+    ("POST", "/api/reports/{report_id}/issues", "report", {"send": False}),
+    ("GET", "/api/reports/{report_id}/issues", "report", None),
+    ("GET", "/api/reports/{report_id}/issues/{issue_id}", "report", None),
+    ("GET", "/api/reports/{report_id}/issues/{issue_id}/series.csv", "report", None),
+    ("GET", "/api/reports/{report_id}/issues/{issue_id}/report.pdf", "report", None),
 ]
 READ_BACK = {
     "run": "/api/runs/{}",
@@ -593,6 +610,7 @@ READ_BACK = {
     # A suggestion is read through its series (a named key of the seed).
     "threshold_suggestion": "/api/series/{series}/threshold-suggestions",
     "share": "/api/shares/{}",
+    "report": "/api/reports/{}",
 }
 # Scoped to the signed-in user, not to a tenant: `test_auth_flow.py` checks that another user's
 # session gives 404 (spec 013).
@@ -650,6 +668,7 @@ LISTS = [
     "/api/alerts",
     "/api/publish-targets",
     "/api/shares",
+    "/api/reports",
 ]
 
 
@@ -741,7 +760,7 @@ async def test_other_org_gets_404_for_every_admin_route(seed, app_for, method, t
                 "('org.renamed', 'source.created', 'suite.created', 'series.baseline_refresh_requested', "
                 "'alert_rule.created', 'alert_rule.tested', 'correction.proposed', "
                 "'correction.approved', 'correction.rejected', 'publish_target.create', "
-                "'share.created', 'share.viewed')"
+                "'share.created', 'share.viewed', 'report.created', 'report.issue_created')"
             )
             assert (
                 conn.execute(
@@ -846,6 +865,49 @@ async def test_other_org_cannot_manage_shares(seed, app_for):
         assert (r.status_code, r.json()["detail"]) == (422, "invalid_scope"), scope
     assert (await _call(owner_a, "GET", f"/api/shares/{seed.a['share']}")).json() == before
     assert _as_app(seed, ORG_B, "SELECT count(*) FROM shares WHERE id = :i", i=seed.a["share"]) == 0
+
+
+async def test_other_org_cannot_read_a_report_or_its_issues(seed, app_for):
+    """Org B's owner cannot read, list, download, change or add to org A's report, also when
+    it names A's real issue, or puts A's issue under its own report; the database shows B
+    neither row, and A's stay as they were."""
+    b = app_for(USER_B, ORG_B, WORKSPACE_B)
+    owner_a = app_for(BOOTSTRAP_USER_ID)
+    report, issue = seed.a["report"], seed.a["report_issue"]
+    base = f"/api/reports/{report}"
+    before = (await _call(owner_a, "GET", f"{base}/issues/{issue}")).json()
+    assert before["id"] == issue and before["content"]["report"]["name"] == "a-report"
+    for path in (
+        "",
+        "/issues",
+        f"/issues/{issue}",
+        f"/issues/{issue}/series.csv",
+        f"/issues/{issue}/report.pdf",
+    ):
+        assert (await _call(b, "GET", base + path)).status_code == 404, path
+        assert (await _call(owner_a, "GET", base + path)).status_code == 200, path
+    for path in ("", "/series.csv", "/report.pdf"):
+        mixed = f"/api/reports/{seed.b['report']}/issues/{issue}{path}"
+        assert (await _call(b, "GET", mixed)).status_code == 404, path
+    assert (await _call(b, "POST", f"{base}/issues", {"send": False})).status_code == 404
+    assert (await _call(b, "PATCH", base, {"name": "taken over"})).status_code == 404
+    assert (await _call(b, "DELETE", base)).status_code == 404
+    # A's ids named with A's workspace by B's owner: not a workspace B's owner can see.
+    named = app_for(USER_B, ORG_B, DEFAULT_WORKSPACE_ID)
+    assert (await _call(named, "GET", "/api/reports")).status_code == 404
+    assert (await _call(named, "GET", f"{base}/issues/{issue}")).status_code == 404
+    listed = (await _call(b, "GET", "/api/reports")).json()["items"]
+    assert [r["id"] for r in listed] == [seed.b["report"]]
+    assert listed[0]["last_issue"]["id"] == seed.b["report_issue"]
+    for table, row in (("reports", report), ("report_issues", issue)):
+        count = f"SELECT count(*) FROM {table} WHERE id = :i"
+        assert _as_app(seed, ORG_B, count, i=row) == 0
+        assert _as_app(seed, None, count, i=row) == 0
+        assert _as_app(seed, DEFAULT_ORG_ID, count, i=row) == 1
+    # The scheduler's claim names ids and orgs only, and nothing is due here.
+    assert _as_app(seed, ORG_B, "SELECT count(*) FROM tabayyun_claim_due_reports(now())") == 0
+    assert (await _call(owner_a, "GET", f"{base}/issues/{issue}")).json() == before
+    assert len((await _call(owner_a, "GET", f"{base}/issues")).json()["items"]) == 1
 
 
 async def test_other_org_cannot_read_a_grant_by_id(seed, app_for):

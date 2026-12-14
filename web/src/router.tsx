@@ -80,6 +80,32 @@ const editSuiteRoute = createRoute({
   path: "/suites/$suiteId/edit",
   component: lazyRouteComponent(() => import("./pages/suites/SuiteEdit"), "SuiteEdit"),
 });
+// The reports pages (spec 048) load on their first visit too.
+const reportsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/reports",
+  component: lazyRouteComponent(() => import("./pages/reports/ReportsList"), "ReportsList"),
+});
+const newReportRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/reports/new",
+  component: lazyRouteComponent(() => import("./pages/reports/ReportNew"), "ReportNew"),
+});
+const reportRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/reports/$reportId",
+  component: lazyRouteComponent(() => import("./pages/reports/ReportDetail"), "ReportDetail"),
+});
+const editReportRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/reports/$reportId/edit",
+  component: lazyRouteComponent(() => import("./pages/reports/ReportEdit"), "ReportEdit"),
+});
+const reportIssueRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/reports/$reportId/issues/$issueId",
+  component: lazyRouteComponent(() => import("./pages/reports/ReportIssue"), "ReportIssuePage"),
+});
 // The alerts pages load on their first visit too.
 const alertsRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -166,6 +192,11 @@ export const routeTree = rootRoute.addChildren([
     newAlertRoute,
     alertRoute,
     editAlertRoute,
+    reportsRoute,
+    newReportRoute,
+    reportRoute,
+    editReportRoute,
+    reportIssueRoute,
     findingsRoute,
     accountRoute,
     adminRoute,

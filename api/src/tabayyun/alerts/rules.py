@@ -116,17 +116,25 @@ def _score_condition(raw: dict[str, Any], problem: Any) -> dict[str, Any]:
     return {"metric": metric, "below": float(below)}
 
 
-def _recipients(raw: Any, problem: Any) -> list[str]:
+def clean_recipients(raw: Any, problem: Any, *, at_least: int = 1) -> list[str]:
+    """Email addresses as they are stored: trimmed, lower case, each once. What is wrong is
+    told to `problem(field, message)`: not a list of text, fewer than `at_least` or more than
+    `MAX_RECIPIENTS` addresses, or something that is not one address (a comma, a space or a
+    control character inside it). Reports (spec 048) validate theirs here too."""
     addresses = _strings(raw)
     if addresses is None:
         problem("recipients", "must be a list of email addresses")
         return []
     addresses = list(dict.fromkeys(a.lower() for a in addresses))
-    if not 1 <= len(addresses) <= MAX_RECIPIENTS:
-        problem("recipients", f"give 1 to {MAX_RECIPIENTS} email addresses")
-    bad = [a for a in addresses if len(a) > MAX_EMAIL or not _EMAIL.match(a)]
+    if not at_least <= len(addresses) <= MAX_RECIPIENTS:
+        wanted = f"{at_least} to {MAX_RECIPIENTS}" if at_least else f"at most {MAX_RECIPIENTS}"
+        problem("recipients", f"give {wanted} email addresses")
+    # `isprintable` refuses what the pattern lets through and the database cannot store or a
+    # header must not carry: a NUL and the other control characters.
+    bad = [a for a in addresses if len(a) > MAX_EMAIL or not a.isprintable() or not _EMAIL.match(a)]
     if bad:
-        problem("recipients", f"not an email address: {', '.join(bad)}")
+        shown = ", ".join(a[:MAX_EMAIL] if a.isprintable() else repr(a[:MAX_EMAIL]) for a in bad)
+        problem("recipients", f"not an email address: {shown}")
     return addresses
 
 
@@ -178,7 +186,7 @@ def validate(data: RuleData) -> RuleData:
     if data.channel not in ALERT_CHANNELS:
         problem("channel", f"must be one of {', '.join(ALERT_CHANNELS)}")
     elif data.channel == "email":
-        recipients = _recipients(data.recipients, problem)
+        recipients = clean_recipients(data.recipients, problem)
         if data.url:
             problem("url", "an email rule has no URL")
     else:

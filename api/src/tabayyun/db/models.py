@@ -714,6 +714,93 @@ class CheckSuite(TenantMixin, Base):
     )
 
 
+REPORT_WINDOWS = (7, 30, 90)
+REPORT_NAME_MAX = 120
+REPORT_ASSET_MAX = 200
+REPORT_SCHEDULE_MAX = 256
+REPORT_RECIPIENTS_MAX = 10
+REPORT_TRIGGERS = ("schedule", "manual")
+REPORT_MAIL_STATUSES = ("none", "queued", "sent", "failed", "skipped")
+REPORT_MAIL_ERROR_MAX = 300
+
+
+class Report(TenantMixin, Base):
+    """A quality report (spec 048): the overview of the last 7, 30 or 90 full days, optionally
+    for an asset path prefix or one source, made on request and optionally on a schedule."""
+
+    __tablename__ = "reports"
+    __table_args__ = (
+        CheckConstraint(f"char_length(name) BETWEEN 1 AND {REPORT_NAME_MAX}", name="name"),
+        CheckConstraint(f"days IN ({', '.join(map(str, REPORT_WINDOWS))})", name="days"),
+        CheckConstraint(f"asset IS NULL OR char_length(asset) <= {REPORT_ASSET_MAX}", name="asset"),
+        CheckConstraint(
+            f"schedule IS NULL OR char_length(schedule) <= {REPORT_SCHEDULE_MAX}", name="schedule"
+        ),
+        CheckConstraint(f"cardinality(recipients) <= {REPORT_RECIPIENTS_MAX}", name="recipients"),
+        # A name is taken whatever its letters' case.
+        Index("uq_reports_workspace_id_lower_name", "workspace_id", text("lower(name)"), unique=True),
+        # The scheduler's claim: enabled reports by the time they are due.
+        Index("ix_reports_next_run_at", "next_run_at", postgresql_where=text("enabled")),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    days: Mapped[int] = mapped_column(Integer, nullable=False)
+    asset: Mapped[str | None] = mapped_column(Text)
+    # A deleted source leaves the report, which then covers every source.
+    source_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sources.id", ondelete="SET NULL")
+    )
+    # Five-field cron in UTC, at most one firing a day; null means only on request.
+    schedule: Mapped[str | None] = mapped_column(Text)
+    recipients: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, server_default="{}")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ReportIssue(TenantMixin, Base):
+    """One making of a report (spec 048): its numbers as they were then, and what became of
+    its email. `content` is written once; PDF and CSV are drawn from it on request."""
+
+    __tablename__ = "report_issues"
+    __table_args__ = (
+        CheckConstraint(_in("trigger", REPORT_TRIGGERS), name="trigger"),
+        CheckConstraint(_in("mail_status", REPORT_MAIL_STATUSES), name="mail_status"),
+        CheckConstraint(
+            f"mail_error IS NULL OR char_length(mail_error) <= {REPORT_MAIL_ERROR_MAX}", name="mail_error"
+        ),
+        CheckConstraint("window_start <= window_end", name="window"),
+        # A report's issues, newest first.
+        Index("ix_report_issues_report_id_created_at", "report_id", text("created_at DESC"), "id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    report_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("reports.id", ondelete="CASCADE"), nullable=False
+    )
+    trigger: Mapped[str] = mapped_column(Text, nullable=False)
+    # Both days included.
+    window_start: Mapped[date] = mapped_column(Date, nullable=False)
+    window_end: Mapped[date] = mapped_column(Date, nullable=False)
+    # Large (up to 5 000 series rows): lists leave it out.
+    content: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, deferred=True)
+    mail_status: Mapped[str] = mapped_column(Text, nullable=False, server_default="none")
+    mail_error: Mapped[str | None] = mapped_column(Text)
+    mail_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Null for an issue made by the schedule.
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+
+
 ALERT_KINDS = ("finding", "score")
 ALERT_CHANNELS = ("email", "webhook")
 NOTIFICATION_KINDS = ("alert", "test")

@@ -445,7 +445,28 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         was tested against PyYAML only. The full database suite ran before the last two
         small edits (glob fast path, resolution in a thread); 474 tests of the touched
         areas ran after them, CI runs the rest.
-- [ ] **S13-2, reports.** Next.
+- [x] **Spec 048, quality reports** (S13-2, first half): definition, issues, schedule, mail,
+      CSV and PDF (ADR-0026). Done.
+      - The window is full UTC days ending yesterday, because scores are kept per day; a
+        report made on the day of a workspace's first checks says "No series was scored".
+      - An issue is a stored copy of the overview and the series rows; PDF and CSV are drawn
+        from it on request (same bytes each time), so a renamed series does not change it.
+      - One scheduled issue per report and window: that makes `generate_report` safe to run
+        twice; a schedule moved to a later time on a day it already fired does not fire again.
+      - No Procrastinate lock on the report jobs: a job left "doing" by a dead worker would
+        block later firings; the row lock and the window rule do the work.
+      - Recipients are read when the mail is sent; file names and the subject use the name
+        stored in the issue.
+      - Shared instead of copied: `clean_recipients`, `csv_cell`, `validate_schedule` with a
+        minimum interval, `latest_scores` and `series_filter`.
+      - Sharing a report is split into spec 049.
+      - Open: a report job lost with its worker is not requeued (the firing has no issue, or
+        the issue stays `queued`); alerts have a requeue task, reports not yet.
+      - Not verified: a real worker process and SMTP relay, the Docker image with ReportLab,
+        the PDF in Acrobat or in print, the Mermaid diagram rendered. One full local run had
+        `test_helper_reports_a_failed_start_instead_of_hanging` (spec 046) fail under load;
+        it passes alone.
+- [ ] **Spec 049, sharing a report** (S13-2, second half): a share of the type `report`.
 
 ## Later sprints
 
