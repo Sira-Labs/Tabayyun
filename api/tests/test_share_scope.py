@@ -15,6 +15,7 @@ from tabayyun.authz.shares import (
     OutsideScopeError,
     OverviewScope,
     RelativeWindow,
+    ReportScope,
     ScopeError,
     SeriesScope,
     StoredFilter,
@@ -306,8 +307,50 @@ def test_overview_scope_refusals(scope, field):
     assert refused("overview", scope) == field
 
 
+# Report (spec 049)
+
+
+def test_report_scope_has_no_key():
+    for given in (None, {}):
+        scope = parse_scope("report", given)
+        assert scope == ReportScope()
+        assert scope_to_json(scope) == {}
+        assert parse_scope("report", scope_to_json(scope)) == scope
+    # Each issue has its own window: the share has none to resolve or to clamp into.
+    assert window_of(ReportScope()) is None
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        {"days": 7},
+        {"window": None},
+        {"window": {"last_days": 30}},
+        {"layer": "raw"},
+        {"filter": {}},
+        {"issue": "00000000-0000-0000-0000-0000000000f1"},
+        {"issues": 3},
+        {"": None},
+        [],
+        [7],
+        "",
+        "{}",
+        0,
+        False,
+    ],
+)
+def test_report_scope_refuses_every_key_and_every_other_shape(scope):
+    assert refused("report", scope) == "scope"
+
+
+def test_a_refused_report_scope_names_its_keys():
+    with pytest.raises(ScopeError) as err:
+        parse_scope("report", {"window": None, "days": 7})
+    assert err.value.message == "unknown keys: days, window"
+
+
 def test_unknown_resource_types_have_no_scope():
-    for resource_type in ("dataset", "report", "", "SERIES"):
+    for resource_type in ("dataset", "run", "issue", "reports", "", "SERIES", "REPORT"):
         assert refused(resource_type, {}) == "resource_type"
 
 

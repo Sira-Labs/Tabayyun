@@ -1,5 +1,6 @@
-"""Shares of a workspace (spec 040, ADR-0020): making, listing, changing and ending them,
-the view of a link, the caller's own grants and the job that ends what has expired.
+"""Shares of a workspace (spec 040, ADR-0020; of a report, spec 049): making, listing,
+changing and ending them, the view of a link, the caller's own grants and the job that ends
+what has expired.
 
 A share's scope, subject and resource never change after creation. An ended share keeps its
 row and loses its hashes. Every change writes its audit event in the caller's transaction;
@@ -28,6 +29,7 @@ from tabayyun.db.models import (
     BOOTSTRAP_USER_ID,
     SHARE_LABEL_MAX,
     OrgMembership,
+    Report,
     Series,
     Share,
     Source,
@@ -283,22 +285,34 @@ async def _subject_name(session: AsyncSession, org_id: uuid.UUID, new: NewShare)
 
 
 async def _resource_name(session: AsyncSession, scope: Scope, new: NewShare) -> str | None:
-    """The series' name for a series share (404 when it is not in the workspace); the other
-    resource types name no row."""
+    """The name of the series or report a share of that type names (404 when it is not in
+    the workspace); the other resource types name no row.
+
+    A report is read with a share lock: deleting a report locks its row and then ends its
+    shares (`end_for_resource`), so a share made at the same moment is either seen and ended
+    by the deletion, or finds the report gone."""
     if new.resource_type not in access.RESOURCE_TYPES:
         raise InvalidShareError(
-            "invalid_resource", field="resource_type", message="series, findings or overview"
+            "invalid_resource", field="resource_type", message="series, findings, overview or report"
         )
-    if new.resource_type != "series":
+    table = access.RESOURCE_TABLES.get(new.resource_type)
+    if table is None:
         if new.resource_id is not None:
             raise InvalidShareError(
-                "invalid_resource", field="resource_id", message="only a series share names a resource"
+                "invalid_resource",
+                field="resource_id",
+                message="only a series share or a report share names a resource",
             )
         return None
-    series = None if new.resource_id is None else await _series_in(session, scope, new.resource_id)
-    if series is None:
+    if new.resource_id is None:
         raise NotFoundError
-    return series.name
+    stmt = select(table.name).where(table.id == new.resource_id, table.workspace_id == scope.workspace_id)
+    if table is Report:
+        stmt = stmt.with_for_update(read=True)
+    name = await session.scalar(stmt)
+    if name is None:
+        raise NotFoundError
+    return str(name)
 
 
 async def _free_of_live_grant(session: AsyncSession, scope: Scope, new: NewShare, now: datetime) -> None:
@@ -352,7 +366,7 @@ async def create(
     only time the token leaves this module.
 
     Raises:
-        NotFoundError: the series is not in the workspace.
+        NotFoundError: the series or report is not in the workspace.
         ShareError: any other refusal, with its status and code.
     """
     resource_name = await _resource_name(session, scope, new)
@@ -508,17 +522,19 @@ async def list_shares(
 
 
 async def describe(session: AsyncSession, shares: Sequence[Share]) -> list[Described]:
-    """The shares with the names of their series, subjects and creators, in three queries."""
-    series_ids = {s.resource_id for s in shares if s.resource_type == "series" and s.resource_id}
+    """The shares with the names of their series or reports, subjects and creators, in one
+    query per table that is named."""
     team_ids = {s.subject_id for s in shares if s.subject_type == "team" and s.subject_id}
     user_ids = {s.subject_id for s in shares if s.subject_type == "user" and s.subject_id}
     user_ids |= {s.created_by for s in shares if s.created_by is not None}
-    series: dict[uuid.UUID, str] = {}
+    resources: dict[uuid.UUID, str] = {}
     teams: dict[uuid.UUID, str] = {}
     users: dict[uuid.UUID, str] = {}
-    if series_ids:
-        found = await session.execute(select(Series.id, Series.name).where(Series.id.in_(series_ids)))
-        series = {row_id: name for row_id, name in found}
+    for resource_type, table in access.RESOURCE_TABLES.items():
+        ids = {s.resource_id for s in shares if s.resource_type == resource_type and s.resource_id}
+        if ids:
+            found = await session.execute(select(table.id, table.name).where(table.id.in_(ids)))
+            resources |= {row_id: name for row_id, name in found}
     if team_ids:
         found = await session.execute(select(Team.id, Team.name).where(Team.id.in_(team_ids)))
         teams = {row_id: name for row_id, name in found}
@@ -533,7 +549,7 @@ async def describe(session: AsyncSession, shares: Sequence[Share]) -> list[Descr
         described.append(
             Described(
                 share=share,
-                resource_name=None if share.resource_id is None else series.get(share.resource_id),
+                resource_name=None if share.resource_id is None else resources.get(share.resource_id),
                 subject_name=subject,
                 creator_name=None if share.created_by is None else users.get(share.created_by),
             )
@@ -677,6 +693,40 @@ async def revoke(
     log.info("share.revoked", share_id=str(share.id), workspace_id=str(scope.workspace_id))
 
 
+async def end_for_resource(
+    session: AsyncSession, scope: Scope, resource_type: str, resource_id: uuid.UUID, *, now: datetime
+) -> int:
+    """End every live share of a resource that is being deleted, as `resource_deleted`, in
+    the caller's transaction: they keep their rows and lose both hashes, so a link to the
+    resource is dead the moment the deletion commits. Returns how many. The caller writes
+    the audit event of the deletion and names the number there; the shares get none of
+    their own (nobody revoked them)."""
+    ended = await session.execute(
+        update(Share)
+        .where(
+            Share.org_id == scope.org_id,
+            Share.workspace_id == scope.workspace_id,
+            Share.resource_type == resource_type,
+            Share.resource_id == resource_id,
+            Share.ended_at.is_(None),
+        )
+        .values(
+            ended_at=now, ended_reason="resource_deleted", token_hash=None, password_hash=None, updated_at=now
+        )
+        .returning(Share.id)
+    )
+    n_shares = len(ended.scalars().all())
+    if n_shares:
+        log.info(
+            "share.resource_deleted",
+            resource_type=resource_type,
+            resource_id=str(resource_id),
+            workspace_id=str(scope.workspace_id),
+            n_shares=n_shares,
+        )
+    return n_shares
+
+
 # Reading
 
 
@@ -706,11 +756,13 @@ async def record_view(
 
 
 async def names_of(session: AsyncSession, share: access.ShareAccess) -> tuple[str | None, str]:
-    """The name of the share's resource (a series' name, else None) and of its workspace."""
+    """The name of the share's resource (a series' or a report's name, else None) and of its
+    workspace."""
     workspace = await session.scalar(select(Workspace.name).where(Workspace.id == share.workspace_id))
     resource = None
-    if share.resource_type == "series":
-        resource = await session.scalar(select(Series.name).where(Series.id == share.resource_id))
+    table = access.RESOURCE_TABLES.get(share.resource_type)
+    if table is not None:
+        resource = await session.scalar(select(table.name).where(table.id == share.resource_id))
     return resource, str(workspace or "")
 
 
@@ -727,7 +779,7 @@ class SharedWithMe:
 
 async def shared_with(session: AsyncSession, principal: Principal, *, now: datetime) -> list[SharedWithMe]:
     """The caller's live grants in their org, newest first: those to them and those to their
-    teams. A grant whose series is gone is left out, as its door would refuse it."""
+    teams. A grant whose series or report is gone is left out, as its door would refuse it."""
     member = await session.scalar(
         select(OrgMembership.user_id)
         .join(User, User.id == OrgMembership.user_id)
@@ -744,10 +796,23 @@ async def shared_with(session: AsyncSession, principal: Principal, *, now: datet
     subject = or_(mine, and_(Share.subject_type == "team", Share.subject_id.in_(teams))) if teams else mine
     rows = (
         await session.execute(
-            select(Share, Workspace.name, Series.name, Series.id, Team.name)
+            select(Share, Workspace.name, func.coalesce(Series.name, Report.name), Team.name)
             .join(Workspace, and_(Workspace.id == Share.workspace_id, Workspace.org_id == Share.org_id))
             .outerjoin(
-                Series, and_(Series.id == Share.resource_id, Series.workspace_id == Share.workspace_id)
+                Series,
+                and_(
+                    Share.resource_type == "series",
+                    Series.id == Share.resource_id,
+                    Series.workspace_id == Share.workspace_id,
+                ),
+            )
+            .outerjoin(
+                Report,
+                and_(
+                    Share.resource_type == "report",
+                    Report.id == Share.resource_id,
+                    Report.workspace_id == Share.workspace_id,
+                ),
             )
             .outerjoin(Team, and_(Share.subject_type == "team", Team.id == Share.subject_id))
             .where(
@@ -762,13 +827,14 @@ async def shared_with(session: AsyncSession, principal: Principal, *, now: datet
     return [
         SharedWithMe(
             share=share,
-            resource_name=series_name,
+            resource_name=resource_name,
             workspace=workspace,
             via="team" if share.subject_type == "team" else "user",
             team=team,
         )
-        for share, workspace, series_name, series_id, team in rows
-        if share.resource_type != "series" or series_id is not None
+        for share, workspace, resource_name, team in rows
+        # A series and a report have a name: none means the row is gone.
+        if share.resource_type not in access.RESOURCE_TABLES or resource_name is not None
     ]
 
 
@@ -776,7 +842,7 @@ async def shared_with(session: AsyncSession, principal: Principal, *, now: datet
 
 
 async def expire_shares(factory: async_sessionmaker[AsyncSession], now: datetime) -> int:
-    """End every live share that has expired or whose series is gone, in every org, and
-    clear their hashes. Returns how many. Nobody acted, so no audit event is written."""
+    """End every live share that has expired or whose series or report is gone, in every
+    org, and clear their hashes. Returns how many. Nobody acted, so no audit event is written."""
     async with factory() as session, session.begin():
         return int((await session.execute(EXPIRE_SQL, {"now": now})).scalar_one())

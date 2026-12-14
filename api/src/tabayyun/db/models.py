@@ -583,7 +583,9 @@ class ThresholdSuggestion(TenantMixin, Base):
     decision_note: Mapped[str | None] = mapped_column(Text)
 
 
-SHARE_RESOURCE_TYPES = ("series", "findings", "overview")
+SHARE_RESOURCE_TYPES = ("series", "findings", "overview", "report")
+# The resource types whose share names a row (`resource_id`); the others name the workspace.
+SHARE_RESOURCES_WITH_ID = ("series", "report")
 SHARE_SUBJECT_TYPES = ("user", "team", "link")
 SHARE_ROLES = ("viewer", "editor")
 SHARE_ENDED_REASONS = ("revoked", "expired", "resource_deleted")
@@ -595,12 +597,14 @@ class Share(TenantMixin, Base):
     user or a team of the org, or to whoever holds a link's token. The scope is fixed at
     creation. Of a link's token and password only hashes are stored, and an ended share has
     neither. `resource_id` has no foreign key (the resource type names the table): a share
-    whose series is gone is ended by `tabayyun_expire_shares`."""
+    whose series or report (spec 049) is gone is ended by `tabayyun_expire_shares`."""
 
     __tablename__ = "shares"
     __table_args__ = (
         CheckConstraint(_in("resource_type", SHARE_RESOURCE_TYPES), name="resource_type"),
-        CheckConstraint("(resource_type = 'series') = (resource_id IS NOT NULL)", name="resource"),
+        CheckConstraint(
+            f"({_in('resource_type', SHARE_RESOURCES_WITH_ID)}) = (resource_id IS NOT NULL)", name="resource"
+        ),
         CheckConstraint(_in("subject_type", SHARE_SUBJECT_TYPES), name="subject_type"),
         CheckConstraint("(subject_type = 'link') = (subject_id IS NULL)", name="subject"),
         CheckConstraint(_in("role", SHARE_ROLES), name="role"),

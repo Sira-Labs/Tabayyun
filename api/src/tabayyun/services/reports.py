@@ -284,9 +284,14 @@ async def change_report(
     await _flush_or_taken(session)
 
 
-async def get_report(session: AsyncSession, scope: Scope, report_id: uuid.UUID) -> Report | None:
-    """The workspace's report, or None."""
+async def get_report(
+    session: AsyncSession, scope: Scope, report_id: uuid.UUID, *, lock: bool = False
+) -> Report | None:
+    """The workspace's report, or None; with `lock` under a row lock, for the transaction
+    that deletes it (a share of it made at the same moment waits, spec 049)."""
     stmt = select(Report).where(Report.id == report_id, Report.workspace_id == scope.workspace_id)
+    if lock:
+        stmt = stmt.with_for_update()
     return (await session.execute(stmt)).scalar_one_or_none()
 
 

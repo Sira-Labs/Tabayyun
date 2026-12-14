@@ -9,9 +9,10 @@
 Both doors resolve the share in `authz/shares.py` and hand the routes a `Reader`: the org's
 session and the `ShareAccess`. The routes compute their answer from the share's workspace
 and stored scope with the services the workspace routes use, and take nothing from the
-request except `width_px`, the chart's `from`/`to` (clamped into the scope's window) and a
-findings list's `cursor` and `limit`. Nothing here writes, except the link's view count and
-its audit event on `GET /api/share/{token}`.
+request except `width_px`, the chart's `from`/`to` (clamped into the scope's window), a
+findings list's `cursor` and `limit`, and the id of an issue of a shared report (spec 049).
+Nothing here writes, except the link's view count and its audit event on
+`GET /api/share/{token}`.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,10 +31,11 @@ from tabayyun.auth.deps import client_ip, factory_of, settings_of
 from tabayyun.authz import Principal, get_principal, get_session
 from tabayyun.authz import shares as access
 from tabayyun.db import for_org
-from tabayyun.db.models import Series
+from tabayyun.db.models import Report, ReportIssue, Series
 from tabayyun.limits import RateLimitedError, limit
 from tabayyun.routers.findings import FindingList, FindingOut
 from tabayyun.routers.overview import today
+from tabayyun.routers.reports import csv_download, pdf_download
 from tabayyun.routers.series import (
     ChartOut,
     CorrectedScore,
@@ -48,6 +50,7 @@ from tabayyun.routers.windows import version_or_422, window_or_422
 from tabayyun.services import findings as findings_service
 from tabayyun.services import layers, rate_limits, series_chart, share_secrets
 from tabayyun.services import overview as overview_service
+from tabayyun.services import reports as reports_service
 from tabayyun.services import series as series_service
 from tabayyun.services import shares as service
 from tabayyun.services.admin import audit
@@ -257,6 +260,35 @@ class SharedSeriesOut(BaseModel):
     updated_at: datetime
 
 
+class SharedIssueRef(BaseModel):
+    """An issue of a shared report in the list: which days it covers and when it was made.
+    What made it, who asked for it and what became of its email were not shared."""
+
+    id: str
+    window_start: date
+    window_end: date
+    generated_at: datetime
+
+
+class SharedReportOut(BaseModel):
+    """A report as a share shows it (spec 049): its name, window and filters, and the issues
+    it keeps, newest first. Its recipients, its schedule and whether it is switched on are
+    the workspace's business and are left out."""
+
+    name: str
+    days: int
+    asset: str | None
+    # The name of the source the report is narrowed to, or null.
+    source: str | None
+    issues: list[SharedIssueRef]
+
+
+class SharedIssueOut(SharedIssueRef):
+    """An issue of a shared report with its numbers, as they were stored (spec 048)."""
+
+    content: dict[str, Any]
+
+
 def _window_out(window: tuple[int, int] | None) -> WindowOut | None:
     return None if window is None else WindowOut(from_ns=window[0], to_ns=window[1])
 
@@ -402,6 +434,66 @@ async def _overview(reader: Reader, on: date) -> dict[str, Any]:
     return await overview_service.overview(reader.session, reader.share.reader_scope, filters, today=on)
 
 
+async def _shared_report(reader: Reader) -> Report:
+    """The report of a report share, read in the share's workspace; a route of another
+    resource type is 404."""
+    _scope_of(reader, access.ReportScope)
+    report = (
+        None
+        if reader.share.resource_id is None
+        else await reports_service.get_report(
+            reader.session, reader.share.reader_scope, reader.share.resource_id
+        )
+    )
+    if report is None:
+        raise _not_found()
+    return report
+
+
+def _issue_ref(issue: ReportIssue) -> dict[str, Any]:
+    return {
+        "id": str(issue.id),
+        "window_start": issue.window_start,
+        "window_end": issue.window_end,
+        "generated_at": issue.created_at,
+    }
+
+
+async def _report(reader: Reader) -> SharedReportOut:
+    """The shared report and the issues it keeps at this moment, newest first."""
+    report = await _shared_report(reader)
+    names = await reports_service.source_names(reader.session, [report])
+    issues, _ = await reports_service.list_issues(
+        reader.session, report, limit=reports_service.KEEP_ISSUES, cursor=None
+    )
+    return SharedReportOut(
+        name=report.name,
+        days=report.days,
+        asset=report.asset,
+        source=None if report.source_id is None else names.get(report.source_id),
+        issues=[SharedIssueRef(**_issue_ref(issue)) for issue in issues],
+    )
+
+
+async def _report_issue(reader: Reader, issue_id: str) -> ReportIssue:
+    """An issue of the shared report with its content. An id that is none, an unknown one
+    and an issue of another report are the door's 404: the id is all a reader may name."""
+    report = await _shared_report(reader)
+    try:
+        parsed = uuid.UUID(issue_id)
+    except ValueError as exc:
+        raise _not_found() from exc
+    issue = await reports_service.get_issue(reader.session, report, parsed)
+    if issue is None:
+        raise _not_found()
+    return issue
+
+
+async def _issue(reader: Reader, issue_id: str) -> SharedIssueOut:
+    issue = await _report_issue(reader, issue_id)
+    return SharedIssueOut(**_issue_ref(issue), content=issue.content)
+
+
 # The link door
 
 
@@ -453,6 +545,30 @@ async def link_findings(reader: LinkReader, cursor: str | None = None, limit: Pa
 async def link_overview(reader: LinkReader, on: Today) -> dict[str, Any]:
     """The workspace overview with the share's parameters."""
     return await _overview(reader, on)
+
+
+@link_router.get("/report", response_model=SharedReportOut)
+async def link_report(reader: LinkReader) -> SharedReportOut:
+    """The shared report and its issues, newest first."""
+    return await _report(reader)
+
+
+@link_router.get("/report/issues/{issue_id}", response_model=SharedIssueOut)
+async def link_report_issue(reader: LinkReader, issue_id: str) -> SharedIssueOut:
+    """One issue of the shared report with its numbers."""
+    return await _issue(reader, issue_id)
+
+
+@link_router.get("/report/issues/{issue_id}/series.csv")
+async def link_report_csv(reader: LinkReader, issue_id: str) -> Response:
+    """The issue's series as CSV: the file of the reports API."""
+    return csv_download(await _report_issue(reader, issue_id))
+
+
+@link_router.get("/report/issues/{issue_id}/report.pdf")
+async def link_report_pdf(reader: LinkReader, issue_id: str) -> Response:
+    """The issue's summary as PDF: the file of the reports API."""
+    return pdf_download(await _report_issue(reader, issue_id))
 
 
 # The grant door
@@ -526,3 +642,27 @@ async def grant_findings(
 async def grant_overview(reader: GrantReader, on: Today) -> dict[str, Any]:
     """The workspace overview with the share's parameters."""
     return await _overview(reader, on)
+
+
+@grant_router.get("/shared/{share_id}/report", response_model=SharedReportOut)
+async def grant_report(reader: GrantReader) -> SharedReportOut:
+    """The shared report and its issues, newest first."""
+    return await _report(reader)
+
+
+@grant_router.get("/shared/{share_id}/report/issues/{issue_id}", response_model=SharedIssueOut)
+async def grant_report_issue(reader: GrantReader, issue_id: str) -> SharedIssueOut:
+    """One issue of the shared report with its numbers."""
+    return await _issue(reader, issue_id)
+
+
+@grant_router.get("/shared/{share_id}/report/issues/{issue_id}/series.csv")
+async def grant_report_csv(reader: GrantReader, issue_id: str) -> Response:
+    """The issue's series as CSV: the file of the reports API."""
+    return csv_download(await _report_issue(reader, issue_id))
+
+
+@grant_router.get("/shared/{share_id}/report/issues/{issue_id}/report.pdf")
+async def grant_report_pdf(reader: GrantReader, issue_id: str) -> Response:
+    """The issue's summary as PDF: the file of the reports API."""
+    return pdf_download(await _report_issue(reader, issue_id))

@@ -180,10 +180,10 @@ def _fields(item: service.Described, now: datetime) -> dict[str, Any]:
 async def create_share(
     body: ShareIn, request: Request, session: SessionDep, principal: ActorDep, scope: ManageScope
 ) -> ShareCreated:
-    """Share a series, a findings list or the overview of the workspace with a user or a team
-    of the org, or by link. 404 for a series of another workspace; 422 `unknown_subject`,
-    `role_not_supported`, `invalid_scope`, `invalid_expiry`, `invalid_password`; 409
-    `already_shared`, `links_disabled`."""
+    """Share a series, a findings list, the overview or a report (spec 049) of the workspace
+    with a user or a team of the org, or by link. 404 for a series or report of another
+    workspace; 422 `unknown_subject`, `role_not_supported`, `invalid_scope`, `invalid_expiry`,
+    `invalid_password`; 409 `already_shared`, `links_disabled`."""
     now = datetime.now(UTC)
     share, token = await service.create(
         session,
@@ -212,7 +212,7 @@ async def create_share(
 async def list_shares(
     session: SessionDep,
     scope: ManageScope,
-    resource_type: Literal["series", "findings", "overview"] | None = None,
+    resource_type: Literal["series", "findings", "overview", "report"] | None = None,
     resource_id: uuid.UUID | None = None,
     subject_type: Literal["user", "team", "link"] | None = None,
     state: service.StateFilter = "active",
