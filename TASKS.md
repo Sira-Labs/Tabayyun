@@ -467,6 +467,7 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         `test_helper_reports_a_failed_start_instead_of_hanging` (spec 046) fail under load;
         it passes alone.
 - [ ] **Spec 049, sharing a report** (S13-2, second half): a share of the type `report`.
+      In progress.
 
 ## Later sprints
 
