@@ -124,6 +124,12 @@ describe("reports.form (new)", () => {
     expect(await screen.findByText("A report with this name already exists.")).toBeTruthy();
     await user.type(screen.getByLabelText("Name"), " 2");
     expect(screen.queryByText("A report with this name already exists.")).toBeNull();
+    // A submit the form itself refuses asks nothing: the answer to the old name stays away.
+    await user.clear(schedule);
+    await user.type(schedule, "0 6 * *");
+    await user.click(screen.getByRole("button", { name: "Create report" }));
+    expect(screen.getByText("A schedule has five fields: minute, hour, day of month, month, weekday.")).toBeTruthy();
+    expect(screen.queryByText("A report with this name already exists.")).toBeNull();
   });
 
   it("checks the name, the five fields and the ten recipients before it asks the API", async () => {

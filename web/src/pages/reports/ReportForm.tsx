@@ -39,14 +39,18 @@ export function ReportForm({ report, submitLabel, pending, error, onSubmit }: Pr
   const [form, setForm] = useState<ReportFormModel>(() => formOf(report));
   const [local, setLocal] = useState<Partial<Record<ReportField, string>>>({});
   const api = reportErrors(error);
-  // Fields changed since the last submit: their errors, the form's and the API's, are stale.
+  // Fields changed since the form was last checked, and since the API was last asked: their
+  // errors are stale. The API's stay hidden until a request carries the new values.
   const [edited, setEdited] = useState<ReadonlySet<ReportField>>(new Set());
+  const [unsent, setUnsent] = useState<ReadonlySet<ReportField>>(new Set());
   const set = <K extends keyof ReportFormModel>(key: K, value: ReportFormModel[K]) => {
     setForm((f) => ({ ...f, [key]: value }));
     const field: ReportField = key === "sourceId" ? "source_id" : key;
     setEdited((seen) => new Set(seen).add(field));
+    setUnsent((seen) => new Set(seen).add(field));
   };
-  const err = (field: ReportField) => (edited.has(field) ? undefined : (local[field] ?? api.fields[field]));
+  const err = (field: ReportField) =>
+    (edited.has(field) ? undefined : local[field]) ?? (unsent.has(field) ? undefined : api.fields[field]);
   const described = (id: string, field: ReportField, ...more: string[]) => ({
     "aria-invalid": err(field) ? (true as const) : undefined,
     "aria-describedby": [err(field) ? `${id}-error` : null, ...more].filter(Boolean).join(" ") || undefined,
@@ -58,6 +62,7 @@ export function ReportForm({ report, submitLabel, pending, error, onSubmit }: Pr
     setLocal(found);
     setEdited(new Set());
     if (Object.keys(found).length > 0) return;
+    setUnsent(new Set());
     onSubmit(form);
   };
 
