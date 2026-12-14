@@ -187,7 +187,8 @@ Set both on the worker: it runs the job.
 
 ## Shares
 
-A workspace admin can let somebody see one series, one findings list or the overview without
+A workspace admin can let somebody see one series, one findings list, the overview or a
+quality report with its issues (spec 049, [`docs/reports.md`](../docs/reports.md)) without
 making them a member (spec 040): a user or a team of the organisation, or anybody who has a
 link. A link works without login, shows only what was fixed when it was made, always expires,
 and can have a password. Every creation, change, revocation and link view is in the audit

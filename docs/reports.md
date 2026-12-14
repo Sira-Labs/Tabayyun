@@ -1,6 +1,6 @@
 # Quality reports
 
-A quality report (spec 048) is the workspace's overview of the last 7, 30 or 90 full days,
+A quality report (specs 048 and 049) is the workspace's overview of the last 7, 30 or 90 full days,
 optionally narrowed to an asset path prefix or one source, as two files:
 
 - a **PDF** with the summary: the scores, the trend of the overall score, the findings, the
@@ -9,7 +9,8 @@ optionally narrowed to an asset path prefix or one source, as two files:
 
 A report is made on request or on a schedule. Each time, the numbers are stored as an
 **issue** that does not change afterwards, and the issue can be emailed to the addresses the
-report names. The people who get the email need no account.
+report names. The people who get the email need no account. A report can also be
+[shared](#sharing-a-report): by a link that works without login, or with a user or a team.
 
 ```mermaid
 flowchart LR
@@ -20,13 +21,16 @@ flowchart LR
     issue --> page["issue page"]
     issue --> pdf["report.pdf"]
     issue --> csv["series.csv"]
+    issue -->|a share of the report| door["link page · Shared with me<br/>the issues, each as PDF and CSV"]
 ```
 
 ## Who may do what
 
 Reading reports, issues and both files needs any role in the workspace. Creating, changing
 and deleting a report, and making an issue, need the workspace's **admin** role, as alert
-rules do: a report sends the workspace's numbers to addresses outside it.
+rules do: a report sends the workspace's numbers to addresses outside it. Sharing a report
+needs the same role. Whoever a report is shared with reads it without any role in the
+workspace, and only it.
 
 ## Defining a report
 
@@ -93,6 +97,59 @@ are drawn from the issue each time, and the same issue always gives the same byt
 it does not have (Arabic, Chinese, an emoji) is printed as `?`; right-to-left scripts are not
 shaped. Such names are complete in the CSV and on the issue's page.
 
+## Sharing a report
+
+"Share" on the report's page (workspace admins) opens the dialog every shared thing has
+(spec 041): **People** for a user or a team of the organisation, **Link** for a link that
+works without login, always expires, can have a password and can be revoked. Below them are
+the report's live shares, each with "Revoke". The dialog asks for nothing about the report:
+a report is shared whole.
+
+```mermaid
+sequenceDiagram
+    participant Admin as Workspace admin
+    participant Api as Tabayyun
+    participant Owner as Asset owner (no account)
+    Admin->>Api: Share, Link (expiry, password)
+    Api-->>Admin: the link, shown once
+    Admin->>Owner: the link (and the password, another way)
+    Note over Api: every Monday the schedule stores a new issue
+    Owner->>Api: opens the link
+    Api-->>Owner: the report's issues, the newest one open
+    Owner->>Api: Download PDF
+    Api-->>Owner: the issue's PDF
+```
+
+What the reader sees, on the link's page (`/share/…`) or under "Shared with me":
+
+- the report's name, its window and what it covers;
+- the issues the report keeps (its newest 30), newest first. The newest is open; choosing
+  another puts it in the address (`?issue=`), so that address can be passed on with the link;
+- the chosen issue as on the issue's page: the tiles, the worst series, the findings and
+  the sources, and **Download PDF** and **Download CSV**. The files are the ones described
+  under [The files](#the-files), byte for byte.
+
+A share is of the report, not of one issue: **an issue made later is part of it**, so one
+link serves every week's report, and an issue the report no longer keeps is gone for the
+reader too. A report that is switched off or has no issue yet can be shared.
+
+What the reader does not see: the report's recipients, its schedule, whether it is switched
+on, and what made an issue or became of its email. A reader cannot reach another report,
+an issue of another report or anything else of the workspace.
+
+**Deleting the report ends its shares at once**: a link to it answers as any link that does
+not work, and the admin's list of shares shows them as "report deleted". Revoking a share,
+an expiry, a link's password, the workspace's switch for links and the limits on requests
+are those of every share ([`deploy/README.md`](../deploy/README.md), "Shares").
+
+Through the API: `POST /api/shares` with `"resource_type": "report"` and the report's id as
+`resource_id` (no `scope`, or `{}`); `GET /api/shares?resource_type=report&resource_id=…`
+lists a report's shares. Reading: `GET {door}/report` (name, window, asset prefix, the
+source's name and the issues), `GET {door}/report/issues/{issue_id}`, and
+`…/series.csv` and `…/report.pdf` behind it, where `{door}` is `/api/share/{token}` or
+`/api/shared/{share_id}`
+([`04-authz-and-sharing.md`](architecture/04-authz-and-sharing.md), "A report share").
+
 ## The email
 
 An issue made by the schedule is emailed when the report has recipients; one made by hand
@@ -128,7 +185,14 @@ alerts. The addresses are those the report names at the time the email is sent.
   (the next firing makes the next one; "Generate now" makes one by hand). An issue whose
   email job is lost stays "email queued".
 - Changes of reports and every issue made are in the audit log: `report.created`,
-  `report.updated`, `report.deleted`, `report.issue_created` (with the trigger and whether
-  an email was queued).
+  `report.updated`, `report.deleted` (with `shares_ended`, how many shares the deletion
+  ended), `report.issue_created` (with the trigger and whether an email was queued). Shares
+  of a report are `share.created`, `share.updated`, `share.revoked` and, for each opening of
+  a link, `share.viewed`, with the resource type `report` and the report's id. A download is
+  not a view.
+- A link to a report is a secret that shows the workspace's numbers to whoever has it, as
+  the email does to its recipients: give it an expiry that fits and a password where the
+  numbers matter. The token is in the link's address; see "Shares" in
+  [`deploy/README.md`](../deploy/README.md) for what that means for a proxy's access log.
 - An issue stores up to 5 000 series rows as JSON (about 1.5 MB at that size), 30 issues per
   report.
