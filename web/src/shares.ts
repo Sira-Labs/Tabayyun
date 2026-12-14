@@ -2,14 +2,16 @@
 // the management API, the two doors a share is read through, and the pure helpers the dialog,
 // the reader and the inventory share: the sentence that says what a share shows, the expiry
 // choices, the scope a page turns into and the words of a refusal.
-import { ApiError, apiGet, apiSend, type RequestOptions } from "./api";
+import { ApiError, apiBlob, apiGet, apiSend, type RequestOptions } from "./api";
+import { fileNameOf } from "./download";
 import { SEVERITIES, STATUSES, severitiesOf, statusesOf, type InboxFinding, type InboxSearch } from "./findingsInbox";
 import { formatLocalTime } from "./format";
 import { daysOf, type Overview, type OverviewSearch } from "./overview";
+import { REPORT_FILE_PATH, type ReportContent, type ReportFile } from "./reports";
 import { searchOfRange, type ChartResponse, type ProfileResponse, type Range } from "./seriesChart";
 import type { CorrectedScore, FindingStatus, Page, Severity } from "./types";
 
-export type ResourceType = "series" | "findings" | "overview";
+export type ResourceType = "series" | "findings" | "overview" | "report";
 export type SubjectType = "user" | "team" | "link";
 /** The layer a series share reads. */
 export type ShareLayer = "raw" | "corrected";
@@ -31,7 +33,9 @@ export type FindingsFilter = {
 };
 export type FindingsScope = { filter?: FindingsFilter; window?: ScopeWindow };
 export type OverviewScope = { days?: number; asset?: string; source?: string };
-export type ShareScope = SeriesScope | FindingsScope | OverviewScope;
+/** A report share (spec 049) is of the report with every issue it keeps: nothing narrows it. */
+export type ReportScope = Record<string, never>;
+export type ShareScope = SeriesScope | FindingsScope | OverviewScope | ReportScope;
 
 export type ShareState = "active" | "expired" | "revoked" | "resource_deleted";
 
@@ -102,6 +106,14 @@ export type SharedSeries = {
   physical_max: number | null;
 };
 
+/** An issue of a shared report in the door's list: its days (both included, UTC) and when it
+ * was made. What made it and what became of its email are not shared. */
+export type SharedIssueRef = { id: string; window_start: string; window_end: string; generated_at: string };
+/** A report as a share shows it: no recipients, no schedule. `source` is a name. */
+export type SharedReport = { name: string; days: number; asset: string | null; source: string | null; issues: SharedIssueRef[] };
+/** An issue of a shared report with the numbers it stored. */
+export type SharedIssue = SharedIssueRef & { content: ReportContent };
+
 /** A grant of the caller, as `GET /api/shared-with-me` lists it. */
 export type SharedWithMe = {
   id: string;
@@ -162,6 +174,11 @@ export type Door = {
   profile: () => Promise<ProfileResponse>;
   findings: (cursor?: string | null, limit?: number) => Promise<Page<InboxFinding>>;
   overview: () => Promise<Overview>;
+  /** A report share: the report with its issues, one issue, and an issue's PDF or CSV under
+   * the file name the API gives it. */
+  report: () => Promise<SharedReport>;
+  reportIssue: (issueId: string) => Promise<SharedIssue>;
+  reportFile: (issueId: string, kind: ReportFile) => Promise<{ blob: Blob; name: string }>;
 };
 
 /** The read-only routes behind a door. A link's door is anonymous: its requests name no
@@ -180,7 +197,21 @@ export function doorOf(base: string, password?: string | null): Door {
     profile: () => get<ProfileResponse>("/profile"),
     findings: (cursor, limit = READER_PAGE) => get<Page<InboxFinding>>(`/findings${query({ cursor, limit })}`),
     overview: () => get<Overview>("/overview"),
+    report: () => get<SharedReport>("/report"),
+    reportIssue: (issueId) => get<SharedIssue>(`/report/issues/${encodeURIComponent(issueId)}`),
+    // Fetched and then saved, as the app's other downloads: a plain link could not send the
+    // password, and would put the link's token into the browser's download history.
+    reportFile: async (issueId, kind) => {
+      const { blob, headers } = await apiBlob(`${base}/report/issues/${encodeURIComponent(issueId)}/${REPORT_FILE_PATH[kind]}`, options);
+      return { blob, name: fileNameOf(headers, REPORT_FILE_PATH[kind]) };
+    },
   };
+}
+
+/** The search of the two pages that read a share: `?issue=` names the chosen issue of a
+ * report share (spec 049); anything else is dropped. */
+export function validateIssueSearch(search: Record<string, unknown>): { issue?: string } {
+  return typeof search.issue === "string" && search.issue !== "" ? { issue: search.issue } : {};
 }
 
 // A door's base holds a link's token. Query keys are kept, compared and shown by tooling, so
@@ -262,24 +293,37 @@ function overviewText(scope: OverviewScope): string {
   return `${parts.join(", ")}.`;
 }
 
+/** What a report share shows, whatever the report. */
+export const REPORT_TEXT = "The report with its issues, each as PDF and CSV.";
+
 /** The sentence that says what a share shows: of the scope a dialog is about to send, of the
  * stored scope in the inventory, and of the reader's banner, where `window` is the scope's
  * window as the door resolved it. Times are local, with the zone named. */
 export function scopeText(resourceType: ResourceType, scope: ShareScope, window?: ResolvedWindow | null): string {
   if (resourceType === "series") return seriesText(scope as SeriesScope, window);
   if (resourceType === "findings") return findingsText(scope as FindingsScope, window);
+  if (resourceType === "report") return REPORT_TEXT;
   return overviewText(scope as OverviewScope);
 }
 
-/** What is shared, as a name: the series' name, "Findings" or "Overview". */
+/** What is shared, as a name in a list of shares: the series' name, "Findings", "Overview", or
+ * "Report" with the report's name. */
 export function resourceWords(resourceType: ResourceType, name: string | null | undefined): string {
   if (resourceType === "series") return name || "A series";
+  if (resourceType === "report") return name ? `Report: ${name}` : "Report";
   return resourceType === "findings" ? "Findings" : "Overview";
+}
+
+/** What is shared, as the heading and the title of the page that reads it: a report goes by
+ * its name alone there. */
+export function sharedHeading(resourceType: ResourceType, name: string | null | undefined): string {
+  return resourceType === "report" ? name || "A report" : resourceWords(resourceType, name);
 }
 
 /** The dialog's heading. */
 export function shareHeading(resourceType: ResourceType, name: string | null | undefined): string {
   if (resourceType === "series") return `Share ${name || "this series"}`;
+  if (resourceType === "report") return `Share ${name || "this report"}`;
   return resourceType === "findings" ? "Share these findings" : "Share the overview";
 }
 
@@ -297,7 +341,9 @@ const STATE_WORDS: Record<ShareState, string> = {
   resource_deleted: "series deleted",
 };
 
-export function stateWords(state: ShareState): string {
+/** A share's state in words; what was deleted is named by the share's type. */
+export function stateWords(state: ShareState, resourceType?: ResourceType): string {
+  if (state === "resource_deleted" && resourceType === "report") return "report deleted";
   return STATE_WORDS[state] ?? state;
 }
 

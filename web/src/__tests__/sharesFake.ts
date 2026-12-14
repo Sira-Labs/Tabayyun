@@ -5,9 +5,10 @@ import type { Me } from "../auth";
 import type { InboxFinding } from "../findingsInbox";
 import type { Overview } from "../overview";
 import type { ChartResponse, ProfileResponse } from "../seriesChart";
-import type { NewShare, Share, ShareSummary, SharedSeries, SharedWithMe, Subjects } from "../shares";
+import type { NewShare, Share, ShareSummary, SharedIssue, SharedReport, SharedSeries, SharedWithMe, Subjects } from "../shares";
 import type { Workspace } from "../workspace";
 import { json } from "./helpers";
+import { issueDetail } from "./reportsFake";
 
 export const TOKEN = "tok-3nQ9xYbZ0aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV1w";
 export const NED = { id: "00000000-0000-4000-8000-0000000000d4", name: "Ned", email: "ned@example.org" };
@@ -38,6 +39,40 @@ export function share(overrides: Partial<Share> = {}): Share {
 }
 
 type Sent = { method: string; url: string; headers: Record<string, string>; body: unknown };
+
+/** The report the share tests share (spec 049), and two of its issues, newest first. */
+export const REPORT_NAME = "Plant A, weekly";
+export const NEW_ISSUE = "ffffffff-0000-4000-8000-000000000002";
+export const OLD_ISSUE = "ffffffff-0000-4000-8000-000000000001";
+
+/** An issue of a shared report as the door sends it: no trigger, no email, nobody's id. */
+export function sharedIssue(id: string, windowStart: string, windowEnd: string, generatedAt: string): SharedIssue {
+  const { content } = issueDetail();
+  return {
+    id,
+    window_start: windowStart,
+    window_end: windowEnd,
+    generated_at: generatedAt,
+    content: { ...content, generated_at: generatedAt, overview: { ...content.overview, window: { days: 7, start: windowStart, end: windowEnd } } },
+  };
+}
+
+export const SHARED_ISSUES: SharedIssue[] = [
+  sharedIssue(NEW_ISSUE, "2026-12-07", "2026-12-13", "2026-12-14T06:00:03Z"),
+  sharedIssue(OLD_ISSUE, "2026-11-30", "2026-12-06", "2026-12-07T06:00:02Z"),
+];
+
+/** A shared report with the given issues in its list. */
+export function sharedReport(issues: SharedIssue[] = SHARED_ISSUES, overrides: Partial<SharedReport> = {}): SharedReport {
+  return {
+    name: REPORT_NAME,
+    days: 7,
+    asset: "plant/a",
+    source: null,
+    issues: issues.map(({ id, window_start, window_end, generated_at }) => ({ id, window_start, window_end, generated_at })),
+    ...overrides,
+  };
+}
 
 export type SharesFake = {
   /** The workspace's shares, newest first; a revocation ends one. */
@@ -102,7 +137,7 @@ function manage(fake: SharesFake, url: string, init?: RequestInit): unknown {
       id: `50000000-0000-4000-8000-0000000001${String(fake.created.length).padStart(2, "0")}`,
       resource_type: body.resource_type,
       resource_id: body.resource_id ?? null,
-      resource_name: body.resource_type === "series" ? "F-12" : null,
+      resource_name: body.resource_type === "series" ? "F-12" : body.resource_type === "report" ? REPORT_NAME : null,
       subject,
       scope: body.scope ?? {},
       label: body.label ?? null,
@@ -263,6 +298,11 @@ export type DoorFake = {
   summary: ShareSummary;
   findings: InboxFinding[];
   overview: Overview | null;
+  /** A report share: the issues behind the door (their list is the report's), and an answer
+   * in place of a file while set. */
+  issues: SharedIssue[] | null;
+  report: Partial<SharedReport>;
+  refuseFile: (() => Response) | null;
   /** The link's password, when it has one. */
   password: string | null;
   /** An answer in place of the door's own for every request while set (a dead link, a limit). */
@@ -275,7 +315,19 @@ export type DoorFake = {
 /** A door at `base` (`/api/share/{token}` or `/api/shared/{id}`) as a route function;
  * undefined for requests that are not the door's. */
 export function door(base: string, overrides: Partial<DoorFake> = {}): { fake: DoorFake; route: (url: string, init?: RequestInit) => unknown } {
-  const fake: DoorFake = { summary: summary(), findings: [], overview: null, password: null, refuse: null, sent: [], charts: [], ...overrides };
+  const fake: DoorFake = {
+    summary: summary(),
+    findings: [],
+    overview: null,
+    issues: null,
+    report: {},
+    refuseFile: null,
+    password: null,
+    refuse: null,
+    sent: [],
+    charts: [],
+    ...overrides,
+  };
   const route = (url: string, init?: RequestInit): unknown => {
     const [path = "", query = ""] = url.split("?");
     if (path !== base && !path.startsWith(`${base}/`)) return undefined;
@@ -302,6 +354,20 @@ export function door(base: string, overrides: Partial<DoorFake> = {}): { fake: D
       return { items: fake.findings.slice(from, from + limit), next_cursor: from + limit < fake.findings.length ? String(from + limit) : null };
     }
     if (part === "/overview") return fake.overview ?? json({ detail: "not found" }, 404);
+    if (part === "/report" || part.startsWith("/report/")) {
+      if (fake.issues === null) return json({ detail: "not found" }, 404);
+      if (part === "/report") return sharedReport(fake.issues, fake.report);
+      const [, id, file] = /^\/report\/issues\/([^/]+)(?:\/(series\.csv|report\.pdf))?$/.exec(part) ?? [];
+      const found = fake.issues.find((i) => i.id === id);
+      if (!found) return json({ detail: "share not found" }, 404);
+      if (file === undefined) return found;
+      if (fake.refuseFile) return fake.refuseFile();
+      const name = `plant-a-weekly-${found.window_end}.${file === "report.pdf" ? "pdf" : "csv"}`;
+      return new Response("x", {
+        status: 200,
+        headers: { "Content-Type": file === "report.pdf" ? "application/pdf" : "text/csv", "Content-Disposition": `attachment; filename="${name}"` },
+      });
+    }
     return json({ detail: "not found" }, 404);
   };
   return { fake, route };

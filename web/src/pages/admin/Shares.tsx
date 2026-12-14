@@ -88,7 +88,7 @@ export function Shares() {
         </div>
       </div>
       <p className={`text-sm ${mutedClass}`}>
-        Single series, findings lists and overviews of this workspace that are shared with people, teams or by link. A link&apos;s address was shown
+        Single series, findings lists, overviews and reports of this workspace that are shared with people, teams or by link. A link&apos;s address was shown
         once, when it was made, and is not kept: revoke a link that went astray and make a new one.
       </p>
       {shares.error ? (
@@ -126,7 +126,7 @@ export function Shares() {
                   <td className={`${cell} text-xs`}>{expires(share)}</td>
                   <td className={`${cell} text-xs`}>{viewsWords(share)}</td>
                   <td className={`${cell} break-words`}>{share.created_by?.name ?? "—"}</td>
-                  <td className={cell}>{stateWords(share.state)}</td>
+                  <td className={cell}>{stateWords(share.state, share.resource_type)}</td>
                   <td className={cell}>{revokeButton(share)}</td>
                 </tr>
               ))}
@@ -141,7 +141,7 @@ export function Shares() {
                   {revokeButton(share)}
                 </div>
                 <p className="[overflow-wrap:anywhere]">
-                  {subjectWords(share)} · {stateWords(share.state)}
+                  {subjectWords(share)} · {stateWords(share.state, share.resource_type)}
                 </p>
                 <p className="[overflow-wrap:anywhere]">{scopeText(share.resource_type, share.scope)}</p>
                 <p className={`text-xs ${mutedClass}`}>

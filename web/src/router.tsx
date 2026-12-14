@@ -13,6 +13,7 @@ import { RunsList } from "./pages/RunsList";
 import { SeriesCatalogue, validateSeriesSearch } from "./pages/SeriesCatalogue";
 import { SeriesDetail } from "./pages/SeriesDetail";
 import { validateSeriesPageSearch } from "./seriesChart";
+import { validateIssueSearch } from "./shares";
 import { SourceDetail } from "./pages/sources/SourceDetail";
 import { SourceNew } from "./pages/sources/SourceNew";
 import { SourcesList } from "./pages/sources/SourcesList";
@@ -153,6 +154,8 @@ const sharedRoute = createRoute({
 const sharedReaderRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/shared/$shareId",
+  // The chosen issue of a report share (spec 049).
+  validateSearch: validateIssueSearch,
   component: lazyRouteComponent(() => import("./pages/share/Shared"), "SharedReader"),
 });
 
@@ -169,6 +172,7 @@ const loginRoute = createRoute({
 const shareLinkRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/share/$token",
+  validateSearch: validateIssueSearch,
   component: lazyRouteComponent(() => import("./pages/share/LinkPage"), "LinkPage"),
 });
 

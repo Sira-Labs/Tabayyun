@@ -51,7 +51,8 @@ export const searchDelay = { ms: 250 };
 export type ShareTarget =
   | { type: "series"; seriesId: string; name: string; layer: ShareLayer; onScreen: Range | null }
   | { type: "findings"; search: InboxSearch }
-  | { type: "overview"; search: OverviewSearch };
+  | { type: "overview"; search: OverviewSearch }
+  | { type: "report"; reportId: string; name: string };
 
 type Resource = { resource_type: ResourceType; resource_id?: string };
 
@@ -74,6 +75,8 @@ export function ShareButton({ target }: { target: ShareTarget }) {
 /** The scope a target has with the chosen window; null while the choice is incomplete. */
 function scopeOf(target: ShareTarget, choice: WindowChoice, daysText: string): ShareScope | null {
   if (target.type === "overview") return overviewScopeOf(target.search);
+  // A report is shared whole: its scope has no key (spec 049).
+  if (target.type === "report") return {};
   const chosen = windowOfChoice(choice, daysText, target.type === "series" ? target.onScreen : null);
   if (!chosen) return null;
   if (target.type === "series") return { layer: target.layer, window: chosen.window };
@@ -98,7 +101,14 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget; onClose:
   const [tab, setTab] = useState<TabId>("people");
 
   const resource: Resource =
-    target.type === "series" ? { resource_type: "series", resource_id: target.seriesId } : { resource_type: target.type };
+    target.type === "series"
+      ? { resource_type: "series", resource_id: target.seriesId }
+      : target.type === "report"
+        ? { resource_type: "report", resource_id: target.reportId }
+        : { resource_type: target.type };
+  // A series and a findings list are shared for a time the dialog asks for; the overview and
+  // a report have no such choice.
+  const hasWindow = target.type === "series" || target.type === "findings";
   const scope = scopeOf(target, choice, daysText);
   const listQuery = { ...resource, state: "active" as const };
   const live = useQuery({ queryKey: sharesKeys.list(listQuery), queryFn: () => sharesApi.list(listQuery) });
@@ -123,14 +133,20 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget; onClose:
     scope === null ? null : { ...resource, scope, ...extra };
 
   return (
-    <Dialog wide title={shareHeading(resource.resource_type, target.type === "series" ? target.name : null)} onClose={onClose}>
+    <Dialog wide title={shareHeading(resource.resource_type, target.type === "series" || target.type === "report" ? target.name : null)} onClose={onClose}>
       <div className="space-y-1">
         <p data-testid="share-sentence" className="[overflow-wrap:anywhere]">
           {scope ? scopeText(resource.resource_type, scope) : `Enter a number of days from 1 to ${MAX_LAST_DAYS}.`}
         </p>
         {left.length > 0 && <p className={`text-sm ${mutedClass}`}>Not part of the share: {left.join(", ")}.</p>}
+        {target.type === "report" && (
+          <p data-testid="share-report-note" className={`text-sm ${mutedClass}`}>
+            The reader sees the report&apos;s name and window and every issue it keeps, also those made later. Not part of the share: the
+            recipients, the schedule and what became of the emails.
+          </p>
+        )}
       </div>
-      {target.type !== "overview" && (
+      {hasWindow && (
         <fieldset className="space-y-1 text-sm">
           <legend className="font-medium">Time</legend>
           {target.type === "series" && (
@@ -176,7 +192,7 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget; onClose:
           )}
         </fieldset>
       )}
-      {target.type === "overview" && scopeProblem && (
+      {!hasWindow && scopeProblem && (
         <p role="alert" className={errorClass}>
           {scopeProblem}
         </p>

@@ -7,11 +7,13 @@ import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
 import { ADMINS_ONLY, filterWords, mailInFlight, reportKeys, reportsApi, windowWords, type Report, type ReportIssue } from "../../reports";
 import type { Page } from "../../types";
 import { ErrorLine, dangerButtonClass, dialogs, linkButtonClass, panelClass } from "../admin/ui";
+import { ShareButton } from "../share/ShareDialog";
 import { ScheduleText, mutedClass } from "../suites/parts";
 import { MadeText, MailBadge, windowText } from "./parts";
 
 /** `/reports/:id`: a report's definition, making an issue now, and its issues with what
- * became of their emails (spec 048). Viewers see everything but the actions. */
+ * became of their emails (spec 048). Viewers see everything but the actions; admins also
+ * share the report (spec 049). */
 export function ReportDetail() {
   const { reportId } = useParams({ from: "/_app/reports/$reportId" });
   const role = useWorkspaceRole();
@@ -30,9 +32,13 @@ export function ReportDetail() {
           {r.name}
           {!r.enabled && <span className={`text-sm font-normal ${mutedClass}`}>(disabled)</span>}
         </h1>
-        <Link to="/reports" className="text-sm underline">
-          All reports
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Workspace admins only; the dialog says what a reader will see (spec 049). */}
+          <ShareButton target={{ type: "report", reportId: r.id, name: r.name }} />
+          <Link to="/reports" className="text-sm underline">
+            All reports
+          </Link>
+        </div>
       </div>
       <Definition report={r} />
       {atLeast(role, "admin") && <Actions report={r} />}
