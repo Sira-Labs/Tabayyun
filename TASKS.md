@@ -478,6 +478,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Migration 0029 down deletes report shares: the older table cannot hold them.
       - Not verified: the two Mermaid diagrams rendered (read by eye only), a worker
         process running `expire_shares`, a proxy in front of link downloads, the images.
+- [ ] **Spec 050, performance run** (S13-3): `tabayyun bench run`, criterion benchmarks per
+      kernel, the 100k run and its numbers, ADR-0027. In progress.
 - [x] **CI flakes (14 Dec):** `python api` failed on main after #152 and `web` on #154.
       - Sandbox test helper: it reported a child that was about to fail; it now waits for
         the check to end before it calls the child running.
