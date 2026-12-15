@@ -44,8 +44,9 @@ it gives no role in the workspace and opens only its own routes, see "Sharing".
 
 ## Sharing
 
-Spec 040, ADR-0020. A workspace admin lets somebody see one thing without making them a
-member of the workspace: a series, a fixed findings list, or the overview.
+Spec 040, ADR-0020; reports spec 049. A workspace admin lets somebody see one thing without
+making them a member of the workspace: a series, a fixed findings list, the overview, or a
+quality report with its issues.
 
 ### Shares are read through their own door
 
@@ -70,7 +71,7 @@ flowchart LR
     grantDoor["GET /api/shared/:share_id<br/>signed in"] --> shareSubject["share's user,<br/>or member of its team"]
     shareSubject --> orgSession
     orgSession --> shareAccess["ShareAccess<br/>workspace · resource · locked scope"]
-    shareAccess --> readRoutes["read-only routes<br/>series · chart · profile · findings · overview"]
+    shareAccess --> readRoutes["read-only routes<br/>series · chart · profile · findings · overview<br/>report · its issues · PDF · CSV"]
     readRoutes --> readServices["the services of the workspace routes"]
 ```
 
@@ -80,8 +81,36 @@ Fixed at creation and never changed: for a series the layer (`raw` or `corrected
 window (none, fixed, or the last *n* days at the moment of reading); for a findings list its
 filter and a window; for the overview its days, asset prefix and source. A reader cannot
 widen it: the routes take nothing from the request but the chart's width, a `from`/`to`
-that is clamped into the window (`422 outside_scope` outside it) and a list's cursor and
-limit.
+that is clamped into the window (`422 outside_scope` outside it), a list's cursor and
+limit, and the id of an issue of a shared report.
+
+### A report share
+
+Spec 049. A share of the type `report` names its report in `resource_id` and has the scope
+`{}`: nothing narrows it, and a key in the scope is a `422 invalid_scope`. It is of the
+report, not of one issue: the door lists the issues the report keeps at the moment of the
+request (spec 048 keeps the newest 30), so an issue made after the share is part of it and
+one the report dropped is the door's 404.
+
+| Route under a door | Answer |
+|---|---|
+| `/report` | `name`, `days`, `asset`, `source` (a name or null) and `issues`, newest first: `id`, `window_start`, `window_end`, `generated_at` |
+| `/report/issues/{issue_id}` | the same four fields and `content`, the numbers as the issue stored them |
+| `/report/issues/{issue_id}/series.csv`, `/report.pdf` | the files of the reports API: the same bytes, names and `Content-Disposition: attachment` |
+
+What stays in the workspace: the report's recipients, its schedule, whether it is switched
+on and when it fires next, and of an issue what made it, who asked for it and what became
+of its email. No answer of either door has these fields. An issue of another report, an
+unknown id and an id that is none are the door's one 404; the routes of a series, a
+findings list and the overview are 404 on a report share, and the report routes on every
+other share. Downloads are not views: only `GET {door}` of a link is counted.
+
+Deleting a report ends its live shares in the same transaction (`resource_deleted`, both
+hashes cleared), and the audit event `report.deleted` names how many (`shares_ended`). The
+deletion locks the report's row and the creation of a share reads it under a share lock, so
+a share made at the same moment is either ended by the deletion or refused with 404. A
+report that goes any other way is covered twice: the doors refuse a share whose report is
+not there, and the `expire_shares` job ends it.
 
 ### Share with a person or team
 
@@ -104,7 +133,8 @@ resource.
 - Resolving: the token's shape, then its hash through the `SECURITY DEFINER` function
   `tabayyun_share_by_token`, which names the share and its org and nothing else; the share
   is then read inside that org's row-level security. Unknown, revoked, expired (whether or
-  not the job has run), switched off, or its series gone: **one** `404 share not found`.
+  not the job has run), switched off, or its series or report gone: **one**
+  `404 share not found`.
 - A link always expires (`TABAYYUN_SHARE_LINK_TTL`, at most `TABAYYUN_SHARE_LINK_MAX_TTL`)
   and may have a password: scrypt from the standard library, parameters stored with the
   hash, sent with each request in `X-Tabayyun-Share-Password`; there is no unlock state.

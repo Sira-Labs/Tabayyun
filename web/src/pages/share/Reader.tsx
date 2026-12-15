@@ -5,6 +5,7 @@ import { SeverityBadge } from "../../components/Badges";
 import { buttonClass } from "../../components/Brand";
 import type { InboxFinding } from "../../findingsInbox";
 import { formatDuration, formatLocalTime, formatNumber } from "../../format";
+import { coversWords, windowWords } from "../../reports";
 import { aroundFinding, atLeastMin, findingRects, type ChartResponse, type Range } from "../../seriesChart";
 import {
   DEAD_LINK,
@@ -13,12 +14,13 @@ import {
   doorOf,
   doorRefusal,
   expiryWords,
-  resourceWords,
   retryWords,
   scopeText,
+  sharedHeading,
   type ShareSummary,
 } from "../../shares";
 import { panelClass } from "../admin/ui";
+import { IssueView } from "../reports/IssueView";
 import { FindingsPerDay } from "../overview/FindingsChart";
 import { SourcesStrip } from "../overview/Sources";
 import { ScoreTiles } from "../overview/Tiles";
@@ -47,8 +49,12 @@ export function DeadShare() {
   );
 }
 
+const SHARE_GONE = "this share can no longer be read. Reload the page.";
+/** An issue's 404 does not tell whether the report dropped the issue or the share ended. */
+const ISSUE_GONE = "this issue is no longer kept, or the share has ended. Reload the page.";
+
 /** A part of a share that could not be loaded: a share that has ended meanwhile says so. */
-function PartError({ error, prefix }: { error: unknown; prefix: string }) {
+function PartError({ error, prefix, gone = SHARE_GONE }: { error: unknown; prefix: string; gone?: string }) {
   if (!error) return null;
   const refusal = doorRefusal(error);
   const why =
@@ -58,7 +64,7 @@ function PartError({ error, prefix }: { error: unknown; prefix: string }) {
         ? refusal.message
         : error instanceof ApiError && error.status === 422
           ? error.message
-          : "this share can no longer be read. Reload the page.";
+          : gone;
   return (
     <p role="alert" className="text-sm text-red-700 dark:text-red-400">
       {prefix}: {why}
@@ -88,7 +94,7 @@ export function ShareBanner({ summary }: { summary: ShareSummary }) {
     >
       <p className="text-xs font-medium uppercase tracking-wide text-sky-900 dark:text-sky-200">Shared with you</p>
       <h1 id="share-heading" className="text-lg font-semibold [overflow-wrap:anywhere]">
-        {resourceWords(summary.resource_type, summary.resource_name)}
+        {sharedHeading(summary.resource_type, summary.resource_name)}
       </h1>
       <p data-testid="share-scope" className="[overflow-wrap:anywhere]">
         {scopeText(summary.resource_type, summary.scope, summary.window)}
@@ -100,11 +106,16 @@ export function ShareBanner({ summary }: { summary: ShareSummary }) {
   );
 }
 
+/** The issue of a shared report a page's URL names (`?issue=`), and how the page changes it. */
+export type IssueChoice = { issue: string | undefined; onIssue: (issueId: string) => void };
+
 /** A share's content by its resource type, read through `base` (and with `password`, a
- * link's). Nothing in it is a link into the workspace, a triage control or a download. */
-export function ShareBody({ base, password, summary }: DoorProps & { summary: ShareSummary }) {
+ * link's). Nothing in it is a link into the workspace or a triage control, and only a report
+ * share has downloads: the two files of each of its issues. */
+export function ShareBody({ base, password, summary, issue, onIssue }: DoorProps & IssueChoice & { summary: ShareSummary }) {
   if (summary.resource_type === "series") return <SeriesShare base={base} password={password} />;
   if (summary.resource_type === "findings") return <FindingsShare base={base} password={password} />;
+  if (summary.resource_type === "report") return <ReportShare base={base} password={password} issue={issue} onIssue={onIssue} />;
   return <OverviewShare base={base} password={password} />;
 }
 
@@ -343,6 +354,90 @@ function OverviewShare({ base, password }: DoorProps) {
         </>
       )}
       {data && <SourcesStrip sources={data.sources} plain />}
+    </section>
+  );
+}
+
+/** A report share (spec 049): the report's window and what it covers, the issues it keeps,
+ * and the chosen one (the newest unless the URL names another) drawn as on the reports
+ * page, with its PDF and its CSV. The list is the door's at this moment: a new issue is in
+ * it after a reload, and one the report no longer keeps is not. */
+function ReportShare({ base, password, issue, onIssue }: DoorProps & IssueChoice) {
+  const key = ["share", doorKey(base), "report"];
+  const report = useQuery({ queryKey: key, queryFn: () => doorOf(base, password).report(), retry: retryUnlessRefused });
+  const issues = report.data?.issues ?? [];
+  // Only an id of the door's own list is ever asked for: the URL's word is not sent on.
+  const chosen = issue === undefined ? issues[0] : issues.find((i) => i.id === issue);
+  const detail = useQuery({
+    queryKey: [...key, "issue", chosen?.id],
+    queryFn: () => doorOf(base, password).reportIssue(chosen!.id),
+    enabled: chosen !== undefined,
+    retry: retryUnlessRefused,
+  });
+  const data = report.data;
+  return (
+    <section aria-label="Shared report" className="space-y-4">
+      {report.isPending && <p className={`text-sm ${mutedClass}`}>Loading the report…</p>}
+      <PartError error={report.error} prefix="Could not load the report" />
+      {data && (
+        <p className="text-sm">
+          {windowWords(data.days)} (UTC) · covers: <span className="[overflow-wrap:anywhere]">{coversWords(data.asset, data.source)}</span>
+        </p>
+      )}
+      {data && issues.length === 0 && <p>This report has no issue yet.</p>}
+      {issues.length > 0 && (
+        <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
+          <nav aria-labelledby="shared-issues-heading" className={`${panelClass} self-start`}>
+            <h2 id="shared-issues-heading" className="mb-2 text-base font-semibold">
+              Issues
+            </h2>
+            <ul aria-label="Issues, newest first" className="max-h-80 divide-y divide-slate-200 overflow-y-auto dark:divide-slate-800">
+              {issues.map((i) => (
+                <li key={i.id}>
+                  <button
+                    type="button"
+                    aria-current={i.id === chosen?.id ? "true" : undefined}
+                    onClick={() => onIssue(i.id)}
+                    className={`flex min-h-11 w-full flex-col gap-0.5 px-2 py-2 text-left text-sm hover:bg-slate-50 dark:hover:bg-slate-800 ${
+                      i.id === chosen?.id ? "bg-sky-50 dark:bg-sky-950" : ""
+                    }`}
+                  >
+                    <span className="font-medium tabular-nums">
+                      {i.window_start} to {i.window_end}
+                    </span>
+                    <span className={`text-xs ${mutedClass}`}>made {formatLocalTime(i.generated_at)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <p className={`mt-2 text-xs ${mutedClass}`}>A report keeps its newest 30 issues.</p>
+          </nav>
+          <div className="min-w-0 space-y-6">
+            {chosen === undefined && (
+              <p role="alert">This issue is not part of the report (any more). Choose one from the list.</p>
+            )}
+            {chosen !== undefined && detail.isPending && <p className={`text-sm ${mutedClass}`}>Loading the issue…</p>}
+            <PartError error={detail.error} prefix="Could not load the issue" gone={ISSUE_GONE} />
+            {chosen !== undefined && detail.data && (
+              <>
+                <h2 className="text-base font-semibold tabular-nums">
+                  {detail.data.window_start} to {detail.data.window_end}
+                </h2>
+                {/* Keyed by the issue: a download that failed belongs to the issue it was of. */}
+                <IssueView
+                  key={detail.data.id}
+                  windowStart={detail.data.window_start}
+                  windowEnd={detail.data.window_end}
+                  content={detail.data.content}
+                  facts={[["Made", formatLocalTime(detail.data.generated_at)]]}
+                  file={(kind) => doorOf(base, password).reportFile(detail.data.id, kind)}
+                  downloadError={(error) => <PartError error={error} prefix="Could not download the file" gone={ISSUE_GONE} />}
+                />
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

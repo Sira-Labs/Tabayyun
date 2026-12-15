@@ -1,7 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { buttonClass } from "../../components/Brand";
-import { doorKey, doorOf, doorRefusal, expiryWords, grantDoor, resourceWords, scopeText, sharesApi, sharesKeys, type SharedWithMe as Grant } from "../../shares";
+import {
+  doorKey,
+  doorOf,
+  doorRefusal,
+  expiryWords,
+  grantDoor,
+  resourceWords,
+  scopeText,
+  sharedHeading,
+  sharesApi,
+  sharesKeys,
+  type SharedWithMe as Grant,
+} from "../../shares";
 import { ErrorLine, panelClass } from "../admin/ui";
 import { DeadShare, ShareBanner, ShareBody, useShareTitle } from "./Reader";
 
@@ -24,7 +36,8 @@ export function SharedWithMe() {
         Shared with me
       </h1>
       <p className={`text-sm ${mutedClass}`}>
-        Single series, findings lists and overviews that an admin of a workspace shared with you or with a team you are in. They are read-only.
+        Single series, findings lists, overviews and reports that an admin of a workspace shared with you or with a team you are in. They are
+        read-only.
       </p>
       {grants.isPending && <p>Loading…</p>}
       <ErrorLine error={grants.error} prefix="Could not load what is shared with you" />
@@ -59,7 +72,10 @@ function GrantReader({ shareId }: { shareId: string }) {
   const base = grantDoor(shareId);
   const summary = useQuery({ queryKey: ["share", doorKey(base), "summary"], queryFn: () => doorOf(base).summary(), retry: false });
   const data = summary.data;
-  useShareTitle(data ? resourceWords(data.resource_type, data.resource_name) : null);
+  useShareTitle(data ? sharedHeading(data.resource_type, data.resource_name) : null);
+  // The chosen issue of a report share is in the URL.
+  const { issue } = useSearch({ from: "/_app/shared/$shareId" });
+  const navigate = useNavigate({ from: "/shared/$shareId" });
   const refusal = summary.error ? doorRefusal(summary.error) : null;
   return (
     <div className="space-y-4">
@@ -81,7 +97,7 @@ function GrantReader({ shareId }: { shareId: string }) {
       {data && !refusal && (
         <>
           <ShareBanner summary={data} />
-          <ShareBody base={base} password={null} summary={data} />
+          <ShareBody base={base} password={null} summary={data} issue={issue} onIssue={(id) => void navigate({ search: { issue: id } })} />
         </>
       )}
     </div>

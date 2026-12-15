@@ -1706,3 +1706,133 @@ def test_0028_adds_reports_and_downgrades(db_url, fresh_schema):
             assert conn.execute(text("SELECT count(*) FROM reports")).scalar() == 0
     finally:
         engine.dispose()
+
+
+def test_0029_lets_a_share_name_a_report_and_downgrades_without_them(db_url, fresh_schema):
+    """0029 lets `shares` hold a share of the type `report` that names its report, and makes
+    `tabayyun_expire_shares` end one whose report is gone. Its downgrade deletes the report
+    shares, live and ended, keeps every other share, and puts the two CHECKs and the function
+    back as 0024 made them; a second upgrade brings 0029 back."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    signature = "tabayyun_expire_shares(timestamptz)"
+    function = text(
+        "SELECT prosecdef, proconfig, prosrc FROM pg_proc WHERE proname = 'tabayyun_expire_shares'"
+    )
+    may_call = text("SELECT has_function_privilege(:role, :f, 'EXECUTE')")
+    check_of = text("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = :name")
+    report, gone, series = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    insert = text(
+        "INSERT INTO shares (id, org_id, workspace_id, resource_type, resource_id, subject_type, "
+        "subject_id, expires_at, token_hash, ended_at, ended_reason) VALUES (:id, :org, :ws, "
+        ":resource_type, :resource_id, :subject_type, :subject_id, :expires_at, :token_hash, :ended_at, "
+        ":ended_reason)"
+    )
+    later = datetime(2030, 1, 1, tzinfo=UTC)
+
+    def share(resource_type: str, resource_id: uuid.UUID | None, n: int, **changed) -> dict:
+        return {
+            "id": uuid.uuid4(),
+            "org": DEFAULT_ORG_ID,
+            "ws": DEFAULT_WORKSPACE_ID,
+            "resource_type": resource_type,
+            "resource_id": resource_id,
+            "subject_type": "link",
+            "subject_id": None,
+            "expires_at": later,
+            "token_hash": bytes([n]) * 32,
+            "ended_at": None,
+            "ended_reason": None,
+        } | changed
+
+    def state(conn) -> dict[uuid.UUID, tuple]:
+        rows = conn.execute(text("SELECT id, resource_type, ended_reason, token_hash IS NULL FROM shares"))
+        return {row[0]: tuple(row[1:]) for row in rows}
+
+    def function_state(conn) -> tuple[bool, list[str], bool, bool, bool]:
+        secdef, config, source = conn.execute(function).one()
+        app = conn.execute(may_call, {"role": "tabayyun_app", "f": signature}).scalar_one()
+        public = conn.execute(may_call, {"role": "public", "f": signature}).scalar_one()
+        return secdef, config, "FROM reports" in source, app, public
+
+    def checks(conn) -> tuple[str, str]:
+        """The two CHECKs' definitions. Both are validated: added NOT VALID so that the scan
+        does not lock the table, they must not be left that way."""
+        types = conn.execute(check_of, {"name": "ck_shares_resource_type"}).scalar_one()
+        resource = conn.execute(check_of, {"name": "ck_shares_resource"}).scalar_one()
+        valid = text(
+            "SELECT conname FROM pg_constraint WHERE conname LIKE 'ck_shares_%' AND NOT convalidated"
+        )
+        assert conn.execute(valid).scalars().all() == []
+        return types, resource
+
+    live = share("report", report, 1)
+    orphan = share("report", gone, 2)
+    ended = share("report", report, 3, token_hash=None, ended_at=later, ended_reason="revoked")
+    of_series = share("series", series, 4)
+    of_overview = share("overview", None, 5)
+    kept = {
+        of_series["id"]: ("series", "resource_deleted", True),
+        of_overview["id"]: ("overview", None, False),
+    }
+    try:
+        with engine.begin() as conn:
+            types, resource = checks(conn)
+            assert "'report'" in types and "'series'" in types and "'overview'" in types
+            assert "'report'" in resource and "'series'" in resource and "resource_id IS NOT NULL" in resource
+            assert function_state(conn) == (True, ["search_path=public, pg_temp"], True, True, False)
+            conn.execute(
+                text(
+                    "INSERT INTO reports (org_id, workspace_id, id, name, days) VALUES (:o, :w, :i, 'W', 7)"
+                ),
+                {"o": DEFAULT_ORG_ID, "w": DEFAULT_WORKSPACE_ID, "i": report},
+            )
+            for row in (live, orphan, ended, of_series, of_overview):
+                conn.execute(insert, row)
+        # A report share names its report; the other types' rules are as they were.
+        refused = {
+            "ck_shares_resource": [share("report", None, 6), share("findings", report, 6)],
+            "ck_shares_resource_type": [share("dataset", None, 6), share("reports", None, 6)],
+        }
+        for constraint, rows in refused.items():
+            for row in rows:
+                with pytest.raises(IntegrityError, match=f'"{constraint}"'), engine.begin() as conn:
+                    conn.execute(insert, row)
+        with engine.begin() as conn:
+            # The report that is gone and the series that never was: both shares end as
+            # `resource_deleted`; the live share of the report that exists stays.
+            assert conn.execute(text("SELECT tabayyun_expire_shares(now())")).scalar_one() == 2
+            assert state(conn) == kept | {
+                live["id"]: ("report", None, False),
+                orphan["id"]: ("report", "resource_deleted", True),
+                ended["id"]: ("report", "revoked", True),
+            }
+            assert conn.execute(text("SELECT tabayyun_expire_shares(now())")).scalar_one() == 0
+
+        migrate.downgrade(db_url, "0028")
+        assert _current_revision(db_url) == "0028"
+        with engine.begin() as conn:
+            # Report shares are gone, whatever their state; the others are untouched.
+            assert state(conn) == kept
+            assert conn.execute(text("SELECT count(*) FROM reports")).scalar_one() == 1
+            types, resource = checks(conn)
+            assert "'report'" not in types and "'report'" not in resource
+            assert function_state(conn) == (True, ["search_path=public, pg_temp"], False, True, False)
+            assert conn.execute(text("SELECT tabayyun_expire_shares(now())")).scalar_one() == 0
+        with pytest.raises(IntegrityError, match='"ck_shares_resource_type"'), engine.begin() as conn:
+            conn.execute(insert, share("report", None, 7))
+        with pytest.raises(IntegrityError, match='"ck_shares_resource"'), engine.begin() as conn:
+            conn.execute(insert, share("overview", report, 7))
+
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        with engine.begin() as conn:
+            assert state(conn) == kept
+            assert function_state(conn) == (True, ["search_path=public, pg_temp"], True, True, False)
+            again = share("report", report, 8)
+            conn.execute(insert, again)
+            conn.execute(text("DELETE FROM reports WHERE id = :i"), {"i": report})
+            assert conn.execute(text("SELECT tabayyun_expire_shares(now())")).scalar_one() == 1
+            assert state(conn)[again["id"]] == ("report", "resource_deleted", True)
+    finally:
+        engine.dispose()

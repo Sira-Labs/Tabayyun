@@ -625,13 +625,32 @@ USER_SCOPED_ROUTES = {
 # its org through the token's hash; the grant door (`/api/shared/{share_id}`) opens for the
 # share's user or team. The tests after `test_other_org_cannot_manage_shares` cover both
 # across orgs; `tests/db/test_shares.py` covers who gets in within an org.
-SHARE_DOOR_READS = ("", "/series", "/chart", "/profile", "/findings", "/overview")
+# The last four are those of a report share (spec 049); `{issue_id}` is filled by `_door_reads`.
+SHARE_DOOR_READS = (
+    "",
+    "/series",
+    "/chart",
+    "/profile",
+    "/findings",
+    "/overview",
+    "/report",
+    "/report/issues/{issue_id}",
+    "/report/issues/{issue_id}/series.csv",
+    "/report/issues/{issue_id}/report.pdf",
+)
 SHARE_DOOR_ROUTES = {
     ("GET", door + path)
     for door in ("/api/share/{token}", "/api/shared/{share_id}")
     for path in SHARE_DOOR_READS
 }
 SHARE_SECRET = "test-session-secret-0123456789abcdef"
+
+
+def _door_reads(issue_id: str) -> list[str]:
+    """Every read of a door, with a real issue's id where a route names one."""
+    return [path.replace("{issue_id}", issue_id) for path in SHARE_DOOR_READS]
+
+
 # Admin routes (spec 014) with ids of org A: placeholders are filled by name, and org B's owner
 # (an org admin of B) must get 404 from each, leaving org A unchanged.
 ADMIN_ROUTES = [
@@ -926,7 +945,7 @@ async def test_other_org_cannot_read_a_grant_by_id(seed, app_for):
         app_for(BYSTANDER, ORG_B, WORKSPACE_B),
         app_for(USER_B, DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID),
     ):
-        for path in SHARE_DOOR_READS:
+        for path in _door_reads(seed.a["report_issue"]):
             r = await _call(intruder, "GET", f"/api/shared/{seed.a['share']}{path}")
             assert (r.status_code, r.json()) == (404, {"detail": "share not found"}), path
         listed = (await _call(intruder, "GET", "/api/shared-with-me")).json()["items"]
@@ -939,7 +958,7 @@ async def test_other_org_cannot_read_a_grant_by_id(seed, app_for):
     listed = (await _call(mine, "GET", "/api/shared-with-me")).json()["items"]
     assert [item["id"] for item in listed] == [seed.b["share"]]
     # The grantee of org A cannot read org B's.
-    for path in SHARE_DOOR_READS:
+    for path in _door_reads(seed.b["report_issue"]):
         assert (await _call(grantee, "GET", f"/api/shared/{seed.b['share']}{path}")).status_code == 404
 
 
@@ -1011,6 +1030,95 @@ async def test_a_link_token_resolves_only_its_own_share(seed, tmp_path):
             assert (await _call(app, "GET", f"/api/shared/{ids[ORG_B]}")).status_code == 404
     finally:
         for app in apps.values():
+            await app.state.engine.dispose()
+
+
+async def test_a_report_share_stays_in_its_org_through_both_doors(seed, tmp_path):
+    """Spec 049: a report shared by link and with a user of its org. Each door shows its own
+    org's report and issue; the other org's issue id is unknown to it, the other org's owner
+    gets 404 for the grant on every route, and org B cannot share org A's report."""
+    apps = {
+        org: _as(
+            create_app(
+                app_settings(
+                    seed.owner_url, inline_jobs=True, session_secret=SHARE_SECRET, cache_url=str(tmp_path)
+                )
+            ),
+            user,
+            org,
+            workspace,
+        )
+        for org, user, workspace in (
+            (DEFAULT_ORG_ID, BOOTSTRAP_USER_ID, DEFAULT_WORKSPACE_ID),
+            (ORG_B, USER_B, WORKSPACE_B),
+        )
+    }
+    grantees = {DEFAULT_ORG_ID: BYSTANDER, ORG_B: USER_B}
+    sides = {DEFAULT_ORG_ID: seed.a, ORG_B: seed.b}
+    readers = []
+    try:
+        # Org B cannot share org A's report, by link or with one of its own users.
+        for subject in ({"type": "link"}, {"type": "user", "id": str(USER_B)}):
+            body = {"resource_type": "report", "resource_id": seed.a["report"], "subject": subject}
+            assert (await _call(apps[ORG_B], "POST", "/api/shares", body)).status_code == 404
+        tokens, grants = {}, {}
+        for org, side in sides.items():
+            body = {"resource_type": "report", "resource_id": side["report"]}
+            link = await _call(apps[org], "POST", "/api/shares", body | {"subject": {"type": "link"}})
+            assert link.status_code == 201, link.text
+            subject = {"type": "user", "id": str(grantees[org])}
+            grant = await _call(apps[org], "POST", "/api/shares", body | {"subject": subject})
+            assert grant.status_code == 201, grant.text
+            tokens[org], grants[org] = link.json()["token"], grant.json()["id"]
+        for org, side in sides.items():
+            other_org = ORG_B if org == DEFAULT_ORG_ID else DEFAULT_ORG_ID
+            other = sides[other_org]
+            reader = _as(
+                create_app(app_settings(seed.owner_url, inline_jobs=True)),
+                grantees[org],
+                org,
+                DEFAULT_WORKSPACE_ID if org == DEFAULT_ORG_ID else WORKSPACE_B,
+            )
+            intruder = _as(
+                create_app(app_settings(seed.owner_url, inline_jobs=True)),
+                grantees[other_org],
+                other_org,
+                DEFAULT_WORKSPACE_ID if other_org == DEFAULT_ORG_ID else WORKSPACE_B,
+            )
+            readers += [reader, intruder]
+            doors = [(app, f"/api/share/{tokens[org]}") for app in apps.values()]
+            doors.append((reader, f"/api/shared/{grants[org]}"))
+            for app, door in doors:
+                listed = await _call(app, "GET", f"{door}/report")
+                assert listed.status_code == 200, door
+                assert [i["id"] for i in listed.json()["issues"]] == [side["report_issue"]]
+                for path in _door_reads(side["report_issue"])[6:]:
+                    r = await _call(app, "GET", f"{door}{path}")
+                    assert r.status_code == 200, path
+                    assert not {v for v in other.values() if v.encode() in r.content}, path
+                # The other org's issue is not this report's, whoever asks through this door.
+                for path in _door_reads(other["report_issue"])[7:]:
+                    r = await _call(app, "GET", f"{door}{path}")
+                    assert (r.status_code, r.json()) == (404, {"detail": "share not found"}), path
+            # The other org's user has the grant's id and both issue ids, and gets nothing.
+            for issue in (side["report_issue"], other["report_issue"]):
+                for path in _door_reads(issue):
+                    r = await _call(intruder, "GET", f"/api/shared/{grants[org]}{path}")
+                    assert (r.status_code, r.json()) == (404, {"detail": "share not found"}), path
+            listed = (await _call(intruder, "GET", "/api/shared-with-me")).json()["items"]
+            assert grants[org] not in {item["id"] for item in listed}
+            # The rows are their own org's only.
+            count = "SELECT count(*) FROM shares WHERE id = :i"
+            assert _as_app(seed, org, count, i=grants[org]) == 1
+            assert _as_app(seed, other_org, count, i=grants[org]) == 0
+        # Org B cannot delete org A's report, so it cannot end A's shares that way either.
+        gone = f"/api/reports/{seed.a['report']}"
+        assert (await _call(apps[ORG_B], "DELETE", gone)).status_code == 404
+        assert (
+            await _call(apps[ORG_B], "GET", f"/api/share/{tokens[DEFAULT_ORG_ID]}/report")
+        ).status_code == 200
+    finally:
+        for app in [*apps.values(), *readers]:
             await app.state.engine.dispose()
 
 

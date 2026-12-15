@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Sharing a report (spec 049):** a report can be shared like a series or the overview, to
+  a user or a team of the org or by a link with expiry and optional password. The reader
+  sees the report's kept issues, each on the page and as PDF and CSV, and nothing of its
+  recipients, schedule or emails; an issue made later is part of the share. Deleting a
+  report ends its shares at once. "Share" on the report page; the link page and "Shared
+  with me" show a report. Migration 0029.
 - **Quality reports (spec 048, ADR-0026):** a report is the overview of the last 7, 30 or 90
   full UTC days, for the workspace or narrowed to an asset path or a source. Each issue is
   stored as made and can be read in the web app, as a PDF summary and as a CSV with one row

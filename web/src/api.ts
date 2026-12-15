@@ -99,9 +99,10 @@ async function request<T>(path: string, init: RequestInit = {}, options: Request
   return (await res.json()) as T;
 }
 
-/** GET a file (a CSV export) in the chosen workspace, with the response's headers. */
-export async function apiBlob(path: string): Promise<{ blob: Blob; headers: Headers }> {
-  const res = await send(path, { headers: { Accept: "*/*" } });
+/** GET a file (a CSV export) in the chosen workspace, with the response's headers. With
+ * `options` it is a file behind another door: a share link's, anonymous and with its password. */
+export async function apiBlob(path: string, options?: RequestOptions): Promise<{ blob: Blob; headers: Headers }> {
+  const res = await send(path, { headers: { Accept: "*/*" } }, options);
   return { blob: await res.blob(), headers: res.headers };
 }
 

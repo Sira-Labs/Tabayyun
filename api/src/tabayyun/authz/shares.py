@@ -29,6 +29,7 @@ from tabayyun.authz.scope import Principal, Scope
 from tabayyun.db.models import (
     FINDING_STATUSES,
     OrgMembership,
+    Report,
     Series,
     Share,
     Team,
@@ -40,7 +41,9 @@ from tabayyun.services import share_secrets
 
 log = structlog.get_logger()
 
-RESOURCE_TYPES = ("series", "findings", "overview")
+RESOURCE_TYPES = ("series", "findings", "overview", "report")
+# The table of the row a share of the type names; the other types name the workspace.
+RESOURCE_TABLES: dict[str, type[Series] | type[Report]] = {"series": Series, "report": Report}
 LAYERS = ("raw", "corrected")
 SEVERITIES = ("low", "medium", "high", "critical")
 DEFAULT_STATUSES = ("open", "acked")
@@ -142,7 +145,13 @@ class OverviewScope:
     source: uuid.UUID | None = None
 
 
-ShareScope = SeriesScope | FindingsScope | OverviewScope
+@dataclass(frozen=True)
+class ReportScope:
+    """A report share (spec 049): the report with every issue it keeps. Nothing narrows it,
+    so the scope has no key."""
+
+
+ShareScope = SeriesScope | FindingsScope | OverviewScope | ReportScope
 
 
 def _object(value: object, field: str, allowed: tuple[str, ...]) -> Mapping[str, Any]:
@@ -251,7 +260,8 @@ def _parse_filter(value: object) -> StoredFilter:
 
 def parse_scope(resource_type: str, value: object) -> ShareScope:
     """The scope of a share of `resource_type`; a missing scope or key takes its default
-    (the raw layer, no window, open and acknowledged findings, 30 days).
+    (the raw layer, no window, open and acknowledged findings, 30 days). A report's scope
+    has no key at all.
 
     Raises:
         ScopeError: an unknown resource type, an unknown key, or a value that is refused.
@@ -280,6 +290,9 @@ def parse_scope(resource_type: str, value: object) -> ShareScope:
             else _text(scope["asset"], "scope.asset", MAX_OVERVIEW_ASSET),
             source=None if scope.get("source") is None else _uuid(scope["source"], "scope.source"),
         )
+    if resource_type == "report":
+        _object(raw, "scope", ())
+        return ReportScope()
     raise ScopeError("resource_type", f"must be one of {', '.join(RESOURCE_TYPES)}")
 
 
@@ -310,6 +323,8 @@ def scope_to_json(scope: ShareScope) -> dict[str, Any]:
         if chosen.source is not None:
             stored["source"] = str(chosen.source)
         return {"filter": stored, "window": window_to_json(scope.window)}
+    if isinstance(scope, ReportScope):
+        return {}
     overview: dict[str, Any] = {"days": scope.days}
     if scope.asset is not None:
         overview["asset"] = scope.asset
@@ -319,8 +334,9 @@ def scope_to_json(scope: ShareScope) -> dict[str, Any]:
 
 
 def window_of(scope: ShareScope) -> WindowSpec:
-    """The window of a scope; an overview has none (its days are a parameter, not a limit)."""
-    return None if isinstance(scope, OverviewScope) else scope.window
+    """The window of a scope; an overview has none (its days are a parameter, not a limit),
+    and neither has a report (each issue has its own)."""
+    return None if isinstance(scope, OverviewScope | ReportScope) else scope.window
 
 
 def resolve_window(window: WindowSpec, now_ns: int) -> tuple[int, int] | None:
@@ -414,11 +430,12 @@ async def _access(session: AsyncSession, share: Share, door: str) -> ShareAccess
     )
     if workspace is None:
         raise _refuse("workspace_gone", **context)
-    if share.resource_type == "series":
-        series = await session.scalar(
-            select(Series.id).where(Series.id == share.resource_id, Series.workspace_id == share.workspace_id)
+    table = RESOURCE_TABLES.get(share.resource_type)
+    if table is not None:
+        row = await session.scalar(
+            select(table.id).where(table.id == share.resource_id, table.workspace_id == share.workspace_id)
         )
-        if share.resource_id is None or series is None:
+        if share.resource_id is None or row is None:
             raise _refuse("resource_gone", **context)
     elif share.resource_type not in RESOURCE_TYPES or share.resource_id is not None:
         raise _refuse("unknown_resource", **context)

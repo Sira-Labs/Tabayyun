@@ -466,7 +466,23 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         the PDF in Acrobat or in print, the Mermaid diagram rendered. One full local run had
         `test_helper_reports_a_failed_start_instead_of_hanging` (spec 046) fail under load;
         it passes alone.
-- [ ] **Spec 049, sharing a report** (S13-2, second half): a share of the type `report`.
+- [x] **Spec 049, sharing a report** (S13-2, second half): a share of the type `report`.
+      Done; S13-2 is complete with it.
+      - The share is of the report, not of one issue: the scope is `{}`, an issue made later
+        is part of it, and one removed by the limit of 30 is gone for the reader.
+      - Deleting a report ends its shares in the same transaction; creating a share reads
+        the report `FOR SHARE` and the deletion takes `FOR UPDATE`, so a share made during a
+        deletion cannot stay live until the job runs.
+      - The door leaves out recipients, schedule, trigger and everything about the email; a
+        test asserts the full key set of each answer.
+      - Migration 0029 down deletes report shares: the older table cannot hold them.
+      - Not verified: the two Mermaid diagrams rendered (read by eye only), a worker
+        process running `expire_shares`, a proxy in front of link downloads, the images.
+- [x] **CI flakes (14 Dec):** `python api` failed on main after #152 and `web` on #154.
+      - Sandbox test helper: it reported a child that was about to fail; it now waits for
+        the check to end before it calls the child running.
+      - Web: a navigation that ended after jsdom was gone; the test setup waits for
+        rendered routers to come to rest. Not reproduced locally, fixed from the stack.
 
 ## Later sprints
 

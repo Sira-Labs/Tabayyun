@@ -13,6 +13,7 @@ from tabayyun.main import create_app
 from tenancy import app_settings
 
 TOKEN = "Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cQ"
+ISSUE = "0b0e3bb1-2f4c-4f0e-9d0b-0a3b0c1d2e3f"
 
 
 @pytest.mark.parametrize(
@@ -22,10 +23,28 @@ TOKEN = "Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cQ"
         (f"/api/share/{TOKEN}/series", f"/api/share/{REDACTED}/series"),
         (f"/api/share/{TOKEN}/chart?from=1&to=2", f"/api/share/{REDACTED}/chart?from=1&to=2"),
         (f"/api/share/{TOKEN}?x={TOKEN[:5]}", f"/api/share/{REDACTED}?x={TOKEN[:5]}"),
+        # The routes of a report share (spec 049): the issue's id stays, the token goes.
+        (f"/api/share/{TOKEN}/report", f"/api/share/{REDACTED}/report"),
+        (f"/api/share/{TOKEN}/report/issues/{ISSUE}", f"/api/share/{REDACTED}/report/issues/{ISSUE}"),
+        (
+            f"/api/share/{TOKEN}/report/issues/{ISSUE}/report.pdf",
+            f"/api/share/{REDACTED}/report/issues/{ISSUE}/report.pdf",
+        ),
+        (
+            f"/api/share/{TOKEN}/report/issues/{ISSUE}/series.csv?x=1",
+            f"/api/share/{REDACTED}/report/issues/{ISSUE}/series.csv?x=1",
+        ),
+        # A token put where an issue's id belongs names no link: only the door's own is one.
+        (
+            f"/api/share/{TOKEN}/report/issues/{TOKEN[::-1]}",
+            f"/api/share/{REDACTED}/report/issues/{TOKEN[::-1]}",
+        ),
         ("/api/share/", f"/api/share/{REDACTED}"),
         ("/api/share/short", f"/api/share/{REDACTED}"),
         # Other routes carry no token: the grant door and the management API name ids.
         ("/api/shared/0b0e3bb1-2f4c-4f0e-9d0b-0a3b0c1d2e3f/series", None),
+        (f"/api/shared/0b0e3bb1-2f4c-4f0e-9d0b-0a3b0c1d2e3f/report/issues/{ISSUE}/report.pdf", None),
+        (f"/api/reports/{ISSUE}/issues/{ISSUE}/report.pdf", None),
         ("/api/shares/0b0e3bb1-2f4c-4f0e-9d0b-0a3b0c1d2e3f", None),
         ("/api/shares", None),
         ("/api/series/abc/chart", None),
@@ -54,6 +73,19 @@ def test_the_access_log_names_the_link_door_without_its_token():
     )
     assert line == f'203.0.113.7:4711 - "GET /api/share/{REDACTED}/chart?width_px=800 HTTP/1.1" 200 OK'
     assert TOKEN not in line and TOKEN not in record.getMessage()
+    # A download through the door is logged the same way.
+    download = logging.LogRecord(
+        ACCESS_LOGGER,
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("203.0.113.7:4711", "GET", f"/api/share/{TOKEN}/report/issues/{ISSUE}/report.pdf", "1.1", 200),
+        None,
+    )
+    assert ShareTokenLogFilter().filter(download) is True
+    assert TOKEN not in download.getMessage()
+    assert f"/api/share/{REDACTED}/report/issues/{ISSUE}/report.pdf" in download.getMessage()
     # Records of another shape pass untouched.
     for args in (None, ({"a": 1},), ("x", 2), ()):
         other = logging.LogRecord("x", logging.INFO, __file__, 1, "message", args, None)

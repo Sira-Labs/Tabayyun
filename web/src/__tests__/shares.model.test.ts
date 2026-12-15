@@ -17,6 +17,7 @@ import {
   notCarried,
   overviewScopeOf,
   passwordError,
+  REPORT_TEXT,
   resourceWords,
   retryWords,
   revokeQuestion,
@@ -26,6 +27,9 @@ import {
   shareFailure,
   shareFieldError,
   shareHeading,
+  sharedHeading,
+  stateWords,
+  validateIssueSearch,
   subjectWords,
   windowOfChoice,
 } from "../shares";
@@ -96,6 +100,33 @@ describe("shares.model: the sentence of a scope", () => {
     expect(scopeText("overview", { days: 90, asset: "plant/", source: "aaaaaaaa-0000-0000-0000-000000000001" })).toBe(
       "The workspace's overview of the last 90 days, assets under plant/, one source.",
     );
+  });
+
+  it("says a report share in one sentence, whatever its report", () => {
+    expect(scopeText("report", {})).toBe("The report with its issues, each as PDF and CSV.");
+    expect(scopeText("report", {}, null)).toBe(REPORT_TEXT);
+    // A list names the type; the page that reads the report goes by its name.
+    expect(resourceWords("report", "Plant A, weekly")).toBe("Report: Plant A, weekly");
+    expect(resourceWords("report", null)).toBe("Report");
+    expect(sharedHeading("report", "Plant A, weekly")).toBe("Plant A, weekly");
+    expect(sharedHeading("report", null)).toBe("A report");
+    expect(sharedHeading("series", "F-12")).toBe("F-12");
+    expect(sharedHeading("overview", null)).toBe("Overview");
+    expect(shareHeading("report", "Plant A, weekly")).toBe("Share Plant A, weekly");
+    expect(shareHeading("report", null)).toBe("Share this report");
+    expect(stateWords("resource_deleted", "report")).toBe("report deleted");
+    expect(stateWords("resource_deleted", "series")).toBe("series deleted");
+    expect(stateWords("resource_deleted")).toBe("series deleted");
+    expect(stateWords("revoked", "report")).toBe("revoked");
+    expect(stateWords("active", "report")).toBe("active");
+  });
+
+  it("reads the chosen issue from a reader page's search and nothing else", () => {
+    expect(validateIssueSearch({ issue: "ffffffff-0000-4000-8000-000000000001" })).toEqual({ issue: "ffffffff-0000-4000-8000-000000000001" });
+    expect(validateIssueSearch({ issue: "x", token: "t", password: "p" })).toEqual({ issue: "x" });
+    for (const none of [{}, { issue: "" }, { issue: 7 }, { issue: null }, { issue: ["a"] }, { other: "a" }]) {
+      expect(validateIssueSearch(none)).toEqual({});
+    }
   });
 
   it("names what is shared, to whom and until when", () => {

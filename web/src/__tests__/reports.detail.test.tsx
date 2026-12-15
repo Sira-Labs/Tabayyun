@@ -62,6 +62,8 @@ describe("reports.detail", () => {
     // A viewer reads; the actions are for admins.
     expect(screen.queryByRole("button", { name: "Generate now" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Edit" })).toBeNull();
+    // So is sharing the report (spec 049).
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
   });
 
   it("generates an issue now and lists it", async () => {
@@ -70,6 +72,8 @@ describe("reports.detail", () => {
     const user = userEvent.setup();
     renderApp(`/reports/${REPORT_ID}`);
     await user.click(await screen.findByRole("button", { name: "Generate now" }));
+    // An admin also shares the report; the dialog is `shares.report.test.tsx`'s.
+    expect(screen.getByRole("button", { name: "Share" }).getAttribute("aria-haspopup")).toBe("dialog");
     const made = await screen.findByRole("link", { name: "the issue of 2026-12-07 to 2026-12-13" });
     expect(made.getAttribute("href")).toBe(`/reports/${REPORT_ID}/issues/${NEW_ISSUE}`);
     expect(sent).toEqual([{ method: "POST", url: `/api/reports/${REPORT_ID}/issues`, body: { send: false } }]);

@@ -77,7 +77,8 @@ const base = (id: string) => `/api/reports/${encodeURIComponent(id)}`;
 const issueBase = (id: string, issueId: string) => `${base(id)}/issues/${encodeURIComponent(issueId)}`;
 
 export type ReportFile = "pdf" | "csv";
-const FILE_PATH: Record<ReportFile, string> = { pdf: "report.pdf", csv: "series.csv" };
+/** The last segment of an issue's file routes, of the reports API and of a share's door alike. */
+export const REPORT_FILE_PATH: Record<ReportFile, string> = { pdf: "report.pdf", csv: "series.csv" };
 
 export const reportsApi = {
   /** Every report of the workspace, newest first. */
@@ -93,8 +94,8 @@ export const reportsApi = {
   generate: (id: string, send: boolean) => apiSend<ReportIssueDetail>("POST", `${base(id)}/issues`, { send }),
   /** An issue's PDF or CSV, with the file name the API gives it. */
   file: async (id: string, issueId: string, kind: ReportFile) => {
-    const { blob, headers } = await apiBlob(`${issueBase(id, issueId)}/${FILE_PATH[kind]}`);
-    return { blob, name: fileNameOf(headers, FILE_PATH[kind]) };
+    const { blob, headers } = await apiBlob(`${issueBase(id, issueId)}/${REPORT_FILE_PATH[kind]}`);
+    return { blob, name: fileNameOf(headers, REPORT_FILE_PATH[kind]) };
   },
 };
 
@@ -253,12 +254,18 @@ export function windowWords(days: number): string {
   return `Last ${days} full days`;
 }
 
+/** What a report or an issue is narrowed to, or that it covers the whole workspace; `source`
+ * is the source's name, or its id when the name is gone. */
+export function coversWords(asset: string | null, source: string | null): string {
+  const parts: string[] = [];
+  if (asset) parts.push(`asset path starts with ${asset}`);
+  if (source) parts.push(`source ${source}`);
+  return parts.length ? parts.join("; ") : "The whole workspace";
+}
+
 /** What a report is narrowed to, or that it covers the whole workspace. */
 export function filterWords(report: Pick<Report, "asset" | "source_id" | "source_name">): string {
-  const parts: string[] = [];
-  if (report.asset) parts.push(`asset path starts with ${report.asset}`);
-  if (report.source_id) parts.push(`source ${report.source_name ?? report.source_id}`);
-  return parts.length ? parts.join("; ") : "The whole workspace";
+  return coversWords(report.asset, report.source_id ? (report.source_name ?? report.source_id) : null);
 }
 
 const MAIL_WORDS: Record<MailStatus, string> = {

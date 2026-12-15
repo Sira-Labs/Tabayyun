@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { useParams } from "@tanstack/react-router";
+import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useId, useState, type FormEvent } from "react";
 import { PlainFrame, buttonClass } from "../../components/Brand";
-import { doorKey, doorOf, doorRefusal, linkDoor, resourceWords, retryWords } from "../../shares";
+import { doorKey, doorOf, doorRefusal, linkDoor, retryWords, sharedHeading } from "../../shares";
 import { inputClass, linkButtonClass } from "../admin/ui";
 import { DeadShare, ShareBanner, ShareBody, useShareTitle } from "./Reader";
 
@@ -33,13 +33,16 @@ function LinkReader({ token }: { token: string }) {
     refetchOnReconnect: false,
   });
   const data = summary.data;
-  useShareTitle(data ? resourceWords(data.resource_type, data.resource_name) : null);
+  useShareTitle(data ? sharedHeading(data.resource_type, data.resource_name) : null);
+  // The chosen issue of a report share is in the URL, beside the token.
+  const { issue } = useSearch({ from: "/share/$token" });
+  const navigate = useNavigate({ from: "/share/$token" });
 
   if (data) {
     return (
       <>
         <ShareBanner summary={data} />
-        <ShareBody base={base} password={password} summary={data} />
+        <ShareBody base={base} password={password} summary={data} issue={issue} onIssue={(id) => void navigate({ search: { issue: id } })} />
       </>
     );
   }

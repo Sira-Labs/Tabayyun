@@ -1,4 +1,6 @@
 """Quality report endpoints (spec 048): reports, their issues, and an issue as PDF and CSV.
+Deleting a report ends its shares (spec 049); reading one through a share is
+`routers/share_view.py`, which hands out the same two files.
 
 Reading needs any role in the workspace; changing a report or making an issue needs its
 admin role, as alert rules do, because a report sends the workspace's numbers to addresses
@@ -21,6 +23,7 @@ from tabayyun.db import for_org
 from tabayyun.db.models import Report, ReportIssue
 from tabayyun.mail import SmtpConfig
 from tabayyun.services import report_csv, report_pdf, reports
+from tabayyun.services import shares as shares_service
 from tabayyun.services.admin import audit
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
@@ -86,13 +89,13 @@ def _not_found() -> HTTPException:
     return HTTPException(status_code=404, detail="not found")
 
 
-async def _report(session: AsyncSession, scope: Scope, report_id: str) -> Report:
+async def _report(session: AsyncSession, scope: Scope, report_id: str, *, lock: bool = False) -> Report:
     """The workspace's report, or 404 (also for a malformed id)."""
     try:
         parsed = uuid.UUID(report_id)
     except ValueError as exc:
         raise _not_found() from exc
-    report = await reports.get_report(session, scope, parsed)
+    report = await reports.get_report(session, scope, parsed, lock=lock)
     if report is None:
         raise _not_found()
     return report
@@ -213,9 +216,13 @@ async def patch_report(
 async def delete_report(
     report_id: str, request: Request, session: SessionDep, principal: ActorDep, scope: ManageScope
 ) -> Response:
-    """Delete a report and its issues."""
-    report = await _report(session, scope, report_id)
-    details = reports.audit_details(report)
+    """Delete a report and its issues, and end its live shares in the same transaction
+    (spec 049): a link to it is dead the moment the report is gone."""
+    report = await _report(session, scope, report_id, lock=True)
+    shares_ended = await shares_service.end_for_resource(
+        session, scope, "report", report.id, now=datetime.now(UTC)
+    )
+    details = reports.audit_details(report) | {"shares_ended": shares_ended}
     await session.delete(report)
     await audit.record(
         session,
@@ -320,15 +327,23 @@ def _download(body: bytes, media_type: str, issue: ReportIssue, extension: str) 
     )
 
 
+def csv_download(issue: ReportIssue) -> Response:
+    """The issue's series as a CSV file; the share doors answer with it too (spec 049)."""
+    return _download(report_csv.render(issue.content).encode(), "text/csv; charset=utf-8", issue, "csv")
+
+
+def pdf_download(issue: ReportIssue) -> Response:
+    """The issue's summary as a PDF file; the share doors answer with it too (spec 049)."""
+    return _download(report_pdf.render(issue.content), "application/pdf", issue, "pdf")
+
+
 @router.get("/{report_id}/issues/{issue_id}/series.csv")
 async def issue_csv(report_id: str, issue_id: str, session: SessionDep, scope: ReadScope) -> Response:
     """The issue's series as CSV, one row per listed series."""
-    issue = await _issue(session, scope, report_id, issue_id)
-    return _download(report_csv.render(issue.content).encode(), "text/csv; charset=utf-8", issue, "csv")
+    return csv_download(await _issue(session, scope, report_id, issue_id))
 
 
 @router.get("/{report_id}/issues/{issue_id}/report.pdf")
 async def issue_pdf(report_id: str, issue_id: str, session: SessionDep, scope: ReadScope) -> Response:
     """The issue's summary as PDF, drawn from its stored content (ADR-0026)."""
-    issue = await _issue(session, scope, report_id, issue_id)
-    return _download(report_pdf.render(issue.content), "application/pdf", issue, "pdf")
+    return pdf_download(await _issue(session, scope, report_id, issue_id))
