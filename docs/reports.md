@@ -187,9 +187,9 @@ alerts. The addresses are those the report names at the time the email is sent.
 - Changes of reports and every issue made are in the audit log: `report.created`,
   `report.updated`, `report.deleted` (with `shares_ended`, how many shares the deletion
   ended), `report.issue_created` (with the trigger and whether an email was queued). Shares
-  of a report are `share.created`, `share.updated`, `share.revoked` and, for each opening of
-  a link, `share.viewed`, with the resource type `report` and the report's id. A download is
-  not a view.
+  of a report are `share.created`, `share.revoked` and, for each opening of a link,
+  `share.viewed`, each with the resource type `report` and the report's id, and
+  `share.updated`, which names the share and what changed. A download is not a view.
 - A link to a report is a secret that shows the workspace's numbers to whoever has it, as
   the email does to its recipients: give it an expiry that fits and a password where the
   numbers matter. The token is in the link's address; see "Shares" in

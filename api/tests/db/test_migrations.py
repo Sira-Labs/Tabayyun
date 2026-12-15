@@ -1756,8 +1756,14 @@ def test_0029_lets_a_share_name_a_report_and_downgrades_without_them(db_url, fre
         return secdef, config, "FROM reports" in source, app, public
 
     def checks(conn) -> tuple[str, str]:
+        """The two CHECKs' definitions. Both are validated: added NOT VALID so that the scan
+        does not lock the table, they must not be left that way."""
         types = conn.execute(check_of, {"name": "ck_shares_resource_type"}).scalar_one()
         resource = conn.execute(check_of, {"name": "ck_shares_resource"}).scalar_one()
+        valid = text(
+            "SELECT conname FROM pg_constraint WHERE conname LIKE 'ck_shares_%' AND NOT convalidated"
+        )
+        assert conn.execute(valid).scalars().all() == []
         return types, resource
 
     live = share("report", report, 1)

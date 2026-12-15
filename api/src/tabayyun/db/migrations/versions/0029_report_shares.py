@@ -50,11 +50,24 @@ REPORT_GONE = GONE.format(kind="report", table="reports")
 
 
 def _checks(types: str, with_id: str) -> None:
-    """Replace the two CHECKs on what a share names."""
+    """Replace the two CHECKs on what a share names, without validating them: a validating
+    ADD CONSTRAINT would scan `shares` while its lock keeps every reader and writer out."""
     op.drop_constraint(op.f(TYPES), TABLE, type_="check")
     op.drop_constraint(op.f(RESOURCE), TABLE, type_="check")
-    op.create_check_constraint(op.f(TYPES), TABLE, f"resource_type IN ({types})")
-    op.create_check_constraint(op.f(RESOURCE), TABLE, f"({with_id}) = (resource_id IS NOT NULL)")
+    op.create_check_constraint(op.f(TYPES), TABLE, f"resource_type IN ({types})", postgresql_not_valid=True)
+    op.create_check_constraint(
+        op.f(RESOURCE), TABLE, f"({with_id}) = (resource_id IS NOT NULL)", postgresql_not_valid=True
+    )
+
+
+def _validate() -> None:
+    """Validate the two CHECKs after the rest has committed, outside a transaction: the scan
+    then lets reads and writes of `shares` go on. New rows are checked from the moment the
+    constraints exist. Validating a valid constraint does nothing, and the steps before it
+    can be repeated, so an upgrade interrupted here is simply run again."""
+    with op.get_context().autocommit_block():
+        op.execute(f"ALTER TABLE {TABLE} VALIDATE CONSTRAINT {TYPES}")
+        op.execute(f"ALTER TABLE {TABLE} VALIDATE CONSTRAINT {RESOURCE}")
 
 
 def upgrade() -> None:
@@ -62,6 +75,7 @@ def upgrade() -> None:
     reports that are gone."""
     _checks("'series', 'findings', 'overview', 'report'", "resource_type IN ('series', 'report')")
     op.execute(EXPIRE_FUNCTION.format(orphan=f"({SERIES_GONE} OR {REPORT_GONE})"))
+    _validate()
 
 
 def downgrade() -> None:
@@ -71,3 +85,4 @@ def downgrade() -> None:
     op.execute("DELETE FROM shares WHERE resource_type = 'report'")
     _checks("'series', 'findings', 'overview'", "resource_type = 'series'")
     op.execute(EXPIRE_FUNCTION.format(orphan=SERIES_GONE))
+    _validate()

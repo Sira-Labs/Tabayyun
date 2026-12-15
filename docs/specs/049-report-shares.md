@@ -94,8 +94,9 @@ everything else is as in spec 040. `resource_name` of such a share is the report
    series, findings and overview routes on a `report` share are 404.
 6. **Link door.** Password, rate limits, headers, counting and `share.viewed` are those of
    spec 040; the files carry the link door's headers too. Downloads do not count as views.
-7. **Audit.** `share.created`, `share.updated`, `share.revoked` and `share.viewed` name the
-   resource type `report` and the report's id; `report.deleted` names how many shares ended.
+7. **Audit.** `share.created`, `share.revoked` and `share.viewed` name the resource type
+   `report` and the report's id; `share.updated` names the share and the changed fields, as
+   for every share (spec 040); `report.deleted` names how many shares ended.
 
 ## Acceptance criteria
 
@@ -346,7 +347,7 @@ the older issue chosen: the address ends ?issue={its id}; after a reload (and th
 requests of the page: {door}, /report, /report/issues/{second}, its two files, /report/issues/{first}
 at 390 px wide: scroll width 390, client width 390
 the report deleted while the page is open: "Download PDF" says "Could not download the file:
-    this share can no longer be read. Reload the page."; the link opened again: "Nothing to
+    this issue is no longer kept, or the share has ended. Reload the page." (the wording since the review); the link opened again: "Nothing to
     show. This link does not work. It may have expired or been revoked."
 console errors: only the browser's own lines for the 401 and 404 answers above
 ```

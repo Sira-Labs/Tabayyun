@@ -304,7 +304,7 @@ describe("shares.report: the link page", () => {
     const saved = downloads();
     fake.refuseFile = () => json({ detail: "share not found" }, 404);
     await user.click(await screen.findByRole("button", { name: /Download PDF/ }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Could not download the file: this share can no longer be read. Reload the page.");
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not download the file: this issue is no longer kept, or the share has ended. Reload the page.");
     expect(saved).toEqual([]);
     // A rate limit says how long to wait.
     fake.refuseFile = () => new Response(JSON.stringify({ detail: "rate_limited" }), { status: 429, headers: { "Retry-After": "42" } });
@@ -334,7 +334,7 @@ describe("shares.report: the link page", () => {
     const [newest] = SHARED_ISSUES;
     const listed = { issues: [{ id: newest!.id, window_start: newest!.window_start, window_end: newest!.window_end, generated_at: newest!.generated_at }] };
     const { asked } = open(PAGE, LINK, { issues: [], report: listed });
-    expect((await screen.findByRole("alert")).textContent).toBe("Could not load the issue: this share can no longer be read. Reload the page.");
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not load the issue: this issue is no longer kept, or the share has ended. Reload the page.");
     expect(screen.queryByRole("group", { name: "Downloads" })).toBeNull();
     expect(asked()).toEqual([LINK, `${LINK}/report`, `${LINK}/report/issues/${NEW_ISSUE}`]);
   });

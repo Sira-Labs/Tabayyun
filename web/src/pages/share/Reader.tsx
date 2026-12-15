@@ -49,8 +49,12 @@ export function DeadShare() {
   );
 }
 
+const SHARE_GONE = "this share can no longer be read. Reload the page.";
+/** An issue's 404 does not tell whether the report dropped the issue or the share ended. */
+const ISSUE_GONE = "this issue is no longer kept, or the share has ended. Reload the page.";
+
 /** A part of a share that could not be loaded: a share that has ended meanwhile says so. */
-function PartError({ error, prefix }: { error: unknown; prefix: string }) {
+function PartError({ error, prefix, gone = SHARE_GONE }: { error: unknown; prefix: string; gone?: string }) {
   if (!error) return null;
   const refusal = doorRefusal(error);
   const why =
@@ -60,7 +64,7 @@ function PartError({ error, prefix }: { error: unknown; prefix: string }) {
         ? refusal.message
         : error instanceof ApiError && error.status === 422
           ? error.message
-          : "this share can no longer be read. Reload the page.";
+          : gone;
   return (
     <p role="alert" className="text-sm text-red-700 dark:text-red-400">
       {prefix}: {why}
@@ -413,7 +417,7 @@ function ReportShare({ base, password, issue, onIssue }: DoorProps & IssueChoice
               <p role="alert">This issue is not part of the report (any more). Choose one from the list.</p>
             )}
             {chosen !== undefined && detail.isPending && <p className={`text-sm ${mutedClass}`}>Loading the issue…</p>}
-            <PartError error={detail.error} prefix="Could not load the issue" />
+            <PartError error={detail.error} prefix="Could not load the issue" gone={ISSUE_GONE} />
             {chosen !== undefined && detail.data && (
               <>
                 <h2 className="text-base font-semibold tabular-nums">
@@ -427,7 +431,7 @@ function ReportShare({ base, password, issue, onIssue }: DoorProps & IssueChoice
                   content={detail.data.content}
                   facts={[["Made", formatLocalTime(detail.data.generated_at)]]}
                   file={(kind) => doorOf(base, password).reportFile(detail.data.id, kind)}
-                  downloadError={(error) => <PartError error={error} prefix="Could not download the file" />}
+                  downloadError={(error) => <PartError error={error} prefix="Could not download the file" gone={ISSUE_GONE} />}
                 />
               </>
             )}
