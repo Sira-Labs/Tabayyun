@@ -493,6 +493,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - CI compiles the benchmarks through clippy's `--all-targets` and never runs them.
       - Not verified: 8 cores, anything outside the core, a cache on S3, `cargo audit` on
         the new lock file locally (CI runs it).
+- [ ] **Spec 051, security pass 2** (S13-4): ASVS L2 self-assessment, threat model, pen-test
+      page, signed images with verified SBOM and provenance, `cargo deny`. In progress.
 - [ ] **Dataset runs read one series at a time** (follows ADR-0027, found by spec 050):
       `services/dataset_runs.py::_read` asks the cache for all series of a dataset in one
       call, about 170 GB for 100 000 series-years (computed). Needs a spec.
