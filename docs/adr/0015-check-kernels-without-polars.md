@@ -32,7 +32,8 @@ stays a supported *input* at the Python boundary.
 
 Out-of-core execution (100k series × one year that does not fit in memory) is decided at the
 S13-3 performance run, with measurements, between streaming batches through the existing
-kernels, DataFusion (already planned for the SQL explorer) and Polars.
+kernels, DataFusion (already planned for the SQL explorer) and Polars. (Decided in
+[ADR-0027](0027-out-of-core-is-one-series-at-a-time.md): one series at a time, no engine.)
 
 ## Alternatives considered
 | Option | Pros | Cons | Why not |

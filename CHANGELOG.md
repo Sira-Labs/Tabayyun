@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Performance run (spec 050, ADR-0027):** `tabayyun bench run` generates synthetic series
+  and measures profile, every built-in single-series check and the score, optionally through
+  the Parquet cache, with time per stage, memory and a projection for 100 000 series on 8
+  cores. Every built-in check, profile, score, downsample, alignment and the cache codec have
+  a criterion benchmark (`cargo bench -p tabayyun-core`). Measured on 4 cores: 100 000
+  series of one year at 15 minutes in 9.2 minutes with 21 MiB; `docs/performance.md` has the
+  numbers and what was not measured.
 - **Sharing a report (spec 049):** a report can be shared like a series or the overview, to
   a user or a team of the org or by a link with expiry and optional password. The reader
   sees the report's kept issues, each on the page and as PDF and CSV, and nothing of its
@@ -45,6 +52,10 @@ All notable changes to this project are documented here. The format follows
   Rules apply to plugin checks too. Reference: `docs/suites-yaml.md`.
 
 ### Changed
+- Faster with the same results: `tby.spikes` (about 3× on a year at 15 minutes),
+  `tby.timestamp_integrity` (no longer super-linear; 17× on a year at 1 s), normalising a
+  series that is already in order, and cache reads (two copies fewer, 40 % less memory on
+  a large series).
 - An email address with a control character is refused for alert rules as well (it passed
   the pattern before and failed at the database).
 - The default `worker` service names its queues; a suite's checks in the API carry `origin`

@@ -58,10 +58,12 @@ flowchart TB
 | `cache` | Parquet cache on local disk or S3-compatible storage through `object_store`: layout, writer (append-only, sorted row groups, zstd), reader (pruning by series and time). Spec 006. |
 | `sql` | DataFusion session over the cache for explorer queries and SQL checks; read-only, statement timeout, row limit. |
 | `py` | PyO3 bindings. Accepts and returns Arrow C stream capsules; releases the GIL for compute; converts Rust errors into typed Python exceptions. |
-| `cli` | `tabayyun-core` binary for offline batch runs and benchmarks (no Python needed). |
+| `cli` | `tabayyun-core` binary for offline batch runs and benchmarks (no Python needed). `tabayyun bench run` profiles, checks and scores many synthetic series, one at a time per thread (ADR-0027), and prints the time per stage and the projection for 100 000 series on 8 cores (spec 050, `docs/performance.md`). |
+| `benches` | Criterion benchmarks of the kernels (`cargo bench -p tabayyun-core`): one per built-in check, taken from the registry, plus profile, score, normalisation, M4, alignment and the cache's encode and decode. CI compiles them and does not run them; a test fails when a check is neither benchmarked nor listed with a reason. |
 
 Rules: no I/O in `checks`; every check has a synthetic-data unit test, a property test and a
-golden fixture; every kernel has a criterion benchmark.
+golden fixture; every kernel has a criterion benchmark. A run holds one series (or one
+group) per worker at a time, never a dataset (ADR-0027).
 
 ### 2. `tabayyun-api` (Python)
 
@@ -223,7 +225,7 @@ flowchart LR
 |---|---|---|
 | `docker compose` bundle | api, worker(s), frontend (static in Caddy), Postgres+Timescale, Keycloak, optional S3-compatible store (any; the bundle uses RustFS since MinIO community builds ended in 2025) | default, air-gapped tarball |
 | Helm chart | same, with HPA for workers | Kubernetes customers |
-| `tabayyun-core` CLI | Rust binary | offline profiling, CI checks, benchmarks, edge pre-checks |
+| `tabayyun-core` CLI | Rust binary | offline profiling, CI checks, benchmarks (`tabayyun bench run`, `docs/performance.md`), edge pre-checks |
 
 ## Cross-cutting
 
