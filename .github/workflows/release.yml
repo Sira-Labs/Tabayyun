@@ -1,8 +1,12 @@
 name: release
 
-# Builds the images on every push to main and on version tags, scans them with Trivy,
-# publishes them to the GitHub Container Registry and deploys them to staging. Production is
-# promoted separately (promote.yml, ADR-0016).
+# Builds the images on every push to main and on version tags, scans them with Trivy, signs
+# them (cosign, keyless) and checks their signature, SBOM and provenance, publishes them to the
+# GitHub Container Registry and deploys them to staging. Production is promoted separately
+# (promote.yml, ADR-0016).
+#
+# Actions are pinned to commits, with the tag in a comment; Dependabot keeps both current
+# (spec 051).
 on:
   push:
     branches: [main]
@@ -40,7 +44,7 @@ jobs:
     outputs:
       release: ${{ steps.check.outputs.release }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - id: check
@@ -70,6 +74,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # For cosign's keyless signature (the job's OIDC token gets the signing certificate); no
+      # other job of this workflow has it.
       id-token: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
@@ -81,17 +87,17 @@ jobs:
           - name: web
             dockerfile: web/Dockerfile
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: tag
         run: echo "tag=sha-$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ env.IMAGE_PREFIX }}-${{ matrix.name }}
           tags: |
@@ -102,7 +108,7 @@ jobs:
       # Pushed by digest only: the image is in GHCR but has no tag yet, so no deploy can pick
       # it up before the scan below has passed.
       - id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: ${{ matrix.dockerfile }}
@@ -126,7 +132,46 @@ jobs:
           docker run --rm -v "$RUNNER_TEMP/scan:/scan:ro" -v "$HOME/.cache/trivy:/root/.cache/trivy" \
             "$TRIVY_IMAGE" image --quiet --exit-code 1 --severity CRITICAL --ignore-unfixed \
             --input /scan/image.tar
-      # Only a scanned image gets tags; every tag points at that digest, attestations included.
+      # Signed by digest, keyless (spec 051): Fulcio issues a short-lived certificate for this
+      # workflow's identity from the job's OIDC token, and the signature is recorded in the
+      # Rekor transparency log. The signature is stored in the registry next to the image and
+      # holds for every tag that later points at the digest (sha, branch, version, latest).
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: sign the scanned image
+        env:
+          IMAGE: ${{ env.IMAGE_PREFIX }}-${{ matrix.name }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE"
+      # What an operator runs (deploy/README.md, "Verifying an image"), run here on the image
+      # just signed, and the two attestations buildx attached to the digest. Any of the three
+      # missing fails the job before the next step, so such an image never gets a tag.
+      - name: verify the signature, the SBOM and the provenance
+        env:
+          IMAGE: ${{ env.IMAGE_PREFIX }}-${{ matrix.name }}@${{ steps.build.outputs.digest }}
+          # The certificate names the workflow file and the ref it ran for: main, or a v* tag.
+          IDENTITY: '^https://github\.com/${{ github.repository }}/\.github/workflows/release\.yml@refs/(heads/main|tags/v[^/]+)$'
+        run: |
+          cosign verify "$IMAGE" \
+            --certificate-identity-regexp "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            > /dev/null
+          echo "signature verified for $IMAGE"
+          # buildx stores both as in-toto attestations in the image index; imagetools prints
+          # them under SPDX (the SBOM) and SLSA (the provenance), per platform when there are
+          # several, so the predicate is looked for at any depth.
+          for kind in SBOM:SPDX Provenance:SLSA; do
+            field="${kind%%:*}"
+            key="${kind##*:}"
+            out="$RUNNER_TEMP/attestation-$field.json"
+            docker buildx imagetools inspect "$IMAGE" --format "{{ json .$field }}" > "$out"
+            if ! jq -e --arg key "$key" '[.. | objects | select(has($key)) | .[$key] | select(. != null)] | length > 0' "$out" > /dev/null; then
+              echo "::error::$IMAGE carries no $field attestation ($key not found)"
+              head -c 400 "$out" || true
+              exit 1
+            fi
+            echo "$field attestation present ($key)"
+          done
+      # Only a scanned, signed and attested image gets tags; every tag points at that digest,
+      # attestations included.
       - name: tag the scanned image
         env:
           IMAGE: ${{ env.IMAGE_PREFIX }}-${{ matrix.name }}@${{ steps.build.outputs.digest }}
@@ -173,13 +218,13 @@ jobs:
           if [ -n "$SERVER" ]; then echo "on=true" >> "$GITHUB_OUTPUT"; else echo "on=false" >> "$GITHUB_OUTPUT"; echo "::notice::CAPROVER_SERVER not set on environment 'staging'; skipping the deploy"; fi
           # The worker app is optional until it exists: deployed only when its token is set.
           if [ -n "$WORKER_TOKEN" ]; then echo "worker=true" >> "$GITHUB_OUTPUT"; else echo "worker=false" >> "$GITHUB_OUTPUT"; echo "CAPROVER_APP_TOKEN_WORKER not set; skipping worker deploy"; fi
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: steps.gate.outputs.on == 'true'
         with:
           persist-credentials: false
       - name: deploy api
         if: steps.gate.outputs.on == 'true'
-        uses: caprover/deploy-from-github@v2
+        uses: caprover/deploy-from-github@058a3e0d8fb21bfc0ce207b79b1fc757d765a009 # v2
         with:
           server: ${{ vars.CAPROVER_SERVER }}
           app: ${{ vars.CAPROVER_APP_API || 'tabayyun-api' }}
@@ -187,7 +232,7 @@ jobs:
           image: ${{ env.IMAGE_PREFIX }}-api:${{ needs.images.outputs.tag }}
       - name: deploy web
         if: steps.gate.outputs.on == 'true'
-        uses: caprover/deploy-from-github@v2
+        uses: caprover/deploy-from-github@058a3e0d8fb21bfc0ce207b79b1fc757d765a009 # v2
         with:
           server: ${{ vars.CAPROVER_SERVER }}
           app: ${{ vars.CAPROVER_APP_WEB || 'tabayyun-web' }}
@@ -195,7 +240,7 @@ jobs:
           image: ${{ env.IMAGE_PREFIX }}-web:${{ needs.images.outputs.tag }}
       - name: deploy worker
         if: steps.gate.outputs.on == 'true' && steps.gate.outputs.worker == 'true'
-        uses: caprover/deploy-from-github@v2
+        uses: caprover/deploy-from-github@058a3e0d8fb21bfc0ce207b79b1fc757d765a009 # v2
         with:
           server: ${{ vars.CAPROVER_SERVER }}
           app: ${{ vars.CAPROVER_APP_WORKER || 'tabayyun-worker' }}

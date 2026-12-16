@@ -1,9 +1,15 @@
 # Weekly dependency updates, grouped so minor/patch bumps arrive as one PR per ecosystem.
+#
+# Cooldown (spec 051): a new release is proposed only once it is a week old, so that a
+# compromised or broken release has time to be noticed and pulled before it reaches a pull
+# request that merges itself (ADR-0017). It delays version updates only; security updates
+# for a known advisory are not held back.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /core
     schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
     groups:
       cargo-minor: { update-types: [minor, patch] }
     labels: ["area: core", "dependencies"]
@@ -18,22 +24,26 @@ updates:
   - package-ecosystem: uv
     directory: /api
     schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
     groups:
       python-minor: { update-types: [minor, patch] }
     labels: ["area: api", "dependencies"]
   - package-ecosystem: npm
     directory: /web
     schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
     groups:
       npm-minor: { update-types: [minor, patch] }
     labels: ["area: web", "dependencies"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
     labels: ["area: ci", "dependencies"]
   - package-ecosystem: docker
     directories: [/api, /web, /deploy]
     schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
     labels: ["area: deploy", "dependencies"]
     # Node majors are taken by hand on the LTS cadence (25+ dropped Corepack); the
     # TimescaleDB image is pinned by digest and bumped with a migration check.

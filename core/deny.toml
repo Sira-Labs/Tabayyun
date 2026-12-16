@@ -1,0 +1,63 @@
+# cargo-deny configuration (spec 051). Run: `cd core && cargo deny check`.
+# CI (`ci.yml`, job "rust core") and the weekly audit (`audit.yml`) run it against Cargo.lock.
+
+[graph]
+all-features = true
+# What ships: the api image (the wheel) and the CLI, built for Linux. Crates that only other
+# targets pull in (Windows, Android, wasm) are not distributed and are not judged here; a new
+# target is added to this list before it ships.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+
+[advisories]
+# The RustSec advisory database. A vulnerability, an unsound or an unmaintained crate fails the
+# check, and a yanked one warns. An accepted advisory goes here with its reason and a review
+# date, never silently (as for `cargo audit`, spec 015).
+ignore = [
+    # chrono is marked unmaintained (no vulnerability). Arrow 59, pyo3's chrono-tz feature and
+    # object_store depend on it, so it cannot leave the tree before they do; our own use (the
+    # CLI, the cache layout, one check) moves with them. Review by 2027-03-31.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no vulnerability; required by arrow 59, chrono-tz and object_store; review by 2027-03-31" },
+]
+
+[licenses]
+# What may ship under Apache-2.0 (ADR-0012): permissive licences only, and only those the tree
+# has today. A new licence is a decision (a line here with the reason, or another crate), not
+# an edit made in passing. Copyleft (GPL, LGPL, AGPL, MPL) is not on the list on purpose.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[bans]
+# The tree has two versions of a few small crates (syn, thiserror, getrandom, digest,
+# crypto-common) through its dependencies: a warning. The crates below carry data across the
+# Python boundary, the runtime or TLS; two versions of one of them is an error.
+multiple-versions = "warn"
+deny = [
+    { crate = "arrow", deny-multiple-versions = true },
+    { crate = "parquet", deny-multiple-versions = true },
+    { crate = "pyo3", deny-multiple-versions = true },
+    { crate = "tokio", deny-multiple-versions = true },
+    { crate = "rustls", deny-multiple-versions = true },
+    { crate = "object_store", deny-multiple-versions = true },
+]
+# `tabayyun-cli` and `tabayyun-py` name `tabayyun-core` by path without a version, which
+# cargo-deny counts as a wildcard for a crate that is not `publish = false`. Versions of
+# registry crates are fixed by Cargo.lock, which every CI build uses (`--locked`).
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
