@@ -175,6 +175,29 @@ pub mod inject {
         f.quality.swap(i, j);
     }
 
+    /// Fewest samples [`typical`] can place its faults in.
+    pub const TYPICAL_MIN_SAMPLES: usize = 200;
+
+    /// The fault mix of the performance run and the kernel benchmarks (spec 050): a flatline
+    /// of a twentieth of the series from its middle, a run of NaNs of a hundredth at three
+    /// quarters, five spikes of `spike_magnitude`, a gap of a fiftieth at one quarter, and one
+    /// sample duplicated at the end (so the series arrives out of order). Returns `false`
+    /// and changes nothing when the series is shorter than [`TYPICAL_MIN_SAMPLES`].
+    pub fn typical(f: &mut SeriesFrame, rng: &mut Rng, spike_magnitude: f64) -> bool {
+        let n = f.len();
+        if n < TYPICAL_MIN_SAMPLES {
+            return false;
+        }
+        // Flatline and NaNs first: their positions are those of the full series; the gap then
+        // removes samples before them.
+        flatline(f, n / 2, n / 20);
+        nans(f, (3 * n) / 4, n / 100);
+        spikes(f, rng, 5, spike_magnitude);
+        gap(f, n / 4, n / 50);
+        duplicate(f, n / 3, 1);
+        true
+    }
+
     /// Multiply values in `[from, from+len)` by `factor` (unit/scale error).
     pub fn scale(f: &mut SeriesFrame, from: usize, len: usize, factor: f64) -> (usize, usize) {
         let to = (from + len).min(f.len());
@@ -195,5 +218,25 @@ mod tests {
         let b = generate(&SynthSpec::default());
         assert_eq!(a, b);
         assert_eq!(a.len(), 1440);
+    }
+
+    #[test]
+    fn typical_faults_are_deterministic_and_refuse_a_short_series() {
+        let make = || {
+            let mut f = generate(&SynthSpec { n: 1000, ..SynthSpec::default() });
+            assert!(inject::typical(&mut f, &mut Rng::new(3), 80.0));
+            f
+        };
+        let (a, b) = (make(), make());
+        let bits = |f: &SeriesFrame| f.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!((&a.ts, bits(&a)), (&b.ts, bits(&b)));
+        // The gap takes 20 samples, the duplicate adds one at the end, out of order.
+        assert_eq!(a.len(), 1000 - 20 + 1);
+        assert!(!a.is_sorted());
+        assert_eq!(a.values.iter().filter(|v| v.is_nan()).count(), 10);
+        let mut short = generate(&SynthSpec { n: inject::TYPICAL_MIN_SAMPLES - 1, ..SynthSpec::default() });
+        let before = short.clone();
+        assert!(!inject::typical(&mut short, &mut Rng::new(3), 80.0));
+        assert_eq!(short, before);
     }
 }
