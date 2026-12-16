@@ -257,23 +257,12 @@ impl Cache {
         let bucket = bucket_of(series_id);
         let write_ns = next_write_ns();
         let mut parts: Vec<(String, Bytes)> = Vec::new();
-        let mut s = 0usize;
-        while s < n {
-            let (y, m) = year_month(frame.ts[s]);
-            let month_end = month_start_ns(y, m + 1);
-            let mut e = s;
-            while e < n && frame.ts[e] < month_end {
-                e += 1;
-            }
-            // April 2262 ends after `i64::MAX`, so its end saturates there; a sample at
-            // `i64::MAX` still belongs to it.
-            let e = e.max(s + 1);
+        for (y, m, s, e) in month_ranges(&frame) {
             let key = self.key(&format!(
                 "{layer}/{source_id}/{bucket:02x}/{y:04}/{m:02}/part-{write_ns:019}-{:016x}.parquet",
                 random_u64()
             ));
             parts.push((key, encode_part(&frame, s, e)?));
-            s = e;
         }
         let store = self.store.clone();
         let keys: Vec<String> = parts.iter().map(|(k, _)| k.clone()).collect();
@@ -384,33 +373,96 @@ impl Cache {
             decode_part(&key, body, write_ns, &wanted, start_ns, end_ns, &mut rows, &mut stats)?;
         }
 
+        // An id may be asked for more than once: its rows are copied for every use but the
+        // last, which takes them, so the usual read holds each series' rows once (spec 050).
+        let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
+        for id in series_ids {
+            *uses.entry(id).or_default() += 1;
+        }
         let mut frames = Vec::with_capacity(series_ids.len());
         for id in series_ids {
-            let mut rs = rows.get(id).cloned().unwrap_or_default();
-            rs.sort_by_key(|r| (r.ts, r.write_ns));
-            let mut kept: Vec<Row> = Vec::with_capacity(rs.len());
-            for r in rs {
-                match kept.last_mut() {
-                    Some(last) if last.ts == r.ts => *last = r,
-                    _ => kept.push(r),
-                }
-            }
-            stats.rows += kept.len();
-            let all_ingest = !kept.is_empty() && kept.iter().all(|r| r.ingest_ts.is_some());
-            let frame = SeriesFrame::new(
-                SeriesMeta::new(*id),
-                kept.iter().map(|r| r.ts).collect(),
-                kept.iter().map(|r| r.value).collect(),
-                kept.iter().map(|r| r.quality).collect(),
-            )?;
-            frames.push(if all_ingest {
-                frame.with_ingest_ts(kept.iter().map(|r| r.ingest_ts.unwrap_or_default()).collect())?
-            } else {
-                frame
+            let last_use = uses.get_mut(id).is_some_and(|left| {
+                *left -= 1;
+                *left == 0
             });
+            let rs = if last_use { rows.remove(id) } else { rows.get(id).cloned() };
+            let frame = frame_of_rows(id, rs.unwrap_or_default())?;
+            stats.rows += frame.len();
+            frames.push(frame);
         }
         Ok((frames, stats))
     }
+}
+
+/// Index ranges `(year, month, start, end)` of a normalised frame, one per UTC month that has
+/// rows: the objects one `write` makes.
+fn month_ranges(frame: &SeriesFrame) -> Vec<(i64, u32, usize, usize)> {
+    let n = frame.len();
+    let mut ranges = Vec::new();
+    let mut s = 0usize;
+    while s < n {
+        let (y, m) = year_month(frame.ts[s]);
+        let month_end = month_start_ns(y, m + 1);
+        let mut e = s;
+        while e < n && frame.ts[e] < month_end {
+            e += 1;
+        }
+        // April 2262 ends after `i64::MAX`, so its end saturates there; a sample at
+        // `i64::MAX` still belongs to it.
+        let e = e.max(s + 1);
+        ranges.push((y, m, s, e));
+        s = e;
+    }
+    ranges
+}
+
+/// One series from the rows read for it: in time order, the latest write of a timestamp kept.
+fn frame_of_rows(id: &str, mut rs: Vec<Row>) -> Result<SeriesFrame> {
+    rs.sort_by_key(|r| (r.ts, r.write_ns));
+    // In place: a second vector of rows doubled what a read of a long series holds.
+    let mut n = 0usize;
+    for k in 0..rs.len() {
+        if n > 0 && rs[n - 1].ts == rs[k].ts {
+            rs[n - 1] = rs[k];
+        } else {
+            rs[n] = rs[k];
+            n += 1;
+        }
+    }
+    rs.truncate(n);
+    let kept = rs;
+    let all_ingest = !kept.is_empty() && kept.iter().all(|r| r.ingest_ts.is_some());
+    let frame = SeriesFrame::new(
+        SeriesMeta::new(id),
+        kept.iter().map(|r| r.ts).collect(),
+        kept.iter().map(|r| r.value).collect(),
+        kept.iter().map(|r| r.quality).collect(),
+    )?;
+    if all_ingest {
+        frame.with_ingest_ts(kept.iter().map(|r| r.ingest_ts.unwrap_or_default()).collect())
+    } else {
+        Ok(frame)
+    }
+}
+
+/// The Parquet objects [`Cache::write`] stores for `frame`, one per UTC month, without a
+/// store: what the cache costs in CPU and bytes apart from its I/O (benchmarks, sizing).
+pub fn encode(frame: &SeriesFrame) -> Result<Vec<Bytes>> {
+    let (frame, _) = frame.normalized();
+    month_ranges(&frame).into_iter().map(|(_, _, s, e)| encode_part(&frame, s, e)).collect()
+}
+
+/// The series `series_id` from objects made by [`encode`] (or fetched from a store), as
+/// [`Cache::read`] decodes them over all time; a later object wins on a timestamp both hold.
+pub fn decode(series_id: &str, parts: &[Bytes]) -> Result<SeriesFrame> {
+    let wanted: BTreeSet<&str> = [series_id].into();
+    let mut rows: BTreeMap<&str, Vec<Row>> = [(series_id, Vec::new())].into();
+    let mut stats = ReadStats::default();
+    for (k, body) in parts.iter().enumerate() {
+        // The position stands in for the write time a stored object carries in its key.
+        decode_part("part", body.clone(), k as i64, &wanted, i64::MIN, END_OF_TIME, &mut rows, &mut stats)?;
+    }
+    frame_of_rows(series_id, rows.remove(series_id).unwrap_or_default())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -715,6 +767,39 @@ mod tests {
     /// 2026-01-15 00:00 UTC.
     fn jan15() -> i64 {
         month_start_ns(2026, 1) + 14 * DAY
+    }
+
+    /// `encode` and `decode` are `write` and `read` without the store: one object per month,
+    /// and the series back as written, with a later object winning.
+    #[test]
+    fn encode_and_decode_round_trip_without_a_store() {
+        let a = hourly("s", jan15(), 24 * 40, 0.0); // 15 January to 24 February
+        let mut parts = encode(&a).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(decode("s", &parts).unwrap(), a);
+        assert!(decode("other", &parts).unwrap().is_empty());
+        // A second write of two hours replaces them; the rest stays.
+        parts.extend(encode(&hourly("s", jan15() + 5 * HOUR, 2, 500.0)).unwrap());
+        let merged = decode("s", &parts).unwrap();
+        assert_eq!(merged.len(), a.len());
+        assert_eq!(merged.values[4..8], [4.0, 500.0, 501.0, 7.0]);
+        assert!(encode(&hourly("s", jan15(), 0, 0.0)).unwrap().is_empty());
+        assert!(decode("s", &[Bytes::from_static(b"not parquet")]).is_err());
+    }
+
+    /// An id asked for twice comes back twice, in request order, with the same rows.
+    #[test]
+    fn a_series_asked_for_twice_is_returned_twice() {
+        let (_dir, cache) = temp_store();
+        let (a, b) = (hourly("a", jan15(), 48, 0.0), hourly("b", jan15(), 24, 100.0));
+        cache.write("raw", "src", &a).unwrap();
+        cache.write("raw", "src", &b).unwrap();
+        let (frames, stats) =
+            cache.read_with_stats("raw", "src", &["a", "b", "a", "none"], jan15(), END_OF_TIME).unwrap();
+        assert_eq!(frames.len(), 4);
+        assert_eq!((&frames[0], &frames[1], &frames[2]), (&a, &b, &a));
+        assert!(frames[3].is_empty());
+        assert_eq!(stats.rows, 48 + 24 + 48);
     }
 
     #[test]

@@ -245,6 +245,12 @@ impl SeriesFrame {
     /// quality). Conflicting duplicates (same ts, different value) are kept (first wins for
     /// value checks) and counted so `timestamp_integrity` can report them.
     pub fn normalized(&self) -> (SeriesFrame, Normalization) {
+        // Strictly increasing timestamps: nothing to sort and no duplicate to drop, so the
+        // result is a copy. This is every series read from the cache, and each check
+        // normalises its input, so the general path below was a tenth of a run (spec 050).
+        if self.ts.windows(2).all(|w| w[0] < w[1]) {
+            return (self.clone(), Normalization { was_sorted: true, ..Default::default() });
+        }
         let mut idx: Vec<usize> = (0..self.len()).collect();
         let was_sorted = self.is_sorted();
         idx.sort_by_key(|&i| self.ts[i]);
@@ -461,6 +467,42 @@ mod tests {
         assert!(!r.was_sorted);
         assert_eq!(r.exact_duplicates_removed, 1);
         assert_eq!(r.conflicting_duplicates, 1);
+    }
+
+    /// A series already in order without duplicates comes back as it is (the copy path of
+    /// spec 050); one equal timestamp is enough to take the general path, with the same
+    /// answer as before.
+    #[test]
+    fn normalization_of_an_ordered_series_is_a_copy() {
+        let frame = |ts: Vec<i64>| {
+            let n = ts.len();
+            let values: Vec<f64> = (0..n).map(|i| if i == 2 { f64::NAN } else { i as f64 }).collect();
+            let quality = vec![Quality::Good; n];
+            let ingest: Vec<i64> = ts.iter().map(|t| t + 5).collect();
+            SeriesFrame::new(SeriesMeta::new("s"), ts, values, quality)
+                .unwrap()
+                .with_ingest_ts(ingest)
+                .unwrap()
+        };
+        let bits = |f: &SeriesFrame| f.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let f = frame(vec![10, 20, 30, 40]);
+        let (n, r) = f.normalized();
+        assert_eq!(
+            (&n.ts, bits(&n), &n.quality, &n.ingest_ts, &n.meta),
+            (&f.ts, bits(&f), &f.quality, &f.ingest_ts, &f.meta)
+        );
+        assert_eq!(
+            r,
+            Normalization { was_sorted: true, exact_duplicates_removed: 0, conflicting_duplicates: 0 }
+        );
+        for empty_or_one in [frame(vec![]), frame(vec![7])] {
+            let (n, r) = empty_or_one.normalized();
+            assert_eq!((n.len(), r.was_sorted), (empty_or_one.len(), true));
+        }
+        // In order but with a repeated timestamp: sorted, and the second sample is dropped.
+        let (n, r) = frame(vec![10, 20, 20, 40]).normalized();
+        assert_eq!((n.ts, n.ingest_ts), (vec![10, 20, 40], Some(vec![15, 25, 45])));
+        assert_eq!((r.was_sorted, r.exact_duplicates_removed + r.conflicting_duplicates), (true, 1));
     }
 
     #[test]

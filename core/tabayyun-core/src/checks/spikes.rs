@@ -11,7 +11,7 @@ use super::{duration_param, expected_interval, metric, Check, CheckContext, Chec
 use crate::error::Result;
 use crate::finding::{Dimension, Finding, Severity, Window};
 use crate::frame::SeriesFrame;
-use crate::profile::{quantile_f64, resolution, Profile};
+use crate::profile::{resolution, Profile};
 use crate::time::{format_duration, NS_PER_HOUR};
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +75,68 @@ impl Cluster {
     }
 }
 
+/// The finite values of a centred index window that moves forward over a series, kept in the
+/// order a stable sort of the window gives.
+///
+/// The Hampel filter needs the sorted window of every sample. Sorting each window anew (and
+/// its deviations after it) was nine tenths of this check's time; moving the window by one
+/// sample is one insertion and one removal (spec 050). Equal values stay in index order (the
+/// value that leaves is the oldest, so the first of its equals; the one that enters is the
+/// newest, so it goes after its equals), which makes the content identical to the stable
+/// sort's, also where `-0.0` and `0.0` meet.
+struct SortedWindow {
+    sorted: Vec<f64>,
+    lo: usize,
+    hi: usize,
+}
+
+impl SortedWindow {
+    fn new(capacity: usize) -> Self {
+        SortedWindow { sorted: Vec::with_capacity(capacity), lo: 0, hi: 0 }
+    }
+
+    /// Move to `values[lo..hi]`; both ends only ever grow. Returns the sorted finite values.
+    fn slide(&mut self, values: &[f64], lo: usize, hi: usize) -> &[f64] {
+        for &v in values[self.hi..hi].iter().filter(|v| v.is_finite()) {
+            let at = self.sorted.partition_point(|x| *x <= v);
+            self.sorted.insert(at, v);
+        }
+        for &v in values[self.lo..lo].iter().filter(|v| v.is_finite()) {
+            let at = self.sorted.partition_point(|x| *x < v);
+            self.sorted.remove(at);
+        }
+        (self.lo, self.hi) = (lo, hi);
+        &self.sorted
+    }
+}
+
+/// Median of `|v - sorted[k]|` over a sorted, non-empty window whose median sits at index
+/// `k`: the value `quantile_f64` gives on the sorted deviations. The deviations grow away
+/// from `k` on both sides, so the smallest ones are merged from there without sorting; they
+/// are absolute values and never NaN, so equal ones are bit-identical and the result is the
+/// same as with a sort.
+fn median_abs_deviation(sorted: &[f64], k: usize) -> f64 {
+    let med = sorted[k];
+    let dev = |j: usize| (sorted[j] - med).abs();
+    // `left` is one past the next candidate on the left, `right` the next one on the right.
+    let (mut left, mut right) = (k + 1, k + 1);
+    let mut last = 0.0;
+    for _ in 0..=k {
+        let take_left = match (left > 0, right < sorted.len()) {
+            (true, true) => dev(left - 1) <= dev(right),
+            (has_left, _) => has_left,
+        };
+        if take_left {
+            left -= 1;
+            last = dev(left);
+        } else {
+            last = dev(right);
+            right += 1;
+        }
+    }
+    last
+}
+
 impl Check for Spikes {
     fn id(&self) -> &'static str {
         ID
@@ -120,25 +182,22 @@ impl Check for Spikes {
             res.max(noise)
         });
         let half = w / 2;
-        let mut buf: Vec<f64> = Vec::with_capacity(w);
+        let mut window = SortedWindow::new(w);
         let mut hits: Vec<Hit> = Vec::new();
         for i in 0..n {
+            let buf = window.slide(&f.values, i.saturating_sub(half), (i + half + 1).min(n));
             let x = f.values[i];
             if !x.is_finite() || !f.quality[i].is_usable() {
                 continue;
             }
-            let lo = i.saturating_sub(half);
-            let hi = (i + half + 1).min(n);
-            buf.clear();
-            buf.extend(f.values[lo..hi].iter().copied().filter(|v| v.is_finite()));
             if buf.len() < 3 {
                 continue;
             }
-            buf.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let med = quantile_f64(&buf, 0.5);
-            let mut dev: Vec<f64> = buf.iter().map(|v| (v - med).abs()).collect();
-            dev.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let scale = (1.4826 * quantile_f64(&dev, 0.5)).max(floor);
+            // The index `quantile_f64` reads for the median, of the values and (the window
+            // having as many deviations as values) of the deviations.
+            let k = ((buf.len() - 1) as f64 * 0.5).round() as usize;
+            let med = buf[k];
+            let scale = (1.4826 * median_abs_deviation(buf, k)).max(floor);
             if scale <= 0.0 {
                 continue;
             }
@@ -251,6 +310,7 @@ impl Check for Spikes {
 mod tests {
     use super::*;
     use crate::checks::testutil::*;
+    use crate::profile::quantile_f64;
     use crate::synth::{inject, Rng};
 
     /// Every spike timestamp listed across cluster findings.
@@ -259,6 +319,48 @@ mod tests {
             .iter()
             .flat_map(|x| x.evidence["ts"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()))
             .collect()
+    }
+
+    /// The sliding window gives, bit for bit, what sorting each window and its deviations
+    /// gives: on ties, signed zeros, NaN, infinities and values whose difference overflows.
+    #[test]
+    fn sliding_window_matches_sorting_every_window() {
+        let mut rng = Rng::new(7);
+        let specials = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.0, 1e308, -1e308];
+        for (n, half) in [(1usize, 1usize), (2, 1), (5, 3), (40, 1), (200, 10), (333, 4), (64, 40)] {
+            for round in 0..20 {
+                let values: Vec<f64> = (0..n)
+                    .map(|_| match rng.below(10) {
+                        0 => specials[rng.below(specials.len())],
+                        1..=4 => (rng.normal() * 2.0).round(), // ties
+                        _ => rng.normal() * if round % 2 == 0 { 1.0 } else { 1e300 },
+                    })
+                    .collect();
+                let mut window = SortedWindow::new(2 * half + 1);
+                for i in 0..n {
+                    let (lo, hi) = (i.saturating_sub(half), (i + half + 1).min(n));
+                    let got = window.slide(&values, lo, hi);
+                    let mut buf: Vec<f64> =
+                        values[lo..hi].iter().copied().filter(|v| v.is_finite()).collect();
+                    buf.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                    let bits = |xs: &[f64]| xs.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                    assert_eq!(bits(got), bits(&buf), "window {lo}..{hi} of {values:?}");
+                    if buf.is_empty() {
+                        continue;
+                    }
+                    let med = quantile_f64(&buf, 0.5);
+                    let mut dev: Vec<f64> = buf.iter().map(|v| (v - med).abs()).collect();
+                    dev.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                    let k = ((buf.len() - 1) as f64 * 0.5).round() as usize;
+                    assert_eq!(got[k].to_bits(), med.to_bits());
+                    assert_eq!(
+                        median_abs_deviation(got, k).to_bits(),
+                        quantile_f64(&dev, 0.5).to_bits(),
+                        "window {lo}..{hi} of {values:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
