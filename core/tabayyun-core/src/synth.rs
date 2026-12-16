@@ -101,6 +101,9 @@ pub mod inject {
         f.ts.drain(from..to);
         f.values.drain(from..to);
         f.quality.drain(from..to);
+        if let Some(ingest) = &mut f.ingest_ts {
+            ingest.drain(from..to);
+        }
         (start, end)
     }
 
@@ -158,6 +161,9 @@ pub mod inject {
             f.ts.push(f.ts[i]);
             f.values.push(f.values[i]);
             f.quality.push(f.quality[i]);
+            if let Some(ingest) = &mut f.ingest_ts {
+                ingest.push(ingest[i]);
+            }
         }
     }
 
@@ -166,6 +172,9 @@ pub mod inject {
         f.ts.push(f.ts[i]);
         f.values.push(f.values[i] + delta);
         f.quality.push(f.quality[i]);
+        if let Some(ingest) = &mut f.ingest_ts {
+            ingest.push(ingest[i]);
+        }
     }
 
     /// Swap samples `i` and `j` so timestamps arrive out of order.
@@ -173,6 +182,9 @@ pub mod inject {
         f.ts.swap(i, j);
         f.values.swap(i, j);
         f.quality.swap(i, j);
+        if let Some(ingest) = &mut f.ingest_ts {
+            ingest.swap(i, j);
+        }
     }
 
     /// Fewest samples [`typical`] can place its faults in.
@@ -218,6 +230,25 @@ mod tests {
         let b = generate(&SynthSpec::default());
         assert_eq!(a, b);
         assert_eq!(a.len(), 1440);
+    }
+
+    #[test]
+    fn faults_keep_ingest_timestamps_with_their_samples() {
+        let spec = SynthSpec { n: 1000, ..SynthSpec::default() };
+        let plain = generate(&spec);
+        // An ingest time that names its sample: the event time plus one.
+        let ingest: Vec<i64> = plain.ts.iter().map(|t| t + 1).collect();
+        let mut f = plain.with_ingest_ts(ingest).expect("same length");
+        assert!(inject::typical(&mut f, &mut Rng::new(7), 50.0));
+        inject::conflicting_duplicate(&mut f, 10, 1.0);
+        inject::swap(&mut f, 3, 4);
+        let ingest = f.ingest_ts.as_ref().expect("kept");
+        assert_eq!(ingest.len(), f.len());
+        assert!(f.ts.iter().zip(ingest).all(|(t, i)| *i == t + 1));
+        // Without ingest timestamps nothing is added.
+        let mut bare = generate(&spec);
+        assert!(inject::typical(&mut bare, &mut Rng::new(7), 50.0));
+        assert!(bare.ingest_ts.is_none() && bare.len() == f.len() - 1);
     }
 
     #[test]

@@ -211,6 +211,7 @@ series at once. Both are in `docs/performance.md` and ADR-0027.
 - `make lint` and `make test` as a whole: the Rust and API parts were run
   (`cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test`,
   `cargo bench --no-run`, the binding tests, the API tests without `tests/db`); the web
-  part and the database tests were not, and nothing there changed.
+  part (`pnpm lint`, `pnpm test`, `pnpm build`) was run before the merge, and the database
+  tests ran in CI on the pull request (`python api`), not locally. Nothing there changed.
 - `cargo audit` on the new lock file (not installed here; CI runs it).
 - The full run on the code before the fixes (762 s by its core-seconds per series).

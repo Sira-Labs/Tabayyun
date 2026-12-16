@@ -62,8 +62,11 @@ flowchart TB
 | `benches` | Criterion benchmarks of the kernels (`cargo bench -p tabayyun-core`): one per built-in check, taken from the registry, plus profile, score, normalisation, M4, alignment and the cache's encode and decode. CI compiles them and does not run them; a test fails when a check is neither benchmarked nor listed with a reason. |
 
 Rules: no I/O in `checks`; every check has a synthetic-data unit test, a property test and a
-golden fixture; every kernel has a criterion benchmark. A run holds one series (or one
-group) per worker at a time, never a dataset (ADR-0027).
+golden fixture; every kernel has a criterion benchmark. The target of ADR-0027 is that a run
+holds one series (or one group) per worker at a time, never a dataset. The kernels and
+`tabayyun bench run` work that way; the API's dataset run does not yet: it reads all series
+of the dataset before the checks start, so its memory grows with the dataset (open in
+`TASKS.md`).
 
 ### 2. `tabayyun-api` (Python)
 

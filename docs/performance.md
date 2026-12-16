@@ -281,8 +281,9 @@ path) and 551.7 s with all four; it was not run on the code before any fix, whos
 ## Kernel benchmarks (criterion)
 
 ```sh
-cd core && cargo bench -p tabayyun-core              # all, about five minutes
-cd core && cargo bench -p tabayyun-core -- spikes    # one, by a part of its name
+cd core
+cargo bench -p tabayyun-core              # all, about five minutes
+cargo bench -p tabayyun-core -- spikes    # one, by a part of its name
 ```
 
 `core/tabayyun-core/benches/kernels.rs` has one benchmark per built-in check, taken from the
