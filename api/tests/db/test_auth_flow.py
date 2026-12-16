@@ -315,6 +315,32 @@ async def test_devices_list_and_revoke(env):
         assert (await c1.get("/api/auth/me")).status_code == 401
 
 
+async def test_a_new_sign_in_ends_the_browsers_previous_session(env):
+    """Spec 051: signing in again in the same browser revokes the session its cookie named,
+    so a copy of the old cookie stops working at once; other browsers stay signed in."""
+    async with browser(env.app) as c, browser(env.app) as other, browser(env.app) as copy:
+        await sign_in(env, other, "google")
+        await sign_in(env, c, "google")
+        old = c.cookies.get(SESSION_COOKIE)
+        copy.cookies.set(SESSION_COOKIE, old, domain=urlsplit(PUBLIC).hostname)
+        assert (await copy.get("/api/auth/me")).status_code == 200
+
+        await sign_in(env, c, "passkey")
+        assert c.cookies.get(SESSION_COOKIE) != old
+        assert (await copy.get("/api/auth/me")).status_code == 401
+        assert (await c.get("/api/auth/me")).json()["sign_in_method"] == "passkey"
+        assert (await other.get("/api/auth/me")).status_code == 200
+        methods = sorted(d["sign_in_method"] for d in (await c.get("/api/auth/sessions")).json())
+        assert methods == ["google", "passkey"]
+    assert sql(env, "SELECT count(*) FROM sessions WHERE revoked_at IS NOT NULL")[0][0] == 1
+
+    # A cookie that names no session (expired, forged) does not stop the sign-in.
+    async with browser(env.app) as c:
+        c.cookies.set(SESSION_COOKIE, "not-a-session", domain=urlsplit(PUBLIC).hostname)
+        await sign_in(env, c, "google")
+        assert (await c.get("/api/auth/me")).status_code == 200
+
+
 async def test_logout_revokes_and_returns_end_session(env):
     """Logout revokes the session and returns the end-session URL with the ID token hint."""
     async with browser(env.app) as c:

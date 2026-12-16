@@ -40,6 +40,9 @@ from tabayyun.services.timeconv import datetime_to_ns, ns_to_datetime, ns_to_dat
 log = structlog.get_logger()
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_FILENAME_CHARS = 255
+MAX_CONTENT_TYPE_CHARS = 255
+DEFAULT_FILENAME = "upload.csv"
 STALE_AFTER = timedelta(minutes=30)
 WORKER_LOST = "worker lost"
 
@@ -114,6 +117,26 @@ def parse_upload(
         raise UploadError(422, str(exc)) from exc
     except Exception as exc:  # pyarrow raises several ArrowInvalid/KeyError variants
         raise UploadError(422, f"cannot parse CSV: {exc}") from exc
+
+
+def stored_filename(name: str | None) -> str:
+    """The name an upload is stored under: what the client called the file, reduced to a plain
+    name. The client chooses it freely, so nothing is taken on trust (spec 051): only the part
+    after the last `/` or `\\`, without control characters, at most `MAX_FILENAME_CHARS`; an
+    empty rest is `upload.csv`. It is kept for display and never becomes a path."""
+    base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    clean = "".join(ch for ch in base if ch.isprintable()).strip()
+    if clean in ("", ".", ".."):
+        return DEFAULT_FILENAME
+    return clean[:MAX_FILENAME_CHARS]
+
+
+def stored_content_type(value: str | None) -> str | None:
+    """The upload's declared content type, without control characters and cut to
+    `MAX_CONTENT_TYPE_CHARS`; it is a note for the reader, the CSV parser decides what the
+    bytes are."""
+    clean = "".join(ch for ch in (value or "") if ch.isprintable()).strip()
+    return clean[:MAX_CONTENT_TYPE_CHARS] or None
 
 
 def utc_now() -> datetime:
