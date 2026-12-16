@@ -38,6 +38,9 @@ jobs:
         with: { workspaces: core }
       - run: cargo fmt --check
       # --locked everywhere: CI builds exactly Cargo.lock (spec 015).
+      # --all-targets includes core/tabayyun-core/benches: the criterion benchmarks are
+      # compiled and linted here and never run in CI, because shared runners give no stable
+      # numbers (spec 050; the numbers of record are in docs/performance.md).
       - run: cargo clippy --locked --all-targets -- -D warnings
       - name: Create the S3 test bucket
         env: { AWS_ACCESS_KEY_ID: tabayyun-ci, AWS_SECRET_ACCESS_KEY: tabayyun-ci-secret, AWS_DEFAULT_REGION: us-east-1 }

@@ -5,7 +5,6 @@ use crate::error::Result;
 use crate::finding::{Dimension, Finding, Severity};
 use crate::frame::SeriesFrame;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 pub const ID: &str = "tby.timestamp_integrity";
 
@@ -28,6 +27,69 @@ impl Default for TimestampIntegrity {
             max_examples: 20,
             severity: Severity::High,
         }
+    }
+}
+
+/// Duplicate timestamps of a frame, each later sample judged against the first of its time.
+#[derive(Debug, Default, PartialEq)]
+struct Duplicates {
+    exact: usize,
+    conflicts: usize,
+    /// `(sample, first sample of the same timestamp)` of the first conflicts in delivery
+    /// order, at most `max_examples`.
+    conflict_examples: Vec<(usize, usize)>,
+}
+
+impl TimestampIntegrity {
+    /// Count the duplicates. `in_order` says that no timestamp is smaller than the one
+    /// before it: equal timestamps are then neighbours and one pass finds them. Otherwise
+    /// the samples are visited in time order through a stable index sort, which keeps the
+    /// first delivery of a timestamp first.
+    ///
+    /// Until spec 050 this was a hash map from every timestamp to its first index: a table of
+    /// more than a gigabyte for a year at 1 s and a cache miss per look-up, which made the
+    /// check's time per sample grow seven-fold between a series of 35 000 samples and one of
+    /// 31 million (`docs/performance.md`).
+    fn duplicates(&self, frame: &SeriesFrame, in_order: bool) -> Duplicates {
+        let mut d = Duplicates::default();
+        // The first conflicts by sample index; a max-heap drops the largest above the limit.
+        let mut examples: std::collections::BinaryHeap<(usize, usize)> = std::collections::BinaryHeap::new();
+        let mut judge = |i: usize, first: usize| {
+            let (a, b) = (frame.values[first], frame.values[i]);
+            let same = (a.is_nan() && b.is_nan()) || (a - b).abs() <= self.conflict_tolerance;
+            if same && frame.quality[first] == frame.quality[i] {
+                d.exact += 1;
+            } else {
+                d.conflicts += 1;
+                examples.push((i, first));
+                if examples.len() > self.max_examples {
+                    examples.pop();
+                }
+            }
+        };
+        if in_order {
+            let mut first = 0usize;
+            for i in 1..frame.len() {
+                if frame.ts[i] == frame.ts[first] {
+                    judge(i, first);
+                } else {
+                    first = i;
+                }
+            }
+        } else {
+            let mut order: Vec<usize> = (0..frame.len()).collect();
+            order.sort_by_key(|&i| frame.ts[i]);
+            let mut first = 0usize;
+            for k in 1..order.len() {
+                if frame.ts[order[k]] == frame.ts[order[first]] {
+                    judge(order[k], order[first]);
+                } else {
+                    first = k;
+                }
+            }
+        }
+        d.conflict_examples = examples.into_sorted_vec();
+        d
     }
 }
 
@@ -59,31 +121,13 @@ impl Check for TimestampIntegrity {
                 }
             }
         }
-        // Duplicates by timestamp.
-        let mut seen: HashMap<i64, usize> = HashMap::with_capacity(n);
-        let mut exact = 0usize;
-        let mut conflicts = 0usize;
-        let mut conflict_examples = Vec::new();
-        for i in 0..n {
-            match seen.get(&frame.ts[i]) {
-                None => {
-                    seen.insert(frame.ts[i], i);
-                }
-                Some(&j) => {
-                    let a = frame.values[j];
-                    let b = frame.values[i];
-                    let same = (a.is_nan() && b.is_nan()) || (a - b).abs() <= self.conflict_tolerance;
-                    if same && frame.quality[j] == frame.quality[i] {
-                        exact += 1;
-                    } else {
-                        conflicts += 1;
-                        if conflict_examples.len() < self.max_examples {
-                            conflict_examples.push(serde_json::json!({"ts": frame.ts[i], "values": [a, b]}));
-                        }
-                    }
-                }
-            }
-        }
+        let dup = self.duplicates(frame, descents == 0);
+        let (exact, conflicts) = (dup.exact, dup.conflicts);
+        let conflict_examples: Vec<serde_json::Value> = dup
+            .conflict_examples
+            .iter()
+            .map(|&(i, first)| serde_json::json!({"ts": frame.ts[i], "values": [frame.values[first], frame.values[i]]}))
+            .collect();
         out.metrics.push(metric(ID, frame, "exact_duplicates", ctx.window.end, exact as f64));
         out.metrics.push(metric(ID, frame, "conflicting_duplicates", ctx.window.end, conflicts as f64));
         out.metrics.push(metric(ID, frame, "out_of_order", ctx.window.end, descents as f64));
@@ -134,6 +178,64 @@ mod tests {
     use super::*;
     use crate::checks::testutil::*;
     use crate::synth::inject;
+
+    /// The implementation before spec 050: a map from each timestamp to its first index.
+    fn duplicates_by_map(c: &TimestampIntegrity, frame: &SeriesFrame) -> Duplicates {
+        let mut seen: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+        let mut d = Duplicates::default();
+        for i in 0..frame.len() {
+            match seen.get(&frame.ts[i]) {
+                None => {
+                    seen.insert(frame.ts[i], i);
+                }
+                Some(&j) => {
+                    let (a, b) = (frame.values[j], frame.values[i]);
+                    let same = (a.is_nan() && b.is_nan()) || (a - b).abs() <= c.conflict_tolerance;
+                    if same && frame.quality[j] == frame.quality[i] {
+                        d.exact += 1;
+                    } else {
+                        d.conflicts += 1;
+                        if d.conflict_examples.len() < c.max_examples {
+                            d.conflict_examples.push((i, j));
+                        }
+                    }
+                }
+            }
+        }
+        d
+    }
+
+    /// Both ways of finding duplicates give what the map gave: counts and examples, for
+    /// ordered and shuffled deliveries, with many duplicates per timestamp, NaN and bad quality.
+    #[test]
+    fn duplicates_match_the_map_they_replace() {
+        use crate::synth::Rng;
+        use crate::{Quality, SeriesMeta};
+        let mut rng = Rng::new(11);
+        for round in 0..300 {
+            let n = rng.below(60);
+            let mut ts: Vec<i64> = (0..n).map(|_| rng.below(12) as i64).collect();
+            if round % 2 == 0 {
+                ts.sort_unstable();
+            }
+            let values: Vec<f64> = (0..n).map(|_| [0.0, 1.0, 1.05, f64::NAN][rng.below(4)]).collect();
+            let quality: Vec<Quality> =
+                (0..n).map(|_| if rng.below(5) == 0 { Quality::Bad } else { Quality::Good }).collect();
+            let in_order = ts.windows(2).all(|w| w[0] <= w[1]);
+            let f = SeriesFrame::new(SeriesMeta::new("s"), ts, values, quality).unwrap();
+            for c in [
+                TimestampIntegrity::default(),
+                TimestampIntegrity { conflict_tolerance: 0.1, max_examples: 3, ..Default::default() },
+                TimestampIntegrity { max_examples: 0, ..Default::default() },
+            ] {
+                let expected = duplicates_by_map(&c, &f);
+                assert_eq!(c.duplicates(&f, false), expected, "sorted index, {f:?}");
+                if in_order {
+                    assert_eq!(c.duplicates(&f, true), expected, "one pass, {f:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn clean_passes() {

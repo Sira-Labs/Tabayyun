@@ -478,6 +478,29 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Migration 0029 down deletes report shares: the older table cannot hold them.
       - Not verified: the two Mermaid diagrams rendered (read by eye only), a worker
         process running `expire_shares`, a proxy in front of link downloads, the images.
+- [x] **Spec 050, performance run** (S13-3): `tabayyun bench run`, criterion benchmarks per
+      kernel, the 100k run and its numbers, ADR-0027. Done.
+      - The criterion "100k series in under one hour on 8 cores" is met for the core on 4
+        cores (9.2 min); the 8-core number is a projection and is called that. API, queue
+        and database were not part of the measurement.
+      - ADR-0027: a run works on one series (or one group) at a time per thread; no
+        streaming engine, no Polars or DataFusion in the check path. A year at 1 s needs
+        2.3 to 2.8 GiB per thread.
+      - Four fixes with unchanged results (spikes, timestamp integrity, normalising sorted
+        input, cache read copies); the two rewritten kernels are tested bit for bit against
+        the code they replace.
+      - The cache run used 45 000 series: 100 000 need about 59 GB of files.
+      - CI compiles the benchmarks through clippy's `--all-targets` and never runs them.
+      - Not verified: 8 cores, anything outside the core, a cache on S3, `cargo audit` on
+        the new lock file locally (CI runs it).
+- [ ] **Dataset runs read one series at a time** (follows ADR-0027, found by spec 050):
+      `services/dataset_runs.py::_read` asks the cache for all series of a dataset in one
+      call, about 170 GB for 100 000 series-years (computed). Needs a spec.
+- [ ] **Cache reads slow with the series in a source** (found by spec 050): a read fetches
+      every file of the bucket and month; 4.4 ms alone, 38 ms at 6 400 series in one source.
+      ADR-0027 lists four options; needs a spec and probably an ADR on the layout.
+- [ ] **`tby.resolution_loss` on synthetic noise** gives 17 findings per series; look at it
+      with the detection benchmark (S13-6).
 - [x] **CI flakes (14 Dec):** `python api` failed on main after #152 and `web` on #154.
       - Sandbox test helper: it reported a child that was about to fail; it now waits for
         the check to end before it calls the child running.

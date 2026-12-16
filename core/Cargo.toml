@@ -19,6 +19,9 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 clap = { version = "4", features = ["derive", "env"] }
 csv = "1"
 proptest = "1"
+# Benchmarks only (spec 050). Without the default plotters and rayon: the numbers are read as
+# text, and the kernels are measured on one thread.
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 pyo3 = { version = "0.29", features = ["extension-module", "abi3-py311"] }
 pyo3-arrow = "0.19"
 # The cache reads Parquet from fetched bytes, so object_store is not tied to parquet's version.

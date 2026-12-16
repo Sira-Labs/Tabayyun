@@ -73,6 +73,19 @@ Exit criteria: ≥95 % of injected faults in the synthetic corpus detected with 
 positives per check; 100k series profiled in under one hour on 8 cores; all security
 baseline items checked; one pilot installation running.
 
+- **100k series in under one hour on 8 cores: met for the core, on 8 cores by projection
+  only** (spec 050, measured 2026-12-15). 100 000 synthetic series of one year at 15 minutes
+  were profiled, checked with every built-in single-series check and scored in 9.2 minutes
+  (551.7 s) on a machine with 4 cores, with 21 MiB of memory; at the measured
+  0.022 core-seconds per series that is 4.6 minutes on 8 cores, which is a projection (thread
+  scaling was measured as linear from 1 to 4 cores, not beyond). Through the Parquet cache:
+  45 000 series in 5.4 minutes on 4 cores, 6.0 minutes for 100 000 on 8 cores by projection.
+  Not measured: the API, the queue and the database, and two things found there would stop
+  such a run today (a dataset run reads all its series at once; a cache read slows with the
+  number of series in a source). Numbers, commands and findings:
+  [`docs/performance.md`](../performance.md); the execution model:
+  [ADR-0027](../adr/0027-out-of-core-is-one-series-at-a-time.md).
+
 ## R2 — Energy and oil-and-gas depth (sprints 14–18; forecast in `sprints.md`)
 
 - Metering pack: VEE rule set (UBP/AEMO/Elexon presets), estimation methods with substitution

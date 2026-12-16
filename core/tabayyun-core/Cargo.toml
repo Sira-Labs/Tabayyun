@@ -20,3 +20,9 @@ bytes = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+criterion = { workspace = true }
+
+# `cargo bench -p tabayyun-core` (docs/performance.md); criterion brings its own harness.
+[[bench]]
+name = "kernels"
+harness = false

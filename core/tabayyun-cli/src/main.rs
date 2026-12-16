@@ -1,6 +1,8 @@
 //! `tabayyun` CLI: run the built-in checks on a CSV or Parquet file (one series, or one per
-//! column with cross-series checks over groups), or generate synthetic test data. Output is
-//! JSON so it can feed the API, notebooks or CI.
+//! column with cross-series checks over groups), generate synthetic test data, or measure the
+//! core on synthetic series (`bench run`). Output is JSON so it can feed the API, notebooks or CI.
+
+mod bench;
 
 use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -37,6 +39,16 @@ enum Cmd {
     /// Write, read or benchmark the Parquet cache (spec 006).
     #[command(subcommand)]
     Cache(CacheCmd),
+    /// Measure the core on synthetic series (spec 050, `docs/performance.md`).
+    #[command(subcommand)]
+    Bench(BenchCmd),
+}
+
+#[derive(Subcommand)]
+enum BenchCmd {
+    /// Profile, check and score many synthetic series and print the time per stage and the
+    /// projection for 100 000 series on 8 cores.
+    Run(bench::BenchRunArgs),
 }
 
 #[derive(Subcommand)]
@@ -271,6 +283,15 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         Cmd::Run(a) => run_cmd(a),
         Cmd::CheckMulti(a) => check_multi_cmd(a),
         Cmd::Cache(c) => cache_cmd(c),
+        Cmd::Bench(BenchCmd::Run(a)) => {
+            let report = bench::run(&a)?;
+            if a.json {
+                println!("{}", serde_json::to_string(&report)?);
+            } else {
+                print!("{}", report.text());
+            }
+            Ok(())
+        }
     }
 }
 
