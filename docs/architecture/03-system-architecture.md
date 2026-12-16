@@ -237,6 +237,14 @@ flowchart LR
 - **Configuration:** environment variables and mounted secret files only; `.env.example`
   documents every variable; startup validates config and refuses to run with defaults for
   secrets.
+- **Security:** the threat model with its data-flow diagram and trust boundaries is
+  `threat-model.md`; where the project stands against OWASP ASVS 5.0 Level 2 is
+  `docs/security/asvs-l2-self-assessment.md`, with `docs/security/pentest-prep.md` for a
+  tester and `docs/frontend/02-security-baseline.md` as the short checklist (spec 051). In
+  front of every route: a size limit on the request body (`body_limit.py`), the CSRF guard,
+  then rate limits and the session. Images are signed and carry an SBOM and provenance,
+  which the release checks before it tags them (`deploy/README.md`, "Verifying an image");
+  `cargo deny` gates the core's licences, advisories and sources.
 - **Licensing:** Ed25519-signed offline licence file with entitlements (series count, check
   packs, seats); verified in core.
 - **Versioning:** check semantics and score method are versioned; runs record the versions

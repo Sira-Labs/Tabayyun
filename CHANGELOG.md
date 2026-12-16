@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Security pass 2 (spec 051):** an OWASP ASVS 5.0 Level 2 self-assessment with a verdict
+  and evidence per requirement (`docs/security/asvs-l2-self-assessment.md`: of the 204 that
+  apply, 137 met, 61 partly, 6 not met), a threat model (`docs/architecture/threat-model.md`)
+  and a page for a pen tester (`docs/security/pentest-prep.md`).
+- Release images are signed with cosign (keyless), and the release verifies the signature,
+  the SBOM and the provenance of each image before it gets a tag; `deploy/README.md` says how
+  to verify an image.
+- `cargo deny` (advisories, licences, bans, sources) and a licence check of the web's
+  production dependencies run in CI; Dependabot waits seven days before it proposes a release.
 - **Performance run (spec 050, ADR-0027):** `tabayyun bench run` generates synthetic series
   and measures profile, every built-in single-series check and the score, optionally through
   the Parquet cache, with time per stage, memory and a projection for 100 000 series on 8
@@ -52,6 +61,12 @@ All notable changes to this project are documented here. The format follows
   Rules apply to plugin checks too. Reference: `docs/suites-yaml.md`.
 
 ### Changed
+- Request bodies are limited: 51 MiB on the two upload routes and 2 MiB elsewhere, answered
+  with 413 `request_too_large` before the body is read.
+- In prod the API serves neither the docs nor `/api/openapi.json`.
+- An upload's file name and content type are stored as a plain name and a short printable
+  type, whatever was sent.
+- A new sign-in ends the session the browser held before.
 - Faster with the same results: `tby.spikes` (about 3× on a year at 15 minutes),
   `tby.timestamp_integrity` (no longer super-linear; 17× on a year at 1 s), normalising a
   series that is already in order, and cache reads (two copies fewer, 40 % less memory on

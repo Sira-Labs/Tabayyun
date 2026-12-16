@@ -493,8 +493,51 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - CI compiles the benchmarks through clippy's `--all-targets` and never runs them.
       - Not verified: 8 cores, anything outside the core, a cache on S3, `cargo audit` on
         the new lock file locally (CI runs it).
-- [ ] **Spec 051, security pass 2** (S13-4): ASVS L2 self-assessment, threat model, pen-test
-      page, signed images with verified SBOM and provenance, `cargo deny`. In progress.
+- [x] **Spec 051, security pass 2** (S13-4): ASVS L2 self-assessment, threat model, pen-test
+      page, signed images with verified SBOM and provenance, `cargo deny`. Done, except that
+      the signing steps are shown only by the first release after the merge (the spec's
+      fourth criterion and the baseline's SBOM box are ticked with the next change).
+      - The assessment is per requirement (253 rows of Level 1 and 2, read from the ASVS
+        5.0.0 list): 137 met, 61 partly, 6 not met, 49 not applicable. `met` needs evidence
+        looked at for it; rows that rest on an install nobody inspected are `partly`.
+      - Signing is keyless with the workflow's OIDC identity; an image without signature,
+        SBOM or provenance fails before tagging, so there is no half-released state.
+      - `core/deny.toml`: `chrono` is ignored as unmaintained (RUSTSEC-2026-0543, no
+        vulnerability; arrow needs it) with a review date of 2027-03-31; licences are judged
+        for Linux targets only; path dependencies count as wildcards and are allowed.
+      - The body limit is in the API, not at the edge: the Caddyfile could not be validated
+        here.
+      - A new sign-in revokes the session the browser's cookie named, also on a shared
+        browser.
+      - All actions in `release.yml` are pinned by commit; the other workflows still name
+        tags.
+      - No per-address exemption from rate limits was built for a tester; the page names
+        `TABAYYUN_RATE_LIMITS=false` for a test install.
+- [ ] Owner: commission a pen test before the first paying customer (costs money). Blocks the
+      baseline's "Pen test". Default assumed: not booked; `docs/security/pentest-prep.md` is
+      ready, and staging accounts with a second test org are issued by the owner on request.
+- [ ] Owner: licences in the Python lock file: `psycopg`, `psycopg-binary` and `psycopg-pool`
+      are LGPL-3.0-only (no ADR; `asyncua` has ADR-0018), `certifi` is MPL-2.0; the web bundle
+      has one Unlicense package (`isbot`). Blocks the Python licence gate in CI. Default
+      assumed: all are acceptable to ship unmodified, the gate is added with them listed.
+- [ ] Owner: remediation time frames for vulnerable dependencies (ASVS V15.1.1). Default
+      assumed until decided: critical 7 days, high 30 days, the rest in the monthly window.
+- [ ] Owner: confirm that GitHub secret scanning and push protection are on (a repository
+      setting that cannot be read from a session). Blocks the baseline's "No secrets in code".
+- [ ] Owner: HSTS preload for the production domain, and a disclosure mailbox if GitHub's
+      private reporting is not enough. Defaults: no preload; private reporting only.
+- [ ] **Observability pass** (ASVS gaps G4, G5, G7): structlog is never configured, so logs
+      are console text without a request id or a UTC stamp; sign-in, sign-out and refused
+      access as audit events; Keycloak events in the realm template; export of logs.
+- [ ] **Second factor for all users per org** (G2); **retention per workspace** (G3);
+      **per-tenant limits on uploads, runs, exports** (G6); **back-channel logout hardening**
+      (G11: `typ`, `exp`, `jti`); **key strength** (G20: realm key, OPC UA client keys, scrypt
+      n=2^17 needs an amendment of ADR-0020); **Keycloak defaults checked on staging** (G23);
+      **session details** (G22); **one security reference in `docs/security/`** (G10, with the
+      UUIDv7 wording, since ids are UUIDv4); **alerts on auth and RLS failures** (G9).
+- [ ] **Supply chain follow-ups** (G21): pin actions by commit in the other four workflows,
+      a body limit at the edge, a secret scanner in CI, the Python licence gate after the
+      owner's line above.
 - [ ] **Dataset runs read one series at a time** (follows ADR-0027, found by spec 050):
       `services/dataset_runs.py::_read` asks the cache for all series of a dataset in one
       call, about 170 GB for 100 000 series-years (computed). Needs a spec.
