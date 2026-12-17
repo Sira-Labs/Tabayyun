@@ -22,6 +22,12 @@ pub const TARGET_CORES: usize = 8;
 const START_NS: i64 = 1_767_225_600 * NS_PER_SEC;
 /// Fewest samples per series the typical fault mix can be placed in.
 const MIN_SAMPLES_FOR_FAULTS: usize = inject::TYPICAL_MIN_SAMPLES;
+/// Most samples one series may hold: two years at a 1 s interval. A sample takes 17 bytes in
+/// the frame (i64 timestamp, f64 value, one-byte quality), so a frame this long is about
+/// 1 GiB per thread plus what generating it needs. The earlier guard `n > 1 << 33` could
+/// never fire: the i64 timestamp span below rejects anything over about 7.4 billion samples
+/// first, which would be 120 GiB per thread.
+const MAX_SAMPLES_PER_SERIES: u64 = 2 * 366 * 86_400;
 /// Cache layer and (shared) source the benchmark writes under.
 const LAYER: &str = "raw";
 const SHARED_SOURCE: &str = "bench";
@@ -99,7 +105,8 @@ pub struct Projection {
     pub series: usize,
     pub cores: usize,
     pub wall_s: f64,
-    /// False only when this run was itself 100 000 series on 8 threads.
+    /// False only when this run was itself 100 000 series on 8 threads on a machine with at
+    /// least 8 usable cores.
     pub is_projection: bool,
     pub basis: String,
 }
@@ -119,7 +126,8 @@ pub struct BenchReport {
     pub wall_s: f64,
     pub series_per_s: f64,
     pub samples_per_s: f64,
-    /// Wall time × threads ÷ series: the time one core is taken by one series.
+    /// Time one core is taken by one series: the summed stage time over all threads (the
+    /// core-seconds they were actually busy) ÷ series.
     pub core_s_per_series: f64,
     /// Peak resident memory of the process (Linux `VmHWM`); `null` where the OS does not say.
     pub peak_rss_bytes: Option<u64>,
@@ -161,8 +169,14 @@ fn samples_per_series(days: u64, interval_s: u64) -> Result<usize, String> {
     let span_ns = i64::try_from(n).ok().and_then(|n| {
         i64::try_from(interval_s).ok()?.checked_mul(NS_PER_SEC)?.checked_mul(n)?.checked_add(START_NS)
     });
-    if span_ns.is_none() || n > 1 << 33 {
+    if span_ns.is_none() {
         return Err(format!("{days} days at {interval_s} s is more than one series can hold"));
+    }
+    if n > MAX_SAMPLES_PER_SERIES {
+        return Err(format!(
+            "{days} days at {interval_s} s is {n} samples per series; the benchmark allows at most \
+             {MAX_SAMPLES_PER_SERIES} (about 1 GiB per thread) — use fewer days or a longer interval"
+        ));
     }
     usize::try_from(n).map_err(|_| format!("{n} samples per series do not fit this machine's address space"))
 }
@@ -209,10 +223,13 @@ pub fn run(args: &BenchRunArgs) -> Result<BenchReport, String> {
     if args.series == 0 {
         return Err("--series must be at least 1".into());
     }
+    let available = std::thread::available_parallelism().map(usize::from).unwrap_or(1);
     let threads = match args.threads {
         Some(0) => return Err("--threads must be at least 1".into()),
-        Some(t) => t,
-        None => std::thread::available_parallelism().map(usize::from).unwrap_or(1),
+        // Never more threads than series: a thread with nothing to do only adds to the wall
+        // time and would make the core-seconds per series look larger than they are.
+        Some(t) => t.min(args.series),
+        None => available.min(args.series),
     };
     let n = samples_per_series(args.days, args.interval_s)?;
     if args.faults == Faults::Typical && n < MIN_SAMPLES_FOR_FAULTS {
@@ -232,21 +249,43 @@ pub fn run(args: &BenchRunArgs) -> Result<BenchReport, String> {
     let stop = AtomicBool::new(false);
     let t0 = Instant::now();
     let results: Vec<Result<Tally, String>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let r = worker(args, n, check_ids, &next, &stop);
-                    if r.is_err() {
+        let mut handles = Vec::with_capacity(threads);
+        let mut spawn_error = None;
+        for _ in 0..threads {
+            let spawned = std::thread::Builder::new().name("bench".into()).spawn_scoped(scope, || {
+                // A panicking worker must stop the others; a plain join would leave them
+                // working through every series for nothing.
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    worker(args, n, check_ids, &next, &stop)
+                })) {
+                    Ok(Ok(tally)) => Ok(tally),
+                    Ok(Err(e)) => {
                         stop.store(true, Ordering::Relaxed);
+                        Err(e)
                     }
-                    r
-                })
-            })
-            .collect();
-        handles
+                    Err(_) => {
+                        stop.store(true, Ordering::Relaxed);
+                        Err("a benchmark thread panicked".to_string())
+                    }
+                }
+            });
+            match spawned {
+                Ok(h) => handles.push(h),
+                Err(e) => {
+                    stop.store(true, Ordering::Relaxed);
+                    spawn_error = Some(format!("cannot start a benchmark thread: {e}"));
+                    break;
+                }
+            }
+        }
+        let mut results: Vec<Result<Tally, String>> = handles
             .into_iter()
             .map(|h| h.join().unwrap_or_else(|_| Err("a benchmark thread panicked".to_string())))
-            .collect()
+            .collect();
+        if let Some(e) = spawn_error {
+            results.insert(0, Err(e));
+        }
+        results
     });
     let wall_s = t0.elapsed().as_secs_f64();
 
@@ -286,8 +325,12 @@ pub fn run(args: &BenchRunArgs) -> Result<BenchReport, String> {
         }),
         None => None,
     };
-    let core_s_per_series = wall_s * threads as f64 / args.series as f64;
-    let is_projection = args.series != TARGET_SERIES || threads != TARGET_CORES;
+    // Core-seconds actually spent in the stages, not wall time × threads: with more threads
+    // than work (or lopsided waves) the latter overstates the cost per series.
+    let core_s_per_series = busy / args.series as f64;
+    // A run is only its own measurement when it is the target run on a machine that has the
+    // target's cores: 8 threads on 4 cores are 4 cores of work, not 8.
+    let is_projection = projection_flag(args.series, threads, available);
     Ok(BenchReport {
         series: args.series,
         days: args.days,
@@ -478,6 +521,12 @@ fn peak_rss_bytes() -> Option<u64> {
     Some(kb * 1024)
 }
 
+/// Whether a run with `series` series on `threads` threads of a machine with `available`
+/// cores has to be labelled a projection of the target run.
+fn projection_flag(series: usize, threads: usize, available: usize) -> bool {
+    series != TARGET_SERIES || threads != TARGET_CORES || available < TARGET_CORES
+}
+
 fn human_duration(s: f64) -> String {
     if s >= 3600.0 {
         format!("{:.2} h", s / 3600.0)
@@ -598,7 +647,10 @@ mod tests {
         // The gap takes n/50 samples of each series and the duplicate adds one.
         assert_eq!(r.samples, 8 * (2880 - 57 + 1));
         assert!(r.wall_s > 0.0 && r.series_per_s > 0.0 && r.samples_per_s > 0.0);
-        assert!((r.core_s_per_series - r.wall_s * 2.0 / 8.0).abs() < 1e-12);
+        // Core-seconds are the stage times summed over the threads, divided by the series.
+        let busy: f64 = r.stages.iter().map(|s| s.seconds).sum();
+        assert!((r.core_s_per_series - busy / 8.0).abs() < 1e-12);
+        assert!(r.core_s_per_series <= r.wall_s * 2.0 / 8.0 + 1e-9);
         assert!(r.findings > 0, "the typical faults give findings");
         // Every stage but the cache's: generate, profile, each built-in check, score.
         let names: Vec<&str> = r.stages.iter().map(|s| s.stage.as_str()).collect();
@@ -666,6 +718,34 @@ mod tests {
         assert_ne!(bits(&args(6, 30), 3).1, bits(&args(6, 30), 4).1);
         // Another seed gives other series.
         assert_ne!(bits(&BenchRunArgs { seed: 7, ..args(6, 30) }, 3).1, bits(&args(6, 30), 3).1);
+    }
+
+    #[test]
+    fn bench_threads_are_capped_at_the_number_of_series() {
+        // 8 threads for 2 series: two threads work, six would only wait. The report says so
+        // and the core-seconds stay those of the two series.
+        let r = run(&BenchRunArgs { threads: Some(8), ..args(2, 30) }).unwrap();
+        assert_eq!(r.threads, 2);
+        let busy: f64 = r.stages.iter().map(|s| s.seconds).sum();
+        assert!((r.core_s_per_series - busy / 2.0).abs() < 1e-12);
+        assert!(r.core_s_per_series <= r.wall_s + 1e-9, "one thread works at a time here");
+    }
+
+    #[test]
+    fn bench_projects_unless_the_target_run_ran_on_enough_cores() {
+        assert!(!projection_flag(TARGET_SERIES, TARGET_CORES, TARGET_CORES));
+        assert!(!projection_flag(TARGET_SERIES, TARGET_CORES, 16));
+        // 8 threads on 4 cores are a projection, whatever the series count.
+        assert!(projection_flag(TARGET_SERIES, TARGET_CORES, 4));
+        assert!(projection_flag(TARGET_SERIES, 4, 16));
+        assert!(projection_flag(TARGET_SERIES - 1, TARGET_CORES, 16));
+    }
+
+    #[test]
+    fn bench_rejects_more_samples_than_one_series_may_hold() {
+        // 1000 days at 1 s is 86.4 million samples: rejected with a sentence, not built.
+        let err = run(&BenchRunArgs { interval_s: 1, ..args(4, 1000) }).unwrap_err();
+        assert!(err.contains("at most") && err.contains("samples per series"), "{err}");
     }
 
     #[test]
