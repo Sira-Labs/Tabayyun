@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Date, cast, func, select, true
+from sqlalchemy import Date, and_, cast, func, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement
@@ -296,7 +296,7 @@ async def _sources(session: AsyncSession, scope: Scope, filters: Filters) -> lis
             on.append(Series.asset_path.startswith(filters.asset, autoescape=True))
         if filters.source is not None:
             where.append(Source.id == filters.source)
-    stmt = select(Source, n_series).outerjoin(Series, *on).where(*where).group_by(Source.id)
+    stmt = select(Source, n_series).outerjoin(Series, and_(*on)).where(*where).group_by(Source.id)
     if narrowed and filters.asset:
         # A source without a series matching the prefix is not part of the narrowed view.
         stmt = stmt.having(n_series > 0)
