@@ -75,7 +75,11 @@ fills the table from `scores`. `findings` gets the index `(workspace_id, created
   UTC days including today.
 - `asset` keeps the series whose asset path starts with it (at most 200 characters);
   `source` keeps the series of one source (422 when it is not a UUID). Both apply to
-  `series`, `tiles`, `worst` and `findings`; `sources` always lists every source.
+  `series`, `tiles`, `worst`, `findings` and `sources`: filtered, the source list holds
+  only the sources the filter reads, with the series it matches in each (changed
+  2026-12-17 by the code review: a report shared by link must not show the workspace's
+  other sources); unfiltered it lists every source. A filter matching nothing lists no
+  source.
 - `tiles` has eight entries in a fixed order: `overall`, then the seven dimensions.
   `mean` and `min` are over each series' newest day in the window, `n_series` is how many
   series have a value; all three are null or 0 without data. `trend` has one entry per day
@@ -143,8 +147,9 @@ fills the table from `scores`. `findings` gets the index `(workspace_id, created
       series (at most 50 listed) and counts unresolved findings.
 - [x] Findings per day cover every day of the window with zeros, counted by `created_at`;
       the unresolved counts by severity match the inbox.
-- [x] `asset` and `source` narrow series, tiles, worst and findings; sources are listed in
-      full with health and series count.
+- [x] `asset` and `source` narrow series, tiles, worst, findings and sources (the last
+      to the sources the filter reads); unfiltered every source is listed with health and
+      series count.
 - [x] Another workspace or org sees none of this workspace's numbers; no role gives 404.
 - [x] 10 000 series with 30 days of scores and 50 000 findings answer in under a second.
 - [x] The web page shows tiles with sparklines, the worst series, findings per day and the

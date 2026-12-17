@@ -493,6 +493,25 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - CI compiles the benchmarks through clippy's `--all-targets` and never runs them.
       - Not verified: 8 cores, anything outside the core, a cache on S3, `cargo audit` on
         the new lock file locally (CI runs it).
+- [x] **Code review of 17 Dec 2026, part A (main)** — the findings of `default-workspace.md`
+      that are on `main` or self-contained: bench core-seconds from the stage times, threads
+      capped at the series count, projection flag needs enough cores, a reachable sample
+      cap, `rust-version` 1.89, narrowed overview/report source lists, the report row lock
+      for manual issues, version from `TABAYYUN_VERSION`, README/architecture/performance
+      docs and the bench throughput numbers.
+      - Still open, needs a workflow edit (not done from here): `release.yml` passes
+        `TABAYYUN_VERSION` as a build argument (the Dockerfile and `tabayyun._version()` are
+        ready); `promote.yml` and `cut-release.yml` verify the images with cosign; tagging
+        after both matrix legs; the web licence gate fails on an empty list; `cargo deny`
+        with `unmaintained = "all"`; the body-limit/SBOM wording.
+      - Not verified locally: the database tests (no PostgreSQL in the sandbox); CI runs
+        them.
+      - L3: the coverage test still only checks that nothing is skipped; a general "must find
+        or measure something" assertion was tried and not kept because
+        `energy.metering.reactive_without_active` runs its kernel on its fixture but has no
+        finding there. `tby.distribution_drift` was really a no-op benchmark (a 15-minute
+        day has 96 samples, under the check's `min_samples` of 100, so every segment was
+        skipped); it now has a five-minute-year fixture (`dense`).
 - [ ] **Dataset runs read one series at a time** (follows ADR-0027, found by spec 050):
       `services/dataset_runs.py::_read` asks the cache for all series of a dataset in one
       call, about 170 GB for 100 000 series-years (computed). Needs a spec.

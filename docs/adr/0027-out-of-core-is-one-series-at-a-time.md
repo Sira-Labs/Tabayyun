@@ -50,7 +50,8 @@ which is about 170 GB for 100 000 series of a year at 15 minutes (computed, not 
   them; neither Polars nor DataFusion enters the check path. DataFusion stays planned for
   the SQL explorer and SQL checks only.
 - **Memory is planned per series**: 10 MiB + threads × 80 bytes × samples of the longest
-  series in the window (95 to 225 bytes when it is read from the cache; the table above).
+  series in the window (94 bytes per sample at 1 s and 240 at 60 s when it is read from the
+  cache; the table in `docs/performance.md`).
   A deployment whose series are too long for that at the wanted number of threads shortens
   the run's window (a month of 1 s data is 2.7 million samples, 0.2 GiB) or lowers the
   threads for that dataset; the core does not split a series.

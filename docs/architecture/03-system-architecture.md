@@ -8,7 +8,7 @@ Decisions are recorded in `docs/adr/`. This document is the map. Research backin
 ```mermaid
 flowchart TB
     subgraph client["Browser / PWA"]
-        spa["Vite + React 19 SPA<br/>TanStack Router / Query · shadcn/ui<br/>uPlot (time series) · ECharts (other)"]
+        spa["Vite + React 19 SPA<br/>TanStack Router / Query · Tailwind CSS<br/>uPlot (time series)"]
     end
 
     proxy["Caddy / nginx<br/>TLS · static files · security headers · rate limit"]
@@ -21,7 +21,7 @@ flowchart TB
     subgraph apiapp["tabayyun-api (Python 3.12, FastAPI, SQLAlchemy 2 async, Pydantic v2)"]
         rest["REST / OpenAPI · SSE · admin · share links<br/>auth (OIDC BFF) · authorize()"]
         worker["Procrastinate worker(s)<br/>upload and dataset runs · connectors · scheduler<br/>plugin host on the plugins queue<br/>(sandboxed child process per plugin)"]
-        core["tabayyun_core (Rust, PyO3 wheel, Arrow at the boundary)<br/>check kernels and cross-series checks (ADR-0015)<br/>profiling · scoring · M4 · Parquet cache · DataFusion SQL"]
+        core["tabayyun_core (Rust, PyO3 wheel, Arrow at the boundary)<br/>check kernels and cross-series checks (ADR-0015)<br/>profiling · scoring · M4 · Parquet cache"]
     end
 
     subgraph storage["Storage"]
@@ -34,7 +34,7 @@ flowchart TB
     proxy --> rest
     rest -- "OIDC" --> idp
     rest -- "runs, findings, admin" --> pg
-    rest -- "charts, explorer SQL" --> core
+    rest -- "charts, checks" --> core
     pg -- "jobs (LISTEN / NOTIFY)" --> worker
     worker -- "results" --> pg
     sources -- "connectors, Arrow batches" --> worker
@@ -50,25 +50,29 @@ flowchart TB
 | Module | Responsibility |
 |---|---|
 | `frame` | `SeriesFrame` type: `Vec`-backed ts (ns, UTC), values, quality and optional ingest times plus metadata; conversion from and to Arrow record batches at the boundary; sorting and de-duplication. |
-| `profile` | Per-series profile: sampling interval (mode of IAT), value stats (robust), unique-value count, resolution, quality-flag mix, seasonality (augurs), autocorrelation. Profiles are the *baseline* for adaptive thresholds. |
+| `profile` | Per-series profile: sampling interval (mode of IAT), value stats (robust), unique-value count, resolution, quality-flag mix, seasonal strength (`seasonal`), autocorrelation. Profiles are the *baseline* for adaptive thresholds. |
 | `checks` | One module per check; each implements `Check::run(&SeriesFrame, &CheckContext) -> CheckOutput` (findings, metrics, skips) as a pure kernel (ADR-0015); cross-series checks implement `CrossCheck` over a series group (spec 008). Registry maps `check_id` to implementation. |
 | `score` | Dimension and overall scores from findings; versioned by `method_version`. |
 | `repair` | Repair operations over `SeriesFrame`s: drop/mask, clamp, linear and seasonal interpolation, like-day estimation, Kalman smoothing, resample/align, offset/scale correction; each returns the new values plus a lineage frame. |
 | `downsample` | M4 and MinMaxLTTB for chart endpoints. |
 | `cache` | Parquet cache on local disk or S3-compatible storage through `object_store`: layout, writer (append-only, sorted row groups, zstd), reader (pruning by series and time). Spec 006. |
-| `sql` | DataFusion session over the cache for explorer queries and SQL checks; read-only, statement timeout, row limit. |
 | `py` | PyO3 bindings. Accepts and returns Arrow C stream capsules; releases the GIL for compute; converts Rust errors into typed Python exceptions. |
 | `cli` | `tabayyun-core` binary for offline batch runs and benchmarks (no Python needed). `tabayyun bench run` profiles, checks and scores many synthetic series, one at a time per thread (ADR-0027), and prints the time per stage and the projection for 100 000 series on 8 cores (spec 050, `docs/performance.md`). |
 | `benches` | Criterion benchmarks of the kernels (`cargo bench -p tabayyun-core`): one per built-in check, taken from the registry, plus profile, score, normalisation, M4, alignment and the cache's encode and decode. CI compiles them and does not run them; a test fails when a check is neither benchmarked nor listed with a reason. |
 
-Rules: no I/O in `checks`; every check has a synthetic-data unit test, a property test and a
-golden fixture; every kernel has a criterion benchmark. The target of ADR-0027 is that a run
+Rules: no I/O in `checks`; every check has synthetic-data unit tests; the repair kernels also
+have property tests; every kernel (profile, score, downsample, align, the cache codec and every
+built-in check) has a criterion benchmark (spec 050). The target of ADR-0027 is that a run
 holds one series (or one group) per worker at a time, never a dataset. The kernels and
 `tabayyun bench run` work that way; the API's dataset run does not yet: it reads all series
 of the dataset before the checks start, so its memory grows with the dataset (open in
 `TASKS.md`).
 
 ### 2. `tabayyun-api` (Python)
+
+The table names areas of the API. The code is in `routers/` (HTTP routes), `services/`
+(logic called by the routers and jobs) and `db/` (models, RLS), with `auth/`, `authz/`,
+`connectors/`, `alerts/`, `plugins/` and `jobs/` as packages of their own.
 
 | Package | Responsibility |
 |---|---|
@@ -88,9 +92,11 @@ of the dataset before the checks start, so its memory grows with the dataset (op
 
 ### 3. Frontend (TypeScript)
 
-Single-page app. Routes: `/login`, `/w/:workspace/overview`, `/series/:id`, `/findings`,
-`/suites`, `/sources`, `/datasets`, `/alerts`, `/reports`, `/admin/*`, `/share/:token`. Details in
-`docs/frontend/01-frontend-design.md`.
+Single-page app. Routes: `/login`, `/` (overview), `/runs`, `/runs/new`, `/runs/:runId`,
+`/series`, `/series/:seriesId`, `/compare`, `/sources`, `/suites`, `/reports`, `/alerts`,
+`/findings`, `/settings/account`, `/admin`, `/shared/:shareId`, `/share/:token`. Details in
+`docs/frontend/01-frontend-design.md` (written earlier; where it differs, the routes in
+`web/src/router.tsx` are the current ones).
 
 ### 4. Identity provider
 

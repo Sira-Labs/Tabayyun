@@ -83,9 +83,10 @@ comment or an explicit step).
    does not include the API, the job queue or the database writes of findings and scores;
    `docs/performance.md` says so in its first paragraph.
 2. **The run here** is on the machine at hand (4 cores). The full 100 000 series are run once
-   at 15 minutes with and without the cache; the 8-core number is a projection from it and is
-   called that everywhere. One run each at 60 s (fewer series) and at 1 s (a handful) gives
-   the scaling with cadence and the memory per series.
+   at 15 minutes without the cache, and through the cache for the 45 000 series whose files
+   fit on its disk (changed during implementation, see the acceptance criteria); the 8-core
+   number is a projection from it and is called that everywhere. One run each at 60 s (fewer
+   series) and at 1 s (a handful) gives the scaling with cadence and the memory per series.
 3. **Fixes.** A stage or check whose cost is out of proportion (super-linear in the samples,
    or several times the cost of comparable checks without a reason in what it computes) is
    fixed in this spec when the fix does not change results: every existing test and golden
@@ -113,7 +114,9 @@ comment or an explicit step).
 - [x] Every fix made has its before and after number in `docs/performance.md`; no existing
       test or golden fixture changed.
 - [x] ADR-0027 records the out-of-core decision with the measured memory per series.
-- [x] `make lint` and `make test` pass.
+- [x] `make lint` and `make test` pass, in the parts that ran: the Rust and the API parts
+      locally (without the database tests), the web part before the merge and the database
+      tests in CI on the pull request (the list is under "Not verified").
 
 ## Test cases
 
@@ -170,7 +173,11 @@ Unit (`core/tabayyun-cli` tests or `tests/`): `bench_run_defaults_small` (N=8, D
    clippy's `--all-targets` already compiles and lints the benchmarks, and a release build
    of them would add minutes to every CI run.
 7. **`core_s_per_series` is wall time × threads ÷ series**, not CPU time read from the OS;
-   the shell's `time` agreed with it within 1 % on every run.
+   the shell's `time` agreed with it within 1 % on every run. (After the code review of
+   2026-12-17 it is the summed stage times ÷ series, the core-seconds the threads were
+   busy: wall time × threads counts idle threads when there are more threads than series or
+   uneven waves. The numbers of this spec were taken with the old formula, which agrees
+   with the new one to about 1 % on these runs.)
 8. **`Cargo.lock`**: adding criterion also made cargo pick `windows-sys 0.61.2` where
    `0.52.0` was locked for five packages, `getrandom 0.4.3` for `tempfile`, and a second
    `itertools`. No package the Linux build uses changed version except through those.

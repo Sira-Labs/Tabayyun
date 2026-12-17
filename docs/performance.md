@@ -67,11 +67,11 @@ tabayyun bench run [--series N] [--days D] [--interval-s S] [--threads T] [--see
 | Field | Meaning |
 |---|---|
 | `wall_s`, `series_per_s`, `samples_per_s` | Elapsed time and throughput of the whole run. `samples` counts what the checks saw. |
-| `core_s_per_series` | `wall_s × threads ÷ series`: how long one core is taken by one series. It is the number to plan with. |
+| `core_s_per_series` | The stage times summed over all threads, divided by series: the core-seconds the threads were actually busy, one series' share. Not `wall_s × threads ÷ series`, which counts threads that had nothing to do when there are more threads than series or uneven waves. It is the number to plan with. |
 | `peak_rss_bytes` | Peak resident memory of the process, from `/proc/self/status` (`VmHWM`); `null` (text: "not available") on systems without it. |
 | `findings`, `checks_skipped` | Findings over all series, and check runs skipped for lack of metadata. |
 | `stages` | Time per stage summed over the threads, its share of that sum, and microseconds per series; for a check also its findings and skips. |
-| `projection` | `core_s_per_series × 100 000 ÷ 8`: the wall time of 100 000 series on 8 cores. `is_projection` is false only when the run itself was 100 000 series on 8 threads. |
+| `projection` | `core_s_per_series × 100 000 ÷ 8`: the wall time of 100 000 series on 8 cores. `is_projection` is false only when the run itself was 100 000 series on 8 threads on a machine with at least 8 usable cores; 8 threads on 4 cores are a projection too. |
 
 **How to read the projection.** It assumes that the time per series does not depend on how
 many series there are, and that 8 cores do twice the work of 4. The first holds by
@@ -86,9 +86,10 @@ how much. For your own planning: `hours = series × core_s_per_series ÷ cores �
 
 Machine: 4 vCPUs (Intel Xeon, family 6 model 173, 2.3 GHz, KVM guest, one thread per core),
 15.7 GiB of memory, Ubuntu 24.04, Linux 6.18, rustc 1.97.0, `cargo build --release` (thin
-LTO, one codegen unit). Date: 2026-12-15. Code: the working tree of spec 050 on commit
-`c151a25`. Seed 42, `--faults typical`, 365 days. Raw JSON of every run was kept with the
-session; the commands are complete below.
+LTO, one codegen unit). Date: 2026-12-15. Code: the spec 050 branch as merged (`dd72377`;
+the benchmark itself came in `a43cc76`, after the spec-only commit). Seed 42,
+`--faults typical`, 365 days. Raw JSON of every run was kept with the session; the commands
+are complete below.
 
 | Run | Command (`tabayyun bench run …`) | Series × samples | Threads | Wall | Series/s | Samples/s | Core-s per series | Peak memory | 100 000 on 8 cores (projection) |
 |---|---|---|---|---|---|---|---|---|---|
@@ -100,6 +101,13 @@ session; the commands are complete below.
 
 Notes on these runs:
 
+- **Samples.** The "Series × samples" column is the generated count per series. `Samples/s`
+  and `core-s per series` count the samples the checks saw: the typical faults remove a
+  fiftieth as a gap and add one duplicate, so 35 040 generated are 34 341 seen (6.22 M/s ×
+  551.7 s ÷ 100 000). Core-seconds are the stage times summed over the threads, not wall
+  time × threads; for the full run the two agree to within a percent (21.9 ms of stages per
+  series against 22.1 ms of wall time × 4 threads), because all four threads were busy
+  throughout.
 - **Findings.** The full run gave 3 509 968 findings (35.1 per series) and 700 000 skipped
   check runs (7 per series). Two runs with the same arguments, and runs with 1 and 4
   threads, give the same count (tests `bench_is_deterministic_in_findings`,
@@ -149,10 +157,11 @@ itself is 17 bytes per sample: the rest is the copy each check normalises, and t
 sorted copies); the process itself takes about 8 MiB.
 
 **Sizing rule.** Memory ≈ 10 MiB + threads × 80 bytes × samples of the longest series in the
-window. Reading the series from the cache raises its part to between 95 bytes per sample
-(1 s) and 225 (60 s); for 15-minute data it adds about 30 MiB per thread instead (136 MiB for
-the four threads of the cache run). CPU ≈ 0.7 µs per sample and core up to one-minute data,
-1.1 µs at one-second data; add 0.3 µs per sample for the cache's write and read.
+window. Reading the series from the cache raises its part to 94 bytes per sample (1 s) and
+240 (60 s) in total; for 15-minute data it adds about 15 MiB per thread instead (26 MiB for
+one thread against 11 MiB, 136 MiB for the four threads of the cache run). CPU ≈ 0.7 µs per
+sample and core up to one-minute data, 1.1 µs at one-second data; add 0.3 µs per sample for
+the cache's write and read.
 
 ## Per-stage and per-check costs
 
@@ -208,10 +217,13 @@ What the table says:
   0.25 ms per check and series. A real run reads from the cache.
 - **The cache costs as much as half of the checks**: 6.5 ms to encode and write and 4.5 ms
   to read and decode a series-year, against 16.6 ms for profile, checks and score.
-- **Nothing is super-linear in the samples after the fixes below.** Per sample and stage,
-  1 s data costs between 0.7 and 2.6 times what 15-minute data costs
-  (`tby.distribution_drift` 3.7 times, from 15 to 57 ns; its segments each sort more
-  values).
+- **No stage grows quadratically in the samples after the fixes below.** Per sample, 1 s
+  data costs between 0.75 and 3.0 times what 15-minute data costs
+  (`tby.distribution_drift` 4.0 times, from 15 to 60 ns, its segments each sorting more
+  values); the rest is cache effects (1 s of data no longer fits any CPU cache) and the
+  n log n sorts of the robust statistics. `tby.timestamp_integrity` is the one rewritten
+  path that sorts: its index when the input is out of order, which the generated series
+  always is because of the duplicate at the end; a series in order is one pass.
 - `tby.resolution_loss` gives 17 findings on every one of these series, whose values are
   full-precision floating-point noise. That looks like a false alarm of the check on this
   kind of series and is noted here for the detection benchmark (S13-6); it is not a
