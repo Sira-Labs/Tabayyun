@@ -287,8 +287,10 @@ async def change_report(
 async def get_report(
     session: AsyncSession, scope: Scope, report_id: uuid.UUID, *, lock: bool = False
 ) -> Report | None:
-    """The workspace's report, or None; with `lock` under a row lock, for the transaction
-    that deletes it (a share of it made at the same moment waits, spec 049)."""
+    """The workspace's report, or None; with `lock` under a row lock: the transactions that
+    delete the report (a share of it made at the same moment waits, spec 049) and that make
+    an issue of it (pruning the oldest is only safe when two issues cannot both prune the
+    same row) hold it."""
     stmt = select(Report).where(Report.id == report_id, Report.workspace_id == scope.workspace_id)
     if lock:
         stmt = stmt.with_for_update()

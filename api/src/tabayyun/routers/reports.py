@@ -248,8 +248,9 @@ async def create_issue(
 ) -> dict[str, Any]:
     """Make an issue of the report now, in the request. With `send` its email is queued to
     the report's recipients (422 when it has none); the worker sends it, and with inline jobs
-    this process does, after the response."""
-    report = await _report(session, scope, report_id)
+    this process does, after the response. The report's row is locked while the issue is
+    made: pruning then cannot let two concurrent requests delete the same oldest issue."""
+    report = await _report(session, scope, report_id, lock=True)
     if body.send and not report.recipients:
         raise HTTPException(
             status_code=422, detail=[{"field": "send", "message": "the report has no recipients"}]

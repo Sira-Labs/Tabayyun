@@ -464,10 +464,27 @@ async def test_filters_narrow_the_issue(admin_env):
         assert issue["content"]["report"]["asset"] == "works/"
         assert [row["series_id"] for row in issue["content"]["series"]["rows"]] == [ids["high"]]
         assert issue["content"]["overview"]["series"] == {"total": 1, "scored": 1}
+        # The source list narrows with the report: only the source the matched series
+        # belong to, counting only those series.
+        narrowed = issue["content"]["overview"]["sources"]
+        assert [s["n_series"] for s in narrowed] == [1]
+        upload = narrowed[0]["id"]
+        # Another source of the workspace is not in the narrowed issue, and there is no
+        # source row for it on the share door either: the issue is the only thing a link
+        # reader sees.
+        extra = (await c.post("/api/sources", json={"type": "synthetic", "name": "Historian"})).json()
+        again = (await c.post(f"/api/reports/{report['id']}/issues", json={})).json()
+        assert [s["id"] for s in again["content"]["overview"]["sources"]] == [upload]
+        # The unfiltered report of the same workspace lists every source.
+        whole = await world.report(name="Whole workspace")
+        whole_issue = (await c.post(f"/api/reports/{whole['id']}/issues", json={})).json()
+        assert {s["id"] for s in whole_issue["content"]["overview"]["sources"]} == {upload, extra["id"]}
         source = admin_env.sql("SELECT id, name FROM sources LIMIT 1")[0]
         named = await world.report(name="By source", source_id=str(source.id))
         made = (await c.post(f"/api/reports/{named['id']}/issues", json={})).json()
         assert made["content"]["report"]["source"] == {"id": str(source.id), "name": source.name}
+        assert [s["id"] for s in made["content"]["overview"]["sources"]] == [str(source.id)]
+        assert made["content"]["overview"]["sources"][0]["n_series"] == 4
 
 
 async def test_csv_and_pdf_of_an_issue(admin_env):
