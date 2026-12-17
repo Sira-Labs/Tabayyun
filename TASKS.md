@@ -498,12 +498,14 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       the signing steps are shown only by the first release after the merge (the spec's
       fourth criterion and the baseline's SBOM box are ticked with the next change).
       - The assessment is per requirement (253 rows of Level 1 and 2, read from the ASVS
-        5.0.0 list): 137 met, 61 partly, 6 not met, 49 not applicable. `met` needs evidence
+        5.0.0 list): 136 met, 62 partly, 6 not met, 49 not applicable. `met` needs evidence
         looked at for it; rows that rest on an install nobody inspected are `partly`.
       - Signing is keyless with the workflow's OIDC identity; an image without signature,
         SBOM or provenance fails before tagging, so there is no half-released state.
       - `core/deny.toml`: `chrono` is ignored as unmaintained (RUSTSEC-2026-0543, no
-        vulnerability; arrow needs it) with a review date of 2027-03-31; licences are judged
+        vulnerability; arrow needs it), and chrono-tz (RUSTSEC-2026-0555) and humantime
+        (RUSTSEC-2026-0542) with it, with `unmaintained = "all"`; cargo deny passes and
+        fails on any other unmaintained crate; review date 2027-03-31; licences are judged
         for Linux targets only; path dependencies count as wildcards and are allowed.
       - The body limit is in the API, not at the edge: the Caddyfile could not be validated
         here.
@@ -513,6 +515,16 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         tags.
       - No per-address exemption from rate limits was built for a tester; the page names
         `TABAYYUN_RATE_LIMITS=false` for a test install.
+- [x] **Code review of 17 Dec 2026, part B (on top of this spec)** — the findings in spec
+      051's own text and code: V5.2.1 is `partly` (the 50 MiB file check runs after the
+      multipart is spooled; at most 51 MiB ever reaches disk, G24), body-limit and signing
+      wording corrected in CHANGELOG and baseline, `cargo deny` with `unmaintained = "all"`
+      fails on any other unmaintained crate (chrono-tz and humantime ignored with their
+      RUSTSEC ids and a review date), `auth.session_revoked` logs the user of the session
+      that was replaced. Counts: 136 met, 62 partly, 6 not met.
+      - Still needs a workflow edit (not done from here): `cosign verify` in `promote.yml`
+        and `cut-release.yml`; tagging only after both matrix legs; SBOM check wording and
+        `persist-credentials` in `release.yml`; web licence gate on an empty list.
 - [ ] Owner: commission a pen test before the first paying customer (costs money). Blocks the
       baseline's "Pen test". Default assumed: not booked; `docs/security/pentest-prep.md` is
       ready, and staging accounts with a second test org are issued by the owner on request.

@@ -9,11 +9,12 @@ All notable changes to this project are documented here. The format follows
 ### Added
 - **Security pass 2 (spec 051):** an OWASP ASVS 5.0 Level 2 self-assessment with a verdict
   and evidence per requirement (`docs/security/asvs-l2-self-assessment.md`: of the 204 that
-  apply, 137 met, 61 partly, 6 not met), a threat model (`docs/architecture/threat-model.md`)
+  apply, 136 met, 62 partly, 6 not met), a threat model (`docs/architecture/threat-model.md`)
   and a page for a pen tester (`docs/security/pentest-prep.md`).
 - Release images are signed with cosign (keyless), and the release verifies the signature,
   the SBOM and the provenance of each image before it gets a tag; `deploy/README.md` says how
-  to verify an image.
+  to verify an image. The first release after this change is the one that shows it (the
+  spec's criterion stays open until then).
 - `cargo deny` (advisories, licences, bans, sources) and a licence check of the web's
   production dependencies run in CI; Dependabot waits seven days before it proposes a release.
 - **Performance run (spec 050, ADR-0027):** `tabayyun bench run` generates synthetic series
@@ -62,7 +63,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 - Request bodies are limited: 51 MiB on the two upload routes and 2 MiB elsewhere, answered
-  with 413 `request_too_large` before the body is read.
+  with 413 `request_too_large` from the declared length before the body is read, and cut off
+  at the limit when it is sent without one (a multipart body between 50 and 51 MiB is spooled
+  and then refused by the route's 50 MiB file check).
 - In prod the API serves neither the docs nor `/api/openapi.json`.
 - An upload's file name and content type are stored as a plain name and a short printable
   type, whatever was sent.

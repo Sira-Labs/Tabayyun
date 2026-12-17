@@ -26,7 +26,7 @@ A verdict is one of:
 | `not met` | Does not hold. |
 | `not applicable` | The application has no such feature; the row says why. |
 
-Every row that is not `met` names its gap (`G1` to `G23`, the table at the end), and the gap
+Every row that is not `met` names its gap (`G1` to `G24`, the table at the end), and the gap
 says where it closes: fixed in spec 051, an existing story, a line for `TASKS.md`, an owner
 decision, or accepted with the reason.
 
@@ -63,7 +63,7 @@ is Keycloak's default and that this project neither sets nor tests is `partly` (
 | V2 Validation and Business Logic | 11 | 5 | 6 | 0 | 0 |
 | V3 Web Frontend Security | 19 | 18 | 1 | 0 | 0 |
 | V4 API and Web Service | 10 | 2 | 2 | 0 | 6 |
-| V5 File Handling | 9 | 5 | 3 | 0 | 1 |
+| V5 File Handling | 9 | 4 | 4 | 0 | 1 |
 | V6 Authentication | 35 | 16 | 2 | 2 | 15 |
 | V7 Session Management | 18 | 13 | 5 | 0 | 0 |
 | V8 Authorization | 7 | 6 | 1 | 0 | 0 |
@@ -76,9 +76,9 @@ is Keycloak's default and that this project neither sets nor tests is `partly` (
 | V15 Secure Coding and Architecture | 13 | 8 | 4 | 1 | 0 |
 | V16 Security Logging and Error Handling | 16 | 5 | 9 | 2 | 0 |
 | V17 WebRTC | 7 | 0 | 0 | 0 | 7 |
-| **Total** | **253** | **137** | **61** | **6** | **49** |
+| **Total** | **253** | **136** | **62** | **6** | **49** |
 
-Of the 204 requirements that apply, 137 are met (67 %), 61 partly and 6 not. The six that
+Of the 204 requirements that apply, 136 are met (67 %), 62 partly and 6 not. The six that
 are not met: breached- and common-password checks for the optional password of a share link
 (V6.2.4, V6.2.12, accepted), TLS between the edge and the api inside the container network
 (V12.3.3, accepted for one host), documented remediation time frames (V15.1.1, owner
@@ -192,7 +192,7 @@ The gaps that matter most before a pilot, in our order:
 | Id | L | Requirement (paraphrase) | Verdict | Evidence | Gap, and where it closes |
 |---|---|---|---|---|---|
 | V5.1.1 | 2 | Documentation defines accepted file types, sizes and the handling of a malicious file | partly | Spec 002: CSV, 50 MiB | Not in the operator documentation; G10 |
-| V5.2.1 | 1 | Only files of a size the application can process are accepted | met | 50 MiB per upload (`services/runs.py::MAX_UPLOAD_BYTES`), enforced before the body is spooled (`body_limit.py`; `test_body_limit.py`, this spec); file sources skip large files (`test_csv_dir.py::test_large_files_and_links_out_of_the_root_are_skipped`) |  |
+| V5.2.1 | 1 | Only files of a size the application can process are accepted | partly | 50 MiB per upload (`services/runs.py::MAX_UPLOAD_BYTES`); the body limit answers 413 before anything is read when the request declares more than 51 MiB (50 MiB plus 1 MiB of framing), and cuts off a body sent without a length at the same limit (`body_limit.py`; `test_body_limit.py`, this spec); file sources skip large files (`test_csv_dir.py::test_large_files_and_links_out_of_the_root_are_skipped`) | A multipart body between 50 and 51 MiB is spooled by the framework before the route's 50 MiB file check answers 413, so the file limit is not enforced *before* spooling; at most 51 MiB ever reaches disk. G24 |
 | V5.2.2 | 1 | Extension and content of an accepted file match the expected type | partly | The content must parse as CSV with the named columns, else 422 (`services/runs.py::parse_upload`) | The extension and the declared type are not checked, only recorded. Accepted: the bytes are parsed, never served or executed (G15) |
 | V5.2.3 | 2 | Compressed files are checked against uncompressed size and file count | partly | Uploads are plain CSV; no archive is accepted | A file source reads Parquet from the operator's folder with a cap on the file's size, not on its decompressed size. Accepted for an operator-controlled folder (G15) |
 | V5.3.1 | 1 | Uploaded files are not executed when requested | met | Uploads are rows in Postgres (`db/models.py`, `Upload.data`), never files under the web root; Caddy serves only the built SPA (`deploy/caddy/Caddyfile`) |  |
@@ -465,15 +465,16 @@ spec is recorded; "owner" means only the owner can decide or do it.
 | G18 | A licence gate for the Python lock file (the Rust and web ones run in CI) | none in ASVS; baseline "Supply chain and build" | Owner decision on psycopg (LGPL-3.0) and certifi (MPL-2.0), then one CI step (spec 051, implementation notes) |
 | G19 | Documented time frames for fixing a vulnerable dependency, by severity | V15.1.1, V15.2.1 | Owner decision; then a paragraph in `SECURITY.md` |
 | G20 | Key strength and password hashing: RSA-2048 for Keycloak's realm key and for OPC UA client keys; scrypt at `n=2^15` for link passwords (ADR-0020) | V11.2.3, V11.4.2, V11.6.1 | Line for `TASKS.md`: a realm key of 3072 bits or ES256, 3072-bit client keys, and an ADR amendment for scrypt `n=2^17` (memory per check rises from 32 MiB to 128 MiB on a door without login, so it is a decision) |
-| G21 | Supply chain rest: `ci.yml`, `cut-release.yml`, `promote.yml` and `automerge.yml` still name action tags, not commits; chrono is marked unmaintained and stays until Arrow drops it; the wheel is not reproducible | V15.2.1 | Line for `TASKS.md`; reproducible builds are out of scope of spec 051 |
+| G21 | Supply chain rest: `ci.yml`, `cut-release.yml`, `promote.yml` and `automerge.yml` still name action tags, not commits; chrono, chrono-tz and humantime are marked unmaintained and stay until Arrow and object_store drop them (ignored in `core/deny.toml` with their RUSTSEC ids and a review date; `cargo deny` with `unmaintained = "all"` fails on any other); the wheel is not reproducible | V15.2.1 | Line for `TASKS.md`; reproducible builds are out of scope of spec 051 |
 | G22 | Session details: ask for a fresh sign-in before ending other devices, an admin action "sign this user out", a prompt to end other sessions after a passkey change, `Clear-Site-Data` on sign-out | V7.4.3, V7.4.5, V7.5.2, V14.3.1 | Line for `TASKS.md` |
 | G23 | Keycloak behaviour this project relies on without setting or testing it: single use and lifetime of authorization codes, registration policies, token revocation in the account console, logout confirmation, re-authentication in the account console | V7.5.1, V10.4.2, V10.4.3, V10.4.7, V10.4.9, V10.6.2 | Line for `TASKS.md`: check on staging's Keycloak and pin what matters in the realm template; also on the pen tester's list |
+| G24 | The per-file upload limit is not a streaming per-part limit: a multipart body up to 51 MiB is spooled before the route's 50 MiB check answers 413 | V5.2.1 | Accepted: at most 51 MiB per request ever reaches disk; a per-part limit that bites while streaming is a line for `TASKS.md` |
 
 ## Fixed with this assessment (spec 051)
 
 | What was found | Fix | Test |
 |---|---|---|
-| No limit on request bodies: a multipart upload was spooled to disk in full before the 50 MiB check, and a JSON body was read whole | `api/src/tabayyun/body_limit.py`: 413 from the declared length, and a cut-off for bodies sent without one; 51 MiB on the two upload routes, 2 MiB elsewhere | `api/tests/test_body_limit.py` |
+| No limit on request bodies: a multipart upload was spooled to disk in full before the 50 MiB check, and a JSON body was read whole | `api/src/tabayyun/body_limit.py`: 413 from the declared length, and a cut-off for bodies sent without one; 51 MiB on the two upload routes, 2 MiB elsewhere. A body between 50 and 51 MiB is still spooled before the route's own 50 MiB file check answers 413 (never more than 51 MiB; see V5.2.1, G24) | `api/tests/test_body_limit.py` |
 | Prod served `/api/openapi.json` to anyone, although the interactive docs were already off | `main.py`: no schema URL in prod | `test_body_limit.py::test_prod_serves_neither_the_docs_nor_the_schema` |
 | An upload's file name and content type were stored as sent, whatever their length or content | `services/runs.py::stored_filename`, `stored_content_type` | `test_body_limit.py::test_an_upload_is_stored_under_a_plain_name`, `::test_the_stored_content_type_is_short_and_printable` |
 | A new sign-in left the browser's previous session valid until it idled out | `routers/auth.py::callback` revokes it | `db/test_auth_flow.py::test_a_new_sign_in_ends_the_browsers_previous_session` |

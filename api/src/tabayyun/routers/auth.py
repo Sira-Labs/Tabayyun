@@ -233,7 +233,7 @@ async def callback(
     # The session this browser had before (spec 051): a new sign-in ends it instead of leaving
     # it usable until it idles out, whether it was this user's or another's on a shared device.
     previous = request.cookies.get(SESSION_COOKIE)
-    replaced = False
+    replaced: uuid.UUID | None = None
     async with factory_of(request)() as db, db.begin():
         result = await store.login(
             db,
@@ -262,8 +262,10 @@ async def callback(
             )
             if previous:
                 replaced = await store.revoke_by_hash(db, token_hash(secret, previous))
-    if replaced:
-        log.info("auth.session_revoked", user_id=str(result.user_id), reason="replaced")
+    if replaced is not None:
+        # The user of the session that was ended, not the one signing in: on a shared browser
+        # the two differ, and the log says whose session ended.
+        log.info("auth.session_revoked", user_id=str(replaced), reason="replaced")
     if result.disabled:
         log.info("auth.rejected", reason="user_disabled", user_id=str(result.user_id), method=flow.method)
         failed = _failure(403, "account_disabled")
