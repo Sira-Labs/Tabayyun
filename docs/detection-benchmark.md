@@ -27,7 +27,7 @@ bench detect --format markdown`, 2.5 s):
 | `tby.completeness` | 30-minute gap | 100 | 100 | 100.0 % | 100 | 0 | 0.0 % | yes |
 | `tby.staleness` | series ends 2 h before now | 100 | 100 | 100.0 % | 100 | 0 | 0.0 % | yes |
 | `tby.latency` | every sample 5 min late | 100 | 100 | 100.0 % | 100 | 0 | 0.0 % | yes |
-| `tby.timestamp_integrity` | conflicting duplicate and a swap | 100 | 100 | 100.0 % | 100 | 0 | 0.0 % | yes |
+| `tby.timestamp_integrity` | conflicting duplicate of one sample | 100 | 100 | 100.0 % | 100 | 0 | 0.0 % | yes |
 | `tby.sampling_regularity` | last day at 5-minute interval | 100 | 100 | 100.0 % | 100 | 0 | 0.0 % | yes |
 | `tby.value_type` | run of 50 NaNs | 100 | 100 | 100.0 % | 100 | 0 | 0.0 % | yes |
 | `tby.flatline` | 2-hour flatline | 100 | 100 | 100.0 % | 100 | 0 | 0.0 % | yes |

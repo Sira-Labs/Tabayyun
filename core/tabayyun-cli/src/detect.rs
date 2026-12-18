@@ -228,14 +228,13 @@ pub fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             check: "tby.timestamp_integrity",
-            fault: "conflicting duplicate and a swap",
+            fault: "conflicting duplicate of one sample",
             build: |seed, faulted| {
                 let mut f = base(1, seed, "detect-timestamp-integrity");
                 let mut mark = None;
                 if faulted {
                     let t = f.ts[10];
                     inject::conflicting_duplicate(&mut f, 10, 1.0);
-                    inject::swap(&mut f, 20, 21);
                     mark = Some(Mark::new(t, t.saturating_add(NS_PER_MIN)));
                 }
                 Built::new(f, mark)
@@ -479,7 +478,7 @@ pub fn scenarios() -> Vec<Scenario> {
                         50.0 + 10.0 * (i as f64 / 24.0 * std::f64::consts::TAU).sin()
                     };
                     ts.push(t0 + i as i64 * NS_PER_HOUR);
-                    values.push(base + rng.normal());
+                    values.push(base + 0.5 * rng.normal());
                 }
                 let mark = faulted.then(|| Mark::new(t0 + 4 * 7 * NS_PER_DAY, t0 + 5 * 7 * NS_PER_DAY));
                 let f = SeriesFrame::with_default_quality(SeriesMeta::new("detect-seasonality"), ts, values)

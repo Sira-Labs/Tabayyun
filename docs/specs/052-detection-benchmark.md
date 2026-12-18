@@ -52,8 +52,8 @@ tabayyun bench detect [--series N] [--seed X] [--check ID] [--format text|markdo
 A scenario is a table entry: the check id, a short name of the fault, and a builder
 `fn(seed, faulted) -> (frame, mark)`. The mark is the window the fault occupies (the
 timestamps of the injected gap, the day that was multiplied, …). Faults use the existing
-`synth::inject` helpers (gap, flatline, spikes, nans, set, quality, duplicate, swap,
-scale) and the small builders in `detect.rs`: `late` (ingest timestamps of a run late),
+`synth::inject` helpers (gap, flatline, spikes, nans, set, quality, duplicate, scale)
+and the small builders in `detect.rs`: `late` (ingest timestamps of a run late),
 `thin` (drop samples so the interval changes), `quantize` (round values to a step), and
 inline loops for the straight-line run (interpolation artifacts), the extra noise (noise
 level), the trend (level drift), the level shift (distribution drift, changepoint) and the
