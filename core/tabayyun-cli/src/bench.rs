@@ -24,7 +24,8 @@ const START_NS: i64 = 1_767_225_600 * NS_PER_SEC;
 const MIN_SAMPLES_FOR_FAULTS: usize = inject::TYPICAL_MIN_SAMPLES;
 /// Most samples one series may hold: two years at a 1 s interval. A sample takes 17 bytes in
 /// the frame (i64 timestamp, f64 value, one-byte quality), so a frame this long is about
-/// 1 GiB per thread plus what generating it needs. The earlier guard `n > 1 << 33` could
+/// 1 GiB per thread, and the checks' copies make the peak about 4.7 GiB per thread (80 bytes per
+/// sample, see `docs/performance.md`). The earlier guard `n > 1 << 33` could
 /// never fire: the i64 timestamp span below rejects anything over about 7.4 billion samples
 /// first, which would be 120 GiB per thread.
 const MAX_SAMPLES_PER_SERIES: u64 = 2 * 366 * 86_400;
@@ -175,7 +176,7 @@ fn samples_per_series(days: u64, interval_s: u64) -> Result<usize, String> {
     if n > MAX_SAMPLES_PER_SERIES {
         return Err(format!(
             "{days} days at {interval_s} s is {n} samples per series; the benchmark allows at most \
-             {MAX_SAMPLES_PER_SERIES} (about 1 GiB per thread) — use fewer days or a longer interval"
+             {MAX_SAMPLES_PER_SERIES} (peak memory is about 80 bytes per sample per thread) — use fewer days or a longer interval"
         ));
     }
     usize::try_from(n).map_err(|_| format!("{n} samples per series do not fit this machine's address space"))
@@ -746,6 +747,7 @@ mod tests {
         // 1000 days at 1 s is 86.4 million samples: rejected with a sentence, not built.
         let err = run(&BenchRunArgs { interval_s: 1, ..args(4, 1000) }).unwrap_err();
         assert!(err.contains("at most") && err.contains("samples per series"), "{err}");
+        assert!(err.contains("80 bytes per sample per thread"), "{err}");
     }
 
     #[test]

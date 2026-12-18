@@ -158,8 +158,9 @@ sorted copies); the process itself takes about 8 MiB.
 
 **Sizing rule.** Memory ≈ 10 MiB + threads × 80 bytes × samples of the longest series in the
 window. Reading the series from the cache raises its part to 94 bytes per sample (1 s) and
-240 (60 s) in total; for 15-minute data it adds about 15 MiB per thread instead (26 MiB for
-one thread against 11 MiB, 136 MiB for the four threads of the cache run). CPU ≈ 0.7 µs per
+240 (60 s) in total; for 15-minute data the cache run's peak is 10 MiB + threads × 32 MiB
+(26 MiB for one thread against 11 MiB, 136 MiB for the four threads of the cache run). CPU ≈
+0.7 µs per
 sample and core up to one-minute data, 1.1 µs at one-second data; add 0.3 µs per sample for
 the cache's write and read.
 

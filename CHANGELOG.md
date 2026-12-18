@@ -73,13 +73,14 @@ All notable changes to this project are documented here. The format follows
   order, and cache reads (two copies fewer, 40 % less memory on a large series).
 - A narrowed overview or report lists only the sources it reads, with the series the
   filters match in each, so a report shared by link no longer shows the workspace's other
-  sources. A manual issue of a report locks the report's row while it is made, so two at
-  once cannot both prune the oldest issue.
+  sources; a PDF of a report whose filter matches no source says so instead of claiming
+  the workspace has none. A manual issue of a report locks the report's row while it is
+  made, so two at once cannot both prune the oldest issue.
 - `tabayyun bench run` reports core-seconds from the stage times (not wall time × threads),
   starts at most one thread per series, calls a run a projection unless it was 100 000
   series on 8 threads of a machine with at least 8 cores, and refuses more than 63.2
-  million samples per series (about 1 GiB per thread) with a sentence instead of building
-  the frame.
+  million samples per series (peak memory is about 80 bytes per sample per thread) with a
+  sentence instead of building the frame.
 - An email address with a control character is refused for alert rules as well (it passed
   the pattern before and failed at the database).
 - The default `worker` service names its queues; a suite's checks in the API carry `origin`

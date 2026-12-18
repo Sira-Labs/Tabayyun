@@ -479,7 +479,7 @@ async def test_filters_narrow_the_issue(admin_env):
         whole = await world.report(name="Whole workspace")
         whole_issue = (await c.post(f"/api/reports/{whole['id']}/issues", json={})).json()
         assert {s["id"] for s in whole_issue["content"]["overview"]["sources"]} == {upload, extra["id"]}
-        source = admin_env.sql("SELECT id, name FROM sources LIMIT 1")[0]
+        source = admin_env.sql("SELECT id, name FROM sources WHERE id = :s", s=upload)[0]
         named = await world.report(name="By source", source_id=str(source.id))
         made = (await c.post(f"/api/reports/{named['id']}/issues", json={})).json()
         assert made["content"]["report"]["source"] == {"id": str(source.id), "name": source.name}
