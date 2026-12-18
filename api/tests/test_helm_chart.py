@@ -118,6 +118,7 @@ def test_chart_renders_the_default_stack() -> None:
         "Deployment/t-tabayyun-api",
         "Deployment/t-tabayyun-web",
         "Deployment/t-tabayyun-worker",
+        "Service/t-tabayyun-api",
         "Service/t-tabayyun-postgres",
         "Service/t-tabayyun-web",
         "StatefulSet/t-tabayyun-postgres",
@@ -132,6 +133,10 @@ def test_chart_renders_the_default_stack() -> None:
     assert worker["TABAYYUN_WORKER_QUEUES"]["value"] == "runs,maintenance,mail,fetch"
     api_spec = by_name(rendered, "-api")["spec"]["template"]["spec"]
     assert api_spec["containers"][0]["envFrom"][1]["secretRef"]["name"] == "tabayyun-env"
+    web_env = env_of(rendered, "-web")
+    assert web_env["TABAYYUN_API_UPSTREAM"]["value"] == "t-tabayyun-api:8000"
+    api_service = [d for d in rendered if d["kind"] == "Service" and d["metadata"]["name"].endswith("-api")]
+    assert len(api_service) == 1 and api_service[0]["spec"]["ports"][0]["port"] == 8000
     mounts = {m["name"]: m["mountPath"] for m in api_spec["containers"][0]["volumeMounts"]}
     assert mounts == {"cache": "/data/cache", "files": "/data/files", "published": "/data/published"}
     volumes = {v["name"]: v for v in api_spec["volumes"]}
@@ -156,6 +161,17 @@ def test_chart_renders_the_plugin_worker_when_enabled() -> None:
     }
     assert api_mounts["plugins"]["readOnly"] is True
     assert env_of(rendered, "-api")["TABAYYUN_PLUGIN_DIR"]["value"] == "/plugins"
+    resources = plugin["spec"]["template"]["spec"]["containers"][0]["resources"]
+    assert resources["limits"] == {"cpu": "2", "memory": "6Gi"}
+    overridden = docs(
+        render(
+            "pluginWorker.enabled=true",
+            "pluginWorker.pluginsClaim=my-plugins",
+            "pluginWorker.resources.limits.memory=2Gi",
+        )
+    )
+    limits = by_name(overridden, "-plugin-worker")["spec"]["template"]["spec"]["containers"][0]["resources"]
+    assert limits["limits"]["memory"] == "2Gi"
     missing = render("pluginWorker.enabled=true", expect_ok=False)
     assert "pluginWorker.pluginsClaim" in missing
 

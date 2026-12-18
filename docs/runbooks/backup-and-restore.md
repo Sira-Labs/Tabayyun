@@ -42,6 +42,8 @@ deploy/backup/backup.sh --out /var/backups/tabayyun
 - The script prints the file names, their sizes and sha256, and writes `SHA256SUMS` into
   `--out`. Use a fresh folder per backup or copy `SHA256SUMS` away: the next backup into the
   same folder replaces it.
+- The script sets `umask 077`: the folder it creates, the dump and the cache archive are
+  readable by their owner only (the dump is plain and holds every tenant row).
 
 Direct mode against any PostgreSQL reachable with a URL (the rehearsal used this):
 
@@ -74,6 +76,15 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
      empty`) unless `--force`: restoring replaces the schema and every row,
    - checks the dump with `pg_restore --list` before touching the target (**exit 1**, `dump is
      not readable`),
+   - creates the `tabayyun_app` role when it is missing (`NOLOGIN NOSUPERUSER NOBYPASSRLS`, as
+     migration 0004 does): the dump grants to it and a fresh cluster has no such role yet.
+     Needs a connection that may create roles — the table owner or a superuser, which the
+     compose database user is; never `--no-acl`,
+   - when the server has the TimescaleDB extension (the compose database image does), runs
+     `CREATE EXTENSION IF NOT EXISTS timescaledb` and `SELECT timescaledb_pre_restore()`
+     before `pg_restore`, and `SELECT timescaledb_post_restore()` afterwards (also after a
+     failed restore, so the database does not stay in the pre-restore state). One connection,
+     no `pg_restore -j`, as TimescaleDB's restore documentation requires,
    - runs `pg_restore -U tabayyun -d tabayyun --clean --if-exists --exit-on-error`,
    - extracts the cache archive into `/data/cache` (`docker compose run --rm --no-deps -T
      --entrypoint tar api -C /data/cache -xzf -`),
@@ -91,9 +102,11 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
    old install read-only until that is done.
 
 Restoring **over a running install** (not a fresh host) is the same command with `--force`;
-take a backup first. The api keeps serving old rows during the restore; stop `web`, `api`
-and `worker` first (`docker compose stop web api worker`) if that matters, then
-`docker compose up -d` afterwards.
+take a backup first. `pg_restore --clean` drops and rebuilds the schema, so **stop the
+application before the restore**: `docker compose stop web api worker plugin-worker` (the
+plugin worker too when it runs). Otherwise requests can reach objects the restore has just
+dropped. Then run the restore, check the printed schema revision, and start the stack again
+with `docker compose up -d` (or let `restore.sh` do it, without `--no-start`).
 
 ## Retention
 
@@ -109,7 +122,7 @@ against the migrations of this commit:
 - a fresh database migrated to head (`0029`), with rows it made itself (a default workspace, a
   bootstrap user) plus an inserted org "Stadtwerke Nord", a workspace "Netz Ost" and a
   membership: 49 tables in `public`, 9 rows;
-- `backup.sh --out … --direct … --cache-dir …`: dump 237 832 bytes, cache archive 251 bytes
+- `backup.sh --out … --direct … --cache-dir …`: dump 237 829 bytes, cache archive 247 bytes
   (a folder with two small files), `SHA256SUMS` verified;
 - `restore.sh --dump … --direct …` on that same non-empty database answered **exit 2**
   (`target database is not empty (49 tables in public)`) and did not touch it;
@@ -121,5 +134,7 @@ against the migrations of this commit:
 **Not rehearsed:** a fresh server (none is available to the run; the rehearsal ran on one
 local server and two fresh databases), docker compose mode (no docker daemon on the run's
 host; the script's commands are tested with a shim in `api/tests/test_deploy_scripts.py`), a
-real `.env`, the Keycloak realm, published files, plugins, and an upgrade of the schema after
-the restore. Those are owner work on a real host.
+restore into a TimescaleDB database (the rehearsal server is plain PostgreSQL 16: the
+`timescaledb_pre_restore()`/`post_restore()` calls and hypertables were not exercised, only
+their order in the shim tests), a real `.env`, the Keycloak realm, published files, plugins,
+and an upgrade of the schema after the restore. Those are owner work on a real host.

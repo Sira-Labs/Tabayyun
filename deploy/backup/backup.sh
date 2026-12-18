@@ -3,6 +3,8 @@
 # and alembic_version) and the Parquet cache archive (copies, rebuildable), with SHA256SUMS.
 # Compose mode (default) works on a running compose stack; --direct uses pg_dump on PATH.
 set -euo pipefail
+# The dump is plain and holds every tenant row: only the owner may read it (also the cache).
+umask 077
 
 DOCKER=${DOCKER:-docker}
 

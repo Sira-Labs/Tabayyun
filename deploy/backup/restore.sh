@@ -65,17 +65,19 @@ else
   done
 fi
 
+# psql on the target: --direct uses psql on PATH, compose mode the postgres container.
+run_psql() {
+  if [ -n "$direct" ]; then
+    psql "$pg_url" -v ON_ERROR_STOP=1 -tAc "$1"
+  else
+    "${compose[@]}" exec -T postgres psql -U tabayyun -v ON_ERROR_STOP=1 -d tabayyun -tAc "$1"
+  fi
+}
+
 tables_sql="select count(*) from information_schema.tables where table_schema = 'public'"
-if [ -n "$direct" ]; then
-  if ! tables=$(psql "$pg_url" -tAc "$tables_sql" | tr -d '[:space:]'); then
-    echo "cannot query the target database" >&2
-    exit 1
-  fi
-else
-  if ! tables=$("${compose[@]}" exec -T postgres psql -U tabayyun -d tabayyun -tAc "$tables_sql" | tr -d '[:space:]'); then
-    echo "cannot query the target database" >&2
-    exit 1
-  fi
+if ! tables=$(run_psql "$tables_sql" | tr -d '[:space:]'); then
+  echo "cannot query the target database" >&2
+  exit 1
 fi
 if [ "${tables:-0}" != "0" ] && [ "$force" = 0 ]; then
   echo "target database is not empty ($tables tables in public); restore with --force to replace it" >&2
@@ -87,19 +89,52 @@ if [ -n "$direct" ]; then
     echo "dump is not readable: $dump" >&2
     exit 1
   fi
-  if ! pg_restore --clean --if-exists --exit-on-error -d "$pg_url" "$dump"; then
-    echo "pg_restore failed" >&2
-    exit 1
-  fi
 else
   if ! "${compose[@]}" exec -T postgres pg_restore --list < "$dump" >/dev/null 2>&1; then
     echo "dump is not readable: $dump" >&2
     exit 1
   fi
-  if ! "${compose[@]}" exec -T postgres pg_restore -U tabayyun -d tabayyun --clean --if-exists --exit-on-error < "$dump"; then
-    echo "pg_restore failed" >&2
+fi
+
+# A fresh cluster has no `tabayyun_app` role until migration 0004 creates it, but the dump
+# grants to it: make the role before restoring (idempotent; never --no-acl). The restore runs
+# as the table owner or a superuser, which may create it.
+ensure_role_sql="DO \$\$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'tabayyun_app') THEN CREATE ROLE tabayyun_app NOLOGIN NOSUPERUSER NOBYPASSRLS; END IF; END \$\$;"
+if ! run_psql "$ensure_role_sql" >/dev/null; then
+  echo "cannot create the tabayyun_app role: restore as the table owner or a superuser" >&2
+  exit 1
+fi
+
+# TimescaleDB (the compose database): stop its background workers before the restore and
+# return the database to normal operation afterwards, as its documentation prescribes. Plain
+# PostgreSQL has no extension: nothing to call. One connection, no pg_restore -j.
+timescale=0
+if [ "$(run_psql "select count(*) from pg_available_extensions where name = 'timescaledb'" | tr -d '[:space:]')" = "1" ]; then
+  timescale=1
+  if ! run_psql "CREATE EXTENSION IF NOT EXISTS timescaledb" >/dev/null \
+    || ! run_psql "SELECT timescaledb_pre_restore()" >/dev/null; then
+    echo "TimescaleDB pre-restore failed" >&2
     exit 1
   fi
+fi
+
+restored=0
+if [ -n "$direct" ]; then
+  if pg_restore --clean --if-exists --exit-on-error -d "$pg_url" "$dump"; then restored=1; fi
+else
+  if "${compose[@]}" exec -T postgres pg_restore -U tabayyun -d tabayyun --clean --if-exists --exit-on-error < "$dump"; then
+    restored=1
+  fi
+fi
+if [ "$timescale" = 1 ]; then
+  if ! run_psql "SELECT timescaledb_post_restore()" >/dev/null; then
+    echo "TimescaleDB post-restore failed: the database may stay in the pre-restore state" >&2
+    exit 1
+  fi
+fi
+if [ "$restored" != 1 ]; then
+  echo "pg_restore failed" >&2
+  exit 1
 fi
 
 if [ -n "$cache" ]; then

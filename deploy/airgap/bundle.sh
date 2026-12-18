@@ -29,30 +29,50 @@ root=$(cd "$here/../.." && pwd)
 
 api=${TABAYYUN_API_IMAGE:-ghcr.io/sira-labs/tabayyun-api:$tag}
 web=${TABAYYUN_WEB_IMAGE:-ghcr.io/sira-labs/tabayyun-web:$tag}
+# The references the bundle installs with: the compose file selects these (TABAYYUN_TAG), so a
+# mirror is only where the connected host pulls from and the images get the canonical names.
+api_ref=ghcr.io/sira-labs/tabayyun-api:$tag
+web_ref=ghcr.io/sira-labs/tabayyun-web:$tag
 # The database image is pinned in the compose bundle; read it there so one file holds the
-# digest (a test keeps the chart's copy equal to it).
+# digest (a test keeps the chart's copy equal to it). docker cannot tag a digest reference,
+# so the bundle carries the tag of that image (db_ref) and rewrites the compose copy to it;
+# the pinned digest stays in manifest.txt and the image id is checked on the target.
 db=$(sed -n 's/^[[:space:]]*image:[[:space:]]*\(timescale\/timescaledb:[^[:space:]]*\)[[:space:]]*$/\1/p' \
   "$root/deploy/compose.yaml" | head -n 1)
 if [ -z "$db" ]; then
   echo "no timescale/timescaledb image in $root/deploy/compose.yaml" >&2
   exit 1
 fi
+db_ref=${db%@*}
 
 mkdir -p "$out"
 rm -f "$out/tabayyun-images.tar.zst" "$out/manifest.txt" "$out/SHA256SUMS"
 
-for image in "$api" "$web" "$db"; do
-  if ! "$DOCKER" pull "$image" >/dev/null; then
-    echo "pull failed: $image" >&2
+# Pull where the operator says; tag the canonical reference so the compose file on the target
+# finds the image under the name it selects.
+pull_and_name() {
+  src=$1
+  dst=$2
+  if ! "$DOCKER" pull "$src" >/dev/null; then
+    echo "pull failed: $src" >&2
     exit 1
   fi
-done
+  if [ "$src" != "$dst" ]; then
+    if ! "$DOCKER" tag "$src" "$dst"; then
+      echo "could not tag $src as $dst" >&2
+      exit 1
+    fi
+  fi
+}
+pull_and_name "$api" "$api_ref"
+pull_and_name "$web" "$web_ref"
+pull_and_name "$db" "$db_ref"
 
-# One line per image: the reference, the registry digest it was pulled by and its image id.
-# The id (the config digest) survives docker save and load; install.sh compares it.
+# One line per image: the installed reference, the registry digest it was pulled by and its
+# image id. The id (the config digest) survives docker save and load; install.sh compares it.
 manifest="$out/manifest.txt"
 : > "$manifest"
-for image in "$api" "$web" "$db"; do
+for image in "$api_ref" "$web_ref" "$db_ref"; do
   id=$("$DOCKER" image inspect --format '{{.Id}}' "$image")
   digest=$("$DOCKER" image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' "$image")
   digest=${digest#*@}
@@ -67,9 +87,14 @@ for image in "$api" "$web" "$db"; do
   printf '%s %s %s\n' "$image" "$digest" "$id" >> "$manifest"
 done
 
-"$DOCKER" save "$api" "$web" "$db" | "$ZSTD" -T0 -3 -q -o "$out/tabayyun-images.tar.zst"
+"$DOCKER" save "$api_ref" "$web_ref" "$db_ref" | "$ZSTD" -T0 -3 -q -o "$out/tabayyun-images.tar.zst"
 
-cp "$root/deploy/compose.yaml" "$out/compose.yaml"
+sed "s|^\([[:space:]]*image:[[:space:]]*\)$db[[:space:]]*\$|\1$db_ref|" \
+  "$root/deploy/compose.yaml" > "$out/compose.yaml"
+if ! grep -q "image: $db_ref\$" "$out/compose.yaml"; then
+  echo "could not rewrite the database image in compose.yaml" >&2
+  exit 1
+fi
 cp "$root/deploy/.env.example" "$out/.env.example"
 cp "$here/install.sh" "$out/install.sh"
 chmod +x "$out/install.sh"

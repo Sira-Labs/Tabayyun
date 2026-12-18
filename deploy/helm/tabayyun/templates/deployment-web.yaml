@@ -29,6 +29,9 @@ spec:
             {{- end }}
             - name: TABAYYUN_TRUSTED_PROXIES
               value: {{ .Values.config.TABAYYUN_TRUSTED_PROXIES | quote }}
+            # Caddy proxies /api/* and /healthz here (deploy/caddy/Caddyfile).
+            - name: TABAYYUN_API_UPSTREAM
+              value: {{ printf "%s-api:8000" (include "tabayyun.fullname" .) | quote }}
           readinessProbe:
             httpGet:
               path: /

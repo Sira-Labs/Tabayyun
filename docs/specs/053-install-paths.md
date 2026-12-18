@@ -31,7 +31,7 @@ onto a fresh database, so that a site's data survives a lost server without the 
 | `deployment-api.yaml` | the api Deployment: image `api.repository:api.tag` or `@api.digest`, env from the ConfigMap and the Secret, `GET /healthz` probes, `migrate` runs in the entrypoint as in compose |
 | `deployment-worker.yaml` | the worker Deployment: same image, `TABAYYUN_ROLE=worker`, `TABAYYUN_WORKER_QUEUES` without `plugins` |
 | `deployment-plugin-worker.yaml` | only with `pluginWorker.enabled`: the `plugins` queue, memory/CPU/pid limits from values, the plugin volume read-only |
-| `deployment-web.yaml`, `service-web.yaml` | the web Deployment and Service (port 80); `TABAYYUN_DOMAIN` and `TABAYYUN_TRUSTED_PROXIES` from values |
+| `deployment-web.yaml`, `service-web.yaml`, `service-api.yaml` | the web Deployment and Service (port 80; `TABAYYUN_API_UPSTREAM` = `<fullname>-api:8000`) and the cluster-internal api Service (port 8000); `TABAYYUN_DOMAIN` and `TABAYYUN_TRUSTED_PROXIES` from values |
 | `statefulset-postgres.yaml`, `service-postgres.yaml` | only with `postgres.enabled`: the database of compose (same pinned image, resolved by the test below), one replica, a `volumeClaimTemplates` of `postgres.storage`, password from the Secret key `POSTGRES_PASSWORD` |
 | `configmap.yaml` | the non-secret environment: `TABAYYUN_ENV=prod`, `TABAYYUN_TIMESCALE`, `TABAYYUN_FILE_SOURCES_ROOT`, `TABAYYUN_PUBLISH_ROOT`, the domain, the public URL |
 | `ingress.yaml` | only with `ingress.enabled`: host, class, TLS secret name; path `/` to the web Service |
@@ -46,7 +46,7 @@ Values (the surface a test asserts):
 | `web.repository`, `web.tag`, `web.digest` | `ghcr.io/sira-labs/tabayyun-web`, `""`, `""` | the same for the web image |
 | `api.replicas`, `worker.replicas`, `web.replicas` | 1, 1, 1 | |
 | `worker.queues` | `runs,maintenance,mail,fetch` | `TABAYYUN_WORKER_QUEUES` of the worker |
-| `pluginWorker.enabled`, `.memory`, `.cpus`, `.pluginsClaim` | `false`, `6Gi`, `2`, `""` | the plugin worker; `pluginsClaim` names a PersistentVolumeClaim mounted read-only at `/plugins` |
+| `pluginWorker.enabled`, `.memory`, `.cpus`, `.pluginsClaim` | `false`, `6Gi`, `2`, `""` | the plugin worker; `memory`/`cpus` become its container limits unless `pluginWorker.resources.limits` is set; `pluginsClaim` names a PersistentVolumeClaim mounted read-only at `/plugins` |
 | `postgres.enabled`, `.image`, `.storage`, `.storageClassName` | `true`, the image of `deploy/compose.yaml`, `20Gi`, `""` | the bundled database; with `enabled: false` the Secret must carry `TABAYYUN_MIGRATION_DATABASE_URL` and `TABAYYUN_DATABASE_URL` and the chart reads them as optional secret keys |
 | `cache.sizeLimit` | `10Gi` | `emptyDir` of `/data/cache` (the cache holds copies and is rebuilt) |
 | `publish.enabled`, `.existingClaim` | `false`, `""` | mounts an existing claim at `/data/published` |
@@ -62,8 +62,11 @@ The chart creates no Secret and no credentials of its own, holds no password in
 
 1. Resolves three images: `ghcr.io/sira-labs/tabayyun-api:<tag>`,
    `ghcr.io/sira-labs/tabayyun-web:<tag>` (or `TABAYYUN_API_IMAGE` / `TABAYYUN_WEB_IMAGE` when
-   set, as in the compose bundle) and the database image read from `deploy/compose.yaml` with
-   its pinned digest.
+   set, as in the compose bundle — a mirror is only where the host pulls from; the image is
+   tagged under the canonical name) and the database image read from `deploy/compose.yaml`
+   with its pinned digest, carried by its tag (`timescale/timescaledb:2.30.1-pg17`) because
+   docker cannot tag a digest reference; the bundle's `compose.yaml` is the repository's with
+   that image line rewritten to the tag, and the digest stays in `manifest.txt`.
 2. `docker pull` each, records its repository digest, stops on the first failure (exit 1).
 3. `docker save` of all three, piped through `zstd` into `<out>/tabayyun-images.tar.zst`.
 4. Copies `deploy/compose.yaml`, `deploy/.env.example` and `install.sh` into `<out>`, writes
@@ -74,8 +77,9 @@ The chart creates no Secret and no credentials of its own, holds no password in
 `install.sh [--dir <dir>] [--check] [--load-only] [--no-start]` (run on the target host;
 `--dir` defaults to the script's folder):
 
-1. `--check` or the start: verifies `SHA256SUMS` and that all files named in `manifest.txt`
-   are in the archive; exit 1 on any mismatch, naming the file.
+1. `--check` or the start: verifies `SHA256SUMS` lists every file of the bundle
+   (`manifest.txt`, `tabayyun-images.tar.zst`, `compose.yaml`, `.env.example`) and verifies
+   with `sha256sum -c --strict`; exit 1 on any mismatch or unlisted file, naming the file.
 2. Loads `<dir>/tabayyun-images.tar.zst` with `zstd -d | docker load` and checks each
    manifest image id: `docker image inspect --format '{{.Id}}' <ref>` must equal the id of
    `manifest.txt`; when `docker load` lost a digest-only reference the script tags it again
@@ -99,7 +103,8 @@ The chart creates no Secret and no credentials of its own, holds no password in
 - Direct mode (`--direct postgresql://user@host:port/db`): the same with `pg_dump` on `PATH`
   and `--cache-dir` (default `./data/cache`) instead of a container; no docker.
 - Writes `<out>/SHA256SUMS` for the files written and prints their names, sizes and sha256;
-  exit 1 when a dump or archive fails, leaving no partial file under its final name.
+  exit 1 when a dump or archive fails, leaving no partial file under its final name. Sets
+  `umask 077`: the folder, the dump and the cache archive are owner-only.
 
 `restore.sh --dump <file> [--cache <file>] [--direct <url>] [--cache-dir <dir>] [--force]
 [--no-start] [--file <compose file>]`:
@@ -107,8 +112,16 @@ The chart creates no Secret and no credentials of its own, holds no password in
 - Refuses a target that already has tables in schema `public` (more than 0 rows in
   `information_schema.tables`), unless `--force`: exit 2 with `target database is not empty`.
 - Verifies the dump with `pg_restore --list` before touching the target: exit 1 if unreadable.
+- Creates the `tabayyun_app` role when missing (`NOLOGIN NOSUPERUSER NOBYPASSRLS`, as
+  migration 0004 does) before restoring: the dump grants to it and a fresh cluster has none;
+  exit 1 with a message when the connection may not create roles. Never `--no-acl`.
+- With TimescaleDB available on the server (`pg_available_extensions`), runs
+  `CREATE EXTENSION IF NOT EXISTS timescaledb` and `timescaledb_pre_restore()` before the
+  restore and `timescaledb_post_restore()` after it (also after a failed restore), one
+  connection, no `-j`; on plain PostgreSQL nothing of that is called.
 - Restores with `pg_restore -U tabayyun -d tabayyun --clean --if-exists --exit-on-error`
-  (compose) or `pg_restore --clean --if-exists --exit-on-error -d <db>` (direct).
+  (compose) or `pg_restore --clean --if-exists --exit-on-error -d <db>` (direct); a failed
+  restore exits 1 after the post-restore call.
 - With `--cache`: extracts the archive into `/data/cache` (compose:
   `docker compose run --rm --no-deps -T --entrypoint tar api -C /data/cache -xzf -`; direct:
   `--cache-dir`).
@@ -166,7 +179,9 @@ The chart creates no Secret and no credentials of its own, holds no password in
 - [x] `backup.sh` writes the dump, the cache archive and `SHA256SUMS`; a failed dump leaves no
       dump and exits 1.
 - [x] `restore.sh` refuses a non-empty target without `--force` (exit 2, no `pg_restore`),
-      refuses an unreadable dump, and prints the schema revision after restoring.
+      refuses an unreadable dump, creates a missing `tabayyun_app` role, calls TimescaleDB's
+      pre/post-restore functions when its extension is available, and prints the schema
+      revision after restoring.
 - [x] The rehearsal of Behaviour 8 ran on PostgreSQL 16 and its result is recorded in
       `docs/runbooks/backup-and-restore.md`.
 - [x] `docs/runbooks/backup-and-restore.md` and `docs/runbooks/air-gapped-install.md` exist and
@@ -178,12 +193,16 @@ The chart creates no Secret and no credentials of its own, holds no password in
 
 Unit (`api/tests/test_deploy_scripts.py`): a `docker` shim in a temporary `PATH` records its
 arguments and answers `pull`, `image inspect`, `save`, `load`, `compose …`.
-- `test_bundle_writes_files_and_checksums`, `test_bundle_fails_on_pull_failure`.
-- `test_install_check_names_a_changed_file`, `test_install_refuses_a_different_digest`,
+- `test_bundle_writes_files_and_checksums`, `test_bundle_fails_on_pull_failure`,
+  `test_bundle_tags_mirror_references_under_the_canonical_name`.
+- `test_install_check_names_a_changed_file`, `test_install_check_rejects_a_short_checksum_file`,
+  `test_install_refuses_an_image_with_another_id`, `test_install_tags_a_reference_lost_by_load`,
   `test_install_load_only_does_not_start`, `test_install_waits_and_times_out`.
 - `test_backup_writes_dump_cache_and_sums`, `test_backup_failed_dump_leaves_no_file`.
 - `test_restore_refuses_non_empty_target`, `test_restore_forces_over_non_empty`,
-  `test_restore_refuses_broken_dump`, `test_restore_prints_schema_revision`.
+  `test_restore_refuses_broken_dump`, `test_restore_prints_schema_revision`,
+  `test_restore_runs_timescaledb_pre_and_post_restore`,
+  `test_restore_calls_post_restore_after_a_failed_restore`.
 
 Unit (`api/tests/test_helm_chart.py`): reads `values.yaml`, `templates/` and
 `deploy/compose.yaml`; runs `helm lint` and `helm template` when `helm` is on `PATH`

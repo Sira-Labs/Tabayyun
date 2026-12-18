@@ -9,8 +9,11 @@ What it renders, from the same images as the compose bundle:
 - the **api** Deployment (migrates the schema on start, as the image always does) and the
   **worker** Deployment on the queues `runs,maintenance,mail,fetch`;
 - the **plugin worker** Deployment only with `pluginWorker.enabled` (needs a claim with the
-  plugin folders, `pluginWorker.pluginsClaim`);
-- the **web** Deployment and Service (Caddy; the api is reached through it);
+  plugin folders, `pluginWorker.pluginsClaim`); its container gets limits from
+  `pluginWorker.memory` (default `6Gi`) and `pluginWorker.cpus` (default `2`) unless
+  `pluginWorker.resources.limits` is set;
+- the **web** Deployment and Service (Caddy; it proxies `/api` and `/healthz` to the api
+  Service, `TABAYYUN_API_UPSTREAM`); the api Service is cluster-internal on port 8000;
 - PostgreSQL/TimescaleDB as a StatefulSet with the pinned image of `deploy/compose.yaml`, or
   `postgres.enabled=false` to use a database outside the release;
 - an Ingress only with `ingress.enabled`.

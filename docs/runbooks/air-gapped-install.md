@@ -20,11 +20,19 @@ deploy/airgap/bundle.sh --tag 0.6.9 --out /tmp/tabayyun-airgap-0.6.9
 ```
 
 The script `docker pull`s the api, the web image and the database image, `docker save`s all
-three through `zstd` into `tabayyun-images.tar.zst`, copies `deploy/compose.yaml`,
-`deploy/.env.example` and `install.sh` next to it, writes `manifest.txt` (one line per image:
+three through `zstd` into `tabayyun-images.tar.zst`, copies `deploy/compose.yaml` and
+`deploy/.env.example`, adds `install.sh`, writes `manifest.txt` (one line per image:
 reference, registry digest, image id) and `SHA256SUMS`, and verifies the checksums. A failed
-pull exits 1 before any archive exists. `TABAYYUN_API_IMAGE` and `TABAYYUN_WEB_IMAGE` override
-the two repository images when a mirror holds them.
+pull exits 1 before any archive exists.
+
+The bundle installs under the canonical names `ghcr.io/sira-labs/tabayyun-api:<tag>` and
+`...-web:<tag>`: `TABAYYUN_API_IMAGE` / `TABAYYUN_WEB_IMAGE` only say where the connected host
+pulls from, and the image is tagged under the canonical name (`bundle.sh` does that). The
+database image is carried by its tag (`timescale/timescaledb:2.30.1-pg17`), because docker
+cannot tag a digest reference; the pinned digest of `deploy/compose.yaml` is in
+`manifest.txt`, the bundle's `compose.yaml` differs from the repository's only in that one
+line, and `install.sh` compares the image id (the config digest), which `docker save` and
+`load` keep.
 
 Copy the whole folder to the target host (USB drive, a one-way data diode, whatever the site
 allows) and carry the checksum of `SHA256SUMS` over a second channel if you can.
@@ -39,11 +47,17 @@ cp .env.example .env             # then edit: secrets, domain, OIDC, SMTP, TABAY
 
 - `TABAYYUN_TAG` must name the tag the bundle was built for (`manifest.txt` shows it: the
   references end in `:0.6.9` or `:sha-0123abc`); `latest` is not in the bundle.
+- Set `COMPOSE_PROJECT_NAME=tabayyun` in `.env` and keep it for the life of the install:
+  without it compose derives the project name from the folder, so an update started from
+  another folder would be a second stack with its own volumes.
 - `POSTGRES_PASSWORD`, `TABAYYUN_SESSION_SECRET` and `TABAYYUN_APP_DB_PASSWORD` are required
   and refused as `change-me` in prod; see `deploy/README.md` and `deploy/.env.example`.
-- Leave `TABAYYUN_PUBLIC_URL` / `TABAYYUN_DOMAIN` empty only if people will use the host by
-  IP; TLS with Caddy needs a name that resolves to it (an internal DNS name is enough; no
-  outbound network is needed).
+- **TLS without a network:** leave `TABAYYUN_DOMAIN` empty. The bundled Caddy then serves
+  plain HTTP on port 80, and the site's own proxy (nginx, the corporate gateway) terminates
+  TLS with the site's internal CA, or people use the address over HTTP on a trusted network.
+  A non-empty `TABAYYUN_DOMAIN` makes Caddy request an ACME certificate from the internet,
+  which cannot work without a path to it; there is no internal-CA setting in the bundled
+  Caddyfile.
 
 Then check the bundle without loading anything, load the images, and install:
 
@@ -68,18 +82,34 @@ Backups, workers, plugins, publish targets and SQL consumers work as written the
 
 ## 3. Updating without a network
 
-Repeat on the connected host with the new tag, copy the new folder over, and on the target:
+Repeat on the connected host with the new tag, copy the new folder to the target host:
 
 ```bash
 cd tabayyun-airgap-<new tag>
-cp ../tabayyun-airgap-<old tag>/.env .env      # same secrets
+cp ../tabayyun-airgap-<old tag>/.env .env      # same secrets, same COMPOSE_PROJECT_NAME
+# edit .env: TABAYYUN_TAG=<new tag> (the tag in this bundle's manifest.txt)
+```
+
+- **Take a backup first** (`docs/runbooks/backup-and-restore.md`).
+- `TABAYYUN_TAG` selects the images compose starts: set it to the new bundle's tag **before**
+  `install.sh`; copying the old `.env` unchanged would start the old images again. Keep the
+  old folder and its `.env` until the new version answers `/api/version` as expected.
+- `COMPOSE_PROJECT_NAME` keeps compose on the same project, volumes and containers although
+  the folder name changed (when it is missing from an old `.env`, add the project name that
+  install already uses: `docker compose ls` in the old folder shows it).
+- With `TABAYYUN_API_IMAGE` / `TABAYYUN_WEB_IMAGE` set, update them too, or remove them: the
+  bundle's images are tagged under the canonical names that `TABAYYUN_TAG` selects.
+
+Then, in the new folder:
+
+```bash
 ./install.sh                                   # loads the new images, up -d, waits for /healthz
 ```
 
-The api migrates the schema on start (`deploy/README.md`, "Schema migrations"). **Take a
-backup first** (`docs/runbooks/backup-and-restore.md`), and pin the old tag in `.env` until
-the new one answers `/api/version` with the expected `schema_revision`. There is no downgrade
-path beyond restoring that backup.
+The api migrates the schema on start (`deploy/README.md`, "Schema migrations"). If the new
+version does not come up, put the old `TABAYYUN_TAG` back in `.env` and run `docker compose up
+-d` in the old folder: its images are still loaded. There is no downgrade path of the schema
+beyond restoring the backup taken before the update.
 
 ## What an air-gapped site does without
 

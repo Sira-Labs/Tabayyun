@@ -47,7 +47,12 @@ spec:
               mountPath: /plugins
               readOnly: true
           resources:
-            {{- toYaml .Values.pluginWorker.resources | nindent 12 }}
+            {{- $limits := dict "memory" .Values.pluginWorker.memory "cpu" (toString .Values.pluginWorker.cpus) }}
+            {{- $resources := .Values.pluginWorker.resources | default dict }}
+            {{- if not (hasKey $resources "limits") }}
+            {{- $resources = merge (dict "limits" $limits) $resources }}
+            {{- end }}
+            {{- toYaml $resources | nindent 12 }}
       volumes:
         - name: cache
           emptyDir:

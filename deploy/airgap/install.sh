@@ -36,9 +36,16 @@ for file in SHA256SUMS manifest.txt tabayyun-images.tar.zst compose.yaml .env.ex
   fi
 done
 
-failed=$(sha256sum -c SHA256SUMS 2>/dev/null | grep -v ': OK$' | sed 's/: FAILED$//; s/: FAILED open or read$//' | tr '\n' ' ' || true)
-if [ -n "$failed" ]; then
-  echo "checksum mismatch: $failed" >&2
+# Every file of the bundle must be listed: a truncated SHA256SUMS must not pass.
+for file in manifest.txt tabayyun-images.tar.zst compose.yaml .env.example; do
+  if ! grep -Eq "  (\./)?$file\$" SHA256SUMS; then
+    echo "SHA256SUMS does not list $file" >&2
+    exit 1
+  fi
+done
+if ! checked=$(sha256sum -c --strict SHA256SUMS 2>/dev/null); then
+  failed=$(printf '%s\n' "$checked" | grep -v ': OK$' | sed 's/: FAILED.*$//' | tr '\n' ' ')
+  echo "checksum mismatch: ${failed:-SHA256SUMS is not well formed}" >&2
   exit 1
 fi
 echo "checksums ok"

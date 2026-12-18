@@ -8,6 +8,7 @@ pg_dump/pg_restore path (`--direct`) is exercised by the rehearsal in
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -76,11 +77,16 @@ def main():
         return 1 if state.get("fail_load") else 0
     if args[0] == "tag":
         source, ref = args[1], args[2]
-        for image in state["images"].values():
-            if image["id"] == source:
-                state["images"][ref] = {"id": image["id"], "digest": image["digest"]}
-                save(state)
-                return 0
+        image = state["images"].get(source)
+        if image is None:
+            for candidate in state["images"].values():
+                if candidate["id"] == source:
+                    image = candidate
+                    break
+        if image is not None:
+            state["images"][ref] = {"id": image["id"], "digest": image["digest"]}
+            save(state)
+            return 0
         sys.stderr.write("Error: No such image: " + source + "\\n")
         return 1
     if args[0] != "compose":
@@ -120,6 +126,8 @@ def main():
             sql = cmd[-1]
             if "information_schema" in sql:
                 print(state.get("tables", "0"))
+            elif "pg_available_extensions" in sql:
+                print(state.get("timescale", "0"))
             elif "alembic_version" in sql:
                 print(state.get("revision", "0029"))
             return 0
@@ -155,6 +163,8 @@ DB = re.search(r"^\s*image:\s*(timescale/timescaledb:\S+)\s*$", COMPOSE.read_tex
 assert DB is not None
 DB_IMAGE = DB.group(1)
 DB_DIGEST = DB_IMAGE.split("@", 1)[1]
+# The bundle installs the database image by its tag (docker cannot tag a digest reference).
+DB_REF = DB_IMAGE.split("@", 1)[0]
 
 
 def image_state() -> dict[str, dict[str, str]]:
@@ -249,15 +259,32 @@ def test_bundle_writes_files_and_checksums(shim: Shim) -> None:
     manifest = {line.split()[0]: line.split()[1:] for line in lines}
     assert manifest[API] == ["sha256:" + "a" * 64, "sha256:" + "1" * 64]
     assert manifest[WEB] == ["sha256:" + "b" * 64, "sha256:" + "2" * 64]
-    assert manifest[DB_IMAGE] == [DB_DIGEST, "sha256:" + "3" * 64]
+    assert manifest[DB_REF] == [DB_DIGEST, "sha256:" + "3" * 64]
     sums = subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=out, capture_output=True, text=True)
     assert sums.returncode == 0, sums.stdout + sums.stderr
-    assert (out / "compose.yaml").read_bytes() == COMPOSE.read_bytes()
+    expected = COMPOSE.read_text().replace(f"image: {DB_IMAGE}", f"image: {DB_REF}")
+    assert (out / "compose.yaml").read_text() == expected
     assert os.access(out / "install.sh", os.X_OK)
-    pulls = [c[1] for c in shim.calls() if c[0] == "pull"]
-    assert pulls == [API, WEB, DB_IMAGE]
-    save = [c for c in shim.calls() if c[0] == "save"]
-    assert save and save[0][1:] == [API, WEB, DB_IMAGE]
+    calls = shim.calls()
+    assert [c[1] for c in calls if c[0] == "pull"] == [API, WEB, DB_IMAGE]
+    assert ["tag", DB_IMAGE, DB_REF] in calls
+    save = [c for c in calls if c[0] == "save"]
+    assert save and save[0][1:] == [API, WEB, DB_REF]
+
+
+def test_bundle_tags_mirror_references_under_the_canonical_name(shim: Shim) -> None:
+    mirror = f"registry.internal:5000/sira-labs/tabayyun-api:{TAG}"
+    images = image_state()
+    images[mirror] = {"id": "sha256:" + "1" * 64, "digest": "sha256:" + "c" * 64}
+    shim.set_state(images=images)
+    out = shim.tmp_path / "bundle-mirror"
+    result = shim.run(AIRGAP / "bundle.sh", "--tag", TAG, "--out", str(out), TABAYYUN_API_IMAGE=mirror)
+    assert result.returncode == 0, result.stderr
+    calls = shim.calls()
+    assert [c[1] for c in calls if c[0] == "pull"] == [mirror, WEB, DB_IMAGE]
+    assert ["tag", mirror, API] in calls
+    manifest = {line.split()[0]: line.split()[1:] for line in (out / "manifest.txt").read_text().splitlines()}
+    assert manifest[API][0] == "sha256:" + "c" * 64
 
 
 def test_bundle_fails_on_pull_failure(shim: Shim) -> None:
@@ -288,6 +315,16 @@ def test_install_check_names_a_changed_file(shim: Shim) -> None:
     assert result.returncode == 1
     assert "checksum mismatch" in result.stderr
     assert "compose.yaml" in result.stderr
+
+
+def test_install_check_rejects_a_short_checksum_file(shim: Shim) -> None:
+    out = bundle(shim)
+    digest = hashlib.sha256((out / "compose.yaml").read_bytes()).hexdigest()
+    (out / "SHA256SUMS").write_text(f"{digest}  compose.yaml\n")
+    result = shim.run(out / "install.sh", "--check")
+    assert result.returncode == 1
+    assert "SHA256SUMS does not list" in result.stderr
+    assert "manifest.txt" in result.stderr
 
 
 def test_install_refuses_an_image_with_another_id(shim: Shim) -> None:
@@ -379,6 +416,9 @@ def test_backup_writes_dump_cache_and_sums(shim: Shim) -> None:
     assert any("pg_dump" in c and "-Fc" in c for c in execs)
     assert any("tar" in c and "/data/cache" in c for c in execs)
     assert result.stdout.count("sha256") == 2
+    # The dump holds every tenant row: only the owner may read it.
+    for path in (dumps[0], caches[0]):
+        assert path.stat().st_mode & 0o077 == 0
 
 
 def test_backup_no_cache_writes_only_the_dump(shim: Shim) -> None:
@@ -449,6 +489,44 @@ def test_restore_of_an_empty_target_prints_the_revision_and_starts(shim: Shim) -
         "pg_restore" in c and "--list" not in c and {"--clean", "--if-exists", "--exit-on-error"} <= set(c)
         for c in calls
     )
+    role_calls = [i for i, c in enumerate(calls) if "psql" in c and "CREATE ROLE tabayyun_app" in c[-1]]
+    restore_calls = [i for i, c in enumerate(calls) if "pg_restore" in c and "--list" not in c]
+    assert role_calls and restore_calls and role_calls[0] < restore_calls[0]
+
+
+def test_restore_runs_timescaledb_pre_and_post_restore(shim: Shim) -> None:
+    """With TimescaleDB available (the compose database), pre_restore precedes pg_restore."""
+    dump = write_dump(shim.tmp_path / "a.dump")
+    shim.set_state(images=image_state(), timescale="1")
+    result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE))
+    assert result.returncode == 0, result.stderr
+    calls = shim.calls()
+    create = [i for i, c in enumerate(calls) if "psql" in c and "CREATE EXTENSION" in c[-1]]
+    pre = [i for i, c in enumerate(calls) if "psql" in c and "timescaledb_pre_restore" in c[-1]]
+    restore = [i for i, c in enumerate(calls) if "pg_restore" in c and "--list" not in c]
+    post = [i for i, c in enumerate(calls) if "psql" in c and "timescaledb_post_restore" in c[-1]]
+    assert create and pre and restore and post
+    assert create[0] < pre[0] < restore[0] < post[0]
+
+
+def test_restore_calls_post_restore_after_a_failed_restore(shim: Shim) -> None:
+    dump = write_dump(shim.tmp_path / "a.dump")
+    shim.set_state(images=image_state(), timescale="1", fail_restore=True)
+    result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE))
+    assert result.returncode == 1
+    assert "pg_restore failed" in result.stderr
+    calls = shim.calls()
+    restore = [i for i, c in enumerate(calls) if "pg_restore" in c and "--list" not in c]
+    post = [i for i, c in enumerate(calls) if "psql" in c and "timescaledb_post_restore" in c[-1]]
+    assert restore and post and post[0] > restore[0]
+
+
+def test_restore_without_timescaledb_never_calls_the_extension(shim: Shim) -> None:
+    dump = write_dump(shim.tmp_path / "a.dump")
+    result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE))
+    assert result.returncode == 0, result.stderr
+    called = [c[-1] for c in shim.calls() if "psql" in c]
+    assert not [sql for sql in called if "pre_restore" in sql or "post_restore" in sql or "EXTENSION" in sql]
 
 
 def test_restore_cache_archive_and_no_start(shim: Shim) -> None:
