@@ -212,8 +212,8 @@ async def create_run(
         session,
         scope,
         data=data,
-        filename=file.filename or "upload.csv",
-        content_type=file.content_type,
+        filename=runs_service.stored_filename(file.filename),
+        content_type=runs_service.stored_content_type(file.content_type),
         params=params,
     )
     if request.app.state.settings.inline_jobs:

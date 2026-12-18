@@ -2,7 +2,8 @@ name: audit
 
 # Known-vulnerability audits of the three lockfiles, weekly and on demand (spec 015), so an
 # advisory published between pull requests is noticed: a failed run emails the watchers. CI
-# runs the same audits on every pull request.
+# runs the same audits on every pull request. The Rust job also runs `cargo deny` (spec 051:
+# advisories, licences, bans, sources; core/deny.toml).
 
 on:
   schedule:
@@ -13,8 +14,8 @@ permissions:
   contents: read
 
 # Actions are pinned to commits (Dependabot keeps them current) and checkouts keep no token: this
-# workflow runs unattended on a schedule. The other workflows follow in the supply-chain pass
-# (S13-4).
+# workflow runs unattended on a schedule. release.yml is pinned the same way (spec 051); ci.yml,
+# cut-release.yml, promote.yml and automerge.yml still name tags.
 
 jobs:
   rust:
@@ -27,6 +28,10 @@ jobs:
         with: { persist-credentials: false }
       - uses: taiki-e/install-action@2f205a16b33670c6744bb9451ca070d71ad155fa # cargo-audit
       - run: cargo audit
+      # The same check as CI (spec 051): a crate that became unmaintained or unsound, or was
+      # yanked, since the last pull request shows here.
+      - uses: taiki-e/install-action@6020ccea4c571552a930a0fd64cc1df0ae84c6a3 # cargo-deny
+      - run: cargo deny --locked check
 
   python:
     name: pip-audit

@@ -4,8 +4,9 @@ Two images are built by `.github/workflows/release.yml` on every push to `main` 
 `v*` tags and published to the GitHub Container Registry with provenance and SBOM. Only
 `main` and `v*` tags on commits that are on `main` publish and deploy: a manual run on any
 other branch does nothing, and a tag outside `main` fails the run. Tag releases from `main`. Each image
-is pushed by digest, scanned with Trivy, and tagged only when no fixable CRITICAL finding is
-left, so a failed scan leaves an untagged digest that nothing deploys:
+is pushed by digest, scanned with Trivy, signed with cosign, and tagged only when no fixable
+CRITICAL finding is left and its signature, SBOM and provenance check out, so a failed scan or
+a missing attestation leaves an untagged digest that nothing deploys (see "Verifying an image"):
 
 | Image | Contents |
 |---|---|
@@ -16,6 +17,56 @@ Tags: `latest` (main), `main`, `sha-<short>`, and `<version>` for tags. The comp
 requires `TABAYYUN_TAG`; the CD job sets it to the `sha-<short>` tag of the images it just
 built, so a deployment never depends on a moving tag. The TimescaleDB image is pinned by
 digest; bump it deliberately, together with a database upgrade note.
+
+## Verifying an image
+
+From the release that carries spec 051 on, every image is signed by its digest with
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/), keyless: the
+signature is bound to the workflow that built the image, by a short-lived certificate from
+Sigstore's CA for GitHub's OIDC token, and recorded in the public Rekor log. No key of ours
+exists that could leak. Images of earlier versions are not signed, and for them the command
+below fails with "no signatures found".
+
+```bash
+IMAGE=ghcr.io/sira-labs/tabayyun-api:sha-<short>     # or a version; the same for tabayyun-web
+cosign verify "$IMAGE" \
+  --certificate-identity-regexp '^https://github\.com/Sira-Labs/Tabayyun/\.github/workflows/release\.yml@refs/(heads/main|tags/v[^/]+)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+It succeeds only when the digest the tag points at was signed by this repository's
+`release.yml`, run for `main` or for a `v*` tag. Both parts matter: the issuer says the
+certificate was given to a GitHub Actions run, the identity says which workflow of which
+repository at which ref. A fork, another workflow of this repository or a run on a branch
+does not match. The output is the verified claims as JSON; exit code 0 is the answer. Use
+cosign 3 (the release signs with the version the pinned `sigstore/cosign-installer`
+installs, 3.1.5 at the time of writing). A version tag (`0.6.9`) is the staging-tested
+digest with one more name, so its signature is the one made when `main` built it.
+
+To pin what you verified, deploy by digest: `docker buildx imagetools inspect "$IMAGE"`
+prints it, and `TABAYYUN_API_IMAGE=ghcr.io/sira-labs/tabayyun-api@sha256:…` (and
+`TABAYYUN_WEB_IMAGE`) in `.env` make the compose bundle use exactly that image.
+
+Each image also carries two attestations that BuildKit wrote at build time, stored in the
+image's index next to the image itself. The release checks that both are present before it
+sets a tag. To read them:
+
+```bash
+# The SBOM (SPDX 2.3): every package in the image, with its version and licence.
+docker buildx imagetools inspect "$IMAGE" --format '{{ json .SBOM.SPDX }}' > sbom.spdx.json
+jq -r '.packages[] | "\(.name) \(.versionInfo)"' sbom.spdx.json | sort | less
+
+# The provenance (SLSA): which run built it, from which Dockerfile, with which base images.
+docker buildx imagetools inspect "$IMAGE" --format '{{ json .Provenance.SLSA }}' > provenance.json
+jq -r '.runDetails.builder.id' provenance.json                  # the GitHub Actions run
+jq '.buildDefinition.externalParameters.configSource' provenance.json
+jq -r '.buildDefinition.resolvedDependencies[].uri' provenance.json
+```
+
+The attestations are covered by the signature in this sense: they are part of the index
+whose digest is signed, so an index with other attestations has another digest and no
+signature. They are not separately signed statements (`cosign verify-attestation` finds
+none); what proves who built the image is the signature above.
 
 ## Run on CapRover
 

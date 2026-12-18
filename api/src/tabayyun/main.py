@@ -19,6 +19,7 @@ from sqlalchemy.exc import DBAPIError
 from tabayyun import __version__
 from tabayyun.auth import CsrfMiddleware, OidcClient, build_oidc
 from tabayyun.authz import get_principal
+from tabayyun.body_limit import BodyLimitMiddleware
 from tabayyun.connectors import NetPolicy
 from tabayyun.db import DB_OK, check_db, guard_schema, make_engine, make_session_factory, worker_commits
 from tabayyun.db.roles import check_login, is_rls_violation
@@ -99,9 +100,11 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         title="Tabayyun API",
         version=__version__,
         lifespan=lifespan,
+        # The interactive docs and the schema they load are for development: prod serves
+        # neither (spec 051), so an install does not publish its route list to anyone who asks.
         docs_url="/api/docs" if settings.env != "prod" else None,
         redoc_url=None,
-        openapi_url="/api/openapi.json",
+        openapi_url="/api/openapi.json" if settings.env != "prod" else None,
     )
 
     app.state.settings = settings
@@ -123,7 +126,9 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     app.add_middleware(
         CsrfMiddleware, public_url=settings.public_url, exempt_paths=frozenset({auth.BACKCHANNEL_PATH})
     )
-    # Added last, so it is outermost and also covers the CSRF guard's refusals (spec 015).
+    # Outside the CSRF guard: an oversized body is refused before anything reads it (spec 051).
+    app.add_middleware(BodyLimitMiddleware)
+    # Added last, so it is outermost and also covers the refusals of the two above (spec 015).
     app.add_middleware(SecurityHeadersMiddleware)
     app.include_router(auth.router)
     # The link door of a share (spec 040, ADR-0020) is read without login: it is outside the

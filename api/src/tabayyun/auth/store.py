@@ -244,6 +244,18 @@ async def revoke(db: AsyncSession, session_id: uuid.UUID, *, user_id: uuid.UUID)
     return result.first() is not None
 
 
+async def revoke_by_hash(db: AsyncSession, id_hash: bytes) -> bool:
+    """Revoke the live session stored under this token hash, whoever it belongs to: whoever
+    presents the token may end its session. False when there is none."""
+    result = await db.execute(
+        update(AuthSession)
+        .where(AuthSession.id_hash == id_hash, AuthSession.revoked_at.is_(None))
+        .values(revoked_at=func.now())
+        .returning(AuthSession.id)
+    )
+    return result.first() is not None
+
+
 async def revoke_user_sessions(db: AsyncSession, user_id: uuid.UUID, *, keep: uuid.UUID | None = None) -> int:
     """Revoke every live session of the user except `keep`; returns how many."""
     stmt = (
