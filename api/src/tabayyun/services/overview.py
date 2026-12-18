@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Date, cast, func, select, true
+from sqlalchemy import Date, and_, cast, func, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement
@@ -279,16 +279,28 @@ async def _findings(
     }
 
 
-async def _sources(session: AsyncSession, scope: Scope) -> list[dict[str, Any]]:
-    """Every source of the workspace with its health and series count, by name."""
+async def _sources(session: AsyncSession, scope: Scope, filters: Filters) -> list[dict[str, Any]]:
+    """The sources of the workspace with their health and series count, by name.
+
+    A narrowed overview (`filters`) narrows the list with it: only the sources it reads are
+    listed, with the number of series the filters match in each. A report is a document
+    that can be shared by link, and a report narrowed to an asset or a source must not show
+    the workspace's other sources through its source list.
+    """
+    narrowed = _narrowed(filters)
     n_series = func.count(Series.id)
-    rows = await session.execute(
-        select(Source, n_series)
-        .outerjoin(Series, Series.source_id == Source.id)
-        .where(Source.workspace_id == scope.workspace_id)
-        .group_by(Source.id)
-        .order_by(func.lower(Source.name), Source.id)
-    )
+    on: list[ColumnElement[bool]] = [Series.source_id == Source.id]
+    where: list[ColumnElement[bool]] = [Source.workspace_id == scope.workspace_id]
+    if narrowed:
+        if filters.asset:
+            on.append(Series.asset_path.startswith(filters.asset, autoescape=True))
+        if filters.source is not None:
+            where.append(Source.id == filters.source)
+    stmt = select(Source, n_series).outerjoin(Series, and_(*on)).where(*where).group_by(Source.id)
+    if narrowed and filters.asset:
+        # A source without a series matching the prefix is not part of the narrowed view.
+        stmt = stmt.having(n_series > 0)
+    rows = await session.execute(stmt.order_by(func.lower(Source.name), Source.id))
     return [
         {
             "id": str(source.id),
@@ -326,5 +338,5 @@ async def overview(
         "tiles": summarise_tiles(latest, await _trend(session, scope, filters, start, end)),
         "worst": {"share": WORST_SHARE, "n": n_worst, "items": await _worst_items(session, worst)},
         "findings": await _findings(session, scope, filters, start, end),
-        "sources": await _sources(session, scope),
+        "sources": await _sources(session, scope, filters),
     }

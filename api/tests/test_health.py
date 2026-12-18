@@ -1,6 +1,9 @@
+from importlib import metadata
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+import tabayyun
 import tabayyun.db
 from tabayyun.db import DB_DEGRADED, DB_OK, check_db, guard_schema, make_engine
 from tabayyun.main import create_app
@@ -89,6 +92,15 @@ async def test_version_reports_the_build_commit():
     ) as c:
         r = await c.get("/api/version")
     assert r.json()["commit"] == "ce4c37fbfc9efff2d44289d05fc6c42049be2f5c"
+
+
+def test_version_comes_from_the_build_argument(monkeypatch):
+    """The version is TABAYYUN_VERSION (the release tag, no `v`) when the image has one,
+    and the installed package's version otherwise."""
+    monkeypatch.setenv("TABAYYUN_VERSION", "v0.6.8")
+    assert tabayyun._version() == "0.6.8"
+    monkeypatch.delenv("TABAYYUN_VERSION")
+    assert tabayyun._version() == metadata.version("tabayyun-api")
 
 
 def test_prod_refuses_placeholders():

@@ -298,9 +298,19 @@ async def test_filters_by_asset_and_source(admin_env):
         assert all(t["mean"] is None and t["trend"] == [] for t in empty["tiles"])
         assert empty["worst"] == {"share": 0.05, "n": 0, "items": []}
         assert sum(empty["findings"]["open"].values()) == 0 and len(empty["findings"]["days"]) == 30
-        # The sources are always listed in full.
-        assert {s["name"] for s in empty["sources"]} == {s["name"] for s in mine["sources"]}
-        assert len(empty["sources"]) == 2
+        # A narrowed view narrows its source list too: only the sources it reads, with the
+        # series the filters match in each.
+        assert [s["id"] for s in mine["sources"]] == [str(upload_source)]
+        assert mine["sources"][0]["n_series"] == 2
+        assert [s["id"] for s in empty["sources"]] == [other]
+        assert (empty["sources"][0]["n_series"], empty["sources"][0]["name"]) == (0, "Other")
+        # The asset prefix: the source that has a matching series, counting only those.
+        assert [s["id"] for s in plant["sources"]] == [str(upload_source)]
+        assert plant["sources"][0]["n_series"] == 1
+        # A prefix that matches nothing lists no source at all; the other sources stay unseen.
+        assert (await world.get(asset="mill/line%"))["sources"] == []
+        # Unfiltered, every source is listed, in full.
+        assert len((await world.get())["sources"]) == 2
 
 
 async def test_sources_strip(admin_env):

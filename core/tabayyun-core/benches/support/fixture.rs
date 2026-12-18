@@ -55,6 +55,21 @@ fn clean(id: &str, seed: u64) -> SeriesFrame {
     })
 }
 
+/// One year at five minutes (105 120 samples). A 15-minute day holds 96 samples, under the
+/// default `min_samples` of 100 that `tby.distribution_drift` needs per segment: on the
+/// 15-minute fixture every segment was skipped before the kernel ran.
+fn dense(id: &str, seed: u64) -> SeriesFrame {
+    synth::generate(&SynthSpec {
+        series_id: id.into(),
+        start_ns: START_NS,
+        n: 365 * 288,
+        interval_ns: 300 * NS_PER_SEC,
+        period: 288.0,
+        seed,
+        ..SynthSpec::default()
+    })
+}
+
 /// `series` with its values replaced by `value(sample index, original value)`.
 fn shaped(id: &str, seed: u64, unit: &str, value: impl Fn(usize, f64) -> f64) -> SeriesFrame {
     let mut f = clean(id, seed);
@@ -106,6 +121,7 @@ pub fn case(id: &str) -> Option<Case> {
     let usage = || shaped("usage", 4, "kWh", |_, v| v / 10.0);
     match id {
         "energy.metering.usage_plausibility" => single(usage()),
+        "tby.distribution_drift" => single(dense("drift", 7)),
         "energy.pv.irradiance_limits" | "energy.pv.time_shift" => single(ghi()),
         "energy.pv.clipping" => {
             // A plant of 1 000 kW behind an 800 kW inverter: clipped around noon.

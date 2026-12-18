@@ -67,7 +67,10 @@ issues.
 What an issue holds:
 
 - the overview as `GET /api/overview` answers it for the window (tiles with their trend,
-  the worst series, findings, sources);
+  the worst series, findings, sources); in a report narrowed to an asset path or a source,
+  the source list is narrowed too: only the sources the report reads are listed, each with
+  the number of series the filter matches, so a shared issue does not show the workspace's
+  other sources;
 - one row per scored series with its newest day in the window, lowest overall score first,
   at most 5 000 rows (the issue says how many there were). "Open findings" are the
   unresolved ones at the time the issue was made; "new findings" those first stored in the
