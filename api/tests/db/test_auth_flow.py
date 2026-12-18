@@ -347,10 +347,10 @@ async def test_replacing_a_session_logs_the_user_whose_session_ended(env):
     user; the log names that user, not the one signing in."""
     async with browser(env.app) as c:
         await sign_in(env, c, "google", email=OTHER)
-        other_id = sql(env, "SELECT user_id FROM sessions WHERE revoked_at IS NULL")[0][0]
-        admin_id = sql(env, "SELECT id FROM users WHERE email = :e", e=ADMIN)[0][0]
+        other_id = sql(env, "SELECT id FROM users WHERE email = :e", e=OTHER)[0][0]
         with capture_logs() as logs:
             await sign_in(env, c, "google", email=ADMIN)
+        admin_id = sql(env, "SELECT id FROM users WHERE email = :e", e=ADMIN)[0][0]
     revoked = [
         row for row in logs if row["event"] == "auth.session_revoked" and row.get("reason") == "replaced"
     ]
