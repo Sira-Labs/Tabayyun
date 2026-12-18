@@ -522,9 +522,10 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       fails on any other unmaintained crate (chrono-tz and humantime ignored with their
       RUSTSEC ids and a review date), `auth.session_revoked` logs the user of the session
       that was replaced. Counts: 136 met, 62 partly, 6 not met.
-      - Still needs a workflow edit (not done from here): `cosign verify` in `promote.yml`
-        and `cut-release.yml`; tagging only after both matrix legs; SBOM check wording and
-        `persist-credentials` in `release.yml`; web licence gate on an empty list.
+- [ ] Owner: workflow edits from the code review of 17 Dec 2026 (not done from here):
+      `cosign verify` in `promote.yml` and `cut-release.yml`; tagging only after both matrix
+      legs; SBOM check wording and `persist-credentials` in `release.yml`; web licence gate on
+      an empty list.
 - [ ] Owner: commission a pen test before the first paying customer (costs money). Blocks the
       baseline's "Pen test". Default assumed: not booked; `docs/security/pentest-prep.md` is
       ready, and staging accounts with a second test org are issued by the owner on request.
