@@ -37,6 +37,10 @@ ENV TABAYYUN_ENV=prod TABAYYUN_CACHE_URL=/data/cache
 # commit does not invalidate the cached layers above.
 ARG TABAYYUN_COMMIT=unknown
 ENV TABAYYUN_COMMIT=${TABAYYUN_COMMIT}
+# The release tag the image was built for, without its `v` (e.g. 0.6.8), also reported by
+# /api/version. Empty on a plain main build: the version of api/pyproject.toml is shown.
+ARG TABAYYUN_VERSION=
+ENV TABAYYUN_VERSION=${TABAYYUN_VERSION}
 EXPOSE 8000
 # api role: probes /healthz; worker role: healthy while the process runs (no HTTP).
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 CMD ["tabayyun-api", "healthcheck"]
