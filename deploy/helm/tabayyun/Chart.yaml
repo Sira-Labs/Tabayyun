@@ -2,9 +2,10 @@ apiVersion: v2
 name: tabayyun
 description: Tabayyun - self-hosted time-series data-quality platform (draft chart)
 type: application
-# The chart's own version; appVersion is the default tag of the api and web images.
+# The chart's own version; appVersion is the default tag of the api and web images and
+# must name a published release (0.1.0 was never pushed to GHCR).
 version: 0.1.0
-appVersion: "0.1.0"
+appVersion: "0.6.9"
 home: https://siralabs.org
 sources:
   - https://github.com/Sira-Labs/Tabayyun

@@ -42,11 +42,14 @@ allows) and carry the checksum of `SHA256SUMS` over a second channel if you can.
 ```bash
 cd tabayyun-airgap-0.6.9
 sha256sum -c SHA256SUMS          # first, on the target itself: every file "OK"
-cp .env.example .env             # then edit: secrets, domain, OIDC, SMTP, TABAYYUN_TAG
+cp .env.example .env             # then edit: secrets, OIDC, SMTP, TABAYYUN_TAG
 ```
 
 - `TABAYYUN_TAG` must name the tag the bundle was built for (`manifest.txt` shows it: the
-  references end in `:0.6.9` or `:sha-0123abc`); `latest` is not in the bundle.
+  references end in `:0.6.9` or `:sha-0123abc`); `latest` is not in the bundle. `install.sh`
+  checks it before loading and exits 1 when `.env` names another tag.
+- Build the bundle on a host of the target's architecture: image ids and layers are per
+  platform, and `install.sh` compares the image id with `manifest.txt`.
 - Set `COMPOSE_PROJECT_NAME=tabayyun` in `.env` and keep it for the life of the install:
   without it compose derives the project name from the folder, so an update started from
   another folder would be a second stack with its own volumes.
@@ -54,10 +57,10 @@ cp .env.example .env             # then edit: secrets, domain, OIDC, SMTP, TABAY
   and refused as `change-me` in prod; see `deploy/README.md` and `deploy/.env.example`.
 - **TLS without a network:** leave `TABAYYUN_DOMAIN` empty. The bundled Caddy then serves
   plain HTTP on port 80, and the site's own proxy (nginx, the corporate gateway) terminates
-  TLS with the site's internal CA, or people use the address over HTTP on a trusted network.
-  A non-empty `TABAYYUN_DOMAIN` makes Caddy request an ACME certificate from the internet,
-  which cannot work without a path to it; there is no internal-CA setting in the bundled
-  Caddyfile.
+  TLS with the site's internal CA; set `TABAYYUN_PUBLIC_URL` to that proxy's HTTPS origin.
+  Do not expose the web port over plain HTTP to browsers. A non-empty `TABAYYUN_DOMAIN`
+  makes Caddy request an ACME certificate from the internet, which cannot work without a
+  path to it; there is no internal-CA setting in the bundled Caddyfile.
 
 Then check the bundle without loading anything, load the images, and install:
 
@@ -97,6 +100,10 @@ cp ../tabayyun-airgap-<old tag>/.env .env      # same secrets, same COMPOSE_PROJ
 - `COMPOSE_PROJECT_NAME` keeps compose on the same project, volumes and containers although
   the folder name changed (when it is missing from an old `.env`, add the project name that
   install already uses: `docker compose ls` in the old folder shows it).
+- Bind-mounted folders are not named volumes: `TABAYYUN_DROP_DIR`, `TABAYYUN_PLUGINS_DIR` and
+  a relative `TABAYYUN_PUBLISH_DIR` point into the bundle folder. Give them stable absolute
+  paths in `.env` (or copy the folders into the new bundle folder) before starting the new
+  stack, or the new folder starts with empty folders.
 - With `TABAYYUN_API_IMAGE` / `TABAYYUN_WEB_IMAGE` set, update them too, or remove them: the
   bundle's images are tagged under the canonical names that `TABAYYUN_TAG` selects.
 
@@ -121,4 +128,4 @@ beyond restoring the backup taken before the update.
 - **Docker base images and the release**: nothing pulls; the images in the bundle are the
   version you run.
 - **Time**: the pinning of actions and the release trust nothing here; the target only needs a
-  correct clock for Caddy's certificates (an internal CA or plain HTTP otherwise).
+  correct clock for Caddy's certificates (an internal CA otherwise).

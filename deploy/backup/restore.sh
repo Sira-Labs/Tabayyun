@@ -56,7 +56,9 @@ else
     exit 1
   fi
   deadline=$(($(date +%s) + WAIT_S))
-  while ! "${compose[@]}" exec -T postgres pg_isready -U tabayyun >/dev/null 2>&1; do
+  # TCP first: on a fresh data directory the entrypoint's temporary server answers on the
+  # socket only, before the real one listens.
+  while ! "${compose[@]}" exec -T postgres pg_isready -h 127.0.0.1 -U tabayyun >/dev/null 2>&1; do
     if [ "$(date +%s)" -ge "$deadline" ]; then
       echo "postgres did not become ready within ${WAIT_S}s" >&2
       exit 1
@@ -80,7 +82,7 @@ if ! tables=$(run_psql "$tables_sql" | tr -d '[:space:]'); then
   exit 1
 fi
 if [ "${tables:-0}" != "0" ] && [ "$force" = 0 ]; then
-  echo "target database is not empty ($tables tables in public); restore with --force to replace it" >&2
+  echo "target database is not empty ($tables tables in public); restore with --force to replace the objects of the dump (objects that are not in the dump stay; restore into an empty database for an exact copy)" >&2
   exit 2
 fi
 
@@ -97,11 +99,11 @@ else
 fi
 
 # A fresh cluster has no `tabayyun_app` role until migration 0004 creates it, but the dump
-# grants to it: make the role before restoring (idempotent; never --no-acl). The restore runs
-# as the table owner or a superuser, which may create it.
+# grants to it: make the role before restoring (idempotent; never --no-acl). Creating a role
+# needs CREATEROLE or a superuser (the compose database user is a superuser).
 ensure_role_sql="DO \$\$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'tabayyun_app') THEN CREATE ROLE tabayyun_app NOLOGIN NOSUPERUSER NOBYPASSRLS; END IF; END \$\$;"
 if ! run_psql "$ensure_role_sql" >/dev/null; then
-  echo "cannot create the tabayyun_app role: restore as the table owner or a superuser" >&2
+  echo "cannot create the tabayyun_app role: creating a role needs CREATEROLE or superuser" >&2
   exit 1
 fi
 
@@ -109,7 +111,12 @@ fi
 # return the database to normal operation afterwards, as its documentation prescribes. Plain
 # PostgreSQL has no extension: nothing to call. One connection, no pg_restore -j.
 timescale=0
-if [ "$(run_psql "select count(*) from pg_available_extensions where name = 'timescaledb'" | tr -d '[:space:]')" = "1" ]; then
+avail=""
+if ! avail=$(run_psql "select count(*) from pg_available_extensions where name = 'timescaledb'" | tr -d '[:space:]'); then
+  echo "cannot query whether TimescaleDB is available" >&2
+  exit 1
+fi
+if [ "$avail" = "1" ]; then
   timescale=1
   if ! run_psql "CREATE EXTENSION IF NOT EXISTS timescaledb" >/dev/null \
     || ! run_psql "SELECT timescaledb_pre_restore()" >/dev/null; then

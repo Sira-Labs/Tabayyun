@@ -560,6 +560,11 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         fresh database equal in every table, `alembic_version` 0029, the cache folder byte-equal;
         refusal of the non-empty target exit 2. Not rehearsed: a fresh server, compose mode, a
         real `.env` or Keycloak realm.
+      - Owner: CI does not install `helm`, so the seven Helm-gated tests in
+        `api/tests/test_helm_chart.py` (lint, render, toggles) are skipped in the `python api`
+        job and only run on a machine with helm (3.16 here). Installing helm in
+        `.github/workflows/ci.yml` (e.g. `azure/setup-helm`) is a workflow edit the loop does
+        not make.
 - [ ] Owner: rehearse a restore on a fresh server (or a fresh VM) with the runbook's steps and
       a real `.env`, then tick the story's "restore rehearsal on a fresh server".
 - [x] **Spec 052, detection benchmark** (S13-6): `tabayyun bench detect` injects one fault

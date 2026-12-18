@@ -32,12 +32,21 @@ done
 [ -n "$out" ] || usage
 mkdir -p "$out"
 
+# One backup per name: a second run in the same second gets a suffix instead of overwriting.
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
+n=1
+while [ -e "$out/tabayyun-$stamp.dump" ] || [ -e "$out/cache-$stamp.tar.gz" ] || [ -e "$out/SHA256SUMS-$stamp" ]; do
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)-$n"
+  n=$((n + 1))
+done
 dump="$out/tabayyun-$stamp.dump"
 cache_file="$out/cache-$stamp.tar.gz"
+# Each backup has its own checksum file so an earlier backup in the same folder stays verifiable.
+sums="$out/SHA256SUMS-$stamp"
 tmp="$dump.tmp"
 ctmp="$cache_file.tmp"
-trap 'rm -f "$tmp" "$ctmp"' EXIT
+stmp="$sums.tmp"
+trap 'rm -f "$tmp" "$ctmp" "$stmp"' EXIT
 
 pg_url=""
 compose=("$DOCKER" compose)
@@ -72,7 +81,10 @@ if [ "$no_cache" = 0 ]; then
       echo "cache directory not found: $cache_dir (use --no-cache to skip it)" >&2
       exit 1
     fi
-    tar -C "$cache_dir" -czf "$ctmp" .
+    if ! tar -C "$cache_dir" -czf "$ctmp" .; then
+      echo "cache archive failed (use --no-cache to skip it)" >&2
+      exit 1
+    fi
   else
     if ! "${compose[@]}" exec -T api tar -C /data/cache -czf - . > "$ctmp"; then
       echo "cache archive failed (use --no-cache to skip it)" >&2
@@ -85,8 +97,9 @@ fi
 
 (
   cd "$out"
-  sha256sum "$(basename "$dump")" > SHA256SUMS
-  for f in "${written[@]:1}"; do sha256sum "$(basename "$f")" >> SHA256SUMS; done
+  sha256sum "$(basename "$dump")" > "$(basename "$stmp")"
+  for f in "${written[@]:1}"; do sha256sum "$(basename "$f")" >> "$(basename "$stmp")"; done
+  mv "$(basename "$stmp")" "$(basename "$sums")"
 )
 
 for f in "${written[@]}"; do
@@ -95,4 +108,4 @@ for f in "${written[@]}"; do
   size=$(stat -c %s "$f")
   printf '%s  %s bytes  sha256 %s\n' "$name" "$size" "$sum"
 done
-echo "SHA256SUMS written in $out"
+echo "$(basename "$sums") written in $out"

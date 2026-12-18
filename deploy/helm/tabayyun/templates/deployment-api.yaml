@@ -18,7 +18,7 @@ spec:
       containers:
         - name: api
           image: {{ include "tabayyun.apiImage" . | quote }}
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           ports:
             - name: http
               containerPort: 8000
@@ -44,11 +44,19 @@ spec:
               path: /healthz
               port: http
             periodSeconds: 10
+          # The entrypoint migrates the schema before uvicorn answers; a large database can
+          # take minutes (deploy/README.md). Startup gets its own window so the liveness probe
+          # does not restart the container mid-migration.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            failureThreshold: 30
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
-            initialDelaySeconds: 20
             periodSeconds: 30
           volumeMounts:
             {{- include "tabayyun.mounts" . | nindent 12 }}

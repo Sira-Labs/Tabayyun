@@ -46,7 +46,8 @@ fi
 db_ref=${db%@*}
 
 mkdir -p "$out"
-rm -f "$out/tabayyun-images.tar.zst" "$out/manifest.txt" "$out/SHA256SUMS"
+# The previous archive, manifest and sums stay until the new pulls succeeded; a failed pull
+# leaves the old bundle in place instead of a half-replaced folder.
 
 # Pull where the operator says; tag the canonical reference so the compose file on the target
 # finds the image under the name it selects.
@@ -89,7 +90,7 @@ done
 
 "$DOCKER" save "$api_ref" "$web_ref" "$db_ref" | "$ZSTD" -T0 -3 -q -o "$out/tabayyun-images.tar.zst"
 
-sed "s|^\([[:space:]]*image:[[:space:]]*\)$db[[:space:]]*\$|\1$db_ref|" \
+sed "s|^\([[:space:]]*image:[[:space:]]*\)${db}[[:space:]]*\$|\1$db_ref|" \
   "$root/deploy/compose.yaml" > "$out/compose.yaml"
 if ! grep -q "image: $db_ref\$" "$out/compose.yaml"; then
   echo "could not rewrite the database image in compose.yaml" >&2
@@ -104,5 +105,5 @@ chmod +x "$out/install.sh"
 
 echo "bundle in $out"
 sed 's/^/  /' "$manifest"
-ls -l "$out/tabayyun-images.tar.zst" | awk '{print "  archive " $9 " (" $5 " bytes)"}'
+echo "  archive tabayyun-images.tar.zst ($(stat -c %s "$out/tabayyun-images.tar.zst") bytes)"
 echo "next: copy the folder to the target host and run install.sh --dir <dir>"

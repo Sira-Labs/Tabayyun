@@ -52,13 +52,18 @@ app.kubernetes.io/component: {{ .component }}
 {{- required "existingSecret is required: name a Secret holding the environment of deploy/.env.example (POSTGRES_PASSWORD, TABAYYUN_APP_DB_PASSWORD, ...)" .Values.existingSecret -}}
 {{- end -}}
 
-{{/* The two database URLs: derived from the Secret's passwords, or read from the Secret. */}}
+{{/* Both database URLs of the api: the table owner's migration URL and the app login's. The
+password keys are named explicitly so a Secret missing one fails the pod naming the key
+instead of leaving $(...) literal. */}}
 {{- define "tabayyun.databaseEnv" -}}
 {{- if .Values.postgres.enabled }}
+- name: POSTGRES_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "tabayyun.secretName" . }}
+      key: POSTGRES_PASSWORD
 - name: TABAYYUN_MIGRATION_DATABASE_URL
   value: {{ printf "postgresql+psycopg://tabayyun:%s@%s-postgres:5432/tabayyun" "$(POSTGRES_PASSWORD)" (include "tabayyun.fullname" .) | quote }}
-- name: TABAYYUN_DATABASE_URL
-  value: {{ printf "postgresql+psycopg://tabayyun_app:%s@%s-postgres:5432/tabayyun" "$(TABAYYUN_APP_DB_PASSWORD)" (include "tabayyun.fullname" .) | quote }}
 {{- else }}
 - name: TABAYYUN_MIGRATION_DATABASE_URL
   valueFrom:
@@ -66,6 +71,21 @@ app.kubernetes.io/component: {{ .component }}
       name: {{ include "tabayyun.secretName" . }}
       key: TABAYYUN_MIGRATION_DATABASE_URL
       optional: true
+{{- end }}
+{{- include "tabayyun.databaseUrlEnv" . }}
+{{- end -}}
+
+{{/* The app login's URL: the api and the workers. Only the api gets the owner's migration URL. */}}
+{{- define "tabayyun.databaseUrlEnv" -}}
+{{- if .Values.postgres.enabled }}
+- name: TABAYYUN_APP_DB_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "tabayyun.secretName" . }}
+      key: TABAYYUN_APP_DB_PASSWORD
+- name: TABAYYUN_DATABASE_URL
+  value: {{ printf "postgresql+psycopg://tabayyun_app:%s@%s-postgres:5432/tabayyun" "$(TABAYYUN_APP_DB_PASSWORD)" (include "tabayyun.fullname" .) | quote }}
+{{- else }}
 - name: TABAYYUN_DATABASE_URL
   valueFrom:
     secretKeyRef:
@@ -78,8 +98,13 @@ app.kubernetes.io/component: {{ .component }}
 {{/* Volumes of the api and the workers: cache, file drop (read-only), published files. */}}
 {{- define "tabayyun.volumes" -}}
 - name: cache
+{{- if .Values.cache.existingClaim }}
+  persistentVolumeClaim:
+    claimName: {{ .Values.cache.existingClaim }}
+{{- else }}
   emptyDir:
     sizeLimit: {{ .Values.cache.sizeLimit | quote }}
+{{- end }}
 - name: files
 {{- if .Values.fileSources.existingClaim }}
   persistentVolumeClaim:

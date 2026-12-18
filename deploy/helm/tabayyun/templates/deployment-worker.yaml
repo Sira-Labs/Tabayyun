@@ -18,7 +18,7 @@ spec:
       containers:
         - name: worker
           image: {{ include "tabayyun.apiImage" . | quote }}
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           envFrom:
             - configMapRef:
                 name: {{ include "tabayyun.fullname" . }}-config
@@ -31,7 +31,7 @@ spec:
               value: worker
             - name: TABAYYUN_WORKER_QUEUES
               value: {{ .Values.worker.queues | quote }}
-            {{- include "tabayyun.databaseEnv" . | nindent 12 }}
+            {{- include "tabayyun.databaseUrlEnv" . | nindent 12 }}
             - name: TABAYYUN_FILE_SOURCES_ROOT
               value: /data/files
             - name: TABAYYUN_PUBLISH_ROOT

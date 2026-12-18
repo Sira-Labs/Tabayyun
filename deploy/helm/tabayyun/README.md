@@ -43,16 +43,31 @@ the key.
 
 ## What to know
 
-- `/data/cache` is an `emptyDir` (`cache.sizeLimit`): the Parquet cache holds copies of source
-  data and is rebuilt. Published files need `publish.enabled=true` and an existing
-  PersistentVolumeClaim (`publish.existingClaim`), as in `TABAYYUN_PUBLISH_DIR` in compose.
+- `/data/cache` is shared: the worker's ingest writes the series layers and the api reads them.
+  With `cache.existingClaim` it mounts that claim (ReadWriteMany for more than one api replica);
+  the default `emptyDir` (`cache.sizeLimit`) works only with one api replica and leaves the
+  series pages empty. `TABAYYUN_CACHE_URL=s3://…` in the Secret is the alternative. Published
+  files need `publish.enabled=true` and an existing PersistentVolumeClaim
+  (`publish.existingClaim`), as in `TABAYYUN_PUBLISH_DIR` in compose.
 - The file-drop folder is an `emptyDir` unless `fileSources.existingClaim` names a claim; an
   emptyDir only lives with its pod, so give a claim for real file-drop sources.
-- The api and the workers read `POSTGRES_PASSWORD` and the app login's password from the
-  Secret and build the two database URLs from them in the pod (`$(VAR)` expansion).
-- The web Service listens on port 80; an Ingress or a port-forward is the way in. With
-  `ingress.enabled` leave `web.domain` empty (the Ingress ends TLS); behind another edge set
-  `config.TABAYYUN_TRUSTED_PROXIES` to its address or subnet.
+- The api reads `POSTGRES_PASSWORD` and the app login's password from the Secret (as named,
+  non-optional keys) and builds both database URLs in the pod (`$(VAR)` expansion). The
+  workers get only `TABAYYUN_DATABASE_URL`; the owner's `TABAYYUN_MIGRATION_DATABASE_URL` is
+  the api's alone, as in compose.
+- The web Service publishes ports 80 and 443. With `ingress.enabled` leave `web.domain` empty
+  (the Ingress ends TLS and routes to port 80), and leave `config.TABAYYUN_TRUSTED_PROXIES`
+  empty if the ingress controller is in a private range (Caddy then trusts the private
+  ranges); set it explicitly for any other proxy address. A set `web.domain` makes Caddy
+  serve HTTPS on 443 with automatic TLS (the host must be reachable). The chart default
+  `appVersion` is a published release; pin `api.tag`/`web.tag` or a digest for anything else.
+- The database volume is a `volumeClaimTemplates` PVC; it survives `helm uninstall` (the
+  default retention policy is Retain). Reinstalling under the same release name reuses the
+  old data directory, so the `POSTGRES_PASSWORD` in the Secret must stay the one that
+  initialised it, or the PVC must be deleted first.
+- The plugin worker's container limits come from `pluginWorker.memory`/`.cpus`; Kubernetes
+  has no per-pod pid limit, so set the kubelet's `podPidsLimit` on a cluster that runs
+  plugins.
 - Backups: `docs/runbooks/backup-and-restore.md`. In Kubernetes a `pg_dump` is a pod exec
   (`kubectl -n tabayyun exec -i deploy/tabayyun-api -- ...` is not it: the api image has no
   `pg_dump`; run `pg_dump` in the database pod or take a snapshot of its volume).

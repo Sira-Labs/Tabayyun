@@ -12,7 +12,7 @@ no docker).
 |---|---|---|---|
 | Database | `tabayyun-<UTC stamp>.dump` | everything of every workspace: orgs, workspaces, users, sessions, sources, series, runs, findings, corrections, reports and shares, the schema and `alembic_version` (`pg_dump -Fc`) | no |
 | Parquet cache | `cache-<UTC stamp>.tar.gz` | `/data/cache`: uploaded source copies and computed series (spec 006) | yes, the cache is rebuilt by new runs |
-| Checksums | `SHA256SUMS` | sha256 of the files of that backup | — |
+| Checksums | `SHA256SUMS-<UTC stamp>` | sha256 of the files of that backup | — |
 
 **Not** in a backup, and why: `.env` (the secrets: copy it yourself, never into the same
 place), published Parquet files (`TABAYYUN_PUBLISH_ROOT`, written by publish targets, spec
@@ -37,11 +37,13 @@ deploy/backup/backup.sh --out /var/backups/tabayyun
 - `docker compose exec -T postgres pg_dump -U tabayyun -Fc -d tabayyun` into the dump, and
   `docker compose exec -T api tar -C /data/cache -czf - .` into the cache archive (the `api`
   container must be running; `--no-cache` skips it).
-- A failure of either command exits 1 and leaves no file under its final name (a `.tmp` file
-  is removed by the exit trap).
-- The script prints the file names, their sizes and sha256, and writes `SHA256SUMS` into
-  `--out`. Use a fresh folder per backup or copy `SHA256SUMS` away: the next backup into the
-  same folder replaces it.
+- A failed `pg_dump` exits 1 and leaves no file under its final name (the `.tmp` file is
+  removed by the exit trap). A failed cache archive exits 1 after the dump is already in
+  place under its final name, without a checksum file.
+- Each run gets its own `<UTC stamp>` (a second backup in the same second takes a `-<n>`
+  suffix) and its own `SHA256SUMS-<UTC stamp>` in `--out`; earlier backups in the same folder
+  stay intact and verifiable (`sha256sum -c SHA256SUMS-<stamp>`).
+- The script prints the file names, their sizes and sha256.
 - The script sets `umask 077`: the folder it creates, the dump and the cache archive are
   readable by their owner only (the dump is plain and holds every tenant row).
 
@@ -71,20 +73,25 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
    ```
 
    In compose mode the script
-   - starts `postgres` (`docker compose up -d postgres`) and waits until `pg_isready`,
+   - starts `postgres` (`docker compose up -d postgres`) and waits until `pg_isready -h
+     127.0.0.1` answers (TCP; on a fresh data directory the entrypoint's temporary server
+     answers on the socket only, before the real one listens),
    - refuses a target that already has tables in `public` (**exit 2**, `target database is not
-     empty`) unless `--force`: restoring replaces the schema and every row,
+     empty`) unless `--force`: with `--force`, `pg_restore --clean` drops and recreates the
+     objects the dump contains; objects created after the backup stay, so restore into an
+     empty database for an exact copy,
    - checks the dump with `pg_restore --list` before touching the target (**exit 1**, `dump is
      not readable`),
    - creates the `tabayyun_app` role when it is missing (`NOLOGIN NOSUPERUSER NOBYPASSRLS`, as
      migration 0004 does): the dump grants to it and a fresh cluster has no such role yet.
-     Needs a connection that may create roles — the table owner or a superuser, which the
-     compose database user is; never `--no-acl`,
+     Needs a connection with `CREATEROLE` or a superuser (the compose database user is a
+     superuser); never `--no-acl`,
    - when the server has the TimescaleDB extension (the compose database image does), runs
      `CREATE EXTENSION IF NOT EXISTS timescaledb` and `SELECT timescaledb_pre_restore()`
      before `pg_restore`, and `SELECT timescaledb_post_restore()` afterwards (also after a
-     failed restore, so the database does not stay in the pre-restore state). One connection,
-     no `pg_restore -j`, as TimescaleDB's restore documentation requires,
+     failed restore, so the database does not stay in the pre-restore state). A failed
+     detection query exits 1 instead of skipping these calls. One connection, no
+     `pg_restore -j`, as TimescaleDB's restore documentation requires,
    - runs `pg_restore -U tabayyun -d tabayyun --clean --if-exists --exit-on-error`,
    - extracts the cache archive into `/data/cache` (`docker compose run --rm --no-deps -T
      --entrypoint tar api -C /data/cache -xzf -`),
@@ -102,11 +109,13 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
    old install read-only until that is done.
 
 Restoring **over a running install** (not a fresh host) is the same command with `--force`;
-take a backup first. `pg_restore --clean` drops and rebuilds the schema, so **stop the
-application before the restore**: `docker compose stop web api worker plugin-worker` (the
-plugin worker too when it runs). Otherwise requests can reach objects the restore has just
-dropped. Then run the restore, check the printed schema revision, and start the stack again
-with `docker compose up -d` (or let `restore.sh` do it, without `--no-start`).
+take a backup first. `pg_restore --clean` drops and recreates the objects that are in the
+dump (objects created after the backup stay), so **stop the application before the restore**:
+`docker compose stop web api worker plugin-worker` (the plugin worker too when it runs).
+Otherwise requests can reach objects the restore has just dropped. Then run the restore,
+check the printed schema revision, and start the stack again
+with `docker compose up -d` (or let `restore.sh` do it, without `--no-start`). For an exact
+copy, restore into an empty database instead.
 
 ## Retention
 
@@ -123,7 +132,7 @@ against the migrations of this commit:
   bootstrap user) plus an inserted org "Stadtwerke Nord", a workspace "Netz Ost" and a
   membership: 49 tables in `public`, 9 rows;
 - `backup.sh --out … --direct … --cache-dir …`: dump 237 829 bytes, cache archive 247 bytes
-  (a folder with two small files), `SHA256SUMS` verified;
+  (a folder with two small files), its `SHA256SUMS-<stamp>` verified;
 - `restore.sh --dump … --direct …` on that same non-empty database answered **exit 2**
   (`target database is not empty (49 tables in public)`) and did not touch it;
 - `restore.sh --dump … --cache … --direct` into a fresh database: exit 0, `schema revision:

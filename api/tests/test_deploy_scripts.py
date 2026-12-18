@@ -127,6 +127,9 @@ def main():
             if "information_schema" in sql:
                 print(state.get("tables", "0"))
             elif "pg_available_extensions" in sql:
+                if state.get("fail_timescale"):
+                    sys.stderr.write("psql: error\\n")
+                    return 1
                 print(state.get("timescale", "0"))
             elif "alembic_version" in sql:
                 print(state.get("revision", "0029"))
@@ -327,6 +330,43 @@ def test_install_check_rejects_a_short_checksum_file(shim: Shim) -> None:
     assert "manifest.txt" in result.stderr
 
 
+def test_install_check_rejects_an_unlisted_installer(shim: Shim) -> None:
+    out = bundle(shim)
+    lines = [
+        line for line in (out / "SHA256SUMS").read_text().splitlines() if not line.endswith("  install.sh")
+    ]
+    (out / "SHA256SUMS").write_text("\n".join(lines) + "\n")
+    result = shim.run(out / "install.sh", "--check")
+    assert result.returncode == 1
+    assert "SHA256SUMS does not list install.sh" in result.stderr
+
+
+def test_install_check_reports_a_malformed_checksum_file(shim: Shim) -> None:
+    """A malformed line fails --strict; the error must name the file, not die silently."""
+    out = bundle(shim)
+    (out / "SHA256SUMS").write_text((out / "SHA256SUMS").read_text() + "not a checksum line\n")
+    result = shim.run(out / "install.sh", "--check")
+    assert result.returncode == 1
+    assert "checksum mismatch: SHA256SUMS is not well formed" in result.stderr
+
+
+def test_install_refuses_a_stale_tag_in_the_env_file(shim: Shim) -> None:
+    out = bundle(shim)
+    (out / ".env").write_text("TABAYYUN_TAG=latest\n")
+    result = shim.run(out / "install.sh")
+    assert result.returncode == 1
+    assert f"bundle carries {TAG}" in result.stderr
+    assert not [c for c in shim.calls() if c[0] in ("load", "compose")]
+
+
+def test_install_accepts_the_bundle_tag_in_the_env_file(shim: Shim) -> None:
+    out = bundle(shim)
+    (out / ".env").write_text(f"TABAYYUN_TAG={TAG}\n")
+    result = shim.run(out / "install.sh", "--load-only")
+    assert result.returncode == 0, result.stderr
+    assert "images loaded" in result.stdout
+
+
 def test_install_refuses_an_image_with_another_id(shim: Shim) -> None:
     out = bundle(shim)
     images = image_state()
@@ -405,12 +445,16 @@ def test_backup_writes_dump_cache_and_sums(shim: Shim) -> None:
     assert result.returncode == 0, result.stderr
     dumps = list(out.glob("tabayyun-*.dump"))
     caches = list(out.glob("cache-*.tar.gz"))
-    assert len(dumps) == 1 and len(caches) == 1
+    sums_files = list(out.glob("SHA256SUMS-*"))
+    assert len(dumps) == 1 and len(caches) == 1 and len(sums_files) == 1
     assert dumps[0].read_text() == "PGDMP fake dump\n"
     assert caches[0].read_text() == "fake cache archive\n"
-    sums = subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=out, capture_output=True, text=True)
+    sums = subprocess.run(["sha256sum", "-c", sums_files[0].name], cwd=out, capture_output=True, text=True)
     assert sums.returncode == 0, sums.stdout + sums.stderr
-    assert sorted(p.name for p in out.glob("*")) == sorted([dumps[0].name, caches[0].name, "SHA256SUMS"])
+    assert sorted(p.name for p in out.glob("*")) == sorted(
+        [dumps[0].name, caches[0].name, sums_files[0].name]
+    )
+    assert sums_files[0].name == f"SHA256SUMS-{dumps[0].name.removeprefix('tabayyun-').removesuffix('.dump')}"
     calls = shim.calls()
     execs = [c for c in calls if "exec" in c]
     assert any("pg_dump" in c and "-Fc" in c for c in execs)
@@ -419,6 +463,21 @@ def test_backup_writes_dump_cache_and_sums(shim: Shim) -> None:
     # The dump holds every tenant row: only the owner may read it.
     for path in (dumps[0], caches[0]):
         assert path.stat().st_mode & 0o077 == 0
+
+
+def test_backup_twice_into_one_folder_keeps_both(shim: Shim) -> None:
+    """Each backup has its own names and checksum file: the earlier backup stays verifiable."""
+    out = shim.tmp_path / "backup"
+    for _ in range(2):
+        result = shim.run(BACKUP / "backup.sh", "--out", str(out), "--file", str(COMPOSE))
+        assert result.returncode == 0, result.stderr
+    assert len(list(out.glob("tabayyun-*.dump"))) == 2
+    assert len(list(out.glob("cache-*.tar.gz"))) == 2
+    sums_files = list(out.glob("SHA256SUMS-*"))
+    assert len(sums_files) == 2
+    for sums in sums_files:
+        check = subprocess.run(["sha256sum", "-c", sums.name], cwd=out, capture_output=True, text=True)
+        assert check.returncode == 0, check.stdout + check.stderr
 
 
 def test_backup_no_cache_writes_only_the_dump(shim: Shim) -> None:
@@ -484,6 +543,7 @@ def test_restore_of_an_empty_target_prints_the_revision_and_starts(shim: Shim) -
     assert "tabayyun is up" in result.stdout
     calls = shim.calls()
     assert calls[0] == ["compose", "-f", str(COMPOSE), "up", "-d", "postgres"]
+    assert any("pg_isready" in c and "-h" in c and "127.0.0.1" in c for c in calls)
     assert ["compose", "-f", str(COMPOSE), "up", "-d"] in calls
     assert any(
         "pg_restore" in c and "--list" not in c and {"--clean", "--if-exists", "--exit-on-error"} <= set(c)
@@ -527,6 +587,17 @@ def test_restore_without_timescaledb_never_calls_the_extension(shim: Shim) -> No
     assert result.returncode == 0, result.stderr
     called = [c[-1] for c in shim.calls() if "psql" in c]
     assert not [sql for sql in called if "pre_restore" in sql or "post_restore" in sql or "EXTENSION" in sql]
+
+
+def test_restore_stops_when_the_timescale_detection_fails(shim: Shim) -> None:
+    """A failed detection must not silently skip the pre/post-restore calls."""
+    dump = write_dump(shim.tmp_path / "a.dump")
+    shim.set_state(images=image_state(), fail_timescale=True)
+    result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE))
+    assert result.returncode == 1
+    assert "cannot query whether TimescaleDB is available" in result.stderr
+    restores = [c for c in shim.calls() if "pg_restore" in c and "--list" not in c]
+    assert restores == []
 
 
 def test_restore_cache_archive_and_no_start(shim: Shim) -> None:

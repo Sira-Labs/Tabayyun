@@ -23,7 +23,8 @@ web:
   tag: ""
   digest: ""
   replicas: 1
-  # The domain Caddy serves (automatic TLS); empty behind an Ingress that ends TLS itself.
+  # The domain Caddy serves with automatic TLS (needs a reachable host; the web Service
+  # publishes 80 and 443); empty behind an Ingress that ends TLS itself.
   domain: ""
   resources: {}
 
@@ -50,7 +51,11 @@ postgres:
   resources: {}
 
 cache:
-  # The Parquet cache holds copies of source data and is rebuilt; emptyDir is enough.
+  # The Parquet cache is shared: the worker's ingest writes the series layers and the api
+  # reads them. An emptyDir per pod works only with one api replica and loses the series
+  # pages; give an existing ReadWriteMany claim (or set TABAYYUN_CACHE_URL=s3://... in the
+  # Secret) for more than that.
+  existingClaim: ""
   sizeLimit: 10Gi
 
 publish:
@@ -66,7 +71,9 @@ config:
   # Non-secret environment shared by the api and the workers (the ConfigMap).
   TABAYYUN_TIMESCALE: auto
   TABAYYUN_PUBLIC_URL: ""
-  # Set when a proxy in front of the web service names the client, e.g. 10.0.0.5/32.
+  # Set when a proxy in front of the web service names the client, e.g. the ingress
+  # controller's range (10.0.0.0/8). Empty: Caddy trusts the private ranges when Ingress is
+  # used; set it explicitly for any other proxy address.
   TABAYYUN_TRUSTED_PROXIES: ""
 
 ingress:

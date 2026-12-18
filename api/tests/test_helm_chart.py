@@ -1,6 +1,6 @@
 """The Helm chart draft of spec 053: files, the pinned database image and, when helm is
-installed, lint and render. A runner without helm skips the two helm tests and still checks
-the files."""
+installed, lint and render. A runner without helm skips the seven helm tests and still checks
+the files (three tests)."""
 
 from __future__ import annotations
 
@@ -131,18 +131,38 @@ def test_chart_renders_the_default_stack() -> None:
     worker = env_of(rendered, "-worker")
     assert worker["TABAYYUN_ROLE"]["value"] == "worker"
     assert worker["TABAYYUN_WORKER_QUEUES"]["value"] == "runs,maintenance,mail,fetch"
+    # The table owner's migration URL belongs to the api only, as in compose.
+    assert "TABAYYUN_MIGRATION_DATABASE_URL" not in worker
+    assert "TABAYYUN_DATABASE_URL" in worker
     api_spec = by_name(rendered, "-api")["spec"]["template"]["spec"]
     assert api_spec["containers"][0]["envFrom"][1]["secretRef"]["name"] == "tabayyun-env"
+    # Liveness starts only after the startup window: migrations run before uvicorn answers.
+    assert api_spec["containers"][0]["startupProbe"]["httpGet"]["path"] == "/healthz"
     web_env = env_of(rendered, "-web")
     assert web_env["TABAYYUN_API_UPSTREAM"]["value"] == "t-tabayyun-api:8000"
+    # An empty TABAYYUN_TRUSTED_PROXIES would make Caddy trust no proxy at all: omitted.
+    assert "TABAYYUN_TRUSTED_PROXIES" not in web_env
+    proxies = env_of(docs(render("config.TABAYYUN_TRUSTED_PROXIES=10.0.0.0/8")), "-web")
+    assert proxies["TABAYYUN_TRUSTED_PROXIES"]["value"] == "10.0.0.0/8"
     api_service = [d for d in rendered if d["kind"] == "Service" and d["metadata"]["name"].endswith("-api")]
     assert len(api_service) == 1 and api_service[0]["spec"]["ports"][0]["port"] == 8000
+    web_service = [d for d in rendered if d["kind"] == "Service" and d["metadata"]["name"].endswith("-web")]
+    assert {p["name"]: p["port"] for p in web_service[0]["spec"]["ports"]} == {"http": 80, "https": 443}
     mounts = {m["name"]: m["mountPath"] for m in api_spec["containers"][0]["volumeMounts"]}
     assert mounts == {"cache": "/data/cache", "files": "/data/files", "published": "/data/published"}
     volumes = {v["name"]: v for v in api_spec["volumes"]}
     assert volumes["cache"]["emptyDir"]["sizeLimit"] == "10Gi"
+    shared = docs(render("cache.existingClaim=tabayyun-cache"))
+    for suffix in ("-api", "-worker"):
+        spec = by_name(shared, suffix)["spec"]["template"]["spec"]
+        claim = {v["name"]: v for v in spec["volumes"]}["cache"]
+        assert claim["persistentVolumeClaim"]["claimName"] == "tabayyun-cache"
     stateful = by_name(rendered, "-postgres", "StatefulSet")
-    assert stateful["spec"]["template"]["spec"]["containers"][0]["image"] == values()["postgres"]["image"]
+    postgres = stateful["spec"]["template"]["spec"]["containers"][0]
+    assert postgres["image"] == values()["postgres"]["image"]
+    pg_env = {e["name"]: e for e in postgres["env"]}
+    assert pg_env["PGDATA"]["value"] == "/var/lib/postgresql/data/pgdata"
+    assert postgres["readinessProbe"]["exec"]["command"][:3] == ["pg_isready", "-h", "127.0.0.1"]
     assert stateful["spec"]["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"] == "20Gi"
 
 
@@ -153,8 +173,10 @@ def test_chart_renders_the_plugin_worker_when_enabled() -> None:
     env = {e["name"]: e.get("value") for e in plugin["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert env["TABAYYUN_WORKER_QUEUES"] == "plugins"
     assert env["TABAYYUN_PLUGIN_DIR"] == "/plugins"
+    assert "TABAYYUN_MIGRATION_DATABASE_URL" not in env
     volumes = {v["name"]: v for v in plugin["spec"]["template"]["spec"]["volumes"]}
     assert volumes["plugins"]["persistentVolumeClaim"]["claimName"] == "my-plugins"
+    assert volumes["cache"]["emptyDir"]["sizeLimit"] == "10Gi"
     api_mounts = {
         m["name"]: m
         for m in by_name(rendered, "-api")["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]

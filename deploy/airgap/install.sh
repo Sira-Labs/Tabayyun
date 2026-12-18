@@ -37,20 +37,31 @@ for file in SHA256SUMS manifest.txt tabayyun-images.tar.zst compose.yaml .env.ex
 done
 
 # Every file of the bundle must be listed: a truncated SHA256SUMS must not pass.
-for file in manifest.txt tabayyun-images.tar.zst compose.yaml .env.example; do
+for file in manifest.txt tabayyun-images.tar.zst compose.yaml .env.example install.sh; do
   if ! grep -Eq "  (\./)?$file\$" SHA256SUMS; then
     echo "SHA256SUMS does not list $file" >&2
     exit 1
   fi
 done
 if ! checked=$(sha256sum -c --strict SHA256SUMS 2>/dev/null); then
-  failed=$(printf '%s\n' "$checked" | grep -v ': OK$' | sed 's/: FAILED.*$//' | tr '\n' ' ')
+  failed=$(printf '%s\n' "$checked" | grep -v ': OK$' | sed 's/: FAILED.*$//' | tr '\n' ' ' || true)
   echo "checksum mismatch: ${failed:-SHA256SUMS is not well formed}" >&2
   exit 1
 fi
 echo "checksums ok"
 if [ "$mode" = check ]; then
   exit 0
+fi
+
+# Compose selects its images from TABAYYUN_TAG in .env: a copied old .env or the template's
+# `latest` would ask for an image the bundle does not carry. Fail before loading.
+if [ -f .env ]; then
+  env_tag=$(sed -n 's/^TABAYYUN_TAG=[[:space:]]*//p' .env | tail -n 1 | tr -d "\"'\r")
+  manifest_tag=$(head -n 1 manifest.txt | awk '{print $1}' | sed 's/^.*://')
+  if [ -n "$env_tag" ] && [ "$env_tag" != "$manifest_tag" ]; then
+    echo ".env selects TABAYYUN_TAG=$env_tag, but the bundle carries $manifest_tag; set TABAYYUN_TAG=$manifest_tag in .env" >&2
+    exit 1
+  fi
 fi
 
 if ! "$ZSTD" -dc tabayyun-images.tar.zst | "$DOCKER" load >/dev/null; then

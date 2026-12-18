@@ -20,7 +20,7 @@ spec:
       containers:
         - name: postgres
           image: {{ .Values.postgres.image | quote }}
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           ports:
             - name: postgres
               containerPort: 5432
@@ -29,14 +29,19 @@ spec:
               value: tabayyun
             - name: POSTGRES_DB
               value: tabayyun
+            # A sub-folder: initdb refuses a non-empty mount point (lost+found on ext4).
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ include "tabayyun.secretName" . }}
                   key: POSTGRES_PASSWORD
           readinessProbe:
+            # TCP (127.0.0.1): on a fresh data directory the entrypoint's temporary server
+            # listens on the socket only and answers pg_isready while it still initialises.
             exec:
-              command: ["pg_isready", "-U", "tabayyun"]
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "tabayyun"]
             initialDelaySeconds: 10
             periodSeconds: 5
           volumeMounts:
