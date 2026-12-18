@@ -579,7 +579,14 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         was emptied before the restore failed (`test_restore_force_refuses_a_timescaledb_dump_over_a_non_empty_target`,
         `test_restore_force_never_cleans_a_timescaledb_dump`; spec 053 and the runbook's
         "over a running install" section give the drop/recreate-database route).
-      - Owner: CI does not install `helm`, so the eight Helm-gated tests in
+      - Fourth review round (CodeRabbit, head `1ac68f1`): the chart no longer defaults the
+        images to `Chart.appVersion` — the chart passes `TABAYYUN_DATABASE_PASSWORD` /
+        `TABAYYUN_MIGRATION_DATABASE_PASSWORD`, which published images up to v0.6.13 do not
+        read, so `helm template` now fails without `api.tag`/`api.digest` (or
+        `web.tag`/`web.digest`) (`test_chart_requires_an_image_tag_or_digest`); `appVersion`
+        is informational and set to 0.6.13; the settings test names
+        `migration_database_url=None` in its rejection case, independent of the shell.
+      - Owner: CI does not install `helm`, so the nine Helm-gated tests in
         `api/tests/test_helm_chart.py` (lint, render, toggles, worker Settings coverage) are
         skipped in the `python api` job and only run on a machine with helm (3.16 here).
         Installing helm in `.github/workflows/ci.yml` (e.g. `azure/setup-helm`) is a workflow

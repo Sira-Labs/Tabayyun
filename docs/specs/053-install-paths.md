@@ -23,8 +23,9 @@ onto a fresh database, so that a site's data survives a lost server without the 
 
 ### Helm chart: `deploy/helm/tabayyun/`
 
-`Chart.yaml` (`apiVersion: v2`, name `tabayyun`, version 0.1.0, appVersion 0.6.9 — the current
-published release; 0.1.0 was never pushed to GHCR), `values.yaml`, `README.md`, `templates/`:
+`Chart.yaml` (`apiVersion: v2`, name `tabayyun`, version 0.1.0, appVersion 0.6.13 — the last
+published release, informational only; 0.1.0 was never pushed to GHCR), `values.yaml`,
+`README.md`, `templates/`:
 
 | Template | What it renders |
 |---|---|
@@ -42,8 +43,8 @@ Values (the surface a test asserts):
 | Key | Default | Meaning |
 |---|---|---|
 | `existingSecret` | `""` | **required**: a Secret in the release namespace holding the environment of `deploy/.env.example` (the settings of the compose bundle) with at least `POSTGRES_PASSWORD` and `TABAYYUN_APP_DB_PASSWORD`; `helm template` without it fails with a message naming the key |
-| `api.repository`, `api.tag`, `api.digest` | `ghcr.io/sira-labs/tabayyun-api`, `""` (appVersion), `""` | a digest wins over a tag, as in the compose bundle |
-| `web.repository`, `web.tag`, `web.digest` | `ghcr.io/sira-labs/tabayyun-web`, `""`, `""` | the same for the web image |
+| `api.repository`, `api.tag`, `api.digest` | `ghcr.io/sira-labs/tabayyun-api`, `""`, `""` | one of `tag` or `digest` is **required** (`helm template` fails naming it): there is no `appVersion` default, because the chart passes the database passwords as `TABAYYUN_DATABASE_PASSWORD` / `TABAYYUN_MIGRATION_DATABASE_PASSWORD` and published images up to v0.6.13 do not read them; a digest wins over a tag, as in the compose bundle |
+| `web.repository`, `web.tag`, `web.digest` | `ghcr.io/sira-labs/tabayyun-web`, `""`, `""` | the same for the web image: tag or digest of the same release as the api |
 | `api.replicas`, `worker.replicas`, `web.replicas` | 1, 1, 1 | |
 | `worker.queues` | `runs,maintenance,mail,fetch` | `TABAYYUN_WORKER_QUEUES` of the worker |
 | `pluginWorker.enabled`, `.memory`, `.cpus`, `.pluginsClaim` | `false`, `6Gi`, `2`, `""` | the plugin worker; `memory`/`cpus` become its container limits unless `pluginWorker.resources.limits` is set; `pluginsClaim` names a PersistentVolumeClaim mounted read-only at `/plugins` |
@@ -170,7 +171,10 @@ The chart creates no Secret and no credentials of its own, holds no password in
 ## Behaviour
 
 1. `helm lint deploy/helm/tabayyun` passes; `helm template` without `existingSecret` exits
-   non-zero naming `existingSecret`; with it, every template renders.
+   non-zero naming `existingSecret`; without `api.tag`/`api.digest` (or `web.tag`/`web.digest`)
+   it exits non-zero naming the missing key, because there is no `appVersion` default (the
+   chart passes database password settings that no published release reads yet); with both,
+   every template renders.
 2. The chart's database image equals the pinned image of `deploy/compose.yaml` (a test reads
    both, so a bump in compose without the chart fails the suite); the chart creates no
    Secret; no rendered template holds a password, an access key or a token.
@@ -197,7 +201,9 @@ The chart creates no Secret and no credentials of its own, holds no password in
 ## Acceptance criteria
 
 - [x] `deploy/helm/tabayyun` lints and renders; without `existingSecret` it fails naming the
-      key; the database image matches `deploy/compose.yaml`; no Secret template exists.
+      key; without an image tag or digest it fails naming `api.tag`/`web.tag` (`Chart.yaml`'s
+      `appVersion` is informational, bumped to 0.6.13); the database image matches
+      `deploy/compose.yaml`; no Secret template exists.
 - [x] The plugin worker, database and Ingress render only under their toggles; `postgres.enabled=false`
       reads both database URLs from the Secret as optional keys.
 - [x] `bundle.sh` writes `tabayyun-images.tar.zst`, `compose.yaml`, `.env.example`,
@@ -250,7 +256,8 @@ file checks still run (`test_chart_files_exist`, `test_database_image_matches_co
 `test_chart_has_no_secret_template_or_credentials`); CI does not install helm, so the render
 checks run only on a machine that has it.
 - Helm-gated: `test_chart_lints`, `test_chart_requires_existing_secret`,
-  `test_chart_renders_the_default_stack`, `test_worker_imports_every_setting_it_may_read` (the
+  `test_chart_requires_an_image_tag_or_digest`, `test_chart_renders_the_default_stack`,
+  `test_worker_imports_every_setting_it_may_read` (the
   worker's named Secret imports cover every `Settings` field the worker may read),
   `test_chart_renders_the_plugin_worker_when_enabled`,
   `test_chart_without_the_bundled_database_reads_the_urls_from_the_secret`,

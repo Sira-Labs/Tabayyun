@@ -33,13 +33,18 @@ Then:
 
 ```bash
 helm template tabayyun deploy/helm/tabayyun -n tabayyun --set existingSecret=tabayyun-env \
+  --set api.tag=<release> --set web.tag=<release> \
   --set ingress.enabled=true --set ingress.host=tabayyun.example.com --set ingress.tlsSecret=tabayyun-tls
 # or
-helm install tabayyun deploy/helm/tabayyun -n tabayyun --set existingSecret=tabayyun-env ...
+helm install tabayyun deploy/helm/tabayyun -n tabayyun --set existingSecret=tabayyun-env \
+  --set api.tag=<release> --set web.tag=<release> ...
 ```
 
 `helm lint deploy/helm/tabayyun` passes. Without `existingSecret` the render fails and names
-the key.
+the key. `api.tag`/`web.tag` (or a `digest`) are required too: there is no `appVersion`
+default, because the chart passes the database passwords as `TABAYYUN_DATABASE_PASSWORD` and
+`TABAYYUN_MIGRATION_DATABASE_PASSWORD`, settings published images up to v0.6.13 do not read
+(spec 053). Pin a release that includes them.
 
 ## What to know
 
@@ -68,8 +73,10 @@ the key.
   (the Ingress ends TLS and routes to port 80), and leave `config.TABAYYUN_TRUSTED_PROXIES`
   empty if the ingress controller is in a private range (Caddy then trusts the private
   ranges); set it explicitly for any other proxy address. A set `web.domain` makes Caddy
-  serve HTTPS on 443 with automatic TLS (the host must be reachable). The chart default
-  `appVersion` is a published release; pin `api.tag`/`web.tag` or a digest for anything else.
+  serve HTTPS on 443 with automatic TLS (the host must be reachable). `Chart.yaml`'s
+  `appVersion` (0.6.13, the last published release) is informational only; the images are
+  always named by `api.tag`/`web.tag` or a digest, because the chart needs a build with the
+  password settings of this spec and no release has them yet.
 - The database volume is a `volumeClaimTemplates` PVC; it survives `helm uninstall` (the
   default retention policy is Retain). Reinstalling under the same release name reuses the
   old data directory, so the `POSTGRES_PASSWORD` in the Secret must stay the one that

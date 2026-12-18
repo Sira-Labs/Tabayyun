@@ -157,7 +157,7 @@ def test_database_password_settings_are_percent_encoded_into_the_urls(monkeypatc
     monkeypatch.setenv("TABAYYUN_DATABASE_PASSWORD", "from@env")
     assert make_url(Settings(database_url="postgresql+psycopg://u@db/t").database_url).password == "from@env"
     with pytest.raises(ValidationError, match="migration_database_url"):
-        Settings(migration_database_password="x")
+        Settings(migration_database_url=None, migration_database_password="x")
 
 
 def test_prod_refuses_a_placeholder_migration_url():

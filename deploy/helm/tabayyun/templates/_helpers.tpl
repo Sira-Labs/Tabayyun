@@ -32,19 +32,26 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 
+{{/* No appVersion default: the chart passes the database passwords as
+TABAYYUN_DATABASE_PASSWORD / TABAYYUN_MIGRATION_DATABASE_PASSWORD, which published images up to
+v0.6.13 do not read (spec 053). A default install must name an image that does. */}}
 {{- define "tabayyun.apiImage" -}}
 {{- if .Values.api.digest -}}
 {{ .Values.api.repository }}@{{ .Values.api.digest }}
+{{- else if .Values.api.tag -}}
+{{ .Values.api.repository }}:{{ .Values.api.tag }}
 {{- else -}}
-{{ .Values.api.repository }}:{{ .Values.api.tag | default .Chart.AppVersion }}
+{{ fail "api.tag or api.digest is required: the chart passes the database passwords as TABAYYUN_DATABASE_PASSWORD and TABAYYUN_MIGRATION_DATABASE_PASSWORD, which published images up to v0.6.13 do not read. Name an image that includes them (spec 053)." }}
 {{- end -}}
 {{- end -}}
 
 {{- define "tabayyun.webImage" -}}
 {{- if .Values.web.digest -}}
 {{ .Values.web.repository }}@{{ .Values.web.digest }}
+{{- else if .Values.web.tag -}}
+{{ .Values.web.repository }}:{{ .Values.web.tag }}
 {{- else -}}
-{{ .Values.web.repository }}:{{ .Values.web.tag | default .Chart.AppVersion }}
+{{ fail "web.tag or web.digest is required: name the web image of the same release as the api." }}
 {{- end -}}
 {{- end -}}
 

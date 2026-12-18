@@ -1,5 +1,5 @@
 """The Helm chart draft of spec 053: files, the pinned database image and, when helm is
-installed, lint and render. A runner without helm skips the seven helm tests and still checks
+installed, lint and render. A runner without helm skips the nine helm tests and still checks
 the files (three tests)."""
 
 from __future__ import annotations
@@ -37,6 +37,10 @@ def render(*sets: str, expect_ok: bool = True) -> str:
         str(CHART),
         "--set",
         "existingSecret=tabayyun-env",
+        "--set",
+        "api.tag=0.7.0",
+        "--set",
+        "web.tag=0.7.0",
         *sum((("--set", s) for s in sets), ()),
     )
     if expect_ok:
@@ -107,6 +111,33 @@ def test_chart_requires_existing_secret() -> None:
     result = helm("template", "t", str(CHART))
     assert result.returncode != 0
     assert "existingSecret" in result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_requires_an_image_tag_or_digest() -> None:
+    """No appVersion default: the chart passes password settings that no release reads yet."""
+    untagged = helm(
+        "template",
+        "t",
+        str(CHART),
+        "--set",
+        "existingSecret=tabayyun-env",
+        "--set",
+        "web.tag=0.7.0",
+    )
+    assert untagged.returncode != 0
+    assert "api.tag or api.digest" in untagged.stderr
+    no_web = helm(
+        "template",
+        "t",
+        str(CHART),
+        "--set",
+        "existingSecret=tabayyun-env",
+        "--set",
+        "api.tag=0.7.0",
+    )
+    assert no_web.returncode != 0
+    assert "web.tag or web.digest" in no_web.stderr
 
 
 @pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
