@@ -63,8 +63,11 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
    file, an `.env` with **the same secrets as the backup's `.env`** (at least
    `POSTGRES_PASSWORD` and `TABAYYUN_APP_DB_PASSWORD`; with a different app password the
    migration step sets it again on the next start), and `TABAYYUN_TAG` of a release at least
-   as new as the dump's `alembic_version`. Do not start the stack yet: the first start
-   migrates and would move the schema before the dump is in.
+   as new as the dump's `alembic_version`. That procedure downloads `compose.yaml` and
+   `.env` only: also put `deploy/backup/restore.sh` (and `backup.sh` for later backups) on
+   the host — copy the `deploy/backup/` folder from a checkout of the same release tag or from
+   the old host. Do not start the stack yet: the first start migrates and would move the
+   schema before the dump is in.
 2. **Restore the database and the cache** into that folder:
 
    ```bash
@@ -112,9 +115,11 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
      (`tabayyun-api healthcheck`) for `WAIT_S` seconds (default 300; exit 1 on timeout).
      `--no-start` stops after the revision.
 3. **Check** the result: `curl -fsS http://<host>/api/version` (through the web edge) shows
-   the version, the commit, and `schema_revision` equal to the revision printed above; the
-   api refuses to serve when the schema revision differs from its migrations, so a wrong
-   image or a wrong dump shows up as a container that exits and logs `schema revision`.
+   the version, the commit, and a `schema_revision` at least the revision printed above: the
+   api runs `upgrade head` on start, so an image newer than the dump migrates to its own head
+   (a `0028` dump with an image at `0029` comes up at `0029`). A revision older than the
+   dump's means a wrong image or a wrong dump, and the api's schema guard exits and logs
+   `schema revision` when the schema is ahead of its migrations.
    Sign in and compare a few counts (series, findings, the newest run) with the source
    install. `GET /healthz` should answer `{"status": "ok", "db": "ok", ...}`.
 4. **Point the clients** at the new host (DNS, `TABAYYUN_PUBLIC_URL` in `.env`), and keep the

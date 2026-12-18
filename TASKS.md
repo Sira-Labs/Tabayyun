@@ -585,7 +585,11 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         read, so `helm template` now fails without `api.tag`/`api.digest` (or
         `web.tag`/`web.digest`) (`test_chart_requires_an_image_tag_or_digest`); `appVersion`
         is informational and set to 0.6.13; the settings test names
-        `migration_database_url=None` in its rejection case, independent of the shell.
+        `migration_database_url=None` in its rejection case, independent of the shell. The
+        runbook now also says that the fresh-host procedure downloads only `compose.yaml` and
+        `.env`, so `deploy/backup/` must be copied there too, and that `/api/version` after the
+        start shows the image's revision (at least the dump's, as the api migrates on start),
+        not necessarily the printed one.
       - Owner: CI does not install `helm`, so the nine Helm-gated tests in
         `api/tests/test_helm_chart.py` (lint, render, toggles, worker Settings coverage) are
         skipped in the `python api` job and only run on a machine with helm (3.16 here).
