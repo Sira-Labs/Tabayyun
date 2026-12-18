@@ -28,11 +28,11 @@ export function SuiteNew() {
         New suite
       </h1>
       <FormDataStatus data={data} presets={presets} />
-      {data.catalogue.data && data.datasets.data && presets.data && (
+      {data.catalogue.data && data.datasets.data && (
         <SuiteForm
           catalogue={data.catalogue.data}
           datasets={data.datasets.data.items}
-          presets={presets.data.items}
+          presets={presets.data?.items ?? []}
           submitLabel="Create suite"
           pending={create.isPending}
           error={create.error}

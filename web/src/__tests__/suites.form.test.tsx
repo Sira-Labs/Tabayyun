@@ -475,4 +475,32 @@ describe("suites.form (rule presets, spec 056)", () => {
     expect(screen.queryByLabelText("Rule preset")).toBeNull();
     expect(screen.queryByRole("list", { name: "Preset values" })).toBeNull();
   });
+
+  it("creates a suite without a preset when the presets cannot be loaded", async () => {
+    const { route, sent } = backend();
+    stubFetch(
+      (url, init) => (url === "/api/suites/presets" ? json({ detail: "boom" }, 500) : route(url, init)),
+      asRole("editor"),
+    );
+    const user = userEvent.setup();
+    renderApp("/suites/new");
+    expect(await screen.findByText(/Could not load the rule presets/)).toBeTruthy();
+    await user.type(await screen.findByLabelText("Name"), "Plain");
+    await user.selectOptions(screen.getByLabelText("Dataset"), DATASET_ID);
+    // No selector without the presets: a failed preset request does not block a suite.
+    expect(screen.queryByLabelText("Rule preset")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Create suite" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
+      method: "POST",
+      url: "/api/suites",
+      body: {
+        name: "Plain",
+        dataset_id: DATASET_ID,
+        schedule: null,
+        enabled: true,
+        checks: CATALOGUE.map((c) => ({ id: c.id, enabled: true, params: {} })),
+      },
+    });
+  });
 });
