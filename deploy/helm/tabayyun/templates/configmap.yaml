@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "tabayyun.fullname" . }}-config
+  labels:
+    {{- include "tabayyun.labels" . | nindent 4 }}
+data:
+  TABAYYUN_ENV: prod
+  TABAYYUN_TIMESCALE: {{ .Values.config.TABAYYUN_TIMESCALE | quote }}
+  TABAYYUN_PUBLIC_URL: {{ .Values.config.TABAYYUN_PUBLIC_URL | quote }}
+  TABAYYUN_TRUSTED_PROXIES: {{ .Values.config.TABAYYUN_TRUSTED_PROXIES | quote }}

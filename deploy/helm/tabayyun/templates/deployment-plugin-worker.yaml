@@ -1,0 +1,56 @@
+{{- if .Values.pluginWorker.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "tabayyun.fullname" . }}-plugin-worker
+  labels:
+    {{- include "tabayyun.labels" . | nindent 4 }}
+    app.kubernetes.io/component: plugin-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "tabayyun.selectorLabels" (dict "root" . "component" "plugin-worker") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tabayyun.selectorLabels" (dict "root" . "component" "plugin-worker") | nindent 8 }}
+    spec:
+      containers:
+        - name: plugin-worker
+          image: {{ include "tabayyun.apiImage" . | quote }}
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: {{ include "tabayyun.fullname" . }}-config
+            - secretRef:
+                name: {{ include "tabayyun.secretName" . }}
+          env:
+            - name: TABAYYUN_ENV
+              value: prod
+            - name: TABAYYUN_ROLE
+              value: worker
+            - name: TABAYYUN_WORKER_QUEUES
+              value: plugins
+            - name: TABAYYUN_PLUGIN_DIR
+              value: /plugins
+            {{- include "tabayyun.databaseEnv" . | nindent 12 }}
+          livenessProbe:
+            exec:
+              command: ["tabayyun-api", "healthcheck"]
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          volumeMounts:
+            - name: cache
+              mountPath: /data/cache
+            - name: plugins
+              mountPath: /plugins
+              readOnly: true
+          resources:
+            {{- toYaml .Values.pluginWorker.resources | nindent 12 }}
+      volumes:
+        - name: cache
+          emptyDir:
+            sizeLimit: {{ .Values.cache.sizeLimit | quote }}
+        {{- include "tabayyun.pluginVolume" . | nindent 8 }}
+{{- end }}

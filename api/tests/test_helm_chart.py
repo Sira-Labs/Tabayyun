@@ -1,0 +1,198 @@
+"""The Helm chart draft of spec 053: files, the pinned database image and, when helm is
+installed, lint and render. A runner without helm skips the two helm tests and still checks
+the files."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+CHART = ROOT / "deploy" / "helm" / "tabayyun"
+COMPOSE = ROOT / "deploy" / "compose.yaml"
+HELM = shutil.which("helm")
+
+
+def values() -> dict[str, Any]:
+    loaded = yaml.safe_load((CHART / "values.yaml").read_text())
+    assert isinstance(loaded, dict)
+    return dict(loaded)
+
+
+def helm(*args: str) -> subprocess.CompletedProcess[str]:
+    assert HELM is not None
+    return subprocess.run([HELM, *args], capture_output=True, text=True)
+
+
+def render(*sets: str, expect_ok: bool = True) -> str:
+    result = helm(
+        "template",
+        "t",
+        str(CHART),
+        "--set",
+        "existingSecret=tabayyun-env",
+        *sum((("--set", s) for s in sets), ()),
+    )
+    if expect_ok:
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+    assert result.returncode != 0
+    return result.stderr
+
+
+def docs(text: str) -> list[dict[str, Any]]:
+    return [d for d in yaml.safe_load_all(text) if d]
+
+
+def by_name(rendered: list[dict[str, Any]], suffix: str, kind: str = "Deployment") -> dict[str, Any]:
+    found = [d for d in rendered if d["kind"] == kind and d["metadata"]["name"].endswith(suffix)]
+    assert len(found) == 1, suffix
+    return found[0]
+
+
+def env_of(rendered: list[dict[str, Any]], suffix: str) -> dict[str, dict[str, Any]]:
+    spec = by_name(rendered, suffix)["spec"]["template"]["spec"]["containers"][0]
+    return {e["name"]: e for e in spec["env"]}
+
+
+def test_chart_files_exist() -> None:
+    assert (CHART / "Chart.yaml").is_file()
+    assert (CHART / "values.yaml").is_file()
+    assert (CHART / "README.md").is_file()
+    templates = sorted(p.name for p in (CHART / "templates").iterdir())
+    assert "deployment-api.yaml" in templates
+    assert "deployment-worker.yaml" in templates
+    assert "deployment-plugin-worker.yaml" in templates
+    assert "deployment-web.yaml" in templates
+    assert "service-web.yaml" in templates
+    assert "statefulset-postgres.yaml" in templates
+    assert "service-postgres.yaml" in templates
+    assert "ingress.yaml" in templates
+    assert "configmap.yaml" in templates
+    assert "_helpers.tpl" in templates
+
+
+def test_database_image_matches_compose() -> None:
+    found = re.search(r"^\s*image:\s*(timescale/timescaledb:\S+)\s*$", COMPOSE.read_text(), re.MULTILINE)
+    assert found is not None
+    assert values()["postgres"]["image"] == found.group(1)
+
+
+def test_chart_has_no_secret_template_or_credentials() -> None:
+    templates = list((CHART / "templates").iterdir())
+    for template in templates:
+        text = template.read_text()
+        assert not re.search(r"^kind:\s*Secret\s*$", text, re.MULTILINE), template.name
+        assert "stringData:" not in text, template.name
+    text = (CHART / "values.yaml").read_text()
+    assert "password:" not in text.lower()
+    assert values()["existingSecret"] == ""
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_lints() -> None:
+    result = helm("lint", str(CHART))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "0 chart(s) failed" in result.stdout
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_requires_existing_secret() -> None:
+    result = helm("template", "t", str(CHART))
+    assert result.returncode != 0
+    assert "existingSecret" in result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_renders_the_default_stack() -> None:
+    rendered = docs(render())
+    kinds = sorted(f"{d['kind']}/{d['metadata']['name']}" for d in rendered)
+    assert kinds == [
+        "ConfigMap/t-tabayyun-config",
+        "Deployment/t-tabayyun-api",
+        "Deployment/t-tabayyun-web",
+        "Deployment/t-tabayyun-worker",
+        "Service/t-tabayyun-postgres",
+        "Service/t-tabayyun-web",
+        "StatefulSet/t-tabayyun-postgres",
+    ]
+    api = env_of(rendered, "-api")
+    assert api["TABAYYUN_ENV"]["value"] == "prod"
+    assert "$(POSTGRES_PASSWORD)" in api["TABAYYUN_MIGRATION_DATABASE_URL"]["value"]
+    assert "$(TABAYYUN_APP_DB_PASSWORD)" in api["TABAYYUN_DATABASE_URL"]["value"]
+    assert api["TABAYYUN_MIGRATION_DATABASE_URL"]["value"].endswith("-postgres:5432/tabayyun")
+    worker = env_of(rendered, "-worker")
+    assert worker["TABAYYUN_ROLE"]["value"] == "worker"
+    assert worker["TABAYYUN_WORKER_QUEUES"]["value"] == "runs,maintenance,mail,fetch"
+    api_spec = by_name(rendered, "-api")["spec"]["template"]["spec"]
+    assert api_spec["containers"][0]["envFrom"][1]["secretRef"]["name"] == "tabayyun-env"
+    mounts = {m["name"]: m["mountPath"] for m in api_spec["containers"][0]["volumeMounts"]}
+    assert mounts == {"cache": "/data/cache", "files": "/data/files", "published": "/data/published"}
+    volumes = {v["name"]: v for v in api_spec["volumes"]}
+    assert volumes["cache"]["emptyDir"]["sizeLimit"] == "10Gi"
+    stateful = by_name(rendered, "-postgres", "StatefulSet")
+    assert stateful["spec"]["template"]["spec"]["containers"][0]["image"] == values()["postgres"]["image"]
+    assert stateful["spec"]["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"] == "20Gi"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_renders_the_plugin_worker_when_enabled() -> None:
+    rendered = docs(render("pluginWorker.enabled=true", "pluginWorker.pluginsClaim=my-plugins"))
+    plugin = by_name(rendered, "-plugin-worker")
+    env = {e["name"]: e.get("value") for e in plugin["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["TABAYYUN_WORKER_QUEUES"] == "plugins"
+    assert env["TABAYYUN_PLUGIN_DIR"] == "/plugins"
+    volumes = {v["name"]: v for v in plugin["spec"]["template"]["spec"]["volumes"]}
+    assert volumes["plugins"]["persistentVolumeClaim"]["claimName"] == "my-plugins"
+    api_mounts = {
+        m["name"]: m
+        for m in by_name(rendered, "-api")["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
+    }
+    assert api_mounts["plugins"]["readOnly"] is True
+    assert env_of(rendered, "-api")["TABAYYUN_PLUGIN_DIR"]["value"] == "/plugins"
+    missing = render("pluginWorker.enabled=true", expect_ok=False)
+    assert "pluginWorker.pluginsClaim" in missing
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_without_the_bundled_database_reads_the_urls_from_the_secret() -> None:
+    rendered = docs(render("postgres.enabled=false"))
+    names = [d["kind"] for d in rendered]
+    assert "StatefulSet" not in names
+    api = env_of(rendered, "-api")
+    migration = api["TABAYYUN_MIGRATION_DATABASE_URL"]
+    assert migration["valueFrom"]["secretKeyRef"] == {
+        "name": "tabayyun-env",
+        "key": "TABAYYUN_MIGRATION_DATABASE_URL",
+        "optional": True,
+    }
+    database = api["TABAYYUN_DATABASE_URL"]
+    assert database["valueFrom"]["secretKeyRef"]["key"] == "TABAYYUN_DATABASE_URL"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_renders_the_ingress_only_when_enabled() -> None:
+    assert "Ingress" not in [d["kind"] for d in docs(render())]
+    rendered = docs(
+        render("ingress.enabled=true", "ingress.host=tabayyun.example.org", "ingress.tlsSecret=tabayyun-tls")
+    )
+    ingress = [d for d in rendered if d["kind"] == "Ingress"][0]
+    assert ingress["spec"]["rules"][0]["host"] == "tabayyun.example.org"
+    assert ingress["spec"]["tls"][0]["secretName"] == "tabayyun-tls"
+    backend = ingress["spec"]["rules"][0]["http"]["paths"][0]["backend"]["service"]
+    assert backend["name"] == "t-tabayyun-web"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_digest_wins_over_tag() -> None:
+    rendered = docs(render("api.digest=sha256:" + "d" * 64, "web.tag=0.6.9"))
+    api = by_name(rendered, "-api")["spec"]["template"]["spec"]["containers"][0]
+    assert api["image"] == "ghcr.io/sira-labs/tabayyun-api@sha256:" + "d" * 64
+    web = by_name(rendered, "-web")["spec"]["template"]["spec"]["containers"][0]
+    assert web["image"] == "ghcr.io/sira-labs/tabayyun-web:0.6.9"

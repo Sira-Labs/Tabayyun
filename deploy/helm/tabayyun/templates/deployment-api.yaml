@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "tabayyun.fullname" . }}-api
+  labels:
+    {{- include "tabayyun.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels:
+      {{- include "tabayyun.selectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tabayyun.selectorLabels" (dict "root" . "component" "api") | nindent 8 }}
+    spec:
+      containers:
+        - name: api
+          image: {{ include "tabayyun.apiImage" . | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: {{ include "tabayyun.fullname" . }}-config
+            - secretRef:
+                name: {{ include "tabayyun.secretName" . }}
+          env:
+            - name: TABAYYUN_ENV
+              value: prod
+            {{- include "tabayyun.databaseEnv" . | nindent 12 }}
+            - name: TABAYYUN_FILE_SOURCES_ROOT
+              value: /data/files
+            - name: TABAYYUN_PUBLISH_ROOT
+              value: /data/published
+            {{- if .Values.pluginWorker.enabled }}
+            - name: TABAYYUN_PLUGIN_DIR
+              value: /plugins
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          volumeMounts:
+            {{- include "tabayyun.mounts" . | nindent 12 }}
+            {{- if .Values.pluginWorker.enabled }}
+            - name: plugins
+              mountPath: /plugins
+              readOnly: true
+            {{- end }}
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+      volumes:
+        {{- include "tabayyun.volumes" . | nindent 8 }}
+        {{- if .Values.pluginWorker.enabled }}
+        {{- include "tabayyun.pluginVolume" . | nindent 8 }}
+        {{- end }}

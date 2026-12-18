@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Back up Tabayyun (spec 053): the Postgres dump (custom format, all tenant data, the schema
+# and alembic_version) and the Parquet cache archive (copies, rebuildable), with SHA256SUMS.
+# Compose mode (default) works on a running compose stack; --direct uses pg_dump on PATH.
+set -euo pipefail
+
+DOCKER=${DOCKER:-docker}
+
+usage() {
+  echo "usage: backup.sh --out <dir> [--no-cache] [--direct <postgresql://...>] [--cache-dir <dir>] [--file <compose file>]" >&2
+  exit 2
+}
+
+out=""
+no_cache=0
+direct=""
+cache_dir="./data/cache"
+file=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) [ $# -ge 2 ] || usage; out=$2; shift 2 ;;
+    --no-cache) no_cache=1; shift ;;
+    --direct) [ $# -ge 2 ] || usage; direct=$2; shift 2 ;;
+    --cache-dir) [ $# -ge 2 ] || usage; cache_dir=$2; shift 2 ;;
+    --file) [ $# -ge 2 ] || usage; file=$2; shift 2 ;;
+    -h|--help) usage ;;
+    *) echo "unknown argument: $1" >&2; usage ;;
+  esac
+done
+[ -n "$out" ] || usage
+mkdir -p "$out"
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+dump="$out/tabayyun-$stamp.dump"
+cache_file="$out/cache-$stamp.tar.gz"
+tmp="$dump.tmp"
+ctmp="$cache_file.tmp"
+trap 'rm -f "$tmp" "$ctmp"' EXIT
+
+pg_url=""
+compose=("$DOCKER" compose)
+if [ -n "$direct" ]; then
+  pg_url=${direct/postgresql+psycopg:\/\//postgresql://}
+else
+  if [ -z "$file" ]; then
+    for candidate in compose.yaml deploy/compose.yaml; do
+      if [ -f "$candidate" ]; then file=$candidate; break; fi
+    done
+  fi
+  [ -n "$file" ] && compose+=(-f "$file")
+fi
+
+if [ -n "$direct" ]; then
+  if ! pg_dump -Fc -f "$tmp" "$pg_url"; then
+    echo "pg_dump failed" >&2
+    exit 1
+  fi
+else
+  if ! "${compose[@]}" exec -T postgres pg_dump -U tabayyun -Fc -d tabayyun > "$tmp"; then
+    echo "pg_dump failed" >&2
+    exit 1
+  fi
+fi
+mv "$tmp" "$dump"
+written=("$dump")
+
+if [ "$no_cache" = 0 ]; then
+  if [ -n "$direct" ]; then
+    if [ ! -d "$cache_dir" ]; then
+      echo "cache directory not found: $cache_dir (use --no-cache to skip it)" >&2
+      exit 1
+    fi
+    tar -C "$cache_dir" -czf "$ctmp" .
+  else
+    if ! "${compose[@]}" exec -T api tar -C /data/cache -czf - . > "$ctmp"; then
+      echo "cache archive failed (use --no-cache to skip it)" >&2
+      exit 1
+    fi
+  fi
+  mv "$ctmp" "$cache_file"
+  written+=("$cache_file")
+fi
+
+(
+  cd "$out"
+  sha256sum "$(basename "$dump")" > SHA256SUMS
+  for f in "${written[@]:1}"; do sha256sum "$(basename "$f")" >> SHA256SUMS; done
+)
+
+for f in "${written[@]}"; do
+  name=$(basename "$f")
+  sum=$(sha256sum "$f" | cut -d' ' -f1)
+  size=$(stat -c %s "$f")
+  printf '%s  %s bytes  sha256 %s\n' "$name" "$size" "$sum"
+done
+echo "SHA256SUMS written in $out"

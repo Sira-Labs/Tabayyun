@@ -1,0 +1,20 @@
+Tabayyun {{ .Chart.AppVersion }} is rendered into namespace {{ .Release.Namespace }}.
+
+  Web service:  {{ include "tabayyun.fullname" . }}-web.{{ .Release.Namespace }}.svc:80
+  API health:   http://{{ include "tabayyun.fullname" . }}-api.{{ .Release.Namespace }}.svc:8000/healthz
+  {{- if .Values.ingress.enabled }}
+  Ingress host: https://{{ .Values.ingress.host }}/
+  {{- end }}
+
+Seen through the web service or the Ingress, the browser reaches the api behind Caddy; the api
+Service is cluster-internal on purpose.
+
+This chart is a draft (spec 053): read deploy/helm/tabayyun/README.md before using it.
+The Secret {{ include "tabayyun.secretName" . }} holds the environment (deploy/.env.example).
+Before the first start, create it with at least POSTGRES_PASSWORD and
+TABAYYUN_APP_DB_PASSWORD{{ if not .Values.postgres.enabled }}, TABAYYUN_MIGRATION_DATABASE_URL and TABAYYUN_DATABASE_URL{{ end }}.
+{{- if .Values.postgres.enabled }}
+
+The database runs in this release ({{ include "tabayyun.fullname" . }}-postgres, image
+{{ .Values.postgres.image }}); take a backup before upgrades: docs/runbooks/backup-and-restore.md.
+{{- end }}

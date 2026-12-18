@@ -1,0 +1,210 @@
+# Spec 053 — Install paths: Helm chart draft, air-gap bundle, backup and restore
+
+Sprint 13, story S13-5. Depends on: spec 051 (signed images, pinned database image, compose
+bundle), ADR-0016 (staging and production servers), `deploy/compose.yaml`, `deploy/README.md`.
+
+Packages: `deploy/helm/`, `deploy/airgap/`, `deploy/backup/`, `docs/runbooks/`,
+`api/tests/`, `docs/specs/`, `docs/roadmap/sprints.md`, `TASKS.md`, `CHANGELOG.md`.
+
+## Goal
+
+A pilot site has three paths beside CapRover: a Helm chart draft to render Tabayyun into a
+Kubernetes cluster, an air-gap bundle that carries the images and the compose file onto a host
+without a network, and a backup and restore pair of scripts with a runbook whose restore was
+rehearsed. The chart is a draft: it renders, it is linted, and it is not tried on a cluster.
+
+## User story
+
+As a plant operator (persona 3) I install Tabayyun on the hosts I am allowed to use — a
+Kubernetes cluster, a host without an internet path — and I can take a backup and restore it
+onto a fresh database, so that a site's data survives a lost server without the vendor.
+
+## Interface
+
+### Helm chart: `deploy/helm/tabayyun/`
+
+`Chart.yaml` (`apiVersion: v2`, name `tabayyun`, version 0.1.0, appVersion 0.1.0),
+`values.yaml`, `README.md`, `templates/`:
+
+| Template | What it renders |
+|---|---|
+| `deployment-api.yaml` | the api Deployment: image `api.repository:api.tag` or `@api.digest`, env from the ConfigMap and the Secret, `GET /healthz` probes, `migrate` runs in the entrypoint as in compose |
+| `deployment-worker.yaml` | the worker Deployment: same image, `TABAYYUN_ROLE=worker`, `TABAYYUN_WORKER_QUEUES` without `plugins` |
+| `deployment-plugin-worker.yaml` | only with `pluginWorker.enabled`: the `plugins` queue, memory/CPU/pid limits from values, the plugin volume read-only |
+| `deployment-web.yaml`, `service-web.yaml` | the web Deployment and Service (port 80); `TABAYYUN_DOMAIN` and `TABAYYUN_TRUSTED_PROXIES` from values |
+| `statefulset-postgres.yaml`, `service-postgres.yaml` | only with `postgres.enabled`: the database of compose (same pinned image, resolved by the test below), one replica, a `volumeClaimTemplates` of `postgres.storage`, password from the Secret key `POSTGRES_PASSWORD` |
+| `configmap.yaml` | the non-secret environment: `TABAYYUN_ENV=prod`, `TABAYYUN_TIMESCALE`, `TABAYYUN_FILE_SOURCES_ROOT`, `TABAYYUN_PUBLISH_ROOT`, the domain, the public URL |
+| `ingress.yaml` | only with `ingress.enabled`: host, class, TLS secret name; path `/` to the web Service |
+| `_helpers.tpl`, `NOTES.txt` | names, labels, and the next steps printed by `helm install` |
+
+Values (the surface a test asserts):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `existingSecret` | `""` | **required**: a Secret in the release namespace holding the environment of `deploy/.env.example` (the settings of the compose bundle) with at least `POSTGRES_PASSWORD` and `TABAYYUN_APP_DB_PASSWORD`; `helm template` without it fails with a message naming the key |
+| `api.repository`, `api.tag`, `api.digest` | `ghcr.io/sira-labs/tabayyun-api`, `""` (appVersion), `""` | a digest wins over a tag, as in the compose bundle |
+| `web.repository`, `web.tag`, `web.digest` | `ghcr.io/sira-labs/tabayyun-web`, `""`, `""` | the same for the web image |
+| `api.replicas`, `worker.replicas`, `web.replicas` | 1, 1, 1 | |
+| `worker.queues` | `runs,maintenance,mail,fetch` | `TABAYYUN_WORKER_QUEUES` of the worker |
+| `pluginWorker.enabled`, `.memory`, `.cpus`, `.pluginsClaim` | `false`, `6Gi`, `2`, `""` | the plugin worker; `pluginsClaim` names a PersistentVolumeClaim mounted read-only at `/plugins` |
+| `postgres.enabled`, `.image`, `.storage`, `.storageClassName` | `true`, the image of `deploy/compose.yaml`, `20Gi`, `""` | the bundled database; with `enabled: false` the Secret must carry `TABAYYUN_MIGRATION_DATABASE_URL` and `TABAYYUN_DATABASE_URL` and the chart reads them as optional secret keys |
+| `cache.sizeLimit` | `10Gi` | `emptyDir` of `/data/cache` (the cache holds copies and is rebuilt) |
+| `publish.enabled`, `.existingClaim` | `false`, `""` | mounts an existing claim at `/data/published` |
+| `ingress.enabled`, `.className`, `.host`, `.tlsSecret` | `false`, `""`, `tabayyun.example.com`, `""` | |
+| `resources` | `{}` per component | passthrough |
+
+The chart creates no Secret and no credentials of its own, holds no password in
+`values.yaml`, and has no ServiceAccount, HPA or NetworkPolicy (draft; see Out of scope).
+
+### Air-gap bundle: `deploy/airgap/`
+
+`bundle.sh --tag <version|sha-short> --out <dir> [--no-cache]` (run on a connected host):
+
+1. Resolves three images: `ghcr.io/sira-labs/tabayyun-api:<tag>`,
+   `ghcr.io/sira-labs/tabayyun-web:<tag>` (or `TABAYYUN_API_IMAGE` / `TABAYYUN_WEB_IMAGE` when
+   set, as in the compose bundle) and the database image read from `deploy/compose.yaml` with
+   its pinned digest.
+2. `docker pull` each, records its repository digest, stops on the first failure (exit 1).
+3. `docker save` of all three, piped through `zstd` into `<out>/tabayyun-images.tar.zst`.
+4. Copies `deploy/compose.yaml`, `deploy/.env.example` and `install.sh` into `<out>`, writes
+   `manifest.txt` (one line per image: `<ref> <registry digest> <image id>`; the id is the
+   config digest that `docker save`/`load` preserve) and `SHA256SUMS` (every file in `<out>` but
+   itself), and verifies `SHA256SUMS` before exiting 0.
+
+`install.sh [--dir <dir>] [--check] [--load-only] [--no-start]` (run on the target host;
+`--dir` defaults to the script's folder):
+
+1. `--check` or the start: verifies `SHA256SUMS` and that all files named in `manifest.txt`
+   are in the archive; exit 1 on any mismatch, naming the file.
+2. Loads `<dir>/tabayyun-images.tar.zst` with `zstd -d | docker load` and checks each
+   manifest image id: `docker image inspect --format '{{.Id}}' <ref>` must equal the id of
+   `manifest.txt`; when `docker load` lost a digest-only reference the script tags it again
+   from the id first. A missing image or another id exits 1 naming the image.
+3. `--check` stops after 1 and `--load-only` after 2 (both exit 0).
+4. Copies/uses the bundle folder as the install folder: `docker compose -f compose.yaml up -d`
+   (unless `--no-start`), then waits until the api is healthy (`docker compose exec -T api
+   tabayyun-api healthcheck`) for `WAIT_S` seconds (default 300); exit 1 on timeout.
+5. `bundle.sh` and `install.sh` call `docker` through `DOCKER` (default `docker`) so a test
+   can substitute a shim.
+
+### Backup and restore: `deploy/backup/`
+
+`backup.sh --out <dir> [--no-cache] [--direct <url>] [--cache-dir <dir>]`:
+
+- Compose mode (default): runs `docker compose exec -T postgres pg_dump -U tabayyun -Fc -d
+  tabayyun` into `<out>/tabayyun-<UTC stamp>.dump` and, unless `--no-cache`, archives
+  `/data/cache` with `docker compose exec -T api tar -C /data/cache -czf - .` into
+  `<out>/cache-<UTC stamp>.tar.gz`. `--file <compose file>` sets the compose file (default:
+  `COMPOSE_FILE` or the `compose.yaml` of the current folder).
+- Direct mode (`--direct postgresql://user@host:port/db`): the same with `pg_dump` on `PATH`
+  and `--cache-dir` (default `./data/cache`) instead of a container; no docker.
+- Writes `<out>/SHA256SUMS` for the files written and prints their names, sizes and sha256;
+  exit 1 when a dump or archive fails, leaving no partial file under its final name.
+
+`restore.sh --dump <file> [--cache <file>] [--direct <url>] [--cache-dir <dir>] [--force]
+[--no-start] [--file <compose file>]`:
+
+- Refuses a target that already has tables in schema `public` (more than 0 rows in
+  `information_schema.tables`), unless `--force`: exit 2 with `target database is not empty`.
+- Verifies the dump with `pg_restore --list` before touching the target: exit 1 if unreadable.
+- Restores with `pg_restore -U tabayyun -d tabayyun --clean --if-exists --exit-on-error`
+  (compose) or `pg_restore --clean --if-exists --exit-on-error -d <db>` (direct).
+- With `--cache`: extracts the archive into `/data/cache` (compose:
+  `docker compose run --rm --no-deps -T --entrypoint tar api -C /data/cache -xzf -`; direct:
+  `--cache-dir`).
+- Prints the schema revision (`select version_num from alembic_version`) afterwards, starts
+  the stack unless `--no-start` (compose) and in compose mode waits for the api healthcheck
+  for `WAIT_S` seconds (default 300).
+
+### Runbooks: `docs/runbooks/`
+
+- `backup-and-restore.md`: what is in a backup (Postgres dump: all tenant data, the schema and
+  `alembic_version`; cache archive: copies, rebuildable), what is not (`.env` with secrets, the
+  published files, plugins, the Keycloak realm), how to take one, how to restore onto a fresh
+  host (steps in order, compose and direct), how to verify (row counts, schema revision,
+  `/api/version`), retention and what the rehearsal covered and did not.
+- `air-gapped-install.md`: build the bundle on a connected host, move it, verify and install,
+  update, what is missing without a network (SMTP, OIDC issuer that is not reachable).
+- `deploy/README.md` links all three: the chart, the air-gap bundle and the runbooks.
+
+## Behaviour
+
+1. `helm lint deploy/helm/tabayyun` passes; `helm template` without `existingSecret` exits
+   non-zero naming `existingSecret`; with it, every template renders.
+2. The chart's database image equals the pinned image of `deploy/compose.yaml` (a test reads
+   both, so a bump in compose without the chart fails the suite); the chart creates no
+   Secret; no rendered template holds a password, an access key or a token.
+3. The plugin worker Deployment appears only with `pluginWorker.enabled`, the database
+   StatefulSet only with `postgres.enabled`, the Ingress only with `ingress.enabled`.
+4. `bundle.sh` fails before writing images when `docker pull` fails (exit 1, no
+   `tabayyun-images.tar.zst`); with all images pulled it writes the four files, the manifest
+   has three lines, and `SHA256SUMS` verifies.
+5. `install.sh --check` fails on a modified file (exit 1, the file named) and passes on an
+   intact bundle; the load path rejects an image whose image id differs from the manifest.
+6. `backup.sh` in compose mode calls `pg_dump` with `-Fc`, leaves one `.dump` and one
+   `.tar.gz` plus `SHA256SUMS`; a failing `pg_dump` exits 1 and leaves no `.dump`.
+7. `restore.sh` on a non-empty target without `--force` exits 2 and never calls `pg_restore`;
+   on an empty target it restores and prints the schema revision; `--force` restores over an
+   existing schema.
+8. Rehearsal on PostgreSQL 16: a migrated database with rows in several tables (and an
+   inserted workspace) is dumped with `backup.sh --direct`, restored into a fresh database
+   with `restore.sh --direct`, and table count, row counts of every table, `alembic_version`
+   and the inserted row are equal; a cache folder archived and restored has equal files.
+   The rehearsal and its numbers are in the runbook; it is not a rehearsal on a fresh server.
+9. `make lint` and `make test` pass; the scripts pass `bash -n`.
+
+## Acceptance criteria
+
+- [x] `deploy/helm/tabayyun` lints and renders; without `existingSecret` it fails naming the
+      key; the database image matches `deploy/compose.yaml`; no Secret template exists.
+- [x] The plugin worker, database and Ingress render only under their toggles; `postgres.enabled=false`
+      reads both database URLs from the Secret as optional keys.
+- [x] `bundle.sh` writes `tabayyun-images.tar.zst`, `compose.yaml`, `.env.example`,
+      `install.sh`, `manifest.txt` and `SHA256SUMS`; a failed pull exits 1 and leaves no archive.
+- [x] `install.sh --check` names a modified file; a differing digest is refused; `--load-only`
+      and `--no-start` stop where they say; a healthcheck that never passes exits 1 after `WAIT_S`.
+- [x] `backup.sh` writes the dump, the cache archive and `SHA256SUMS`; a failed dump leaves no
+      dump and exits 1.
+- [x] `restore.sh` refuses a non-empty target without `--force` (exit 2, no `pg_restore`),
+      refuses an unreadable dump, and prints the schema revision after restoring.
+- [x] The rehearsal of Behaviour 8 ran on PostgreSQL 16 and its result is recorded in
+      `docs/runbooks/backup-and-restore.md`.
+- [x] `docs/runbooks/backup-and-restore.md` and `docs/runbooks/air-gapped-install.md` exist and
+      `deploy/README.md` links them, the chart and the bundle; `TASKS.md`, `sprints.md` and
+      `CHANGELOG.md` name spec 053.
+- [x] `make lint` and `make test` pass.
+
+## Test cases
+
+Unit (`api/tests/test_deploy_scripts.py`): a `docker` shim in a temporary `PATH` records its
+arguments and answers `pull`, `image inspect`, `save`, `load`, `compose …`.
+- `test_bundle_writes_files_and_checksums`, `test_bundle_fails_on_pull_failure`.
+- `test_install_check_names_a_changed_file`, `test_install_refuses_a_different_digest`,
+  `test_install_load_only_does_not_start`, `test_install_waits_and_times_out`.
+- `test_backup_writes_dump_cache_and_sums`, `test_backup_failed_dump_leaves_no_file`.
+- `test_restore_refuses_non_empty_target`, `test_restore_forces_over_non_empty`,
+  `test_restore_refuses_broken_dump`, `test_restore_prints_schema_revision`.
+
+Unit (`api/tests/test_helm_chart.py`): reads `values.yaml`, `templates/` and
+`deploy/compose.yaml`; runs `helm lint` and `helm template` when `helm` is on `PATH`
+(`pytest.mark.skipif`), otherwise skips those two tests and still checks the files.
+- `test_chart_files_exist`, `test_database_image_matches_compose`,
+  `test_chart_has_no_secret_template`, `test_chart_lints`, `test_chart_requires_existing_secret`,
+  `test_toggles_render_plugin_worker_database_and_ingress`.
+
+Rehearsal (manual, recorded in `docs/runbooks/backup-and-restore.md`): PostgreSQL 16, direct
+mode, as Behaviour 8 describes.
+
+## Out of scope
+
+- A production-ready chart: ServiceAccount, RBAC, NetworkPolicy, PodDisruptionBudget, HPA,
+  backups as a CronJob or an operator — the chart is a draft for a pilot, and hardening it is
+  a follow-up story.
+- A restore on a fresh server: no server is available to the run; the rehearsal ran on a fresh
+  database of a local PostgreSQL 16 (runbook says so). Owner work.
+- Backup rotation, encryption at rest, off-site storage: the runbook names the files to copy
+  and that they are plain; choosing a destination and a key is the operator's.
+- Restoring `.env`, the published files, plugin folders or the Keycloak realm: the runbook
+  lists them as not in a backup.
+- Updates across the air gap (images only, no data migration steps beyond the api's own
+  migrations).

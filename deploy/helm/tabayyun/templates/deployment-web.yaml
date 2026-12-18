@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "tabayyun.fullname" . }}-web
+  labels:
+    {{- include "tabayyun.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  replicas: {{ .Values.web.replicas }}
+  selector:
+    matchLabels:
+      {{- include "tabayyun.selectorLabels" (dict "root" . "component" "web") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tabayyun.selectorLabels" (dict "root" . "component" "web") | nindent 8 }}
+    spec:
+      containers:
+        - name: web
+          image: {{ include "tabayyun.webImage" . | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+          env:
+            {{- if .Values.web.domain }}
+            - name: TABAYYUN_DOMAIN
+              value: {{ .Values.web.domain | quote }}
+            {{- end }}
+            - name: TABAYYUN_TRUSTED_PROXIES
+              value: {{ .Values.config.TABAYYUN_TRUSTED_PROXIES | quote }}
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 10
+          volumeMounts:
+            - name: caddy-data
+              mountPath: /data
+          resources:
+            {{- toYaml .Values.web.resources | nindent 12 }}
+      volumes:
+        - name: caddy-data
+          emptyDir: {}
