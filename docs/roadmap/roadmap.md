@@ -51,6 +51,9 @@ Progress log:
   irradiance and turbine groups, solar position in the core and site metadata on series (specs
   042 to 044), each measured on public data where one could be fetched (PVDAQ, Kelmarsh); phone
   layout, installable app and offline shell (spec 045). All 30 catalogue checks are built.
+- **2026-12-18** sprint 13: detection benchmark (spec 052) — `tabayyun bench detect`
+  measures detection and false-positive rates per check on synthetic faults; 21 of the 32
+  built-in checks covered, table in `docs/detection-benchmark.md`.
 
 Goal: a self-hosted install that ingests from Parquet/CSV, PI Web API and OPC UA, runs the
 30 checks on a schedule, scores series, shows findings in a dashboard, lets a user correct a
@@ -85,6 +88,14 @@ baseline items checked; one pilot installation running.
   number of series in a source). Numbers, commands and findings:
   [`docs/performance.md`](../performance.md); the execution model:
   [ADR-0027](../adr/0027-out-of-core-is-one-series-at-a-time.md).
+
+- **≥95 % of injected faults detected at ≤2 % false positives: measured for 21 of 32
+  checks** (spec 052, measured 2026-12-18). `tabayyun bench detect` runs 100 faulted and
+  100 clean synthetic series per scenario: the 21 covered single-series checks all find
+  their fault in 100 of 100 series, 20 of them are silent on every clean series, and
+  `tby.spikes` raises a spurious spike on 11 of 100 clean series (0.004 % of samples). The
+  four domain single-series checks and the seven group checks have no scenario yet. Table,
+  definitions and limits: [`docs/detection-benchmark.md`](../detection-benchmark.md).
 
 ## R2 — Energy and oil-and-gas depth (sprints 14–18; forecast in `sprints.md`)
 

@@ -23,6 +23,13 @@ All notable changes to this project are documented here. The format follows
   a criterion benchmark (`cargo bench -p tabayyun-core`). Measured on 4 cores: 100 000
   series of one year at 15 minutes in 9.2 minutes with 21 MiB; `docs/performance.md` has the
   numbers and what was not measured.
+- **Detection benchmark (spec 052):** `tabayyun bench detect` injects one fault per check
+  into synthetic series (100 faulted and 100 clean per scenario) and prints detection and
+  false-positive rates per check; the published table is `docs/detection-benchmark.md`.
+  All 21 covered checks detect their fault in 100 of 100 series, and 20 of 21 are silent
+  on clean series; `tby.spikes` raises a spurious spike on 11 of 100 clean series
+  (0.004 % of samples, follow-up in `TASKS.md`). The four domain single-series checks and
+  the seven group checks have no scenario yet.
 - **Sharing a report (spec 049):** a report can be shared like a series or the overview, to
   a user or a team of the org or by a link with expiry and optional password. The reader
   sees the report's kept issues, each on the page and as PDF and CSV, and nothing of its

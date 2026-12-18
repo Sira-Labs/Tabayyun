@@ -513,6 +513,35 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         tags.
       - No per-address exemption from rate limits was built for a tester; the page names
         `TABAYYUN_RATE_LIMITS=false` for a test install.
+- [~] **Spec 052, detection benchmark** (S13-6): `tabayyun bench detect` injects one fault
+      per scenario and measures detection and false positives per check; the table is
+      `docs/detection-benchmark.md` (100 series per scenario, seed 42). 20 of the 21 covered
+      checks meet both bounds (100 % detection, 0 false positives); `tby.spikes` detects
+      100 % and raises a spurious finding on 11 of 100 clean series.
+      - Detection: a finding of the check whose window overlaps the fault's window; a false
+        positive: any finding of the check on a clean series (the clean twin, with its own
+        profile as the baseline).
+      - Covered: the 21 core single-series checks. Not covered, see the follow-ups below:
+        the four domain single-series checks and the seven group checks.
+      - `tby.spikes` at its default `t = 3`: 11 findings over 100 × 2 880 clean samples
+        (0.004 % of samples) but 11 % of series. Its unit test accepts "a small
+        false-positive rate"; decide whether to raise `t` or the scale floor, or count the
+        bound at sample level.
+      - Whole-window findings (`tby.timestamp_integrity`) overlap every mark by
+        construction; the clean half keeps the row honest.
+- [ ] **Detection benchmark, group checks**: scenarios for `tby.correlation_break`,
+      `tby.redundant_disagreement`, `tby.balance_residual`,
+      `energy.metering.register_reconciliation`, `energy.metering.reactive_without_active`,
+      `energy.pv.irradiance_consistency`, `energy.wind.power_curve_outlier` (each needs two
+      or more related series and a group definition).
+- [ ] **Detection benchmark, domain checks**: scenarios for
+      `energy.metering.usage_plausibility` (energy unit, kind not counter),
+      `energy.pv.irradiance_limits`, `energy.pv.time_shift`, `energy.pv.clipping` (PV
+      metadata: W/m² or power unit, latitude and longitude, ac_capacity).
+- [ ] **`tby.spikes` false positives** (from spec 052): 11 of 100 clean 2-day series get a
+      spurious spike at the default `t = 3` (0.004 % of samples). Decide whether to raise `t`
+      or the scale floor, or accept it at sample level; the check's own test calls this a
+      small false-positive rate.
 - [ ] Owner: commission a pen test before the first paying customer (costs money). Blocks the
       baseline's "Pen test". Default assumed: not booked; `docs/security/pentest-prep.md` is
       ready, and staging accounts with a second test org are issued by the owner on request.
