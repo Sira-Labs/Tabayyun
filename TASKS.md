@@ -352,8 +352,19 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Bug found: runs with more than about 9,400 metric points failed with PostgreSQL's
         65,535-parameter limit (eight years of Jena data). `persist_report` now inserts
         metrics in batches of 5,000.
-- [ ] Follow-up: `tby.distribution_drift` and `tby.noise_level` should skip values outside the
+- [x] Follow-up: `tby.distribution_drift` and `tby.noise_level` should skip values outside the
       physical limits, since Jena's -9999 sentinels cause 103 drift findings on wind speed.
+      Done with spec 054 (`docs/specs/054-drift-and-noise-within-physical-limits.md`).
+      - Both checks mask values outside the limits as NaN; the baseline is the run's profile
+        unless that profile holds them, then the masked series' own (`self_within_limits`).
+      - `Profile::compute` is untouched: excluding the values there changes every adaptive
+        check and stored baselines, which needs its own spec.
+      - Not re-run on Jena (network, full data); the owner's staging run below shows the count.
+      - Noise: a masked sample stays as NaN so no difference spans it (CodeRabbit on #165);
+        ordinary NaN and bad-quality gaps are still bridged in segments but not in the
+        baseline — an older mismatch, left for its own change.
+- [ ] Follow-up (spec 054): `level_drift`, `changepoint`, `seasonality_break` and
+      `correlation_break` may have the same sentinel problem; check each on Jena's wind speed.
 - [ ] Follow-up: `tby.correlation_break` is very chatty on ETT's loads (157 findings over two
       years); review its per-segment thresholds against that data.
 - [ ] Owner: run `public.py --url https://tabayyun-stg.siralabs.org` on staging (needs
