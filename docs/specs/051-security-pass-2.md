@@ -145,8 +145,8 @@ digest). Fixes: named per fix in the implementation notes.
   paraphrase in our words, the verdict, the evidence and the gap. The tables were generated
   from one list of rows and checked against the CSV, so no id is missing, doubled or
   invented, and the summary counts are computed, not typed. Of the 204 requirements that
-  apply: 137 met, 61 partly, 6 not met; 49 do not apply (no passwords, no WebRTC, no
-  GraphQL, no WebSockets, no resource server). Gaps are numbered G1 to G23 at its end.
+  apply: 136 met, 62 partly, 6 not met; 49 do not apply (no passwords, no WebRTC, no
+  GraphQL, no WebSockets, no resource server). Gaps are numbered G1 to G24 at its end.
 - **Threat model** (`docs/architecture/threat-model.md`): the diagram, the boundary table,
   STRIDE for ten components, nine assumptions, ten ranked residual risks, out of scope.
   Besides what the spec asks it carries five short inventories the assessment needed as

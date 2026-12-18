@@ -8,7 +8,7 @@
 - **Method:** a data-flow diagram with trust boundaries, then STRIDE per component
   (spoofing, tampering, repudiation, information disclosure, denial of service, elevation of
   privilege). Each row names what counters the threat with evidence in the repository, what
-  risk is left, and the follow-up. Gap ids (`G1` to `G23`) are those of
+  risk is left, and the follow-up. Gap ids (`G1` to `G24`) are those of
   `docs/security/asvs-l2-self-assessment.md`.
 
 It describes the shipped bundle (`deploy/compose.yaml`, or the same containers on CapRover):
