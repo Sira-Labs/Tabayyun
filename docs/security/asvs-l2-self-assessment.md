@@ -38,7 +38,7 @@ database) or a setting. To check a row yourself:
 ```bash
 cd api && uv sync --extra dev
 uv run pytest -q tests --ignore=tests/db          # tests without a database
-make dev-infra && TABAYYUN_TEST_DATABASE_URL=postgresql+psycopg://tabayyun:tabayyun@localhost:5432/tabayyun \
+make -C .. dev-infra && TABAYYUN_TEST_DATABASE_URL=postgresql+psycopg://tabayyun:tabayyun@localhost:5432/tabayyun \
   uv run pytest -q tests/db                       # tests named db/…
 cd ../core && cargo deny check                    # licences, advisories, sources
 ```

@@ -114,7 +114,7 @@ is brought up to date: every box is ticked or says what is open and where.
       every row that is not `met` names where it is closed.
 - [x] The threat model has the diagram, STRIDE per component, assumptions and residual risks.
 - [x] The pen-test page has scope, accounts, rules, surfaces and hand-over.
-- [ ] A release signs both images, verifies signature, SBOM and provenance, and fails
+- [x] A release signs both images, verifies signature, SBOM and provenance, and fails
       without them; `deploy/README.md` says how to verify. Shown on the release of this PR.
 - [x] `cargo deny check` runs in CI and in the weekly audit and passes; Dependabot has a
       cooldown; the Python and web licence check runs or is recorded as open with the reason.
@@ -313,3 +313,11 @@ baseline.
   Apache-2.0 distribution, as ADR-0018 did for asyncua; then the Python licence step.
   Blocks: G18.
 - Owner: check that secret scanning and push protection are on for the repository.
+
+### After the merge (19 December 2026)
+
+The fourth criterion is ticked: the releases since the merge sign both images and verify
+them. The `images (api)` job of `7d6c0fb` logs "signature verified for
+ghcr.io/sira-labs/tabayyun-api@sha256:043a324e…", "SBOM attestation present (SPDX)" and
+"Provenance attestation present (SLSA)". `cosign verify` was not run by hand from outside
+the workflow.

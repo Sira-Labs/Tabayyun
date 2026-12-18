@@ -598,6 +598,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       setting that cannot be read from a session). Blocks the baseline's "No secrets in code".
 - [ ] Owner: HSTS preload for the production domain, and a disclosure mailbox if GitHub's
       private reporting is not enough. Defaults: no preload; private reporting only.
+- [ ] **Spec 055, structured logs and sign-in events** (first part of the observability
+      pass below: G5, G7). In progress.
 - [ ] **Observability pass** (ASVS gaps G4, G5, G7): structlog is never configured, so logs
       are console text without a request id or a UTC stamp; sign-in, sign-out and refused
       access as audit events; Keycloak events in the realm template; export of logs.

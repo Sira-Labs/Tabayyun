@@ -43,8 +43,9 @@ cosign 3 (the release signs with the version the pinned `sigstore/cosign-install
 installs, 3.1.5 at the time of writing). A version tag (`0.6.9`) is the staging-tested
 digest with one more name, so its signature is the one made when `main` built it.
 
-To pin what you verified, deploy by digest: `docker buildx imagetools inspect "$IMAGE"`
-prints it, and `TABAYYUN_API_IMAGE=ghcr.io/sira-labs/tabayyun-api@sha256:…` (and
+A tag can move between two commands (branch, version and `latest` tags move with every
+release), so resolve the tag to its digest once, verify `repository@sha256:…` and deploy
+that same reference: `docker buildx imagetools inspect "$IMAGE"` prints the digest, and `TABAYYUN_API_IMAGE=ghcr.io/sira-labs/tabayyun-api@sha256:…` (and
 `TABAYYUN_WEB_IMAGE`) in `.env` make the compose bundle use exactly that image.
 
 Each image also carries two attestations that BuildKit wrote at build time, stored in the
