@@ -513,6 +513,25 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         tags.
       - No per-address exemption from rate limits was built for a tester; the page names
         `TABAYYUN_RATE_LIMITS=false` for a test install.
+- [x] **Spec 053, install paths** (S13-5): Helm chart draft (`deploy/helm/tabayyun/`), air-gap
+      bundle (`deploy/airgap/bundle.sh`, `install.sh`) and backup/restore scripts with runbooks
+      (`deploy/backup/backup.sh`, `restore.sh`, `docs/runbooks/`). Done, except a rehearsal on a
+      fresh server (owner work).
+      - The chart renders, lints and has no Secret template: it reads `existingSecret` and the
+        database image pinned in `deploy/compose.yaml` (a test keeps the two equal). Not
+        installed on a cluster; no ServiceAccount, RBAC, NetworkPolicy, HPA or backup CronJob.
+      - The bundle writes `manifest.txt` with each image's reference, registry digest and image
+        id; `install.sh` compares image ids after `docker load` (which can lose a digest-only
+        reference and is then tagged again from the id) and waits for the api's healthcheck.
+      - `backup.sh`/`restore.sh` have a compose mode and a `--direct <url>` mode; the restore
+        refuses a non-empty target (exit 2) unless `--force` and checks the dump with
+        `pg_restore --list` first. The scripts are tested through a docker shim.
+      - Rehearsal (PostgreSQL 16.2, direct mode): dump of 49 tables / 9 rows, restore into a
+        fresh database equal in every table, `alembic_version` 0029, the cache folder byte-equal;
+        refusal of the non-empty target exit 2. Not rehearsed: a fresh server, compose mode, a
+        real `.env` or Keycloak realm.
+- [ ] Owner: rehearse a restore on a fresh server (or a fresh VM) with the runbook's steps and
+      a real `.env`, then tick the story's "restore rehearsal on a fresh server".
 - [ ] Owner: commission a pen test before the first paying customer (costs money). Blocks the
       baseline's "Pen test". Default assumed: not booked; `docs/security/pentest-prep.md` is
       ready, and staging accounts with a second test org are issued by the owner on request.
