@@ -3,6 +3,7 @@
 //! core on synthetic series (`bench run`). Output is JSON so it can feed the API, notebooks or CI.
 
 mod bench;
+mod detect;
 
 use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -49,6 +50,8 @@ enum BenchCmd {
     /// Profile, check and score many synthetic series and print the time per stage and the
     /// projection for 100 000 series on 8 cores.
     Run(bench::BenchRunArgs),
+    /// Measure detection and false-positive rates per check on injected faults (spec 052).
+    Detect(detect::BenchDetectArgs),
 }
 
 #[derive(Subcommand)]
@@ -292,6 +295,23 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         }
+        Cmd::Bench(BenchCmd::Detect(a)) => match detect::run(&a) {
+            Ok(report) => {
+                match if a.json { detect::Format::Json } else { a.format } {
+                    detect::Format::Json => println!("{}", report.json()),
+                    detect::Format::Markdown => print!("{}", report.markdown()),
+                    detect::Format::Text => print!("{}", report.text()),
+                }
+                if !report.all_meet {
+                    std::process::exit(1);
+                }
+                Ok(())
+            }
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                std::process::exit(2);
+            }
+        },
     }
 }
 
