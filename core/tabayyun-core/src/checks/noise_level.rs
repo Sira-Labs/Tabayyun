@@ -52,6 +52,26 @@ impl Default for NoiseLevel {
     }
 }
 
+/// `usable_pairs` of one segment, except that samples masked outside the physical limits stay
+/// in place as NaN, so no difference spans one: `noise_sigma` skips a pair with a NaN, as
+/// `Profile::compute` does for the baseline (spec 054). Also returns the usable count.
+fn pairs_keeping_masked(
+    f: &SeriesFrame,
+    s: usize,
+    e: usize,
+    is_masked: &[bool],
+) -> (Vec<i64>, Vec<f64>, usize) {
+    if is_masked.is_empty() {
+        let (ts, vals) = usable_pairs(f, s, e);
+        let n = vals.len();
+        return (ts, vals, n);
+    }
+    let idx: Vec<usize> =
+        (s..e).filter(|&i| f.quality[i].is_usable() && (is_masked[i] || f.values[i].is_finite())).collect();
+    let usable = idx.iter().filter(|&&i| !is_masked[i]).count();
+    (idx.iter().map(|&i| f.ts[i]).collect(), idx.iter().map(|&i| f.values[i]).collect(), usable)
+}
+
 impl Check for NoiseLevel {
     fn id(&self) -> &'static str {
         ID
@@ -67,15 +87,20 @@ impl Check for NoiseLevel {
         let mut out = CheckOutput::default();
         let (mut f, _) = frame.normalized();
         // Values outside the physical limits are tby.physical_range's findings (spec 054).
-        let masked = mask_outside_physical_limits(&mut f);
+        let masked_at = mask_outside_physical_limits(&mut f);
+        let masked = masked_at.len();
+        let mut is_masked = vec![false; if masked > 0 { f.len() } else { 0 }];
+        for &i in &masked_at {
+            is_masked[i] = true;
+        }
         let (profile, source) = baseline_within_limits(ctx, &f);
         let Some(base) = profile.noise_mad.filter(|s| *s > 0.0) else { return Ok(out) };
         let gap_cut = profile.expected_interval_ns.map(|i| i.saturating_mul(3)).unwrap_or(i64::MAX);
         // Per segment: index, window, segment sigma, ratio.
         let mut stats: Vec<(usize, Window, f64, f64)> = Vec::new();
         for (k, (s, e, w)) in segments(&f, self.segment_ns).into_iter().enumerate() {
-            let (ts, vals) = usable_pairs(&f, s, e);
-            if vals.len() < self.min_samples {
+            let (ts, vals, usable) = pairs_keeping_masked(&f, s, e, &is_masked);
+            if usable < self.min_samples {
                 continue;
             }
             let Some(sigma) = noise_sigma(&ts, &vals, gap_cut) else { continue };
@@ -181,6 +206,23 @@ mod tests {
             "control: sentinels are noise"
         );
         let f = with_sentinels(true);
+        for c in [ctx(&f).with_profile(crate::Profile::compute(&f)), ctx(&f)] {
+            let out = NoiseLevel::default().run(&f, &c).unwrap();
+            assert!(ids(&out, ID).is_empty(), "{:?}", out.findings);
+        }
+    }
+
+    /// Review of #165: masked samples must not be bridged. A repeating pattern whose finite
+    /// neighbours differ by ±1 but whose values across each sentinel jump by ~100 gave every
+    /// segment an inflated noise ratio against the baseline, which skips those pairs.
+    #[test]
+    fn no_difference_spans_a_masked_sample() {
+        let pattern = [0.0, 1.0, -9999.0, 100.0, -9999.0, 0.0, -1.0, -9999.0, 100.0, -9999.0];
+        let mut f = base(10 * 1440);
+        for (i, v) in f.values.iter_mut().enumerate() {
+            *v = pattern[i % pattern.len()];
+        }
+        f.meta.physical_min = Some(-50.0);
         for c in [ctx(&f).with_profile(crate::Profile::compute(&f)), ctx(&f)] {
             let out = NoiseLevel::default().run(&f, &c).unwrap();
             assert!(ids(&out, ID).is_empty(), "{:?}", out.findings);

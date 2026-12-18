@@ -30,7 +30,10 @@ samples in the window) and the `baseline` label may read `self_within_limits`.
    the run's profile was computed with the masked values. Without a run profile the masked
    frame's own profile (`self`), as before.
 3. Segments are judged on the masked frame; NaN samples are not usable, so a segment with too
-   few remaining samples is skipped as today (`min_samples`).
+   few remaining samples is skipped as today (`min_samples`). For `tby.noise_level` a masked
+   sample stays in place as NaN, so no first difference spans it, the same rule
+   `Profile::compute` applies to the baseline (review of #165). Other gaps (NaN, unusable
+   quality) are bridged as before.
 4. Nothing else changes: `tby.physical_range` still reports the values, and `Profile::compute`
    (used by all other checks and stored baselines) is untouched.
 
@@ -43,6 +46,8 @@ samples in the window) and the `baseline` label may read `self_within_limits`.
 - [x] Half a day of alternating sentinels is a noise finding without limits and none with
       them, with and without a run profile.
 - [x] A clean run profile stays the baseline; one holding masked values is replaced.
+- [x] No noise difference spans a masked sample (a repeating ±1 / ±100 pattern around
+      sentinels gives no finding).
 
 ## Test cases
 
@@ -50,6 +55,7 @@ Unit (`core/tabayyun-core`):
 - `checks::distribution_drift::tests::values_outside_the_physical_limits_are_skipped`
 - `checks::distribution_drift::tests::a_real_shift_is_still_found_next_to_sentinels`
 - `checks::noise_level::tests::values_outside_the_physical_limits_are_skipped`
+- `checks::noise_level::tests::no_difference_spans_a_masked_sample` (review of #165)
 - `checks::testutil::masking_outside_the_physical_limits` (lower, upper, none; baseline choice)
 
 ## Out of scope

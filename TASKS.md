@@ -360,6 +360,9 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - `Profile::compute` is untouched: excluding the values there changes every adaptive
         check and stored baselines, which needs its own spec.
       - Not re-run on Jena (network, full data); the owner's staging run below shows the count.
+      - Noise: a masked sample stays as NaN so no difference spans it (CodeRabbit on #165);
+        ordinary NaN and bad-quality gaps are still bridged in segments but not in the
+        baseline — an older mismatch, left for its own change.
 - [ ] Follow-up (spec 054): `level_drift`, `changepoint`, `seasonality_break` and
       `correlation_break` may have the same sentinel problem; check each on Jena's wind speed.
 - [ ] Follow-up: `tby.correlation_break` is very chatty on ETT's loads (157 findings over two

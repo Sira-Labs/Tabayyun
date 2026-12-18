@@ -99,7 +99,7 @@ impl Check for DistributionDrift {
         let mut out = CheckOutput::default();
         let (mut f, _) = frame.normalized();
         // Values outside the physical limits are tby.physical_range's findings (spec 054).
-        let masked = mask_outside_physical_limits(&mut f);
+        let masked = mask_outside_physical_limits(&mut f).len();
         let (profile, source) = baseline_within_limits(ctx, &f);
         if profile.quantiles.len() != 21 {
             return Ok(out);

@@ -203,23 +203,23 @@ pub(crate) fn baseline<'a>(ctx: &'a CheckContext, frame: &SeriesFrame) -> (Cow<'
 }
 
 /// Mask values outside the series' physical limits (explicit or from the unit) as NaN and
-/// return how many were masked (spec 054). Such values are `tby.physical_range`'s findings,
-/// typically fault codes like -9999; statistical checks that compare distributions or noise
-/// skip them, or a handful of them dominates every segment.
-pub(crate) fn mask_outside_physical_limits(frame: &mut SeriesFrame) -> usize {
+/// return the masked indices, in order (spec 054). Such values are `tby.physical_range`'s
+/// findings, typically fault codes like -9999; statistical checks that compare distributions
+/// or noise skip them, or a handful of them dominates every segment.
+pub(crate) fn mask_outside_physical_limits(frame: &mut SeriesFrame) -> Vec<usize> {
     let (lo, hi) = frame.meta.physical_limits();
     if lo.is_none() && hi.is_none() {
-        return 0;
+        return Vec::new();
     }
     let outside = |v: f64| lo.is_some_and(|l| v < l) || hi.is_some_and(|h| v > h);
-    let mut n = 0;
-    for v in frame.values.iter_mut() {
+    let mut masked = Vec::new();
+    for (i, v) in frame.values.iter_mut().enumerate() {
         if v.is_finite() && outside(*v) {
             *v = f64::NAN;
-            n += 1;
+            masked.push(i);
         }
     }
-    n
+    masked
 }
 
 /// `baseline` for a frame masked by `mask_outside_physical_limits`. A run's profile that
@@ -302,14 +302,14 @@ pub(crate) mod testutil {
         let clean = Profile::compute(&base(100));
         let polluted = Profile::compute(&f);
         // No limits: nothing masked, the run's profile is used as it is.
-        assert_eq!(mask_outside_physical_limits(&mut f.clone()), 0);
+        assert!(mask_outside_physical_limits(&mut f.clone()).is_empty());
         f.meta.physical_min = Some(-50.0);
         let mut lower = f.clone();
-        assert_eq!(mask_outside_physical_limits(&mut lower), 1);
+        assert_eq!(mask_outside_physical_limits(&mut lower), [3]);
         assert!(lower.values[3].is_nan() && lower.values[7] == 1e9);
         f.meta.physical_max = Some(100.0);
         let mut both = f.clone();
-        assert_eq!(mask_outside_physical_limits(&mut both), 2);
+        assert_eq!(mask_outside_physical_limits(&mut both), [3, 7]);
         assert!(both.values[7].is_nan());
         // A clean run profile stays the baseline; one holding the masked values is replaced.
         let c = CheckContext::from_frame(&both).with_profile(clean);
