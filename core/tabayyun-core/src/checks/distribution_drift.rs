@@ -8,7 +8,8 @@
 //! is one finding. Consecutive drifted segments form one episode finding (ADR-0011).
 
 use super::{
-    baseline, episodes, metric, segments, unusual_among, usable_values, Check, CheckContext, CheckOutput,
+    baseline_within_limits, episodes, mask_outside_physical_limits, metric, segments, unusual_among,
+    usable_values, Check, CheckContext, CheckOutput,
 };
 use crate::error::Result;
 use crate::finding::{Dimension, Finding, Severity, Window};
@@ -96,8 +97,10 @@ impl Check for DistributionDrift {
 
     fn run(&self, frame: &SeriesFrame, ctx: &CheckContext) -> Result<CheckOutput> {
         let mut out = CheckOutput::default();
-        let (f, _) = frame.normalized();
-        let (profile, source) = baseline(ctx, &f);
+        let (mut f, _) = frame.normalized();
+        // Values outside the physical limits are tby.physical_range's findings (spec 054).
+        let masked = mask_outside_physical_limits(&mut f).len();
+        let (profile, source) = baseline_within_limits(ctx, &f);
         if profile.quantiles.len() != 21 {
             return Ok(out);
         }
@@ -131,7 +134,8 @@ impl Check for DistributionDrift {
         let scores: Vec<f64> = stats.iter().map(|s| s.4).collect();
         let unusual = unusual_among(&scores, self.min_segments_relative, self.unusual_sigmas, false);
         let params = serde_json::json!({"psi_warn": self.psi_warn, "psi_alert": self.psi_alert,
-            "wasserstein_alert": self.wasserstein_alert, "segment_ns": self.segment_ns, "baseline": source});
+            "wasserstein_alert": self.wasserstein_alert, "segment_ns": self.segment_ns, "baseline": source,
+            "outside_physical_limits": masked});
         // The typical segment already exceeds the alert level: the whole window drifted.
         let mut sorted = scores.clone();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -193,6 +197,52 @@ mod tests {
     use super::*;
     use crate::checks::testutil::*;
     use crate::Profile;
+
+    /// Jena's wind speed (spec 054): failed readings stored as -9999 below `physical_min`.
+    /// Scattered over a few days they reach the baseline's 0 % quantile, so every clean day
+    /// looked drifted. They are `tby.physical_range`'s findings; this check skips them.
+    fn with_sentinels(limits: bool) -> SeriesFrame {
+        let mut f = base(10 * 1440);
+        for day in [2usize, 4, 6] {
+            for k in 0..20 {
+                f.values[day * 1440 + k * 30] = -9999.0;
+            }
+        }
+        if limits {
+            f.meta.physical_min = Some(-50.0);
+        }
+        f
+    }
+
+    #[test]
+    fn values_outside_the_physical_limits_are_skipped() {
+        let f = with_sentinels(false);
+        let c = ctx(&f).with_profile(Profile::compute(&f));
+        assert!(
+            !ids(&DistributionDrift::default().run(&f, &c).unwrap(), ID).is_empty(),
+            "control: sentinels drift"
+        );
+        let f = with_sentinels(true);
+        for c in [ctx(&f).with_profile(Profile::compute(&f)), ctx(&f)] {
+            let out = DistributionDrift::default().run(&f, &c).unwrap();
+            assert!(ids(&out, ID).iter().all(|x| x.severity == Severity::Low), "{:?}", out.findings);
+        }
+    }
+
+    #[test]
+    fn a_real_shift_is_still_found_next_to_sentinels() {
+        let mut f = with_sentinels(true);
+        for v in f.values.iter_mut().skip(8 * 1440).take(1440) {
+            *v += 6.0;
+        }
+        let c = ctx(&f).with_profile(Profile::compute(&f));
+        let out = DistributionDrift::default().run(&f, &c).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 1, "{:?}", out.findings);
+        assert_eq!(fs[0].severity, Severity::Medium);
+        assert_eq!(fs[0].evidence["outside_physical_limits"], 60);
+        assert_eq!(fs[0].evidence["baseline"], "self_within_limits");
+    }
 
     #[test]
     fn shifted_day_flagged() {

@@ -202,6 +202,43 @@ pub(crate) fn baseline<'a>(ctx: &'a CheckContext, frame: &SeriesFrame) -> (Cow<'
     }
 }
 
+/// Mask values outside the series' physical limits (explicit or from the unit) as NaN and
+/// return the masked indices, in order (spec 054). Such values are `tby.physical_range`'s
+/// findings, typically fault codes like -9999; statistical checks that compare distributions
+/// or noise skip them, or a handful of them dominates every segment.
+pub(crate) fn mask_outside_physical_limits(frame: &mut SeriesFrame) -> Vec<usize> {
+    let (lo, hi) = frame.meta.physical_limits();
+    if lo.is_none() && hi.is_none() {
+        return Vec::new();
+    }
+    let outside = |v: f64| lo.is_some_and(|l| v < l) || hi.is_some_and(|h| v > h);
+    let mut masked = Vec::new();
+    for (i, v) in frame.values.iter_mut().enumerate() {
+        if v.is_finite() && outside(*v) {
+            *v = f64::NAN;
+            masked.push(i);
+        }
+    }
+    masked
+}
+
+/// `baseline` for a frame masked by `mask_outside_physical_limits`. A run's profile that
+/// itself holds values outside the limits (its min or max beyond them) would put the masked
+/// values back into the comparison, so the masked frame's own profile replaces it, labelled
+/// `self_within_limits`.
+pub(crate) fn baseline_within_limits<'a>(
+    ctx: &'a CheckContext,
+    masked: &SeriesFrame,
+) -> (Cow<'a, Profile>, &'static str) {
+    let (lo, hi) = masked.meta.physical_limits();
+    match &ctx.profile {
+        Some(p) if p.min.zip(lo).is_some_and(|(m, l)| m < l) || p.max.zip(hi).is_some_and(|(m, h)| m > h) => {
+            (Cow::Owned(Profile::compute(masked)), "self_within_limits")
+        }
+        _ => baseline(ctx, masked),
+    }
+}
+
 /// Finite values with usable quality in index range `[s, e)`.
 pub(crate) fn usable_values(frame: &SeriesFrame, s: usize, e: usize) -> Vec<f64> {
     (s..e)
@@ -254,6 +291,34 @@ pub(crate) mod testutil {
         let u = unusual_among(&xs, 8, 3.0, true);
         assert_eq!(u, [false, false, false, false, false, false, false, true, true]);
         assert!(unusual_among(&xs[..4], 8, 3.0, false).iter().all(|b| *b));
+    }
+
+    #[test]
+    fn masking_outside_the_physical_limits() {
+        let mut f = base(100);
+        f.values[3] = -9999.0;
+        f.values[7] = 1e9;
+        f.values[9] = f64::NAN;
+        let clean = Profile::compute(&base(100));
+        let polluted = Profile::compute(&f);
+        // No limits: nothing masked, the run's profile is used as it is.
+        assert!(mask_outside_physical_limits(&mut f.clone()).is_empty());
+        f.meta.physical_min = Some(-50.0);
+        let mut lower = f.clone();
+        assert_eq!(mask_outside_physical_limits(&mut lower), [3]);
+        assert!(lower.values[3].is_nan() && lower.values[7] == 1e9);
+        f.meta.physical_max = Some(100.0);
+        let mut both = f.clone();
+        assert_eq!(mask_outside_physical_limits(&mut both), [3, 7]);
+        assert!(both.values[7].is_nan());
+        // A clean run profile stays the baseline; one holding the masked values is replaced.
+        let c = CheckContext::from_frame(&both).with_profile(clean);
+        assert_eq!(baseline_within_limits(&c, &both).1, "baseline");
+        let c = CheckContext::from_frame(&both).with_profile(polluted);
+        let (p, source) = baseline_within_limits(&c, &both);
+        assert_eq!(source, "self_within_limits");
+        assert!(p.min.unwrap() >= -50.0 && p.max.unwrap() <= 100.0);
+        assert_eq!(baseline_within_limits(&CheckContext::from_frame(&both), &both).1, "self");
     }
 
     #[test]
