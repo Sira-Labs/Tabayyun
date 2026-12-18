@@ -106,6 +106,8 @@ cp ../tabayyun-airgap-<old tag>/.env .env      # same secrets, same COMPOSE_PROJ
   stack, or the new folder starts with empty folders.
 - With `TABAYYUN_API_IMAGE` / `TABAYYUN_WEB_IMAGE` set, update them too, or remove them: the
   bundle's images are tagged under the canonical names that `TABAYYUN_TAG` selects.
+  `install.sh` refuses (exit 1) a value that differs from the reference in `manifest.txt`
+  before it loads anything, as it does for a stale `TABAYYUN_TAG`.
 
 Then, in the new folder:
 

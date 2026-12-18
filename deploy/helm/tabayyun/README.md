@@ -58,7 +58,12 @@ the key.
   with `@` or `/` works (Kubernetes would expand `$(VAR)` verbatim). The workers import only
   the Secret keys they read, as named optional `secretKeyRef` entries — never `envFrom`, since
   the Secret also holds the owner's URL and the database passwords. The owner's
-  `TABAYYUN_MIGRATION_DATABASE_URL`/`_PASSWORD` are the api's alone, as in compose.
+  `TABAYYUN_MIGRATION_DATABASE_URL`/`_PASSWORD` are the api's alone, as in compose. A test
+  renders the worker and fails when a `Settings` field that the worker may read is missing
+  from that list (e.g. `TABAYYUN_PUBLIC_URL`, `TABAYYUN_TIMESCALE`,
+  `TABAYYUN_MASTER_KEY_PREVIOUS`). Every deployment setting has one source: the Secret (as in
+  `deploy/.env.example`); the ConfigMap holds only `TABAYYUN_ENV` and
+  `TABAYYUN_TRUSTED_PROXIES`.
 - The web Service publishes ports 80 and 443. With `ingress.enabled` leave `web.domain` empty
   (the Ingress ends TLS and routes to port 80), and leave `config.TABAYYUN_TRUSTED_PROXIES`
   empty if the ingress controller is in a private range (Caddy then trusts the private

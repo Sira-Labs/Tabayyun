@@ -39,6 +39,24 @@ if [ ! -f "$dump" ]; then
   echo "dump not found: $dump" >&2
   exit 1
 fi
+if [ -n "$cache" ] && [ ! -f "$cache" ]; then
+  echo "cache archive not found: $cache" >&2
+  exit 1
+fi
+# backup.sh writes a SHA256SUMS-<stamp> next to the dump: when it sits beside the dump, the
+# dump must match it before anything is restored (a truncated dump passes pg_restore --list).
+dump_dir=$(dirname "$dump")
+dump_name=$(basename "$dump")
+sums=""
+case "$dump_name" in
+  tabayyun-*.dump) sums="$dump_dir/SHA256SUMS-${dump_name#tabayyun-}"; sums="${sums%.dump}" ;;
+esac
+if [ -n "$sums" ] && [ -f "$sums" ]; then
+  if ! (cd "$dump_dir" && sha256sum -c --ignore-missing "$(basename "$sums")" >/dev/null 2>&1); then
+    echo "checksum mismatch: $dump does not match $(basename "$sums")" >&2
+    exit 1
+  fi
+fi
 
 pg_url=""
 compose=("$DOCKER" compose)
@@ -133,11 +151,17 @@ if [ "$dump_uses_timescale" = 1 ] && [ "$avail" = 1 ]; then
   fi
 fi
 
+# `--clean --if-exists` only with --force: an empty target has nothing to drop, and on a
+# TimescaleDB database the dump's extension entry would be dropped and recreated inside the
+# same restore session, which TimescaleDB's restore sequence (CREATE EXTENSION, pre_restore,
+# pg_restore, post_restore) does not call for.
+clean_args=()
+if [ "$force" = 1 ]; then clean_args=(--clean --if-exists); fi
 restored=0
 if [ -n "$direct" ]; then
-  if pg_restore --clean --if-exists --exit-on-error -d "$pg_url" "$dump"; then restored=1; fi
+  if pg_restore ${clean_args[@]+"${clean_args[@]}"} --exit-on-error -d "$pg_url" "$dump"; then restored=1; fi
 else
-  if "${compose[@]}" exec -T postgres pg_restore -U tabayyun -d tabayyun --clean --if-exists --exit-on-error < "$dump"; then
+  if "${compose[@]}" exec -T postgres pg_restore -U tabayyun -d tabayyun ${clean_args[@]+"${clean_args[@]}"} --exit-on-error < "$dump"; then
     restored=1
   fi
 fi
@@ -153,10 +177,6 @@ if [ "$restored" != 1 ]; then
 fi
 
 if [ -n "$cache" ]; then
-  if [ ! -f "$cache" ]; then
-    echo "cache archive not found: $cache" >&2
-    exit 1
-  fi
   if [ -n "$direct" ]; then
     mkdir -p "$cache_dir"
     if ! tar -C "$cache_dir" -xzf "$cache"; then

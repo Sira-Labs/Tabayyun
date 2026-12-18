@@ -52,8 +52,7 @@ mkdir -p "$out"
 # when a pull or the archive step fails.
 stage=$(mktemp -d "$out/.bundle-stage.XXXXXX")
 cleanup() {
-  rm -f "$stage"/* 2>/dev/null || true
-  rmdir "$stage" 2>/dev/null || true
+  rm -rf -- "$stage" 2>/dev/null || true
 }
 trap cleanup EXIT
 

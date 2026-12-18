@@ -34,13 +34,23 @@ mkdir -p "$out"
 
 # One backup per name: a second run in the same second gets a suffix instead of overwriting.
 # The stamp is reserved atomically with a directory, so two concurrent runs cannot pick the
-# same one and write into the same temporary files.
+# same one and write into the same temporary files. Only a reservation that exists is a
+# taken stamp; any other mkdir failure (an unwritable --out, a full disk) would fail for every
+# suffix, so it ends the run instead of spinning.
 base=$(date -u +%Y%m%dT%H%M%SZ)
 n=0
 while :; do
   if [ "$n" = 0 ]; then stamp=$base; else stamp="$base-$n"; fi
   reserve="$out/.reserve-$stamp"
   if ! mkdir "$reserve" 2>/dev/null; then
+    if [ ! -e "$reserve" ]; then
+      echo "cannot write to $out (could not create $reserve)" >&2
+      exit 1
+    fi
+    if [ "$n" -ge 100 ]; then
+      echo "no free backup name in $out after 100 tries" >&2
+      exit 1
+    fi
     n=$((n + 1))
     continue
   fi

@@ -56,25 +56,42 @@ fi
 # Compose selects its images from TABAYYUN_TAG in .env: a copied old .env or the template's
 # `latest` would ask for an image the bundle does not carry. Fail before loading. Compose's
 # dotenv syntax allows surrounding quotes and a trailing ` # comment` on the value.
+env_value() {
+  local line value
+  line=$(grep -E "^[[:space:]]*$1=" .env | tail -n 1 || true)
+  [ -n "$line" ] || return 0
+  value=${line#*=}
+  value=${value%$'\r'}
+  # Leading blanks belong to the syntax, not to the value.
+  while [[ "$value" == [[:space:]]* ]]; do value=${value#?}; done
+  case "$value" in
+    \"*) value=${value#\"}; value=${value%%\"*} ;;
+    \'*) value=${value#\'}; value=${value%%\'*} ;;
+    *) value=$(printf '%s' "$value" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//') ;;
+  esac
+  printf '%s' "$value"
+}
 if [ -f .env ]; then
-  line=$(grep -E '^[[:space:]]*TABAYYUN_TAG=' .env | tail -n 1 || true)
-  env_tag=""
-  if [ -n "$line" ]; then
-    env_tag=${line#*=}
-    env_tag=${env_tag%$'\r'}
-    # Leading blanks belong to the syntax, not to the value.
-    while [[ "$env_tag" == [[:space:]]* ]]; do env_tag=${env_tag#?}; done
-    case "$env_tag" in
-      \"*) env_tag=${env_tag#\"}; env_tag=${env_tag%%\"*} ;;
-      \'*) env_tag=${env_tag#\'}; env_tag=${env_tag%%\'*} ;;
-      *) env_tag=$(printf '%s' "$env_tag" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//') ;;
-    esac
-  fi
+  env_tag=$(env_value TABAYYUN_TAG)
   manifest_tag=$(head -n 1 manifest.txt | awk '{print $1}' | sed 's/^.*://')
   if [ -n "$env_tag" ] && [ "$env_tag" != "$manifest_tag" ]; then
     echo ".env selects TABAYYUN_TAG=$env_tag, but the bundle carries $manifest_tag; set TABAYYUN_TAG=$manifest_tag in .env" >&2
     exit 1
   fi
+  # compose.yaml prefers TABAYYUN_API_IMAGE / TABAYYUN_WEB_IMAGE over the tag (promote-style
+  # installs set them): a value that is not the bundle's reference asks compose for an image
+  # the bundle does not carry, and `up -d` would try to pull it with no network.
+  manifest_api=$(sed -n 1p manifest.txt | awk '{print $1}')
+  manifest_web=$(sed -n 2p manifest.txt | awk '{print $1}')
+  for pair in "TABAYYUN_API_IMAGE:$manifest_api" "TABAYYUN_WEB_IMAGE:$manifest_web"; do
+    var=${pair%%:*}
+    want=${pair#*:}
+    got=$(env_value "$var")
+    if [ -n "$got" ] && [ "$got" != "$want" ]; then
+      echo ".env sets $var=$got, but the bundle carries $want; remove it or set it to $want" >&2
+      exit 1
+    fi
+  done
 fi
 
 if ! "$ZSTD" -dc tabayyun-images.tar.zst | "$DOCKER" load >/dev/null; then

@@ -68,9 +68,9 @@ fileSources:
   existingClaim: ""
 
 config:
-  # Non-secret environment shared by the api and the workers (the ConfigMap).
-  TABAYYUN_TIMESCALE: auto
-  TABAYYUN_PUBLIC_URL: ""
+  # Non-secret environment of the ConfigMap. Every other deployment setting (including
+  # TABAYYUN_PUBLIC_URL and TABAYYUN_TIMESCALE) comes from the Secret only: the api reads it
+  # through envFrom and the workers import the same keys by name, so one source per key.
   # Set when a proxy in front of the web service names the client, e.g. the ingress
   # controller's range (10.0.0.0/8). Empty: Caddy trusts the private ranges when Ingress is
   # used; set it explicitly for any other proxy address.

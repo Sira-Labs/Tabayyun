@@ -562,13 +562,26 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         fresh database equal in every table, `alembic_version` 0029, the cache folder byte-equal;
         refusal of the non-empty target exit 2. Not rehearsed: a fresh server, compose mode, a
         real `.env` or Keycloak realm.
-      - Owner: CI does not install `helm`, so the seven Helm-gated tests in
-        `api/tests/test_helm_chart.py` (lint, render, toggles) are skipped in the `python api`
-        job and only run on a machine with helm (3.16 here). Installing helm in
-        `.github/workflows/ci.yml` (e.g. `azure/setup-helm`) is a workflow edit the loop does
-        not make.
+      - Second review round (18 Dec): the worker imports every `Settings` field it may read
+        from the Secret (`TABAYYUN_PUBLIC_URL`, `TABAYYUN_TIMESCALE`,
+        `TABAYYUN_MASTER_KEY_PREVIOUS`, `TABAYYUN_AUTH_MODE`, `TABAYYUN_LOG_LEVEL`, the DB pool
+        and plugin sandbox settings, session/invitation TTLs), pinned by a test against
+        `Settings.model_fields`; the ConfigMap holds only `TABAYYUN_ENV` and
+        `TABAYYUN_TRUSTED_PROXIES` so one source per key; `backup.sh` exits 1 on an unwritable
+        `--out` instead of looping on the stamp; `restore.sh` uses `--clean --if-exists` only
+        with `--force`, checks `--cache` and `SHA256SUMS-<stamp>` before restoring;
+        `install.sh` refuses a foreign `TABAYYUN_API_IMAGE`/`TABAYYUN_WEB_IMAGE`;
+        `bundle.sh` removes its staging folder with `rm -rf` (dotfiles too).
+      - Owner: CI does not install `helm`, so the eight Helm-gated tests in
+        `api/tests/test_helm_chart.py` (lint, render, toggles, worker Settings coverage) are
+        skipped in the `python api` job and only run on a machine with helm (3.16 here).
+        Installing helm in `.github/workflows/ci.yml` (e.g. `azure/setup-helm`) is a workflow
+        edit the loop does not make.
 - [ ] Owner: rehearse a restore on a fresh server (or a fresh VM) with the runbook's steps and
-      a real `.env`, then tick the story's "restore rehearsal on a fresh server".
+      a real `.env`, then tick the story's "restore rehearsal on a fresh server". Until then
+      the compose/TimescaleDB restore path (the default) is untested against TimescaleDB: the
+      script now restores an empty target without `--clean` (TimescaleDB's documented sequence);
+      rehearse it against the pinned `timescale/timescaledb` image.
 - [x] **Code review of 17 Dec 2026, part B (on top of this spec)** — the findings in spec
       051's own text and code: V5.2.1 is `partly` (the 50 MiB file check runs after the
       multipart is spooled; at most 51 MiB ever reaches disk, G24), body-limit and signing

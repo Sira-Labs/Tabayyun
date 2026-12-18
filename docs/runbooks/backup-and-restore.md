@@ -79,7 +79,15 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
    - refuses a target that already has tables in `public` (**exit 2**, `target database is not
      empty`) unless `--force`: with `--force`, `pg_restore --clean` drops and recreates the
      objects the dump contains; objects created after the backup stay, so restore into an
-     empty database for an exact copy,
+     empty database for an exact copy. Without `--force` (an empty target) the restore runs
+     without `--clean`: there is nothing to drop, and on a TimescaleDB database it keeps the
+     extension and the pre-restore state TimescaleDB's restore sequence sets up,
+   - checks that `--cache` names an existing file (**exit 1**, `cache archive not found`)
+     before touching the database,
+   - when `SHA256SUMS-<stamp>` sits beside a `tabayyun-<stamp>.dump` (as `backup.sh` writes
+     it), verifies the dump against it (`sha256sum -c --ignore-missing`) and exits 1 with
+     `checksum mismatch` before anything is restored — a truncated dump would pass
+     `pg_restore --list`,
    - checks the dump with `pg_restore --list` before touching the target (**exit 1**, `dump is
      not readable`),
    - creates the `tabayyun_app` role when it is missing (`NOLOGIN NOSUPERUSER NOBYPASSRLS`, as
@@ -95,7 +103,8 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
      that merely has the extension installed skips these calls; a TimescaleDB dump onto a
      server without the extension exits 1 naming it. One connection, no `pg_restore -j`, as
      TimescaleDB's restore documentation requires,
-   - runs `pg_restore -U tabayyun -d tabayyun --clean --if-exists --exit-on-error`,
+   - runs `pg_restore -U tabayyun -d tabayyun --exit-on-error` (plus `--clean --if-exists`
+     only with `--force`),
    - extracts the cache archive into `/data/cache` (`docker compose run --rm --no-deps -T
      --entrypoint tar api -C /data/cache -xzf -`),
    - prints `schema revision: <version_num>` (the dump's `alembic_version`),

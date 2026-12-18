@@ -29,11 +29,11 @@ published release; 0.1.0 was never pushed to GHCR), `values.yaml`, `README.md`, 
 | Template | What it renders |
 |---|---|
 | `deployment-api.yaml` | the api Deployment: image `api.repository:api.tag` or `@api.digest`, env from the ConfigMap and the Secret, `GET /healthz` probes (a `startupProbe` covers the migration before liveness starts), `migrate` runs in the entrypoint as in compose; only the api gets `TABAYYUN_MIGRATION_DATABASE_URL` and `TABAYYUN_MIGRATION_DATABASE_PASSWORD` (Secret key `POSTGRES_PASSWORD`). The database URLs carry no password: `TABAYYUN_DATABASE_PASSWORD` (key `TABAYYUN_APP_DB_PASSWORD`) and `TABAYYUN_MIGRATION_DATABASE_PASSWORD` carry the raw Secret values and the app percent-encodes them into the URLs at runtime (Kubernetes does not encode `$(VAR)`, so a password with `@` would break a rendered URL) |
-| `deployment-worker.yaml` | the worker Deployment: same image, `TABAYYUN_ROLE=worker`, `TABAYYUN_WORKER_QUEUES` without `plugins`, `TABAYYUN_DATABASE_URL`/`TABAYYUN_DATABASE_PASSWORD` only; the other Secret settings arrive as named `secretKeyRef` entries (optional), never `envFrom` (the Secret also holds the owner URL and the database passwords) |
+| `deployment-worker.yaml` | the worker Deployment: same image, `TABAYYUN_ROLE=worker`, `TABAYYUN_WORKER_QUEUES` without `plugins`, `TABAYYUN_DATABASE_URL`/`TABAYYUN_DATABASE_PASSWORD` only; every other `Settings` field the worker may read arrives as a named `secretKeyRef` entry (optional) from the Secret — including `TABAYYUN_PUBLIC_URL`, `TABAYYUN_TIMESCALE` and `TABAYYUN_MASTER_KEY_PREVIOUS` — never `envFrom` (the Secret also holds the owner URL and the database passwords); a test pins the list against the `Settings` fields |
 | `deployment-plugin-worker.yaml` | only with `pluginWorker.enabled`: the `plugins` queue, memory/CPU limits from values (`pluginWorker.memory`/`.cpus`; Kubernetes has no per-pod pid limit, the cluster's kubelet `podPidsLimit` applies), the plugin volume read-only; same named Secret imports as the worker |
 | `deployment-web.yaml`, `service-web.yaml`, `service-api.yaml` | the web Deployment and Service (ports 80 and 443; `TABAYYUN_API_UPSTREAM` = `<fullname>-api:8000`), `TABAYYUN_DOMAIN` from values (Caddy's automatic TLS on 443), `TABAYYUN_TRUSTED_PROXIES` only when set (unset, Caddy trusts the private ranges), and the cluster-internal api Service (port 8000) |
 | `statefulset-postgres.yaml`, `service-postgres.yaml` | only with `postgres.enabled`: the database of compose (same pinned image, resolved by the test below), one replica, a `volumeClaimTemplates` of `postgres.storage`, password from the Secret key `POSTGRES_PASSWORD` |
-| `configmap.yaml` | the non-secret environment: `TABAYYUN_ENV=prod`, `TABAYYUN_TIMESCALE`, `TABAYYUN_FILE_SOURCES_ROOT`, `TABAYYUN_PUBLISH_ROOT`, the domain, the public URL |
+| `configmap.yaml` | the non-secret environment only: `TABAYYUN_ENV=prod`, `TABAYYUN_TRUSTED_PROXIES`. Every other deployment setting (`TABAYYUN_TIMESCALE`, `TABAYYUN_PUBLIC_URL`, ...) comes from the Secret alone — the api through `envFrom`, the workers through the named imports — so one source per key, and api and worker cannot disagree. `TABAYYUN_FILE_SOURCES_ROOT`, `TABAYYUN_PUBLISH_ROOT`, `TABAYYUN_DOMAIN` and `TABAYYUN_PLUGIN_DIR` are container `env` entries of the deployment that needs them |
 | `ingress.yaml` | only with `ingress.enabled`: host, class, TLS secret name; path `/` to the web Service |
 | `_helpers.tpl`, `NOTES.txt` | names, labels, and the next steps printed by `helm install` |
 
@@ -220,21 +220,30 @@ arguments and answers `pull`, `image inspect`, `save`, `load`, `compose …`.
   `test_bundle_tags_mirror_references_under_the_canonical_name`.
 - `test_install_check_names_a_changed_file`, `test_install_check_rejects_a_short_checksum_file`,
   `test_install_refuses_an_image_with_another_id`, `test_install_tags_a_reference_lost_by_load`,
-  `test_install_load_only_does_not_start`, `test_install_waits_and_times_out`.
-- `test_backup_writes_dump_cache_and_sums`, `test_backup_failed_dump_leaves_no_file`.
+  `test_install_load_only_does_not_start`, `test_install_waits_and_times_out`,
+  `test_install_refuses_another_image_reference_in_the_env_file`,
+  `test_install_accepts_the_bundle_image_reference_in_the_env_file`.
+- `test_backup_writes_dump_cache_and_sums`, `test_backup_failed_dump_leaves_no_file`,
+  `test_backup_stops_at_once_when_the_output_folder_is_unwritable` (skipped as root).
 - `test_restore_refuses_non_empty_target`, `test_restore_forces_over_non_empty`,
   `test_restore_refuses_broken_dump`, `test_restore_prints_schema_revision`,
   `test_restore_runs_timescaledb_pre_and_post_restore`,
-  `test_restore_calls_post_restore_after_a_failed_restore`.
+  `test_restore_calls_post_restore_after_a_failed_restore`,
+  `test_restore_refuses_a_dump_that_fails_its_checksum_file`,
+  `test_restore_accepts_a_dump_that_matches_its_checksum_file`,
+  `test_restore_refuses_a_missing_cache_archive_before_restoring`; the empty-target restore runs
+  `pg_restore` without `--clean`, only `--force` adds it.
 
 Unit (`api/tests/test_helm_chart.py`): reads `values.yaml`, `templates/` and
 `deploy/compose.yaml`; runs `helm lint` and `helm template` when `helm` is on `PATH`
-(`pytest.mark.skipif`). Without helm on `PATH` seven Helm-gated tests are skipped while three
+(`pytest.mark.skipif`). Without helm on `PATH` eight Helm-gated tests are skipped while three
 file checks still run (`test_chart_files_exist`, `test_database_image_matches_compose`,
 `test_chart_has_no_secret_template_or_credentials`); CI does not install helm, so the render
 checks run only on a machine that has it.
 - Helm-gated: `test_chart_lints`, `test_chart_requires_existing_secret`,
-  `test_chart_renders_the_default_stack`, `test_chart_renders_the_plugin_worker_when_enabled`,
+  `test_chart_renders_the_default_stack`, `test_worker_imports_every_setting_it_may_read` (the
+  worker's named Secret imports cover every `Settings` field the worker may read),
+  `test_chart_renders_the_plugin_worker_when_enabled`,
   `test_chart_without_the_bundled_database_reads_the_urls_from_the_secret`,
   `test_chart_renders_the_ingress_only_when_enabled`, `test_chart_digest_wins_over_tag`.
 

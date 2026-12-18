@@ -144,6 +144,10 @@ def test_chart_renders_the_default_stack() -> None:
     assert "TABAYYUN_MIGRATION_DATABASE_URL" not in worker
     assert "TABAYYUN_MIGRATION_DATABASE_PASSWORD" not in worker
     assert "TABAYYUN_DATABASE_URL" in worker
+    # One source per setting: the ConfigMap carries only ENV and the proxy list; PUBLIC_URL
+    # and TIMESCALE come from the Secret for api and worker alike.
+    config = by_name(rendered, "-config", "ConfigMap")
+    assert config["data"] == {"TABAYYUN_ENV": "prod", "TABAYYUN_TRUSTED_PROXIES": ""}
     # Workers import named Secret keys, never envFrom: the Secret also holds the owner's URL
     # and the database passwords.
     assert "POSTGRES_PASSWORD" not in worker
@@ -189,6 +193,49 @@ def test_chart_renders_the_default_stack() -> None:
     assert pg_env["PGDATA"]["value"] == "/var/lib/postgresql/data/pgdata"
     assert postgres["readinessProbe"]["exec"]["command"][:3] == ["pg_isready", "-h", "127.0.0.1"]
     assert stateful["spec"]["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"] == "20Gi"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_worker_imports_every_setting_it_may_read() -> None:
+    """The worker's named Secret imports stay in step with `Settings`: a field the api gets
+    through envFrom but the worker does not (PUBLIC_URL, MASTER_KEY_PREVIOUS, ...) silently
+    differs between the two, so a new setting cannot be forgotten here."""
+    from tabayyun.settings import Settings
+
+    # Fields the chart sets itself, that belong to the api alone (the owner's migration URL,
+    # the live event streams, the passkey freshness), or that only tests and the image build
+    # use. Every other field must reach the worker.
+    api_only = {
+        "env",
+        "commit",
+        "database_url",
+        "database_password",
+        "migration_database_url",
+        "migration_database_password",
+        "inline_jobs",
+        "events_max_streams",
+        "events_heartbeat_s",
+        "events_max_age_s",
+        "test_database_url",
+        "passkey_fresh",
+        "file_sources_root",
+        "publish_root",
+        "plugin_dir",
+        "worker_queues",
+    }
+    worker = env_of(docs(render()), "-worker")
+    missing = sorted(
+        f"TABAYYUN_{name.upper()}"
+        for name in Settings.model_fields
+        if name not in api_only and f"TABAYYUN_{name.upper()}" not in worker
+    )
+    assert missing == []
+    for key in ("TABAYYUN_PUBLIC_URL", "TABAYYUN_TIMESCALE", "TABAYYUN_MASTER_KEY_PREVIOUS"):
+        assert worker[key]["valueFrom"]["secretKeyRef"] == {
+            "name": "tabayyun-env",
+            "key": key,
+            "optional": True,
+        }
 
 
 @pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")

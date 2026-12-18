@@ -215,7 +215,12 @@ class Shim:
         return [json.loads(line) for line in self.log_path.read_text().splitlines()]
 
     def run(
-        self, script: Path, *args: str, cwd: Path | None = None, **env: str
+        self,
+        script: Path,
+        *args: str,
+        cwd: Path | None = None,
+        timeout: float = 60,
+        **env: str,
     ) -> subprocess.CompletedProcess[str]:
         full_env = dict(os.environ)
         full_env.update(
@@ -231,7 +236,12 @@ class Shim:
         )
         full_env.update(env)
         return subprocess.run(
-            [str(script), *args], cwd=cwd or self.tmp_path, env=full_env, capture_output=True, text=True
+            [str(script), *args],
+            cwd=cwd or self.tmp_path,
+            env=full_env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
         )
 
 
@@ -410,6 +420,26 @@ def test_install_still_refuses_a_different_tag_with_a_comment(shim: Shim) -> Non
     assert "TABAYYUN_TAG=latest" in result.stderr
 
 
+def test_install_refuses_another_image_reference_in_the_env_file(shim: Shim) -> None:
+    """compose prefers TABAYYUN_API_IMAGE over the tag: a foreign reference is refused early."""
+    out = bundle(shim)
+    other = f"ghcr.io/sira-labs/tabayyun-api@sha256:{'f' * 64}"
+    (out / ".env").write_text(f"TABAYYUN_API_IMAGE={other}\n")
+    result = shim.run(out / "install.sh", "--load-only")
+    assert result.returncode == 1
+    assert f"TABAYYUN_API_IMAGE={other}" in result.stderr
+    assert f"bundle carries {API}" in result.stderr
+    assert not [c for c in shim.calls() if c[0] in ("load", "compose")]
+
+
+def test_install_accepts_the_bundle_image_reference_in_the_env_file(shim: Shim) -> None:
+    out = bundle(shim)
+    (out / ".env").write_text(f"TABAYYUN_API_IMAGE={API}\nTABAYYUN_WEB_IMAGE='{WEB}' # same as the bundle\n")
+    result = shim.run(out / "install.sh", "--load-only")
+    assert result.returncode == 0, result.stderr
+    assert "images loaded" in result.stdout
+
+
 def test_install_refuses_an_image_with_another_id(shim: Shim) -> None:
     out = bundle(shim)
     images = image_state()
@@ -542,6 +572,21 @@ def test_backup_failed_dump_leaves_no_file(shim: Shim) -> None:
     assert not list(out.glob("*.tmp"))
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can create directories in a read-only folder")
+def test_backup_stops_at_once_when_the_output_folder_is_unwritable(shim: Shim) -> None:
+    """Only a taken stamp is retried: an unwritable --out exits 1 instead of spinning."""
+    out = shim.tmp_path / "ro"
+    out.mkdir()
+    out.chmod(0o500)
+    try:
+        result = shim.run(BACKUP / "backup.sh", "--out", str(out), "--file", str(COMPOSE), timeout=15)
+    finally:
+        out.chmod(0o700)
+    assert result.returncode == 1
+    assert "cannot write to" in result.stderr
+    assert not [c for c in shim.calls() if "pg_dump" in c]
+
+
 # --- restore.sh ----------------------------------------------------------------------------------
 
 
@@ -588,10 +633,11 @@ def test_restore_of_an_empty_target_prints_the_revision_and_starts(shim: Shim) -
     assert calls[0] == ["compose", "-f", str(COMPOSE), "up", "-d", "postgres"]
     assert any("pg_isready" in c and "-h" in c and "127.0.0.1" in c for c in calls)
     assert ["compose", "-f", str(COMPOSE), "up", "-d"] in calls
-    assert any(
-        "pg_restore" in c and "--list" not in c and {"--clean", "--if-exists", "--exit-on-error"} <= set(c)
-        for c in calls
-    )
+    restores = [c for c in calls if "pg_restore" in c and "--list" not in c]
+    # An empty target has nothing to drop: no --clean (TimescaleDB's restore sequence does not
+    # call for it either). --force adds it, tested above.
+    assert restores and all({"--clean", "--if-exists"} & set(c) == set() for c in restores)
+    assert any("--exit-on-error" in c for c in restores)
     role_calls = [i for i, c in enumerate(calls) if "psql" in c and "CREATE ROLE tabayyun_app" in c[-1]]
     restore_calls = [i for i, c in enumerate(calls) if "pg_restore" in c and "--list" not in c]
     assert role_calls and restore_calls and role_calls[0] < restore_calls[0]
@@ -693,6 +739,48 @@ def test_restore_missing_dump_is_an_error(shim: Shim) -> None:
     result = shim.run(BACKUP / "restore.sh", "--dump", str(shim.tmp_path / "missing.dump"))
     assert result.returncode == 1
     assert "dump not found" in result.stderr
+
+
+def test_restore_refuses_a_dump_that_fails_its_checksum_file(shim: Shim) -> None:
+    """backup.sh leaves SHA256SUMS-<stamp> beside the dump: a mismatch stops before anything
+    is restored (a truncated dump passes pg_restore --list)."""
+    out = shim.tmp_path / "backup"
+    out.mkdir()
+    dump = write_dump(out / "tabayyun-20260101T000000Z.dump")
+    digest = hashlib.sha256(b"another dump\n").hexdigest()
+    (out / "SHA256SUMS-20260101T000000Z").write_text(f"{digest}  {dump.name}\n")
+    result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE))
+    assert result.returncode == 1
+    assert "checksum mismatch" in result.stderr
+    assert shim.calls() == []
+
+
+def test_restore_accepts_a_dump_that_matches_its_checksum_file(shim: Shim) -> None:
+    out = shim.tmp_path / "backup"
+    out.mkdir()
+    dump = write_dump(out / "tabayyun-20260101T000000Z.dump")
+    digest = hashlib.sha256(dump.read_bytes()).hexdigest()
+    (out / "SHA256SUMS-20260101T000000Z").write_text(f"{digest}  {dump.name}\n")
+    result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE))
+    assert result.returncode == 0, result.stderr
+    assert "schema revision: 0029" in result.stdout
+
+
+def test_restore_refuses_a_missing_cache_archive_before_restoring(shim: Shim) -> None:
+    """A typo in --cache must not restore the database first and exit 1 afterwards."""
+    dump = write_dump(shim.tmp_path / "a.dump")
+    result = shim.run(
+        BACKUP / "restore.sh",
+        "--dump",
+        str(dump),
+        "--cache",
+        str(shim.tmp_path / "nope.tar.gz"),
+        "--file",
+        str(COMPOSE),
+    )
+    assert result.returncode == 1
+    assert "cache archive not found" in result.stderr
+    assert shim.calls() == []
 
 
 def test_scripts_pass_bash_syntax_check() -> None:
