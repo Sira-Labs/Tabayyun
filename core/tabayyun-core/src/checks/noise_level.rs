@@ -8,7 +8,8 @@
 //! finding (ADR-0011).
 
 use super::{
-    baseline, episodes, metric, segments, unusual_among, usable_pairs, Check, CheckContext, CheckOutput,
+    baseline_within_limits, episodes, mask_outside_physical_limits, metric, segments, unusual_among,
+    usable_pairs, Check, CheckContext, CheckOutput,
 };
 use crate::error::Result;
 use crate::finding::{Dimension, Finding, Severity, Window};
@@ -64,8 +65,10 @@ impl Check for NoiseLevel {
 
     fn run(&self, frame: &SeriesFrame, ctx: &CheckContext) -> Result<CheckOutput> {
         let mut out = CheckOutput::default();
-        let (f, _) = frame.normalized();
-        let (profile, source) = baseline(ctx, &f);
+        let (mut f, _) = frame.normalized();
+        // Values outside the physical limits are tby.physical_range's findings (spec 054).
+        let masked = mask_outside_physical_limits(&mut f);
+        let (profile, source) = baseline_within_limits(ctx, &f);
         let Some(base) = profile.noise_mad.filter(|s| *s > 0.0) else { return Ok(out) };
         let gap_cut = profile.expected_interval_ns.map(|i| i.saturating_mul(3)).unwrap_or(i64::MAX);
         // Per segment: index, window, segment sigma, ratio.
@@ -102,7 +105,8 @@ impl Check for NoiseLevel {
                     format!("Signal is suspiciously smooth throughout: noise {median_ratio:.2}× the usual ({} segments; baseline {base:.4})", stats.len())
                 },
                 serde_json::json!({"whole_window": true, "segments": stats.len(), "median_ratio": median_ratio, "baseline_sigma": base,
-                    "direction": if noisier { "noisier" } else { "smoother" }, "baseline": source}),
+                    "direction": if noisier { "noisier" } else { "smoother" }, "baseline": source,
+                    "outside_physical_limits": masked}),
             ));
         }
         let mut noisier: Vec<(usize, Window, (f64, f64))> = Vec::new();
@@ -140,7 +144,8 @@ impl Check for NoiseLevel {
                     },
                     serde_json::json!({"whole_window": false, "segments": segs.len(), "segment_sigma": sigma, "baseline_sigma": base, "ratio": ratio,
                         "ratio_per_segment": segs.iter().map(|s| s.1).collect::<Vec<_>>(),
-                        "direction": if is_noisier { "noisier" } else { "smoother" }, "baseline": source}),
+                        "direction": if is_noisier { "noisier" } else { "smoother" }, "baseline": source,
+                        "outside_physical_limits": masked}),
                 ));
             }
         }
@@ -153,6 +158,34 @@ mod tests {
     use super::*;
     use crate::checks::testutil::*;
     use crate::synth::Rng;
+
+    /// Sentinels (-9999 below `physical_min`) on every other sample for half a day make the
+    /// differences huge; they are `tby.physical_range`'s findings and skipped here (spec 054).
+    fn with_sentinels(limits: bool) -> SeriesFrame {
+        let mut f = base(10 * 1440);
+        for k in 0..360 {
+            f.values[4 * 1440 + 2 * k] = -9999.0;
+        }
+        if limits {
+            f.meta.physical_min = Some(-50.0);
+        }
+        f
+    }
+
+    #[test]
+    fn values_outside_the_physical_limits_are_skipped() {
+        let f = with_sentinels(false);
+        let c = ctx(&f).with_profile(crate::Profile::compute(&f));
+        assert!(
+            !ids(&NoiseLevel::default().run(&f, &c).unwrap(), ID).is_empty(),
+            "control: sentinels are noise"
+        );
+        let f = with_sentinels(true);
+        for c in [ctx(&f).with_profile(crate::Profile::compute(&f)), ctx(&f)] {
+            let out = NoiseLevel::default().run(&f, &c).unwrap();
+            assert!(ids(&out, ID).is_empty(), "{:?}", out.findings);
+        }
+    }
 
     #[test]
     fn mostly_null_day_is_not_judged() {

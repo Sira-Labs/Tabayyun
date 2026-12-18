@@ -81,6 +81,11 @@ All notable changes to this project are documented here. The format follows
   a plugin check whose parameters the worker's manifest refuses for one series is skipped
   for that series only.
 
+### Fixed
+- `tby.distribution_drift` and `tby.noise_level` skip values outside a series' physical
+  limits, in the segments and in the baseline (spec 054): fault codes like -9999 are
+  `tby.physical_range`'s findings and made every day of Jena's wind speed look drifted.
+
 ## [0.6.0] - 2026-12-08
 
 Sprint 12: sharing and the energy pack. Results can be shared with people, teams or by a link

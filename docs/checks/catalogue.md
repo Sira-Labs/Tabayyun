@@ -255,7 +255,8 @@ Profiles are versioned and stored; findings link to the profile they used.
 - **Params:** `high` 2.0; `low` 0.3; `segment_ns` 1 d; `min_samples` 50;
   `min_segments_relative` 8; `unusual_sigmas` 3.0.
 - **Evidence:** segments in the episode, most extreme segment sigma and ratio, per-segment
-  ratios, direction, `whole_window` flag.
+  ratios, direction, `whole_window` flag, `outside_physical_limits`.
+- **Values outside the physical limits** are skipped as in check 19 (spec 054).
 - **Sources:** Timeseer variance drift; compression research (arXiv 2510.26868).
 
 ### 16. `tby.resolution_loss` — Quantization / precision drop
@@ -298,7 +299,11 @@ Profiles are versioned and stored; findings link to the profile they used.
 - **Params:** `psi_warn` 0.1, `psi_alert` 0.25, `wasserstein_alert` 0.1, `segment_ns` 1 d,
   `min_samples` 100, `min_segments_relative` 8, `unusual_sigmas` 3.0.
 - **Evidence:** segments in the episode, max and per-segment PSI and Wasserstein,
-  `whole_window` flag (with median PSI, Wasserstein and score), baseline source.
+  `whole_window` flag (with median PSI, Wasserstein and score), baseline source,
+  `outside_physical_limits`.
+- **Values outside the physical limits** (fault codes like -9999) are skipped, both in the
+  segments and in the baseline: they are check 9's findings (spec 054). A run profile that
+  holds them is replaced by the masked series' own profile (`baseline: self_within_limits`).
 - **Sources:** Evidently defaults; PSI literature; DQSOps drift-aware re-baselining.
 
 ### 20. `tby.changepoint` — Abrupt regime change
