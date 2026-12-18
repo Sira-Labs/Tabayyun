@@ -6,7 +6,7 @@ import { suiteErrors, suitePatch } from "../suites";
 import { ApiError } from "../api";
 import { json, renderApp, stubFetch } from "./helpers";
 import { asRole } from "./sourcesFake";
-import { CATALOGUE, DATASETS, DATASET_ID, SUITE_ID, bodyOf, suite } from "./suitesFake";
+import { CATALOGUE, DATASETS, DATASET_ID, SUITE_ID, VEE_PRESETS, bodyOf, suite } from "./suitesFake";
 
 type Sent = { method: string; url: string; body: unknown };
 
@@ -17,6 +17,7 @@ function backend(answer: (sent: Sent) => unknown = () => json(suite(), 201), sto
     const method = init?.method ?? "GET";
     if (url === "/api/checks/catalogue") return CATALOGUE;
     if (url === "/api/datasets?limit=100") return DATASETS;
+    if (url === "/api/suites/presets") return VEE_PRESETS;
     if (method !== "GET") {
       const write = { method, url, body: bodyOf(init) };
       sent.push(write);
@@ -188,6 +189,7 @@ describe("suites.form (new)", () => {
     stubFetch((url) => {
       if (url === "/api/checks/catalogue") return CATALOGUE;
       if (url === "/api/datasets?limit=100") return { items: [], next_cursor: null };
+      if (url === "/api/suites/presets") return VEE_PRESETS;
       throw new Error(`unexpected ${url}`);
     }, asRole("editor"));
     const first = renderApp("/suites/new");
@@ -379,5 +381,98 @@ describe("suite form logic", () => {
       fields: { checks: "at least one; 1.id: unknown check" },
       other: "colour: extra field",
     });
+  });
+});
+
+describe("suites.form (rule presets, spec 056)", () => {
+  it("fills the checks from a preset, replaces it with another and clears it with None", async () => {
+    stubFetch(backend().route, asRole("editor"));
+    const user = userEvent.setup();
+    renderApp("/suites/new");
+    const select = (await screen.findByLabelText("Rule preset")) as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      "None — check defaults",
+      "UBP — NAESB UBP (Unbundled Metering) §1.4–1.5",
+      "Elexon weekly — Elexon BSCP502 App. 4.1.5 (mini-MAR, weekly)",
+    ]);
+    // Without a preset the inputs hold nothing: an empty parameter is the check's default.
+    expect((group("spike").getByLabelText("spike: threshold") as HTMLInputElement).value).toBe("");
+    expect(screen.queryByRole("list", { name: "Preset values" })).toBeNull();
+
+    await user.selectOptions(select, "ubp");
+    expect((group("spike").getByLabelText("spike: threshold") as HTMLInputElement).value).toBe("6");
+    expect((group("spike").getByLabelText("spike: two_sided") as HTMLInputElement).checked).toBe(false);
+    expect((group("range").getByLabelText("range: max") as HTMLInputElement).value).toBe("25");
+    expect((group("range").getByLabelText("range: mode") as HTMLInputElement).value).toBe("operational");
+    expect((group("drift").getByLabelText("drift: tolerance") as HTMLInputElement).value).toBe("0.05");
+    expect(
+      screen.getByText("The sum within 2 meter multipliers, daily usage within 25 % of the year before."),
+    ).toBeTruthy();
+    // Every applied value with its citation; a check or parameter the catalogue lacks is left out.
+    const values = screen.getByRole("list", { name: "Preset values" });
+    expect(values.textContent).toContain("spike threshold 6 — UBP §1.4.3");
+    expect(values.textContent).toContain("spike two_sided false — UBP §1.4.3");
+    expect(values.textContent).toContain("range max 25 — UBP §1.5.1");
+    expect(values.textContent).toContain("drift tolerance 0.05 — UBP §1.4.5");
+    expect(values.textContent).not.toContain("nope");
+    expect(values.textContent).not.toContain("gone");
+
+    // Another preset starts again from the defaults: no value of UBP stays behind.
+    await user.selectOptions(select, "elexon-weekly");
+    expect((group("spike").getByLabelText("spike: threshold") as HTMLInputElement).value).toBe("8");
+    expect((group("spike").getByLabelText("spike: two_sided") as HTMLInputElement).checked).toBe(true);
+    expect((group("range").getByLabelText("range: max") as HTMLInputElement).value).toBe("");
+    expect((group("range").getByLabelText("range: mode") as HTMLInputElement).value).toBe("");
+    expect((group("drift").getByLabelText("drift: tolerance") as HTMLInputElement).value).toBe("");
+    expect(screen.getByRole("list", { name: "Preset values" }).textContent).toContain(
+      "spike threshold 8 — BSCP502 App. 4.1.5",
+    );
+
+    // Back to UBP, then to None: every input is back at the default (empty).
+    await user.selectOptions(select, "ubp");
+    await user.selectOptions(select, "");
+    expect((group("spike").getByLabelText("spike: threshold") as HTMLInputElement).value).toBe("");
+    expect((group("range").getByLabelText("range: max") as HTMLInputElement).value).toBe("");
+    expect((group("drift").getByLabelText("drift: tolerance") as HTMLInputElement).value).toBe("");
+    expect(screen.queryByRole("list", { name: "Preset values" })).toBeNull();
+  });
+
+  it("creates a suite with a preset's values as ordinary overrides, edits kept", async () => {
+    const { route, sent } = backend();
+    stubFetch(route, asRole("editor"));
+    const user = userEvent.setup();
+    renderApp("/suites/new");
+    await user.type(await screen.findByLabelText("Name"), "Meters");
+    await user.selectOptions(screen.getByLabelText("Dataset"), DATASET_ID);
+    await user.selectOptions(screen.getByLabelText("Rule preset"), "ubp");
+    // A value changed after choosing the preset is what the suite stores.
+    const threshold = group("spike").getByLabelText("spike: threshold");
+    await user.clear(threshold);
+    await user.type(threshold, "7");
+    await user.click(screen.getByRole("button", { name: "Create suite" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
+      method: "POST",
+      url: "/api/suites",
+      body: {
+        name: "Meters",
+        dataset_id: DATASET_ID,
+        schedule: null,
+        enabled: true,
+        checks: [
+          { id: "spike", enabled: true, params: { threshold: 7, two_sided: false } },
+          { id: "range", enabled: true, params: { max: 25, mode: "operational" } },
+          { id: "drift", enabled: true, params: { tolerance: 0.05 } },
+        ],
+      },
+    });
+  });
+
+  it("has no preset select on an existing suite", async () => {
+    stubFetch(backend().route, asRole("editor"));
+    renderApp(`/suites/${SUITE_ID}/edit`);
+    await screen.findByLabelText("Name");
+    expect(screen.queryByLabelText("Rule preset")).toBeNull();
+    expect(screen.queryByRole("list", { name: "Preset values" })).toBeNull();
   });
 });

@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
 import { suitesApi } from "../../suites";
-import { FormDataStatus, SuiteForm, useSuiteFormData } from "./SuiteForm";
+import { FormDataStatus, SuiteForm, usePresetList, useSuiteFormData } from "./SuiteForm";
 
 /** `/suites/new`: create a suite (editors, spec 027); then its page. */
 export function SuiteNew() {
@@ -10,6 +10,7 @@ export function SuiteNew() {
   const navigate = useNavigate();
   const client = useQueryClient();
   const data = useSuiteFormData();
+  const presets = usePresetList();
   const create = useMutation({
     mutationFn: suitesApi.create,
     onSuccess: (suite) => {
@@ -26,11 +27,12 @@ export function SuiteNew() {
       <h1 id="new-suite-heading" className="text-lg font-semibold">
         New suite
       </h1>
-      <FormDataStatus data={data} />
-      {data.catalogue.data && data.datasets.data && (
+      <FormDataStatus data={data} presets={presets} />
+      {data.catalogue.data && data.datasets.data && presets.data && (
         <SuiteForm
           catalogue={data.catalogue.data}
           datasets={data.datasets.data.items}
+          presets={presets.data.items}
           submitLabel="Create suite"
           pending={create.isPending}
           error={create.error}

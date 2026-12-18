@@ -106,3 +106,39 @@ export function suite(overrides: Partial<Suite> = {}): Suite {
 
 /** The body of a request, parsed. */
 export const bodyOf = (init?: RequestInit): unknown => (init?.body ? JSON.parse(String(init.body)) : null);
+
+/** The VEE rule presets (spec 056) as `GET /api/suites/presets` returns them: their checks
+ * and parameters are those of the fake catalogue (and one of each that the catalogue lacks). */
+export const VEE_PRESETS = {
+  items: [
+    {
+      id: "ubp",
+      name: "UBP",
+      standard: "NAESB UBP (Unbundled Metering) §1.4–1.5",
+      summary: "The sum within 2 meter multipliers, daily usage within 25 % of the year before.",
+      checks: [
+        {
+          id: "spike",
+          params: { threshold: 6, two_sided: false, nope: 1 },
+          sources: { threshold: "UBP §1.4.3", two_sided: "UBP §1.4.3", nope: "UBP §1.4.3" },
+        },
+        {
+          id: "range",
+          params: { max: 25, mode: "operational" },
+          sources: { max: "UBP §1.5.1", mode: "UBP §1.5.1" },
+        },
+        { id: "drift", params: { tolerance: 0.05 }, sources: { tolerance: "UBP §1.4.5" } },
+        { id: "gone", params: { x: 1 }, sources: { x: "UBP §9.9" } },
+      ],
+    },
+    {
+      id: "elexon-weekly",
+      name: "Elexon weekly",
+      standard: "Elexon BSCP502 App. 4.1.5 (mini-MAR, weekly)",
+      summary: "A weekly register reconciliation within 0.7 % of the register's advance.",
+      checks: [
+        { id: "spike", params: { threshold: 8 }, sources: { threshold: "BSCP502 App. 4.1.5" } },
+      ],
+    },
+  ],
+};
