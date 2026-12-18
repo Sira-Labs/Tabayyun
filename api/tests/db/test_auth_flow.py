@@ -14,6 +14,7 @@ from fastapi import Depends
 from httpx import ASGITransport, AsyncClient
 from joserfc.jwk import RSAKey
 from sqlalchemy import create_engine, text
+from structlog.testing import capture_logs
 
 from fake_idp import CLIENT_SECRET, ISSUER, FakeIdp, unsigned
 from tabayyun.auth import SESSION_COOKIE, OidcClient, require_recent_passkey
@@ -339,6 +340,22 @@ async def test_a_new_sign_in_ends_the_browsers_previous_session(env):
         c.cookies.set(SESSION_COOKIE, "not-a-session", domain=urlsplit(PUBLIC).hostname)
         await sign_in(env, c, "google")
         assert (await c.get("/api/auth/me")).status_code == 200
+
+
+async def test_replacing_a_session_logs_the_user_whose_session_ended(env):
+    """Spec 051: on a shared browser the session a sign-in replaces can belong to another
+    user; the log names that user, not the one signing in."""
+    async with browser(env.app) as c:
+        await sign_in(env, c, "google", email=OTHER)
+        other_id = sql(env, "SELECT id FROM users WHERE email = :e", e=OTHER)[0][0]
+        with capture_logs() as logs:
+            await sign_in(env, c, "google", email=ADMIN)
+        admin_id = sql(env, "SELECT id FROM users WHERE email = :e", e=ADMIN)[0][0]
+    revoked = [
+        row for row in logs if row["event"] == "auth.session_revoked" and row.get("reason") == "replaced"
+    ]
+    assert len(revoked) == 1, logs
+    assert revoked[0]["user_id"] == str(other_id) != str(admin_id)
 
 
 async def test_logout_revokes_and_returns_end_session(env):

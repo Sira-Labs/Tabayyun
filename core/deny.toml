@@ -13,13 +13,22 @@ targets = [
 
 [advisories]
 # The RustSec advisory database. A vulnerability, an unsound or an unmaintained crate fails the
-# check, and a yanked one warns. An accepted advisory goes here with its reason and a review
-# date, never silently (as for `cargo audit`, spec 015).
+# check, and a yanked one warns. `unmaintained = "all"` also covers the dependencies of
+# dependencies (the default, "workspace", only judges our direct ones, so cargo audit reported
+# three unmaintained crates that cargo deny did not see). An accepted advisory goes here with
+# its reason and a review date, never silently (as for `cargo audit`, spec 015).
+unmaintained = "all"
 ignore = [
     # chrono is marked unmaintained (no vulnerability). Arrow 59, pyo3's chrono-tz feature and
     # object_store depend on it, so it cannot leave the tree before they do; our own use (the
     # CLI, the cache layout, one check) moves with them. Review by 2027-03-31.
     { id = "RUSTSEC-2026-0543", reason = "unmaintained, no vulnerability; required by arrow 59, chrono-tz and object_store; review by 2027-03-31" },
+    # chrono-tz is unmaintained with chrono (RUSTSEC-2026-0555, no vulnerability); arrow-array
+    # 59 pulls it in. Review with chrono, by 2027-03-31.
+    { id = "RUSTSEC-2026-0555", reason = "unmaintained, no vulnerability; required by arrow-array 59; review by 2027-03-31" },
+    # humantime wraps chrono and is unmaintained with it (RUSTSEC-2026-0542, no vulnerability);
+    # object_store 0.14 pulls it in. Review with chrono, by 2027-03-31.
+    { id = "RUSTSEC-2026-0542", reason = "unmaintained, no vulnerability; required by object_store 0.14; review by 2027-03-31" },
 ]
 
 [licenses]
