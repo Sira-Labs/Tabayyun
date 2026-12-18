@@ -352,8 +352,19 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Bug found: runs with more than about 9,400 metric points failed with PostgreSQL's
         65,535-parameter limit (eight years of Jena data). `persist_report` now inserts
         metrics in batches of 5,000.
-- [ ] Follow-up: `tby.distribution_drift` and `tby.noise_level` should skip values outside the
+- [x] Follow-up: `tby.distribution_drift` and `tby.noise_level` should skip values outside the
       physical limits, since Jena's -9999 sentinels cause 103 drift findings on wind speed.
+      Done with spec 054 (`docs/specs/054-drift-and-noise-within-physical-limits.md`).
+      - Both checks mask values outside the limits as NaN; the baseline is the run's profile
+        unless that profile holds them, then the masked series' own (`self_within_limits`).
+      - `Profile::compute` is untouched: excluding the values there changes every adaptive
+        check and stored baselines, which needs its own spec.
+      - Not re-run on Jena (network, full data); the owner's staging run below shows the count.
+      - Noise: a masked sample stays as NaN so no difference spans it (CodeRabbit on #165);
+        ordinary NaN and bad-quality gaps are still bridged in segments but not in the
+        baseline — an older mismatch, left for its own change.
+- [ ] Follow-up (spec 054): `level_drift`, `changepoint`, `seasonality_break` and
+      `correlation_break` may have the same sentinel problem; check each on Jena's wind speed.
 - [ ] Follow-up: `tby.correlation_break` is very chatty on ETT's loads (157 findings over two
       years); review its per-segment thresholds against that data.
 - [ ] Owner: run `public.py --url https://tabayyun-stg.siralabs.org` on staging (needs
@@ -532,6 +543,35 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         real `.env` or Keycloak realm.
 - [ ] Owner: rehearse a restore on a fresh server (or a fresh VM) with the runbook's steps and
       a real `.env`, then tick the story's "restore rehearsal on a fresh server".
+- [x] **Spec 052, detection benchmark** (S13-6): `tabayyun bench detect` injects one fault
+      per scenario and measures detection and false positives per check; the table is
+      `docs/detection-benchmark.md` (100 series per scenario, seed 42). 20 of the 21 covered
+      checks meet both bounds (100 % detection, 0 false positives); `tby.spikes` detects
+      100 % and raises a spurious finding on 11 of 100 clean series.
+      - Detection: a finding of the check whose window overlaps the fault's window; a false
+        positive: any finding of the check on a clean series (the clean twin, with its own
+        profile as the baseline).
+      - Covered: the 21 core single-series checks. Not covered, see the follow-ups below:
+        the four domain single-series checks and the seven group checks.
+      - `tby.spikes` at its default `t = 3`: 11 findings over 100 × 2 880 clean samples
+        (0.004 % of samples) but 11 % of series. Its unit test accepts "a small
+        false-positive rate"; decide whether to raise `t` or the scale floor, or count the
+        bound at sample level.
+      - Whole-window findings (`tby.timestamp_integrity`) overlap every mark by
+        construction; the clean half keeps the row honest.
+- [ ] **Detection benchmark, group checks**: scenarios for `tby.correlation_break`,
+      `tby.redundant_disagreement`, `tby.balance_residual`,
+      `energy.metering.register_reconciliation`, `energy.metering.reactive_without_active`,
+      `energy.pv.irradiance_consistency`, `energy.wind.power_curve_outlier` (each needs two
+      or more related series and a group definition).
+- [ ] **Detection benchmark, domain checks**: scenarios for
+      `energy.metering.usage_plausibility` (energy unit, kind not counter),
+      `energy.pv.irradiance_limits`, `energy.pv.time_shift`, `energy.pv.clipping` (PV
+      metadata: W/m² or power unit, latitude and longitude, ac_capacity).
+- [ ] **`tby.spikes` false positives** (from spec 052): 11 of 100 clean 2-day series get a
+      spurious spike at the default `t = 3` (0.004 % of samples). Decide whether to raise `t`
+      or the scale floor, or accept it at sample level; the check's own test calls this a
+      small false-positive rate.
 - [ ] Owner: commission a pen test before the first paying customer (costs money). Blocks the
       baseline's "Pen test". Default assumed: not booked; `docs/security/pentest-prep.md` is
       ready, and staging accounts with a second test org are issued by the owner on request.
