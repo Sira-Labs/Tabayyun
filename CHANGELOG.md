@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **VEE rule presets (spec 056):** a new suite can start from the published thresholds of a
+  metering standard: `ubp`, `aemo`, `elexon-weekly`, `elexon-daily` and `mhhs` set the
+  parameters of the register reconciliation, usage plausibility, reactive-without-active and
+  redundant-disagreement checks, each value with its publication and section
+  (`GET /api/suites/presets`; `POST /api/suites` with `preset`). On `/suites/new` the **Rule
+  preset** select fills the checks and shows every value with its citation. A preset is a
+  template: the suite's checks are its own afterwards.
 - **Security pass 2 (spec 051):** an OWASP ASVS 5.0 Level 2 self-assessment with a verdict
   and evidence per requirement (`docs/security/asvs-l2-self-assessment.md`: of the 204 that
   apply, 136 met, 62 partly, 6 not met), a threat model (`docs/architecture/threat-model.md`)

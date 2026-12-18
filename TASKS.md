@@ -624,6 +624,40 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Web: a navigation that ended after jsdom was gone; the test setup waits for
         rendered routers to come to rest. Not reproduced locally, fixed from the stack.
 
+## Sprint 14 — metering pack and RepairFlows (started 19 Dec 2026; S13-5 and S13-7 still open)
+
+- [x] **Spec 056, VEE rule presets** (S14-1): `GET /api/suites/presets` and `POST /api/suites`
+      with `preset` start a suite from the published thresholds of UBP, AEMO, Elexon (weekly
+      and daily) and MHHS; the new-suite form has a **Rule preset** select that fills the
+      check inputs and shows every value with its citation.
+      - The five presets are one table in `api/src/tabayyun/services/presets.py` (values,
+        citations, order); the web holds no copy of the values and reads them from the API.
+      - A preset is a template, not a link: no column, no migration. The stored suite's checks
+        are its own, and a suite created with `checks` or through YAML can express every value
+        a preset writes.
+      - `preset` with `checks` together and an unknown `preset` are 422 at `preset`; `PATCH`
+        and the YAML routes have no preset field.
+      - Choosing a preset (or None) on `/suites/new` starts the checks from the defaults, so no
+        value of the previous preset stays; a value the user edits afterwards is stored as an
+        override like any typed value.
+      - Elexon has two presets because App. 4.1.5 differs in period and percentage (0.7 %
+        weekly, 5 % daily); `multipliers` 0 switches the multiplier term off where the
+        tolerance is a percentage, as the catalogue's table reads the rule.
+      - Values are the catalogue's tables' (spec 042): UBP `multipliers` 2, `pct` 0.25 with
+        `recent` 30d, `reactive_pulses` 4; AEMO `zeros_quantile` 0.99, `tolerance_pct` 0.05;
+        Elexon `pct` 0.007 / `period` 7d and 0.05 / 1d; MHHS `pct` 0.001.
+      - Not built (follow-ups below): the time-of-use registers and local-time days that spec
+        042's out-of-scope list gave to S14-1, and published rules that no check parameter
+        can express yet.
+- [ ] **Time-of-use registers and local-time days** (from S14-1, spec 042 out of scope):
+      several registers per meter and days in a local time zone change the `metering` group
+      kind, check 25 and the day boundaries of check 26; needs a spec.
+- [ ] **Published VEE rules no check can express yet** (from spec 056): UBP's spike ratio (1.8
+      against the third highest), Elexon's 1.5 × class accuracy for main/check meters (an
+      absolute tolerance per meter class), the outstation time tolerances (UBP 3 min, Elexon
+      15 min), the maximum-kWh table and the estimated-share guideline (UBP p.105, ≤10 % a
+      month; check 6 counts quality flags, not estimation). Each needs a parameter or a check.
+
 ## Later sprints
 
 - [ ] **Scores that barely move** (26 Sep, owner: backlog for S10-6): on staging, `flow-a` had
