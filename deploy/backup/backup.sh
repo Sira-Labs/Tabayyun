@@ -33,11 +33,23 @@ done
 mkdir -p "$out"
 
 # One backup per name: a second run in the same second gets a suffix instead of overwriting.
-stamp=$(date -u +%Y%m%dT%H%M%SZ)
-n=1
-while [ -e "$out/tabayyun-$stamp.dump" ] || [ -e "$out/cache-$stamp.tar.gz" ] || [ -e "$out/SHA256SUMS-$stamp" ]; do
-  stamp="$(date -u +%Y%m%dT%H%M%SZ)-$n"
-  n=$((n + 1))
+# The stamp is reserved atomically with a directory, so two concurrent runs cannot pick the
+# same one and write into the same temporary files.
+base=$(date -u +%Y%m%dT%H%M%SZ)
+n=0
+while :; do
+  if [ "$n" = 0 ]; then stamp=$base; else stamp="$base-$n"; fi
+  reserve="$out/.reserve-$stamp"
+  if ! mkdir "$reserve" 2>/dev/null; then
+    n=$((n + 1))
+    continue
+  fi
+  if [ -e "$out/tabayyun-$stamp.dump" ] || [ -e "$out/cache-$stamp.tar.gz" ] || [ -e "$out/SHA256SUMS-$stamp" ]; then
+    rmdir "$reserve"
+    n=$((n + 1))
+    continue
+  fi
+  break
 done
 dump="$out/tabayyun-$stamp.dump"
 cache_file="$out/cache-$stamp.tar.gz"
@@ -46,7 +58,7 @@ sums="$out/SHA256SUMS-$stamp"
 tmp="$dump.tmp"
 ctmp="$cache_file.tmp"
 stmp="$sums.tmp"
-trap 'rm -f "$tmp" "$ctmp" "$stmp"' EXIT
+trap 'rm -f "$tmp" "$ctmp" "$stmp"; rmdir "$reserve" 2>/dev/null || true' EXIT
 
 pg_url=""
 compose=("$DOCKER" compose)

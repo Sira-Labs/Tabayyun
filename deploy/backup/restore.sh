@@ -87,12 +87,12 @@ if [ "${tables:-0}" != "0" ] && [ "$force" = 0 ]; then
 fi
 
 if [ -n "$direct" ]; then
-  if ! pg_restore --list "$dump" >/dev/null 2>&1; then
+  if ! toc=$(pg_restore --list "$dump" 2>/dev/null); then
     echo "dump is not readable: $dump" >&2
     exit 1
   fi
 else
-  if ! "${compose[@]}" exec -T postgres pg_restore --list < "$dump" >/dev/null 2>&1; then
+  if ! toc=$("${compose[@]}" exec -T postgres pg_restore --list < "$dump" 2>/dev/null); then
     echo "dump is not readable: $dump" >&2
     exit 1
   fi
@@ -109,14 +109,22 @@ fi
 
 # TimescaleDB (the compose database): stop its background workers before the restore and
 # return the database to normal operation afterwards, as its documentation prescribes. Plain
-# PostgreSQL has no extension: nothing to call. One connection, no pg_restore -j.
+# PostgreSQL has no extension: nothing to call. Having the extension installed on the target
+# is not enough; the dump itself must carry it (a plain dump restored onto a server that has
+# TimescaleDB installed must not call CREATE EXTENSION). One connection, no pg_restore -j.
 timescale=0
 avail=""
 if ! avail=$(run_psql "select count(*) from pg_available_extensions where name = 'timescaledb'" | tr -d '[:space:]'); then
   echo "cannot query whether TimescaleDB is available" >&2
   exit 1
 fi
-if [ "$avail" = "1" ]; then
+dump_uses_timescale=0
+if printf '%s\n' "$toc" | grep -qi 'timescaledb'; then dump_uses_timescale=1; fi
+if [ "$dump_uses_timescale" = 1 ] && [ "$avail" != "1" ]; then
+  echo "the dump uses TimescaleDB, but the target offers no timescaledb extension" >&2
+  exit 1
+fi
+if [ "$dump_uses_timescale" = 1 ] && [ "$avail" = 1 ]; then
   timescale=1
   if ! run_psql "CREATE EXTENSION IF NOT EXISTS timescaledb" >/dev/null \
     || ! run_psql "SELECT timescaledb_pre_restore()" >/dev/null; then

@@ -28,9 +28,9 @@ published release; 0.1.0 was never pushed to GHCR), `values.yaml`, `README.md`, 
 
 | Template | What it renders |
 |---|---|
-| `deployment-api.yaml` | the api Deployment: image `api.repository:api.tag` or `@api.digest`, env from the ConfigMap and the Secret, `GET /healthz` probes (a `startupProbe` covers the migration before liveness starts), `migrate` runs in the entrypoint as in compose; only the api gets `TABAYYUN_MIGRATION_DATABASE_URL` |
-| `deployment-worker.yaml` | the worker Deployment: same image, `TABAYYUN_ROLE=worker`, `TABAYYUN_WORKER_QUEUES` without `plugins`, `TABAYYUN_DATABASE_URL` only |
-| `deployment-plugin-worker.yaml` | only with `pluginWorker.enabled`: the `plugins` queue, memory/CPU limits from values (`pluginWorker.memory`/`.cpus`; Kubernetes has no per-pod pid limit, the cluster's kubelet `podPidsLimit` applies), the plugin volume read-only |
+| `deployment-api.yaml` | the api Deployment: image `api.repository:api.tag` or `@api.digest`, env from the ConfigMap and the Secret, `GET /healthz` probes (a `startupProbe` covers the migration before liveness starts), `migrate` runs in the entrypoint as in compose; only the api gets `TABAYYUN_MIGRATION_DATABASE_URL` and `TABAYYUN_MIGRATION_DATABASE_PASSWORD` (Secret key `POSTGRES_PASSWORD`). The database URLs carry no password: `TABAYYUN_DATABASE_PASSWORD` (key `TABAYYUN_APP_DB_PASSWORD`) and `TABAYYUN_MIGRATION_DATABASE_PASSWORD` carry the raw Secret values and the app percent-encodes them into the URLs at runtime (Kubernetes does not encode `$(VAR)`, so a password with `@` would break a rendered URL) |
+| `deployment-worker.yaml` | the worker Deployment: same image, `TABAYYUN_ROLE=worker`, `TABAYYUN_WORKER_QUEUES` without `plugins`, `TABAYYUN_DATABASE_URL`/`TABAYYUN_DATABASE_PASSWORD` only; the other Secret settings arrive as named `secretKeyRef` entries (optional), never `envFrom` (the Secret also holds the owner URL and the database passwords) |
+| `deployment-plugin-worker.yaml` | only with `pluginWorker.enabled`: the `plugins` queue, memory/CPU limits from values (`pluginWorker.memory`/`.cpus`; Kubernetes has no per-pod pid limit, the cluster's kubelet `podPidsLimit` applies), the plugin volume read-only; same named Secret imports as the worker |
 | `deployment-web.yaml`, `service-web.yaml`, `service-api.yaml` | the web Deployment and Service (ports 80 and 443; `TABAYYUN_API_UPSTREAM` = `<fullname>-api:8000`), `TABAYYUN_DOMAIN` from values (Caddy's automatic TLS on 443), `TABAYYUN_TRUSTED_PROXIES` only when set (unset, Caddy trusts the private ranges), and the cluster-internal api Service (port 8000) |
 | `statefulset-postgres.yaml`, `service-postgres.yaml` | only with `postgres.enabled`: the database of compose (same pinned image, resolved by the test below), one replica, a `volumeClaimTemplates` of `postgres.storage`, password from the Secret key `POSTGRES_PASSWORD` |
 | `configmap.yaml` | the non-secret environment: `TABAYYUN_ENV=prod`, `TABAYYUN_TIMESCALE`, `TABAYYUN_FILE_SOURCES_ROOT`, `TABAYYUN_PUBLISH_ROOT`, the domain, the public URL |
@@ -48,7 +48,7 @@ Values (the surface a test asserts):
 | `worker.queues` | `runs,maintenance,mail,fetch` | `TABAYYUN_WORKER_QUEUES` of the worker |
 | `pluginWorker.enabled`, `.memory`, `.cpus`, `.pluginsClaim` | `false`, `6Gi`, `2`, `""` | the plugin worker; `memory`/`cpus` become its container limits unless `pluginWorker.resources.limits` is set; `pluginsClaim` names a PersistentVolumeClaim mounted read-only at `/plugins` |
 | `postgres.enabled`, `.image`, `.storage`, `.storageClassName` | `true`, the image of `deploy/compose.yaml`, `20Gi`, `""` | the bundled database; with `enabled: false` the Secret must carry `TABAYYUN_MIGRATION_DATABASE_URL` and `TABAYYUN_DATABASE_URL` and the chart reads them as optional secret keys |
-| `cache.existingClaim`, `cache.sizeLimit` | `""`, `10Gi` | `/data/cache`: an existing claim when named (ReadWriteMany; the worker writes the series layers the api reads), otherwise an `emptyDir` of `sizeLimit` that only works for one api replica |
+| `cache.existingClaim`, `cache.sizeLimit` | `""`, `10Gi` | `/data/cache`: an existing claim when named (ReadWriteMany; the worker writes the series layers the api reads), otherwise an `emptyDir` of `sizeLimit`: private per pod, so the api never sees the worker's layers (not even with one api replica) and series pages stay empty. Shared storage or `TABAYYUN_CACHE_URL=s3://…` in the Secret is needed for them |
 | `publish.enabled`, `.existingClaim` | `false`, `""` | mounts an existing claim at `/data/published` |
 | `ingress.enabled`, `.className`, `.host`, `.tlsSecret` | `false`, `""`, `tabayyun.example.com`, `""` | |
 | `resources` | `{}` per component | passthrough |
@@ -68,12 +68,15 @@ The chart creates no Secret and no credentials of its own, holds no password in
    docker cannot tag a digest reference; the bundle's `compose.yaml` is the repository's with
    that image line rewritten to the tag, and the digest stays in `manifest.txt`.
 2. `docker pull` each, records its repository digest, stops on the first failure (exit 1; a
-   previous bundle in `<out>` is left as it was until the pulls succeed).
+   previous bundle in `<out>` is left as it was).
 3. `docker save` of all three, piped through `zstd` into `<out>/tabayyun-images.tar.zst`.
 4. Copies `deploy/compose.yaml`, `deploy/.env.example` and `install.sh` into `<out>`, writes
    `manifest.txt` (one line per image: `<ref> <registry digest> <image id>`; the id is the
    config digest that `docker save`/`load` preserve) and `SHA256SUMS` (every file in `<out>` but
-   itself), and verifies `SHA256SUMS` before exiting 0.
+   itself), and verifies `SHA256SUMS` before exiting 0. The bundle is built in a staging
+   folder beside the files and moved into `<out>` only at the end, so rebuilding into a
+   folder that already holds a bundle works (`zstd` refuses to overwrite an archive) and a
+   failure leaves the previous bundle and its checksums intact.
 
 `install.sh [--dir <dir>] [--check] [--load-only] [--no-start]` (run on the target host;
 `--dir` defaults to the script's folder):
@@ -83,7 +86,9 @@ The chart creates no Secret and no credentials of its own, holds no password in
    and verifies with `sha256sum -c --strict`; exit 1 on any mismatch or unlisted file, naming
    the file (or that `SHA256SUMS` is not well formed).
    Before loading, when `.env` exists, `TABAYYUN_TAG` must equal the tag in `manifest.txt`
-   (`latest` is not in the bundle); a different value exits 1 naming both.
+   (`latest` is not in the bundle); the value follows compose's dotenv syntax (surrounding
+   quotes and a trailing ` # comment` are not part of the tag); a different value exits 1
+   naming both.
 2. Loads `<dir>/tabayyun-images.tar.zst` with `zstd -d | docker load` and checks each
    manifest image id: `docker image inspect --format '{{.Id}}' <ref>` must equal the id of
    `manifest.txt`; when `docker load` lost a digest-only reference the script tags it again
@@ -107,13 +112,13 @@ The chart creates no Secret and no credentials of its own, holds no password in
   read).
 - Direct mode (`--direct postgresql://user@host:port/db`): the same with `pg_dump` on `PATH`
   and `--cache-dir` (default `./data/cache`) instead of a container; no docker.
-- Each run has its own `<UTC stamp>`: a second backup in the same second takes a `-<n>`
-  suffix instead of overwriting the first, and writes `<out>/SHA256SUMS-<UTC stamp>` for its
-  own files, so earlier backups in the folder stay verifiable. Writes via `.tmp` + rename and
-  prints names, sizes and sha256; exit 1 when a dump or archive fails, leaving no partial
-  file under a final name (a failed dump leaves nothing; a failed cache archive leaves the
-  finished dump without a checksum file). Sets `umask 077`: the folder, the dump and the
-  cache archive are owner-only.
+- Each run has its own `<UTC stamp>`: the stamp is reserved atomically with a `.reserve-<stamp>`
+  directory (two runs in the same second cannot share one; the second takes a `-<n>` suffix)
+  and writes `<out>/SHA256SUMS-<UTC stamp>` for its own files, so earlier backups in the
+  folder stay verifiable. Writes via `.tmp` + rename and prints names, sizes and sha256;
+  exit 1 when a dump or archive fails, leaving no partial file under a final name (a failed
+  dump leaves nothing; a failed cache archive leaves the finished dump without a checksum
+  file). Sets `umask 077`: the folder, the dump and the cache archive are owner-only.
 
 `restore.sh --dump <file> [--cache <file>] [--direct <url>] [--cache-dir <dir>] [--force]
 [--no-start] [--file <compose file>]`:
@@ -129,11 +134,13 @@ The chart creates no Secret and no credentials of its own, holds no password in
   migration 0004 does) before restoring: the dump grants to it and a fresh cluster has none;
   exit 1 with a message when the connection may not create roles (needs `CREATEROLE` or a
   superuser). Never `--no-acl`.
-- With TimescaleDB available on the server (`pg_available_extensions`; a failed detection
-  query exits 1 instead of silently skipping the calls), runs
-  `CREATE EXTENSION IF NOT EXISTS timescaledb` and `timescaledb_pre_restore()` before the
-  restore and `timescaledb_post_restore()` after it (also after a failed restore), one
-  connection, no `-j`; on plain PostgreSQL nothing of that is called.
+- TimescaleDB: runs `CREATE EXTENSION IF NOT EXISTS timescaledb` and
+  `timescaledb_pre_restore()` before the restore and `timescaledb_post_restore()` after it
+  (also after a failed restore), one connection, no `-j`, when the dump carries TimescaleDB
+  (the `pg_restore --list` output names it) and the server offers the extension
+  (`pg_available_extensions`; a failed detection query exits 1 instead of silently skipping
+  the calls). A plain dump restored onto a server that merely has TimescaleDB installed skips
+  those calls; a TimescaleDB dump onto a server without the extension exits 1 naming it.
 - Restores with `pg_restore -U tabayyun -d tabayyun --clean --if-exists --exit-on-error`
   (compose) or `pg_restore --clean --if-exists --exit-on-error -d <db>` (direct); a failed
   restore exits 1 after the post-restore call.
@@ -195,8 +202,9 @@ The chart creates no Secret and no credentials of its own, holds no password in
       leaves no dump and exits 1.
 - [x] `restore.sh` refuses a non-empty target without `--force` (exit 2, no `pg_restore`),
       refuses an unreadable dump, creates a missing `tabayyun_app` role, calls TimescaleDB's
-      pre/post-restore functions when its extension is available, and prints the schema
-      revision after restoring.
+      pre/post-restore functions when the dump carries TimescaleDB and its extension is
+      available (and skips them for a plain dump on a TimescaleDB server), and prints the
+      schema revision after restoring.
 - [x] The rehearsal of Behaviour 8 ran on PostgreSQL 16 and its result is recorded in
       `docs/runbooks/backup-and-restore.md`.
 - [x] `docs/runbooks/backup-and-restore.md` and `docs/runbooks/air-gapped-install.md` exist and

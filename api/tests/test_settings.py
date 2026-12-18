@@ -1,5 +1,6 @@
 import pytest
 from pydantic import ValidationError
+from sqlalchemy.engine import make_url
 
 from tabayyun.settings import Settings
 
@@ -132,6 +133,31 @@ def test_migration_url_falls_back_to_the_app_url(monkeypatch):
     owner = "postgresql+psycopg://tabayyun:pw@db/tabayyun"
     assert Settings(database_url=app).migration_url == app
     assert Settings(database_url=app, migration_database_url=owner).migration_url == owner
+
+
+def test_database_password_settings_are_percent_encoded_into_the_urls(monkeypatch):
+    """A Helm Secret value can contain @ or /: the password setting is quoted into the URL."""
+    for name in ("TABAYYUN_DATABASE_PASSWORD", "TABAYYUN_MIGRATION_DATABASE_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    s = Settings(
+        database_url="postgresql+psycopg://tabayyun_app@db:5432/tabayyun",
+        database_password="alpha@beta/1",
+        migration_database_url="postgresql+psycopg://tabayyun@db:5432/tabayyun",
+        migration_database_password="own@pw:1",
+    )
+    app = make_url(s.database_url)
+    assert (app.username, app.password, app.host) == ("tabayyun_app", "alpha@beta/1", "db")
+    owner = make_url(s.migration_url)
+    assert (owner.username, owner.password) == ("tabayyun", "own@pw:1")
+    assert "%40" in s.database_url and "%2F" in s.database_url
+    assert "alpha@beta" not in s.database_url
+    # Without the setting the URL stays as given (compose and local runs).
+    plain = "postgresql+psycopg://tabayyun_app:pw@db/tabayyun"
+    assert Settings(database_url=plain).database_url == plain
+    monkeypatch.setenv("TABAYYUN_DATABASE_PASSWORD", "from@env")
+    assert make_url(Settings(database_url="postgresql+psycopg://u@db/t").database_url).password == "from@env"
+    with pytest.raises(ValidationError, match="migration_database_url"):
+        Settings(migration_database_password="x")
 
 
 def test_prod_refuses_a_placeholder_migration_url():

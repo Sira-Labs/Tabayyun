@@ -137,7 +137,10 @@ def main():
         if cmd[0] == "pg_restore":
             data = sys.stdin.read()
             if "--list" in cmd:
-                return 0 if data.startswith("PGDMP") else 1
+                if not data.startswith("PGDMP"):
+                    return 1
+                print(state.get("toc", ""))
+                return 0
             if not data.startswith("PGDMP") or state.get("fail_restore"):
                 return 1
             return 0
@@ -156,6 +159,8 @@ while [ $# -gt 0 ]; do
   if [ "$1" = "-o" ]; then out=$2; shift 2; else shift; fi
 done
 [ -n "$out" ] || { echo "zstd shim: no -o" >&2; exit 2; }
+# zstd refuses to overwrite an existing archive unless -f is passed.
+if [ -e "$out" ]; then echo "zstd: $out already exists; not overwriting" >&2; exit 1; fi
 cat > "$out"
 """
 
@@ -300,6 +305,26 @@ def test_bundle_fails_on_pull_failure(shim: Shim) -> None:
     assert not (out / "manifest.txt").exists()
 
 
+def test_bundle_replaces_an_existing_bundle(shim: Shim) -> None:
+    """A second bundle into the same folder succeeds although zstd refuses to overwrite."""
+    out = bundle(shim)
+    first = (out / "manifest.txt").read_text()
+    result = shim.run(AIRGAP / "bundle.sh", "--tag", TAG, "--out", str(out))
+    assert result.returncode == 0, result.stderr
+    assert (out / "manifest.txt").read_text() == first
+    assert not list(out.glob(".bundle-stage.*"))
+    assert sorted(p.name for p in out.iterdir()) == [
+        ".env.example",
+        "SHA256SUMS",
+        "compose.yaml",
+        "install.sh",
+        "manifest.txt",
+        "tabayyun-images.tar.zst",
+    ]
+    sums = subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=out, capture_output=True, text=True)
+    assert sums.returncode == 0, sums.stdout + sums.stderr
+
+
 # --- install.sh ----------------------------------------------------------------------------------
 
 
@@ -365,6 +390,24 @@ def test_install_accepts_the_bundle_tag_in_the_env_file(shim: Shim) -> None:
     result = shim.run(out / "install.sh", "--load-only")
     assert result.returncode == 0, result.stderr
     assert "images loaded" in result.stdout
+
+
+def test_install_accepts_compose_dotenv_quotes_and_comments(shim: Shim) -> None:
+    """Compose's dotenv syntax: a trailing ` # comment` and surrounding quotes are not the tag."""
+    for value in (f"{TAG} # installed release", f'"{TAG}" # installed', f"'{TAG}'"):
+        out = bundle(shim)
+        (out / ".env").write_text(f"TABAYYUN_TAG={value}\n")
+        result = shim.run(out / "install.sh", "--load-only")
+        assert result.returncode == 0, f"{value!r}: {result.stderr}"
+        assert "images loaded" in result.stdout
+
+
+def test_install_still_refuses_a_different_tag_with_a_comment(shim: Shim) -> None:
+    out = bundle(shim)
+    (out / ".env").write_text("TABAYYUN_TAG=latest # installed release\n")
+    result = shim.run(out / "install.sh", "--load-only")
+    assert result.returncode == 1
+    assert "TABAYYUN_TAG=latest" in result.stderr
 
 
 def test_install_refuses_an_image_with_another_id(shim: Shim) -> None:
@@ -554,10 +597,13 @@ def test_restore_of_an_empty_target_prints_the_revision_and_starts(shim: Shim) -
     assert role_calls and restore_calls and role_calls[0] < restore_calls[0]
 
 
+TIMESCALE_TOC = "1; 0 0 EXTENSION - timescaledb\n"
+
+
 def test_restore_runs_timescaledb_pre_and_post_restore(shim: Shim) -> None:
     """With TimescaleDB available (the compose database), pre_restore precedes pg_restore."""
     dump = write_dump(shim.tmp_path / "a.dump")
-    shim.set_state(images=image_state(), timescale="1")
+    shim.set_state(images=image_state(), timescale="1", toc=TIMESCALE_TOC)
     result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE))
     assert result.returncode == 0, result.stderr
     calls = shim.calls()
@@ -571,7 +617,7 @@ def test_restore_runs_timescaledb_pre_and_post_restore(shim: Shim) -> None:
 
 def test_restore_calls_post_restore_after_a_failed_restore(shim: Shim) -> None:
     dump = write_dump(shim.tmp_path / "a.dump")
-    shim.set_state(images=image_state(), timescale="1", fail_restore=True)
+    shim.set_state(images=image_state(), timescale="1", toc=TIMESCALE_TOC, fail_restore=True)
     result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE))
     assert result.returncode == 1
     assert "pg_restore failed" in result.stderr
@@ -587,6 +633,27 @@ def test_restore_without_timescaledb_never_calls_the_extension(shim: Shim) -> No
     assert result.returncode == 0, result.stderr
     called = [c[-1] for c in shim.calls() if "psql" in c]
     assert not [sql for sql in called if "pre_restore" in sql or "post_restore" in sql or "EXTENSION" in sql]
+
+
+def test_restore_skips_timescaledb_for_a_plain_dump_on_a_timescale_server(shim: Shim) -> None:
+    """Having the extension installed does not mean the dump uses it: a plain dump skips it."""
+    dump = write_dump(shim.tmp_path / "a.dump")
+    shim.set_state(images=image_state(), timescale="1", toc="1; 0 0 TABLE public runs postgres\n")
+    result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE))
+    assert result.returncode == 0, result.stderr
+    called = [c[-1] for c in shim.calls() if "psql" in c]
+    assert not [sql for sql in called if "pre_restore" in sql or "post_restore" in sql or "EXTENSION" in sql]
+
+
+def test_restore_refuses_a_timescale_dump_without_the_extension(shim: Shim) -> None:
+    """A dump that carries TimescaleDB cannot restore where the extension is not offered."""
+    dump = write_dump(shim.tmp_path / "a.dump")
+    shim.set_state(images=image_state(), timescale="0", toc=TIMESCALE_TOC)
+    result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE))
+    assert result.returncode == 1
+    assert "uses TimescaleDB" in result.stderr
+    restores = [c for c in shim.calls() if "pg_restore" in c and "--list" not in c]
+    assert restores == []
 
 
 def test_restore_stops_when_the_timescale_detection_fails(shim: Shim) -> None:

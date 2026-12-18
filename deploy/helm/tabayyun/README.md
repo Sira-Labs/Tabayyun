@@ -44,17 +44,21 @@ the key.
 ## What to know
 
 - `/data/cache` is shared: the worker's ingest writes the series layers and the api reads them.
-  With `cache.existingClaim` it mounts that claim (ReadWriteMany for more than one api replica);
-  the default `emptyDir` (`cache.sizeLimit`) works only with one api replica and leaves the
-  series pages empty. `TABAYYUN_CACHE_URL=s3://…` in the Secret is the alternative. Published
+  With `cache.existingClaim` it mounts that claim (ReadWriteMany; the api and the worker are
+  separate pods). The default `emptyDir` (`cache.sizeLimit`) is private per pod, so the api
+  never sees the worker's layers and series pages stay empty (one api replica does not change
+  that). `TABAYYUN_CACHE_URL=s3://…` in the Secret is the alternative. Published
   files need `publish.enabled=true` and an existing PersistentVolumeClaim
   (`publish.existingClaim`), as in `TABAYYUN_PUBLISH_DIR` in compose.
 - The file-drop folder is an `emptyDir` unless `fileSources.existingClaim` names a claim; an
   emptyDir only lives with its pod, so give a claim for real file-drop sources.
 - The api reads `POSTGRES_PASSWORD` and the app login's password from the Secret (as named,
-  non-optional keys) and builds both database URLs in the pod (`$(VAR)` expansion). The
-  workers get only `TABAYYUN_DATABASE_URL`; the owner's `TABAYYUN_MIGRATION_DATABASE_URL` is
-  the api's alone, as in compose.
+  non-optional keys) and passes them to the app as `TABAYYUN_MIGRATION_DATABASE_PASSWORD` and
+  `TABAYYUN_DATABASE_PASSWORD`; the app percent-encodes them into the URLs, so a Secret value
+  with `@` or `/` works (Kubernetes would expand `$(VAR)` verbatim). The workers import only
+  the Secret keys they read, as named optional `secretKeyRef` entries — never `envFrom`, since
+  the Secret also holds the owner's URL and the database passwords. The owner's
+  `TABAYYUN_MIGRATION_DATABASE_URL`/`_PASSWORD` are the api's alone, as in compose.
 - The web Service publishes ports 80 and 443. With `ingress.enabled` leave `web.domain` empty
   (the Ingress ends TLS and routes to port 80), and leave `config.TABAYYUN_TRUSTED_PROXIES`
   empty if the ingress controller is in a private range (Caddy then trusts the private

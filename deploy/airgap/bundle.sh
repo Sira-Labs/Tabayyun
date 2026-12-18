@@ -46,8 +46,16 @@ fi
 db_ref=${db%@*}
 
 mkdir -p "$out"
-# The previous archive, manifest and sums stay until the new pulls succeeded; a failed pull
-# leaves the old bundle in place instead of a half-replaced folder.
+# The previous archive, manifest and sums stay until the new bundle is complete: build it in
+# a staging folder next to them and move the files in only at the end. That also lets zstd
+# create a fresh archive (it refuses to overwrite one) and leaves an existing bundle valid
+# when a pull or the archive step fails.
+stage=$(mktemp -d "$out/.bundle-stage.XXXXXX")
+cleanup() {
+  rm -f "$stage"/* 2>/dev/null || true
+  rmdir "$stage" 2>/dev/null || true
+}
+trap cleanup EXIT
 
 # Pull where the operator says; tag the canonical reference so the compose file on the target
 # finds the image under the name it selects.
@@ -71,7 +79,7 @@ pull_and_name "$db" "$db_ref"
 
 # One line per image: the installed reference, the registry digest it was pulled by and its
 # image id. The id (the config digest) survives docker save and load; install.sh compares it.
-manifest="$out/manifest.txt"
+manifest="$stage/manifest.txt"
 : > "$manifest"
 for image in "$api_ref" "$web_ref" "$db_ref"; do
   id=$("$DOCKER" image inspect --format '{{.Id}}' "$image")
@@ -88,22 +96,29 @@ for image in "$api_ref" "$web_ref" "$db_ref"; do
   printf '%s %s %s\n' "$image" "$digest" "$id" >> "$manifest"
 done
 
-"$DOCKER" save "$api_ref" "$web_ref" "$db_ref" | "$ZSTD" -T0 -3 -q -o "$out/tabayyun-images.tar.zst"
+"$DOCKER" save "$api_ref" "$web_ref" "$db_ref" | "$ZSTD" -T0 -3 -q -o "$stage/tabayyun-images.tar.zst"
 
 sed "s|^\([[:space:]]*image:[[:space:]]*\)${db}[[:space:]]*\$|\1$db_ref|" \
-  "$root/deploy/compose.yaml" > "$out/compose.yaml"
-if ! grep -q "image: $db_ref\$" "$out/compose.yaml"; then
+  "$root/deploy/compose.yaml" > "$stage/compose.yaml"
+if ! grep -q "image: $db_ref\$" "$stage/compose.yaml"; then
   echo "could not rewrite the database image in compose.yaml" >&2
   exit 1
 fi
-cp "$root/deploy/.env.example" "$out/.env.example"
-cp "$here/install.sh" "$out/install.sh"
-chmod +x "$out/install.sh"
+cp "$root/deploy/.env.example" "$stage/.env.example"
+cp "$here/install.sh" "$stage/install.sh"
+chmod +x "$stage/install.sh"
 
-( cd "$out" && sha256sum compose.yaml .env.example install.sh manifest.txt tabayyun-images.tar.zst \
+( cd "$stage" && sha256sum compose.yaml .env.example install.sh manifest.txt tabayyun-images.tar.zst \
     > SHA256SUMS && sha256sum -c SHA256SUMS >/dev/null )
 
+# Publish: replace the bundle files, the checksum file last.
+for name in manifest.txt tabayyun-images.tar.zst compose.yaml .env.example install.sh SHA256SUMS; do
+  mv "$stage/$name" "$out/$name"
+done
+rmdir "$stage"
+trap - EXIT
+
 echo "bundle in $out"
-sed 's/^/  /' "$manifest"
+sed 's/^/  /' "$out/manifest.txt"
 echo "  archive tabayyun-images.tar.zst ($(stat -c %s "$out/tabayyun-images.tar.zst") bytes)"
 echo "next: copy the folder to the target host and run install.sh --dir <dir>"

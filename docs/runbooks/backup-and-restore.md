@@ -86,12 +86,15 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
      migration 0004 does): the dump grants to it and a fresh cluster has no such role yet.
      Needs a connection with `CREATEROLE` or a superuser (the compose database user is a
      superuser); never `--no-acl`,
-   - when the server has the TimescaleDB extension (the compose database image does), runs
-     `CREATE EXTENSION IF NOT EXISTS timescaledb` and `SELECT timescaledb_pre_restore()`
-     before `pg_restore`, and `SELECT timescaledb_post_restore()` afterwards (also after a
-     failed restore, so the database does not stay in the pre-restore state). A failed
-     detection query exits 1 instead of skipping these calls. One connection, no
-     `pg_restore -j`, as TimescaleDB's restore documentation requires,
+   - when the dump carries TimescaleDB (`pg_restore --list` names it) and the server offers the
+     extension (the compose database image does; a failed detection query exits 1 instead of
+     skipping these calls), runs `CREATE EXTENSION IF NOT EXISTS timescaledb` and
+     `SELECT timescaledb_pre_restore()` before `pg_restore`, and
+     `SELECT timescaledb_post_restore()` afterwards (also after a failed restore, so the
+     database does not stay in the pre-restore state). A plain PostgreSQL dump onto a server
+     that merely has the extension installed skips these calls; a TimescaleDB dump onto a
+     server without the extension exits 1 naming it. One connection, no `pg_restore -j`, as
+     TimescaleDB's restore documentation requires,
    - runs `pg_restore -U tabayyun -d tabayyun --clean --if-exists --exit-on-error`,
    - extracts the cache archive into `/data/cache` (`docker compose run --rm --no-deps -T
      --entrypoint tar api -C /data/cache -xzf -`),

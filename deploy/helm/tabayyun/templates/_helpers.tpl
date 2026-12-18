@@ -53,8 +53,9 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 
 {{/* Both database URLs of the api: the table owner's migration URL and the app login's. The
-password keys are named explicitly so a Secret missing one fails the pod naming the key
-instead of leaving $(...) literal. */}}
+passwords come from the Secret as named keys and are percent-encoded into the URLs by the app
+(SQLAlchemy), so values with `@` or `/` parse; Kubernetes would not encode a `$(VAR)`.
+Each password key is named explicitly so a Secret missing one fails the pod naming the key. */}}
 {{- define "tabayyun.databaseEnv" -}}
 {{- if .Values.postgres.enabled }}
 - name: POSTGRES_PASSWORD
@@ -62,8 +63,13 @@ instead of leaving $(...) literal. */}}
     secretKeyRef:
       name: {{ include "tabayyun.secretName" . }}
       key: POSTGRES_PASSWORD
+- name: TABAYYUN_MIGRATION_DATABASE_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "tabayyun.secretName" . }}
+      key: POSTGRES_PASSWORD
 - name: TABAYYUN_MIGRATION_DATABASE_URL
-  value: {{ printf "postgresql+psycopg://tabayyun:%s@%s-postgres:5432/tabayyun" "$(POSTGRES_PASSWORD)" (include "tabayyun.fullname" .) | quote }}
+  value: {{ printf "postgresql+psycopg://tabayyun@%s-postgres:5432/tabayyun" (include "tabayyun.fullname" .) | quote }}
 {{- else }}
 - name: TABAYYUN_MIGRATION_DATABASE_URL
   valueFrom:
@@ -75,22 +81,75 @@ instead of leaving $(...) literal. */}}
 {{- include "tabayyun.databaseUrlEnv" . }}
 {{- end -}}
 
-{{/* The app login's URL: the api and the workers. Only the api gets the owner's migration URL. */}}
+{{/* The app login's URL: the api and the workers. Only the api gets the owner's migration URL.
+The password arrives in TABAYYUN_DATABASE_PASSWORD and the app encodes it into the URL. */}}
 {{- define "tabayyun.databaseUrlEnv" -}}
 {{- if .Values.postgres.enabled }}
-- name: TABAYYUN_APP_DB_PASSWORD
+- name: TABAYYUN_DATABASE_PASSWORD
   valueFrom:
     secretKeyRef:
       name: {{ include "tabayyun.secretName" . }}
       key: TABAYYUN_APP_DB_PASSWORD
 - name: TABAYYUN_DATABASE_URL
-  value: {{ printf "postgresql+psycopg://tabayyun_app:%s@%s-postgres:5432/tabayyun" "$(TABAYYUN_APP_DB_PASSWORD)" (include "tabayyun.fullname" .) | quote }}
+  value: {{ printf "postgresql+psycopg://tabayyun_app@%s-postgres:5432/tabayyun" (include "tabayyun.fullname" .) | quote }}
 {{- else }}
 - name: TABAYYUN_DATABASE_URL
   valueFrom:
     secretKeyRef:
       name: {{ include "tabayyun.secretName" . }}
       key: TABAYYUN_DATABASE_URL
+      optional: true
+{{- end }}
+{{- end -}}
+
+{{/* The Secret keys the workers read: explicit imports instead of envFrom, because the same
+Secret also holds the api-only owner URL and the database passwords. All optional: a Secret of
+deploy/.env.example carries them, a partial one leaves the setting unset as envFrom did. */}}
+{{- define "tabayyun.workerSecrets" -}}
+{{- $secret := include "tabayyun.secretName" . -}}
+{{- $keys := list
+  "TABAYYUN_SESSION_SECRET"
+  "TABAYYUN_WORKER_CONCURRENCY"
+  "TABAYYUN_OIDC_ISSUER"
+  "TABAYYUN_OIDC_CLIENT_ID"
+  "TABAYYUN_OIDC_CLIENT_SECRET"
+  "TABAYYUN_ADMIN_EMAIL"
+  "TABAYYUN_SIGN_IN_METHODS"
+  "TABAYYUN_SMTP_HOST"
+  "TABAYYUN_SMTP_PORT"
+  "TABAYYUN_SMTP_STARTTLS"
+  "TABAYYUN_SMTP_FROM"
+  "TABAYYUN_SMTP_USERNAME"
+  "TABAYYUN_SMTP_PASSWORD"
+  "TABAYYUN_MASTER_KEY"
+  "TABAYYUN_CONNECTOR_ALLOWED_NETWORKS"
+  "TABAYYUN_CONNECTOR_ALLOW_PUBLIC"
+  "TABAYYUN_RUN_FETCH_BUDGET_S"
+  "TABAYYUN_CHART_MAX_ROWS"
+  "TABAYYUN_CORRECTION_MAX_ROWS"
+  "TABAYYUN_PLUGIN_MEMORY_MB"
+  "TABAYYUN_PLUGIN_CPU_S"
+  "TABAYYUN_PLUGIN_TIMEOUT_S"
+  "TABAYYUN_PUBLISH_MAX_ROWS"
+  "TABAYYUN_EXPORT_MAX_ROWS"
+  "TABAYYUN_SUGGESTION_WINDOW_DAYS"
+  "TABAYYUN_SUGGESTION_MIN_SIGNALS"
+  "TABAYYUN_SHARE_LINK_TTL"
+  "TABAYYUN_SHARE_LINK_MAX_TTL"
+  "TABAYYUN_RATE_LIMITS"
+  "TABAYYUN_CACHE_URL"
+  "TABAYYUN_S3_ENDPOINT"
+  "TABAYYUN_S3_REGION"
+  "TABAYYUN_S3_ACCESS_KEY_ID"
+  "TABAYYUN_S3_SECRET_ACCESS_KEY"
+  "TABAYYUN_S3_ALLOW_HTTP"
+-}}
+{{- range $key := $keys }}
+- name: {{ $key }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $key }}
       optional: true
 {{- end }}
 {{- end -}}

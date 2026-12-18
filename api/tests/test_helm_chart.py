@@ -125,17 +125,42 @@ def test_chart_renders_the_default_stack() -> None:
     ]
     api = env_of(rendered, "-api")
     assert api["TABAYYUN_ENV"]["value"] == "prod"
-    assert "$(POSTGRES_PASSWORD)" in api["TABAYYUN_MIGRATION_DATABASE_URL"]["value"]
-    assert "$(TABAYYUN_APP_DB_PASSWORD)" in api["TABAYYUN_DATABASE_URL"]["value"]
-    assert api["TABAYYUN_MIGRATION_DATABASE_URL"]["value"].endswith("-postgres:5432/tabayyun")
+    # The password travels as its own env key and the app percent-encodes it into the URL:
+    # Kubernetes would insert $(VAR) unencoded, so a Secret value with @ would break the URL.
+    assert api["TABAYYUN_DATABASE_PASSWORD"]["valueFrom"]["secretKeyRef"]["key"] == "TABAYYUN_APP_DB_PASSWORD"
+    migration_pw = api["TABAYYUN_MIGRATION_DATABASE_PASSWORD"]["valueFrom"]["secretKeyRef"]
+    assert migration_pw["key"] == "POSTGRES_PASSWORD"
+    assert api["TABAYYUN_MIGRATION_DATABASE_URL"]["value"] == (
+        "postgresql+psycopg://tabayyun@t-tabayyun-postgres:5432/tabayyun"
+    )
+    assert api["TABAYYUN_DATABASE_URL"]["value"] == (
+        "postgresql+psycopg://tabayyun_app@t-tabayyun-postgres:5432/tabayyun"
+    )
+    assert "$(" not in api["TABAYYUN_DATABASE_URL"]["value"]
     worker = env_of(rendered, "-worker")
     assert worker["TABAYYUN_ROLE"]["value"] == "worker"
     assert worker["TABAYYUN_WORKER_QUEUES"]["value"] == "runs,maintenance,mail,fetch"
     # The table owner's migration URL belongs to the api only, as in compose.
     assert "TABAYYUN_MIGRATION_DATABASE_URL" not in worker
+    assert "TABAYYUN_MIGRATION_DATABASE_PASSWORD" not in worker
     assert "TABAYYUN_DATABASE_URL" in worker
+    # Workers import named Secret keys, never envFrom: the Secret also holds the owner's URL
+    # and the database passwords.
+    assert "POSTGRES_PASSWORD" not in worker
+    assert "TABAYYUN_APP_DB_PASSWORD" not in worker
+    assert worker["TABAYYUN_DATABASE_PASSWORD"]["valueFrom"]["secretKeyRef"] == {
+        "name": "tabayyun-env",
+        "key": "TABAYYUN_APP_DB_PASSWORD",
+    }
+    assert worker["TABAYYUN_SESSION_SECRET"]["valueFrom"]["secretKeyRef"] == {
+        "name": "tabayyun-env",
+        "key": "TABAYYUN_SESSION_SECRET",
+        "optional": True,
+    }
     api_spec = by_name(rendered, "-api")["spec"]["template"]["spec"]
     assert api_spec["containers"][0]["envFrom"][1]["secretRef"]["name"] == "tabayyun-env"
+    worker_spec = by_name(rendered, "-worker")["spec"]["template"]["spec"]
+    assert [list(ref) for ref in worker_spec["containers"][0]["envFrom"]] == [["configMapRef"]]
     # Liveness starts only after the startup window: migrations run before uvicorn answers.
     assert api_spec["containers"][0]["startupProbe"]["httpGet"]["path"] == "/healthz"
     web_env = env_of(rendered, "-web")
@@ -170,10 +195,16 @@ def test_chart_renders_the_default_stack() -> None:
 def test_chart_renders_the_plugin_worker_when_enabled() -> None:
     rendered = docs(render("pluginWorker.enabled=true", "pluginWorker.pluginsClaim=my-plugins"))
     plugin = by_name(rendered, "-plugin-worker")
-    env = {e["name"]: e.get("value") for e in plugin["spec"]["template"]["spec"]["containers"][0]["env"]}
-    assert env["TABAYYUN_WORKER_QUEUES"] == "plugins"
-    assert env["TABAYYUN_PLUGIN_DIR"] == "/plugins"
+    env = {e["name"]: e for e in plugin["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["TABAYYUN_WORKER_QUEUES"]["value"] == "plugins"
+    assert env["TABAYYUN_PLUGIN_DIR"]["value"] == "/plugins"
     assert "TABAYYUN_MIGRATION_DATABASE_URL" not in env
+    assert "TABAYYUN_MIGRATION_DATABASE_PASSWORD" not in env
+    assert "POSTGRES_PASSWORD" not in env
+    plugin_spec = plugin["spec"]["template"]["spec"]
+    assert [list(ref) for ref in plugin_spec["containers"][0]["envFrom"]] == [["configMapRef"]]
+    assert env["TABAYYUN_DATABASE_PASSWORD"]["valueFrom"]["secretKeyRef"]["key"] == "TABAYYUN_APP_DB_PASSWORD"
+    assert env["TABAYYUN_MASTER_KEY"]["valueFrom"]["secretKeyRef"]["key"] == "TABAYYUN_MASTER_KEY"
     volumes = {v["name"]: v for v in plugin["spec"]["template"]["spec"]["volumes"]}
     assert volumes["plugins"]["persistentVolumeClaim"]["claimName"] == "my-plugins"
     assert volumes["cache"]["emptyDir"]["sizeLimit"] == "10Gi"
@@ -211,7 +242,12 @@ def test_chart_without_the_bundled_database_reads_the_urls_from_the_secret() -> 
         "optional": True,
     }
     database = api["TABAYYUN_DATABASE_URL"]
-    assert database["valueFrom"]["secretKeyRef"]["key"] == "TABAYYUN_DATABASE_URL"
+    assert api["TABAYYUN_DATABASE_URL"] == database
+    assert "TABAYYUN_DATABASE_PASSWORD" not in api
+    assert "TABAYYUN_MIGRATION_DATABASE_PASSWORD" not in api
+    worker = env_of(rendered, "-worker")
+    assert worker["TABAYYUN_DATABASE_URL"] == database
+    assert "TABAYYUN_MIGRATION_DATABASE_URL" not in worker
 
 
 @pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")

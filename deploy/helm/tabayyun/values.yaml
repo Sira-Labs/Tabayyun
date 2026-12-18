@@ -52,9 +52,9 @@ postgres:
 
 cache:
   # The Parquet cache is shared: the worker's ingest writes the series layers and the api
-  # reads them. An emptyDir per pod works only with one api replica and loses the series
-  # pages; give an existing ReadWriteMany claim (or set TABAYYUN_CACHE_URL=s3://... in the
-  # Secret) for more than that.
+  # reads them. Each pod's default emptyDir is private, so the api never sees the worker's
+  # layers (not even with one api replica; series pages stay empty). Give an existing
+  # ReadWriteMany claim (or set TABAYYUN_CACHE_URL=s3://... in the Secret) for that path.
   existingClaim: ""
   sizeLimit: 10Gi
 

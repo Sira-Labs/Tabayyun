@@ -54,9 +54,22 @@ if [ "$mode" = check ]; then
 fi
 
 # Compose selects its images from TABAYYUN_TAG in .env: a copied old .env or the template's
-# `latest` would ask for an image the bundle does not carry. Fail before loading.
+# `latest` would ask for an image the bundle does not carry. Fail before loading. Compose's
+# dotenv syntax allows surrounding quotes and a trailing ` # comment` on the value.
 if [ -f .env ]; then
-  env_tag=$(sed -n 's/^TABAYYUN_TAG=[[:space:]]*//p' .env | tail -n 1 | tr -d "\"'\r")
+  line=$(grep -E '^[[:space:]]*TABAYYUN_TAG=' .env | tail -n 1 || true)
+  env_tag=""
+  if [ -n "$line" ]; then
+    env_tag=${line#*=}
+    env_tag=${env_tag%$'\r'}
+    # Leading blanks belong to the syntax, not to the value.
+    while [[ "$env_tag" == [[:space:]]* ]]; do env_tag=${env_tag#?}; done
+    case "$env_tag" in
+      \"*) env_tag=${env_tag#\"}; env_tag=${env_tag%%\"*} ;;
+      \'*) env_tag=${env_tag#\'}; env_tag=${env_tag%%\'*} ;;
+      *) env_tag=$(printf '%s' "$env_tag" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//') ;;
+    esac
+  fi
   manifest_tag=$(head -n 1 manifest.txt | awk '{print $1}' | sed 's/^.*://')
   if [ -n "$env_tag" ] && [ "$env_tag" != "$manifest_tag" ]; then
     echo ".env selects TABAYYUN_TAG=$env_tag, but the bundle carries $manifest_tag; set TABAYYUN_TAG=$manifest_tag in .env" >&2

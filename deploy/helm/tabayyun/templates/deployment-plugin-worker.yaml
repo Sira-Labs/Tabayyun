@@ -23,8 +23,6 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "tabayyun.fullname" . }}-config
-            - secretRef:
-                name: {{ include "tabayyun.secretName" . }}
           env:
             - name: TABAYYUN_ENV
               value: prod
@@ -35,6 +33,7 @@ spec:
             - name: TABAYYUN_PLUGIN_DIR
               value: /plugins
             {{- include "tabayyun.databaseUrlEnv" . | nindent 12 }}
+            {{- include "tabayyun.workerSecrets" . | nindent 12 }}
           livenessProbe:
             exec:
               command: ["tabayyun-api", "healthcheck"]

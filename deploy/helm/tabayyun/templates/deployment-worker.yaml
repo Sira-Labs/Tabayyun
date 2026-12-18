@@ -22,8 +22,6 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "tabayyun.fullname" . }}-config
-            - secretRef:
-                name: {{ include "tabayyun.secretName" . }}
           env:
             - name: TABAYYUN_ENV
               value: prod
@@ -32,6 +30,7 @@ spec:
             - name: TABAYYUN_WORKER_QUEUES
               value: {{ .Values.worker.queues | quote }}
             {{- include "tabayyun.databaseUrlEnv" . | nindent 12 }}
+            {{- include "tabayyun.workerSecrets" . | nindent 12 }}
             - name: TABAYYUN_FILE_SOURCES_ROOT
               value: /data/files
             - name: TABAYYUN_PUBLISH_ROOT
