@@ -572,6 +572,13 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         with `--force`, checks `--cache` and `SHA256SUMS-<stamp>` before restoring;
         `install.sh` refuses a foreign `TABAYYUN_API_IMAGE`/`TABAYYUN_WEB_IMAGE`;
         `bundle.sh` removes its staging folder with `rm -rf` (dotfiles too).
+      - Third review round (Fable 5.2): `restore.sh --force` is refused (exit 2, naming the
+        empty database) for a dump that carries TimescaleDB when the target is not empty, and
+        `--clean` is never passed for such a dump — `pg_restore --clean` drops and recreates
+        the `timescaledb` extension in one session, which TimescaleDB refuses, so the target
+        was emptied before the restore failed (`test_restore_force_refuses_a_timescaledb_dump_over_a_non_empty_target`,
+        `test_restore_force_never_cleans_a_timescaledb_dump`; spec 053 and the runbook's
+        "over a running install" section give the drop/recreate-database route).
       - Owner: CI does not install `helm`, so the eight Helm-gated tests in
         `api/tests/test_helm_chart.py` (lint, render, toggles, worker Settings coverage) are
         skipped in the `python api` job and only run on a machine with helm (3.16 here).

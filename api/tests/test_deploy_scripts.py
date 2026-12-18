@@ -646,6 +646,28 @@ def test_restore_of_an_empty_target_prints_the_revision_and_starts(shim: Shim) -
 TIMESCALE_TOC = "1; 0 0 EXTENSION - timescaledb\n"
 
 
+def test_restore_force_refuses_a_timescaledb_dump_over_a_non_empty_target(shim: Shim) -> None:
+    """`pg_restore --clean` drops and recreates the extension in one session, which TimescaleDB
+    refuses: --force on a compose dump would empty the target and then fail."""
+    dump = write_dump(shim.tmp_path / "a.dump")
+    shim.set_state(images=image_state(), tables="5", timescale="1", toc=TIMESCALE_TOC)
+    result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE), "--force")
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "empty database" in result.stderr
+    calls = shim.calls()
+    assert not [c for c in calls if "pg_restore" in c and "--list" not in c]
+    assert not [c for c in calls if "psql" in c and "pre_restore" in c[-1]]
+
+
+def test_restore_force_never_cleans_a_timescaledb_dump(shim: Shim) -> None:
+    dump = write_dump(shim.tmp_path / "a.dump")
+    shim.set_state(images=image_state(), tables="0", timescale="1", toc=TIMESCALE_TOC)
+    result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE), "--force")
+    assert result.returncode == 0, result.stderr
+    restores = [c for c in shim.calls() if "pg_restore" in c and "--list" not in c]
+    assert restores and all({"--clean", "--if-exists"} & set(c) == set() for c in restores)
+
+
 def test_restore_runs_timescaledb_pre_and_post_restore(shim: Shim) -> None:
     """With TimescaleDB available (the compose database), pre_restore precedes pg_restore."""
     dump = write_dump(shim.tmp_path / "a.dump")

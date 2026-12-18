@@ -13,7 +13,8 @@ All notable changes to this project are documented here. The format follows
   bundle (`deploy/airgap/bundle.sh` saves the three images with a manifest and checksums,
   `install.sh` verifies, loads and waits for the API) and backup/restore scripts
   (`deploy/backup/`: `pg_dump -Fc` plus the cache archive, restore onto an empty database or
-  with `--force`) with the runbooks `docs/runbooks/backup-and-restore.md` and
+  with `--force` for a plain PostgreSQL dump; a TimescaleDB dump only into an empty database)
+  with the runbooks `docs/runbooks/backup-and-restore.md` and
   `air-gapped-install.md`.
 - **Security pass 2 (spec 051):** an OWASP ASVS 5.0 Level 2 self-assessment with a verdict
   and evidence per requirement (`docs/security/asvs-l2-self-assessment.md`: of the 204 that

@@ -127,6 +127,10 @@ The chart creates no Secret and no credentials of its own, holds no password in
   `information_schema.tables`), unless `--force`: exit 2 with `target database is not empty`.
   With `--force`, `pg_restore --clean` drops and recreates the objects the dump contains;
   objects created after the backup stay (restore into an empty database for an exact copy).
+  That is for a plain PostgreSQL dump only: a dump that carries TimescaleDB is restored into
+  an empty database also with `--force` (exit 2 naming the empty database), because
+  `--clean` drops and recreates the `timescaledb` extension in one session, which TimescaleDB
+  refuses (upstream timescale/timescaledb#2556); `--clean` is never passed for such a dump.
 - Verifies the dump with `pg_restore --list` before touching the target: exit 1 if unreadable.
 - To start the compose stack's postgres it waits for `pg_isready -h 127.0.0.1 -U tabayyun`:
   on a fresh data directory the entrypoint's temporary server listens on the socket only.
@@ -141,9 +145,10 @@ The chart creates no Secret and no credentials of its own, holds no password in
   (`pg_available_extensions`; a failed detection query exits 1 instead of silently skipping
   the calls). A plain dump restored onto a server that merely has TimescaleDB installed skips
   those calls; a TimescaleDB dump onto a server without the extension exits 1 naming it.
-- Restores with `pg_restore -U tabayyun -d tabayyun --clean --if-exists --exit-on-error`
-  (compose) or `pg_restore --clean --if-exists --exit-on-error -d <db>` (direct); a failed
-  restore exits 1 after the post-restore call.
+- Restores with `pg_restore -U tabayyun -d tabayyun --exit-on-error` (compose) or
+  `pg_restore --exit-on-error -d <db>` (direct), with `--clean --if-exists` only for
+  `--force` on a dump without TimescaleDB; a failed restore exits 1 after the post-restore
+  call.
 - With `--cache`: extracts the archive into `/data/cache` (compose:
   `docker compose run --rm --no-deps -T --entrypoint tar api -C /data/cache -xzf -`; direct:
   `--cache-dir`).
@@ -180,7 +185,8 @@ The chart creates no Secret and no credentials of its own, holds no password in
    `.tar.gz` plus `SHA256SUMS-<stamp>`; a failing `pg_dump` exits 1 and leaves no `.dump`.
 7. `restore.sh` on a non-empty target without `--force` exits 2 and never calls `pg_restore`;
    on an empty target it restores and prints the schema revision; `--force` restores over an
-   existing schema.
+   existing schema of a plain PostgreSQL dump, and is refused (exit 2, naming the empty
+   database) for a dump that carries TimescaleDB, which is never passed `--clean`.
 8. Rehearsal on PostgreSQL 16: a migrated database with rows in several tables (and an
    inserted workspace) is dumped with `backup.sh --direct`, restored into a fresh database
    with `restore.sh --direct`, and table count, row counts of every table, `alembic_version`
@@ -203,8 +209,9 @@ The chart creates no Secret and no credentials of its own, holds no password in
 - [x] `restore.sh` refuses a non-empty target without `--force` (exit 2, no `pg_restore`),
       refuses an unreadable dump, creates a missing `tabayyun_app` role, calls TimescaleDB's
       pre/post-restore functions when the dump carries TimescaleDB and its extension is
-      available (and skips them for a plain dump on a TimescaleDB server), and prints the
-      schema revision after restoring.
+      available (and skips them for a plain dump on a TimescaleDB server), refuses `--force`
+      on a non-empty target when the dump carries TimescaleDB, never passes `--clean` for
+      such a dump, and prints the schema revision after restoring.
 - [x] The rehearsal of Behaviour 8 ran on PostgreSQL 16 and its result is recorded in
       `docs/runbooks/backup-and-restore.md`.
 - [x] `docs/runbooks/backup-and-restore.md` and `docs/runbooks/air-gapped-install.md` exist and
@@ -229,10 +236,12 @@ arguments and answers `pull`, `image inspect`, `save`, `load`, `compose …`.
   `test_restore_refuses_broken_dump`, `test_restore_prints_schema_revision`,
   `test_restore_runs_timescaledb_pre_and_post_restore`,
   `test_restore_calls_post_restore_after_a_failed_restore`,
+  `test_restore_force_refuses_a_timescaledb_dump_over_a_non_empty_target`,
+  `test_restore_force_never_cleans_a_timescaledb_dump`,
   `test_restore_refuses_a_dump_that_fails_its_checksum_file`,
   `test_restore_accepts_a_dump_that_matches_its_checksum_file`,
   `test_restore_refuses_a_missing_cache_archive_before_restoring`; the empty-target restore runs
-  `pg_restore` without `--clean`, only `--force` adds it.
+  `pg_restore` without `--clean`, only `--force` on a plain PostgreSQL dump adds it.
 
 Unit (`api/tests/test_helm_chart.py`): reads `values.yaml`, `templates/` and
 `deploy/compose.yaml`; runs `helm lint` and `helm template` when `helm` is on `PATH`

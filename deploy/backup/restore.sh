@@ -100,7 +100,7 @@ if ! tables=$(run_psql "$tables_sql" | tr -d '[:space:]'); then
   exit 1
 fi
 if [ "${tables:-0}" != "0" ] && [ "$force" = 0 ]; then
-  echo "target database is not empty ($tables tables in public); restore with --force to replace the objects of the dump (objects that are not in the dump stay; restore into an empty database for an exact copy)" >&2
+  echo "target database is not empty ($tables tables in public); restore with --force to replace the objects of the dump (plain PostgreSQL only: a TimescaleDB dump must go into an empty database; objects that are not in the dump stay either way, restore into an empty database for an exact copy)" >&2
   exit 2
 fi
 
@@ -142,6 +142,16 @@ if [ "$dump_uses_timescale" = 1 ] && [ "$avail" != "1" ]; then
   echo "the dump uses TimescaleDB, but the target offers no timescaledb extension" >&2
   exit 1
 fi
+# `--clean` would drop every object of the dump first, including `DROP EXTENSION timescaledb`,
+# and the dump's `CREATE EXTENSION IF NOT EXISTS timescaledb` then fails in the same session
+# ("has already been loaded with another version ... Start a new session"; with
+# `--exit-on-error` the target is emptied and nothing restored, and post_restore fails too).
+# Upstream's answer is that `--clean` is not supported: a TimescaleDB dump goes into an empty
+# database, also with --force.
+if [ "$force" = 1 ] && [ "$dump_uses_timescale" = 1 ] && [ "${tables:-0}" != "0" ]; then
+  echo "the dump uses TimescaleDB and the target is not empty: restore into an empty database instead (stop the stack, drop and recreate the database, then run the restore without --force)" >&2
+  exit 2
+fi
 if [ "$dump_uses_timescale" = 1 ] && [ "$avail" = 1 ]; then
   timescale=1
   if ! run_psql "CREATE EXTENSION IF NOT EXISTS timescaledb" >/dev/null \
@@ -151,12 +161,11 @@ if [ "$dump_uses_timescale" = 1 ] && [ "$avail" = 1 ]; then
   fi
 fi
 
-# `--clean --if-exists` only with --force: an empty target has nothing to drop, and on a
-# TimescaleDB database the dump's extension entry would be dropped and recreated inside the
-# same restore session, which TimescaleDB's restore sequence (CREATE EXTENSION, pre_restore,
-# pg_restore, post_restore) does not call for.
+# `--clean --if-exists` only with --force and never for a TimescaleDB dump: an empty target
+# has nothing to drop, and on a TimescaleDB database the extension entry would be dropped and
+# recreated inside the same restore session (see above).
 clean_args=()
-if [ "$force" = 1 ]; then clean_args=(--clean --if-exists); fi
+if [ "$force" = 1 ] && [ "$dump_uses_timescale" = 0 ]; then clean_args=(--clean --if-exists); fi
 restored=0
 if [ -n "$direct" ]; then
   if pg_restore ${clean_args[@]+"${clean_args[@]}"} --exit-on-error -d "$pg_url" "$dump"; then restored=1; fi

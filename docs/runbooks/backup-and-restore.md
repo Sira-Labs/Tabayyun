@@ -104,7 +104,7 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
      server without the extension exits 1 naming it. One connection, no `pg_restore -j`, as
      TimescaleDB's restore documentation requires,
    - runs `pg_restore -U tabayyun -d tabayyun --exit-on-error` (plus `--clean --if-exists`
-     only with `--force`),
+     only with `--force` and only for a plain PostgreSQL dump),
    - extracts the cache archive into `/data/cache` (`docker compose run --rm --no-deps -T
      --entrypoint tar api -C /data/cache -xzf -`),
    - prints `schema revision: <version_num>` (the dump's `alembic_version`),
@@ -128,6 +128,25 @@ Otherwise requests can reach objects the restore has just dropped. Then run the 
 check the printed schema revision, and start the stack again
 with `docker compose up -d` (or let `restore.sh` do it, without `--no-start`). For an exact
 copy, restore into an empty database instead.
+
+**A TimescaleDB dump (the compose database) cannot be restored with `--force`.** `pg_restore`
+`--clean` first drops every object of the dump, the `timescaledb` extension included, and the
+dump's `CREATE EXTENSION IF NOT EXISTS timescaledb` then fails in the same session
+(TimescaleDB: "has already been loaded with another version … Start a new session"; with
+`--exit-on-error` the target would be left empty with nothing restored). `restore.sh` answers
+`--force` on a non-empty target with a TimescaleDB dump with **exit 2** and touches nothing.
+To restore over such an install, empty the database first, then restore without `--force`
+(the script creates the extension and calls `timescaledb_pre_restore()` itself):
+
+```sh
+docker compose stop web api worker plugin-worker
+docker compose exec -T postgres psql -U tabayyun -d postgres \
+  -c "DROP DATABASE tabayyun WITH (FORCE)" -c "CREATE DATABASE tabayyun"
+deploy/backup/restore.sh --dump data/backups/tabayyun-<stamp>.dump
+```
+
+`DROP DATABASE … WITH (FORCE)` needs PostgreSQL 13 or later (the pinned image is 17). The
+dump's `alembic_version` is what defines the schema afterwards.
 
 ## Retention
 
