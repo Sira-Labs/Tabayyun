@@ -364,7 +364,10 @@ def _sources(content: Mapping[str, Any], styles: Mapping[str, ParagraphStyle]) -
     sources = [s for s in (content.get("overview") or {}).get("sources") or [] if isinstance(s, Mapping)]
     flow: list[Flowable] = [_p("Sources", styles["section"])]
     if not sources:
-        return [*flow, _p("The workspace has no source.", styles["small"])]
+        report = content.get("report") or {}
+        narrowed = bool(report.get("asset")) or isinstance(report.get("source"), Mapping)
+        said = "No source matches the filter." if narrowed else "The workspace has no source."
+        return [*flow, _p(said, styles["small"])]
     rows: list[list[Any]] = [["Name", "Type", "Health", "Series"]]
     for source in sources:
         health = str(source.get("status") or "unknown")

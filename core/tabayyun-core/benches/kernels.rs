@@ -2,10 +2,12 @@
 //!
 //! One benchmark per built-in check, taken from the registry, plus profile, score, the M4
 //! downsample, the alignment of two series and the cache's encode and decode. Each runs on a
-//! synthetic series of one year at 15 minutes (35 040 samples) with the typical faults;
-//! throughput is in samples per second. The checks without a benchmark are listed, with the
-//! reason, in `NOT_BENCHMARKED` in `support/fixture.rs`; `tests/kernel_bench_coverage.rs`
-//! fails when a check is neither benchmarked nor listed there.
+//! synthetic series of one year at 15 minutes (35 040 samples) with the typical faults,
+//! except `tby.distribution_drift`, whose check skips a 15-minute day and runs on a
+//! five-minute year (`dense` in `support/fixture.rs`); throughput is in samples per second.
+//! The checks without a benchmark are listed, with the reason, in `NOT_BENCHMARKED` in
+//! `support/fixture.rs`; `tests/kernel_bench_coverage.rs` fails when a check is neither
+//! benchmarked nor listed there.
 //!
 //! CI compiles this file and does not run it: shared runners give no stable numbers. The
 //! numbers of record are in `docs/performance.md`.
@@ -50,6 +52,9 @@ fn kernels(c: &mut Criterion) {
     group.throughput(Throughput::Elements(n));
     group.bench_function("profile", |b| b.iter(|| black_box(Profile::compute(&frame))));
     group.bench_function("normalize_unsorted", |b| b.iter(|| black_box(frame.normalized())));
+    // The sorted frame has no duplicate any more: one sample fewer, and the kernels below
+    // that run on it say so in their throughput.
+    group.throughput(Throughput::Elements(sorted.len() as u64));
     group.bench_function("normalize_sorted", |b| b.iter(|| black_box(sorted.normalized())));
 
     // The score of what the default checks find on the fixture.
@@ -58,14 +63,24 @@ fn kernels(c: &mut Criterion) {
         .unwrap_or_else(|e| panic!("the default checks cannot run on the fixture: {e}"))
         .findings;
     let scorer = Scorer::default();
+    group.throughput(Throughput::Elements(n));
     group.bench_function("score", |b| {
         b.iter(|| black_box(scorer.score_window(&frame.meta.id, &findings, ctx.window)))
     });
 
     // A chart 1 000 pixels wide.
+    group.throughput(Throughput::Elements(sorted.len() as u64));
     group.bench_function("downsample_m4", |b| b.iter(|| black_box(downsample::m4(&sorted, 1000))));
 
-    group.throughput(Throughput::Elements(n + other.len() as u64));
+    // The one rewritten check on a series already in order: the path the cache run takes.
+    let ctx_sorted = context(&sorted);
+    let timestamp_check = Registry::build("tby.timestamp_integrity", &serde_json::Value::Null)
+        .unwrap_or_else(|e| panic!("tby.timestamp_integrity cannot be built: {e}"));
+    group.bench_function("timestamp_integrity_sorted", |b| {
+        b.iter(|| black_box(timestamp_check.run(&sorted, &ctx_sorted)))
+    });
+
+    group.throughput(Throughput::Elements(sorted.len() as u64 + other.len() as u64));
     group
         .bench_function("align_two_series", |b| b.iter(|| black_box(align::align(&[&sorted, &other], None))));
 

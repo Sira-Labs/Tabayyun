@@ -67,6 +67,19 @@ def test_a_content_without_series_says_so():
     assert "The workspace has no source." in page
 
 
+def test_a_filter_that_matches_no_source_does_not_say_the_workspace_has_none():
+    by_asset = empty_content()
+    by_asset["report"]["asset"] = "plant/"
+    page = pages_of(report_pdf.render(by_asset))[0]
+    assert "No source matches the filter." in page
+    assert "The workspace has no source." not in page
+    by_source = empty_content()
+    by_source["report"]["source"] = {"id": "s-1", "name": "SCADA"}
+    page = pages_of(report_pdf.render(by_source))[0]
+    assert "No source matches the filter." in page
+    assert "The workspace has no source." not in page
+
+
 def test_an_empty_trend_and_a_single_day_are_drawn():
     none = content()
     for tile in none["overview"]["tiles"]:
