@@ -84,12 +84,18 @@ PRESETS: tuple[Preset, ...] = (
         name="AEMO",
         standard="AEMO Metrology Procedure Part B §10.2–10.3",
         summary=(
-            "Zero intervals against the meter's own history at the 0.99 quantile, and the "
-            "check meter within 5 % of the main meter."
+            "Zero intervals against the meter's own history at the 0.99 quantile, and the check "
+            "meter within 5 % of the main meter as the check measures it: 5 % of the pair's "
+            "median magnitude."
         ),
         values=(
             PresetValue(PLAUSIBILITY, "zeros_quantile", 0.99, "AEMO §10.2(c)"),
-            PresetValue(REDUNDANT, "tolerance_pct", 0.05, "AEMO §10.3 (check meter 5 %)"),
+            PresetValue(
+                REDUNDANT,
+                "tolerance_pct",
+                0.05,
+                "AEMO §10.3 (check meter 5 %; applied to the pair's median magnitude)",
+            ),
         ),
     ),
     Preset(

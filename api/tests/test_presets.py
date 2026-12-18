@@ -123,9 +123,13 @@ def test_every_value_cites_its_standard():
         (REACTIVE, "reactive_pulses"): "UBP §1.4.5",
     }
     assert _sources("aemo") == {
-        (REDUNDANT, "tolerance_pct"): "AEMO §10.3 (check meter 5 %)",
+        (REDUNDANT, "tolerance_pct"): "AEMO §10.3 (check meter 5 %; applied to the pair's median magnitude)",
         (PLAUSIBILITY, "zeros_quantile"): "AEMO §10.2(c)",
     }
+    # The check applies tolerance_pct to the members' median magnitude, not to the main meter
+    # alone; the preset says so instead of claiming the published denominator (review of #166).
+    aemo = presets.get("aemo")
+    assert aemo is not None and "median magnitude" in aemo.summary
     assert all("BSCP502 App. 4.1.5" in source for source in _sources("elexon-weekly").values())
     assert all("BSCP502 App. 4.1.5" in source for source in _sources("elexon-daily").values())
     assert all("METH002" in source for source in _sources("mhhs").values())

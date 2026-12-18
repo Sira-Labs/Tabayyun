@@ -50,6 +50,10 @@ not the check numbers' order: `energy.metering.usage_plausibility` comes before
   multiplier term off. The catalogue's tables say the same beside the values.
 - `recent` `30d` with `pct` 0.25 is the catalogue's reading of UBP §1.5.1 ("average daily
   usage within 25 % of the same period a year earlier", judged over the last 30 days).
+- AEMO's check-meter rule is 5 % of the main meter; check 23 applies `tolerance_pct` to the
+  members' median magnitude, which is not the same denominator. The preset's summary and the
+  citation of the value say "median magnitude" and do not claim the main-meter denominator;
+  the exact rule is a follow-up in `TASKS.md`.
 - A preset holds values only, not enabled switches and not severities; a check a preset does
   not name keeps its defaults and stays enabled like every other built-in check.
 
@@ -199,10 +203,12 @@ Web (`web/src/__tests__/suites.form.test.tsx`, `web/src/__tests__/suitePresets.t
   reconciliation and the day boundaries of check 26, and belong to a spec of their own. They
   are in `TASKS.md` as a follow-up to this story.
 - Published rules whose value a check cannot express yet: UBP's spike ratio (1.8 of the third
-  highest), Elexon's 1.5 × class accuracy for main/check meters (an absolute tolerance per
-  meter class), the outstation time tolerances (UBP 3 min, Elexon 15 min), the maximum-kWh
-  table and the estimated-share guideline (UBP p.105: ≤10 % a month; check 6 counts quality
-  flags, not estimation). Also in `TASKS.md`.
+  highest), AEMO's main-meter denominator for the check-meter tolerance (5 % of the main
+  meter; `tolerance_pct` is a share of the members' median magnitude), Elexon's 1.5 × class
+  accuracy for main/check meters (an absolute tolerance per meter class), the outstation time
+  tolerances (UBP 3 min, Elexon 15 min), the maximum-kWh table and the estimated-share
+  guideline (UBP p.105: ≤10 % a month; check 6 counts quality flags, not estimation). Also in
+  `TASKS.md`.
 - S14-2's estimation methods and substitution types: the presets carry thresholds only, no
   estimation rules.
 - A preset that also switches checks off, per-series rules inside a preset, or presets for the

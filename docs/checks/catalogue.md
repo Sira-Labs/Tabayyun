@@ -498,10 +498,11 @@ the preset.
 
 `multipliers` 0 in the percentage rules: the tolerance is the larger of `multipliers ×
 multiplier` and `pct × advance`, so a percentage rule alone switches the multiplier term off.
-Elexon's weekly and daily rules differ in period and percentage, hence two presets. Published
-values that no check parameter can express yet (the spike ratio 1.8, the class-accuracy
-tolerance, the clock tolerances, the maximum-kWh table, the estimated share) are listed in
-`TASKS.md`.
+Elexon's weekly and daily rules differ in period and percentage, hence two presets. AEMO's
+`tolerance_pct` is applied by check 23 to the pair's median magnitude, not to the main meter
+alone (spec 056). Published values that no check parameter can express yet (the spike ratio
+1.8, the class-accuracy tolerance, the clock tolerances, the maximum-kWh table, the
+estimated share) are listed in `TASKS.md`.
 
 A PV site's location is two keys of a series' metadata, `latitude` and `longitude` (degrees,
 north and east positive, both or neither; spec 043,

@@ -653,10 +653,12 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       several registers per meter and days in a local time zone change the `metering` group
       kind, check 25 and the day boundaries of check 26; needs a spec.
 - [ ] **Published VEE rules no check can express yet** (from spec 056): UBP's spike ratio (1.8
-      against the third highest), Elexon's 1.5 × class accuracy for main/check meters (an
-      absolute tolerance per meter class), the outstation time tolerances (UBP 3 min, Elexon
-      15 min), the maximum-kWh table and the estimated-share guideline (UBP p.105, ≤10 % a
-      month; check 6 counts quality flags, not estimation). Each needs a parameter or a check.
+      against the third highest), AEMO's main-meter denominator for the check-meter tolerance
+      (5 % of the main meter; `tolerance_pct` is a share of the members' median magnitude),
+      Elexon's 1.5 × class accuracy for main/check meters (an absolute tolerance per meter
+      class), the outstation time tolerances (UBP 3 min, Elexon 15 min), the maximum-kWh
+      table and the estimated-share guideline (UBP p.105, ≤10 % a month; check 6 counts
+      quality flags, not estimation). Each needs a parameter or a check.
 
 ## Later sprints
 
