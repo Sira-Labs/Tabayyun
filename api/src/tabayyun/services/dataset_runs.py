@@ -51,7 +51,7 @@ from tabayyun.plugins.registry import Registry
 from tabayyun.services import baselines as baselines_service
 from tabayyun.services import coverage as coverage_service
 from tabayyun.services import datasets as datasets_service
-from tabayyun.services import fetches, suite_rules
+from tabayyun.services import fetches, repair_flows, suite_rules
 from tabayyun.services import findings as findings_service
 from tabayyun.services import groups as groups_service
 from tabayyun.services import overview as overview_service
@@ -621,4 +621,6 @@ async def _persist(
         await events.publish_run_completed(
             session, plan.scope, run_id, "succeeded", new_findings=totals["n_findings_new"]
         )
+        # Spec 059: a successful suite run starts the repair flows that follow that suite.
+        await repair_flows.enqueue_after_suite(session, run_id)
     return stats
