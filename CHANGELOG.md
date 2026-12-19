@@ -11,7 +11,9 @@ All notable changes to this project are documented here. The format follows
   per event on stdout with the same keys (`timestamp` in UTC, `level`, `event`, `logger`,
   `service`, `commit`, `request_id` or `job_id`); `TABAYYUN_LOG_FORMAT=json` (the default in
   `prod`) makes each line one JSON object, uvicorn's, Procrastinate's and Alembic's lines
-  included. `TABAYYUN_LOG_LEVEL` sets the level.
+  included. `TABAYYUN_LOG_LEVEL` sets the level and is now read: `debug`, `info`, `warning`
+  or `error` in any case (`warn`, `critical` and `fatal` are taken as the level they mean);
+  any other value stops the api, the worker and the migration at start.
 - Every response carries `X-Request-ID` (a well-formed id of the client is kept, anything
   else replaced); the id is on every log line of the request and of the jobs it queued, and
   in the body of a 500. The web shows it with a server error.

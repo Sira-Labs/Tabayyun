@@ -16,6 +16,7 @@ import pytest
 import structlog
 from procrastinate import JobContext
 from procrastinate.worker import Worker
+from pydantic import ValidationError
 from sqlalchemy.dialects import postgresql
 from structlog.testing import capture_logs
 
@@ -430,3 +431,25 @@ def test_the_worker_of_the_image_and_of_make_is_the_entry_point_that_configures_
     assert "uv run python -m tabayyun.jobs" in (REPO / "Makefile").read_text()
     source = (REPO / "api/src/tabayyun/jobs/__main__.py").read_text()
     assert 'logs.configure(\n        service="worker"' in source
+
+
+@pytest.mark.parametrize(
+    ("given", "level"),
+    [
+        ("WARN", "warning"),
+        ("CRITICAL", "error"),
+        ("fatal", "error"),
+        (" Warning ", "warning"),
+        ("INFO", "info"),
+    ],
+)
+def test_the_level_names_of_pythons_logging_are_taken(monkeypatch, given, level):
+    """The setting took any text before spec 055: an install with one of these still starts."""
+    monkeypatch.setenv("TABAYYUN_LOG_LEVEL", given)
+    assert Settings().log_level == level
+
+
+def test_a_level_that_is_no_level_is_refused(monkeypatch):
+    monkeypatch.setenv("TABAYYUN_LOG_LEVEL", "verbose")
+    with pytest.raises(ValidationError):
+        Settings()

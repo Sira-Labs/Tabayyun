@@ -27,6 +27,10 @@ QUEUES = ("runs", "maintenance", "mail", "fetch", PLUGINS_QUEUE)
 SHARE_LINK_TTL_CEILING = timedelta(days=3650)
 
 
+# Names of Python's `logging` levels that are not one of the four this setting has.
+LOG_LEVEL_ALIASES = {"warn": "warning", "critical": "error", "fatal": "error"}
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="TABAYYUN_", env_file=".env", extra="ignore")
 
@@ -278,10 +282,13 @@ class Settings(BaseSettings):
     @classmethod
     def _log_level(cls, value: object) -> object:
         """Trimmed and lower-case (`INFO` was this setting's default before spec 055); an empty
-        value is the default."""
+        value is the default. Before spec 055 the setting took any text and nothing read it,
+        so the other names Python's `logging` has are taken as the level they mean, and an
+        install that had one of them set still starts."""
         if not isinstance(value, str):
             return value
-        return value.strip().lower() or "info"
+        name = value.strip().lower() or "info"
+        return LOG_LEVEL_ALIASES.get(name, name)
 
     @field_validator("plugin_dir", "worker_queues", mode="before")
     @classmethod
