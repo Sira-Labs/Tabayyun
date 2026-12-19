@@ -40,6 +40,15 @@ All notable changes to this project are documented here. The format follows
   (`GET /api/suites/presets`; `POST /api/suites` with `preset`). On `/suites/new` the **Rule
   preset** select fills the checks and shows every value with its citation. A preset is a
   template: the suite's checks are its own afterwards.
+- **Estimation methods and substitution codes (spec 057):** `impute.zero`,
+  `impute.previous_year` and `impute.precedence` in the core's repair module; the precedence
+  tries imputing operations in order, each filling what the earlier ones left and none
+  building on what an earlier one wrote. `GET /api/corrections/presets` lists the estimation
+  presets `ubp` and `aemo` (AEMO's substitution types 17, 14, 15, 51 and 19 in their
+  published order); a correction proposed with `preset` stores the precedence and carries
+  `substitution: {"preset": "aemo", "codes": [...]}` with the codes of the steps that wrote
+  samples. Migration 0030 adds `corrections.substitution`. The corrections form does not
+  offer presets or the new methods yet.
 - **DST interval count and the monthly estimated share (spec 058):** check 5
   (`tby.sampling_regularity`) judges the expected samples per local day of its new `timezone`
   parameter (default `UTC`): 92/96/100 quarter-hours on a clock-change day pass, any other

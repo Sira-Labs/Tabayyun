@@ -21,7 +21,7 @@ from tabayyun.db import for_org
 from tabayyun.db.models import Correction, Series
 from tabayyun.routers.publishing import deps_of as publish_deps
 from tabayyun.services import corrections as service
-from tabayyun.services import publishing, rescoring, series_chart
+from tabayyun.services import estimation, publishing, rescoring, series_chart
 from tabayyun.services import series as series_service
 from tabayyun.services.admin import audit
 from tabayyun.services.cache import CacheError
@@ -34,12 +34,17 @@ ActorDep = Annotated[Principal, Depends(get_principal)]
 
 
 class CorrectionCreate(BaseModel):
-    """Body of `POST /api/series/{id}/corrections`; `from` and `to` are ns, as strings or integers."""
+    """Body of `POST /api/series/{id}/corrections`; `from` and `to` are ns, as strings or integers.
+
+    An operation is either a `method` with its `params`, or an estimation `preset` whose
+    steps are tried in order (spec 057) — not both.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    method: str = Field(min_length=1, max_length=service.MAX_METHOD)
+    method: str | None = Field(default=None, min_length=1, max_length=service.MAX_METHOD)
     params: dict[str, Any] = {}
+    preset: str | None = Field(default=None, min_length=1, max_length=service.MAX_METHOD)
     from_: int | str = Field(alias="from")
     to: int | str
     reason: str
@@ -52,8 +57,9 @@ class CorrectionPreview(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    method: str = Field(min_length=1, max_length=service.MAX_METHOD)
+    method: str | None = Field(default=None, min_length=1, max_length=service.MAX_METHOD)
     params: dict[str, Any] = {}
+    preset: str | None = Field(default=None, min_length=1, max_length=service.MAX_METHOD)
     from_: int | str = Field(alias="from")
     to: int | str
     width: int = Field(default=800, ge=100, le=4000)
@@ -138,6 +144,7 @@ async def propose_correction(
             series,
             method=body.method,
             params=body.params,
+            preset=body.preset,
             from_=body.from_,
             to=body.to,
             reason=body.reason,
@@ -199,7 +206,12 @@ async def preview_correction(
     state = request.app.state
     try:
         proposal = service.validate_preview(
-            series, method=body.method, params=body.params, from_=body.from_, to=body.to
+            series,
+            method=body.method,
+            params=body.params,
+            preset=body.preset,
+            from_=body.from_,
+            to=body.to,
         )
         found = await service.preview(
             session, state.run_cache, series, proposal, state.settings.correction_max_rows
@@ -219,6 +231,7 @@ async def preview_correction(
         "shown": {"from": str(shown[0]), "to": str(shown[1])},
         "base_version": found.base_version,
         "stats": found.stats,
+        "substitution": found.substitution,
         "ranges": [
             {
                 "from": str(r["start_ns"]),
@@ -253,6 +266,14 @@ async def list_corrections(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     names = await service.user_names(session, rows)
     return {"items": [service.to_dict(c, names) for c in rows], "next_cursor": next_cursor}
+
+
+@router.get("/corrections/presets")
+async def list_estimation_presets(scope: ReadScope) -> dict[str, Any]:
+    """The estimation presets with the substitution codes of their steps (spec 057): the
+    order in which each standard's methods are tried over a correction's window."""
+    del scope  # any role that reads the workspace; the table is the same for all of them
+    return {"items": [estimation.to_dict(found) for found in estimation.PRESETS]}
 
 
 @router.get("/corrections/{correction_id}")

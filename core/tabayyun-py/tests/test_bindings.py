@@ -763,7 +763,8 @@ def test_repair_window_and_ranges():
     table = pa.table({"ts": pa.array(ts, pa.timestamp("ns", tz="UTC")), "value": [1.0] * 7})
     meta = {"id": "s", "expected_interval_ns": minute}
     out = tc.repair(table, meta, 2 * minute, 9 * minute, {"method": "impute.linear"})
-    assert set(out) == {"method", "unrepaired", "changed", "added", "removed", "rows", "ranges", "window"}
+    assert set(out) == {"method", "unrepaired", "changed", "added", "removed", "rows", "ranges", "window", "steps"}
+    assert out["steps"] == []
     assert (out["method"], out["unrepaired"]) == ("impute.linear", 0)
     assert (out["changed"], out["added"], out["removed"], out["rows"]) == (0, 3, 0, 7)
     assert out["ranges"] == [
@@ -797,6 +798,9 @@ def test_repair_refuses_a_bad_operation():
         ({"method": "mask", "unexpected": 1}, "unknown field"),
         ({"method": "transform.affine", "scale": 0.0}, "scale"),
         ({"method": "impute.like_day", "days": 0}, "days"),
+        ({"method": "impute.previous_year", "years": 5}, "years"),
+        ({"method": "impute.precedence", "steps": []}, "at least one step"),
+        ({"method": "impute.precedence", "steps": [{"method": "mask"}]}, "not an imputing operation"),
         ({"method": "align.resample"}, "grid_ns"),
     ]:
         with pytest.raises(ValueError, match=message):
@@ -811,6 +815,9 @@ def test_repair_refuses_a_bad_operation():
         {"method": "dedupe", "keep": "mean"},
         {"method": "impute.linear", "max_gap_ns": 5 * minute},
         {"method": "impute.like_day", "days": 2, "same_weekday": True},
+        {"method": "impute.zero"},
+        {"method": "impute.previous_year", "years": 2},
+        {"method": "impute.precedence", "steps": [{"method": "impute.zero"}]},
         {"method": "align.resample", "grid_ns": 15 * minute},
         {"method": "transform.affine", "scale": 2.0, "offset": 1.0},
     ]:
@@ -819,3 +826,19 @@ def test_repair_refuses_a_bad_operation():
     tc.validate_repair({"id": "s", "expected_interval_ns": 4 * 10**18}, {"method": "mask"})
     # Without metadata there is still an interval to try the operation on.
     tc.validate_repair({"id": "s"}, {"method": "impute.like_day"})
+
+
+def test_repair_precedence_reports_what_each_step_filled():
+    minute = 60 * 10**9
+    ts = [m * minute for m in (0, 1, 2, 3)]
+    table = pa.table({"ts": pa.array(ts, pa.timestamp("ns", tz="UTC")), "value": [1.0, float("nan"), 3.0, 4.0]})
+    meta = {"id": "s", "expected_interval_ns": minute}
+    op = {
+        "method": "impute.precedence",
+        "steps": [{"method": "impute.linear", "max_gap_ns": 5 * minute}, {"method": "impute.zero"}],
+    }
+    out = tc.repair(table, meta, 0, 4 * minute, op)
+    assert out["method"] == "impute.precedence"
+    assert out["steps"] == [{"method": "impute.linear", "filled": 1}, {"method": "impute.zero", "filled": 0}]
+    assert (out["changed"], out["added"], out["unrepaired"]) == (1, 0, 0)
+    assert out["window"].column("value").to_pylist() == [1.0, 2.0, 3.0, 4.0]

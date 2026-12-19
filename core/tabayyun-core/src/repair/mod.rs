@@ -40,6 +40,16 @@ fn default_days() -> usize {
     4
 }
 
+fn one_year() -> usize {
+    1
+}
+
+/// Most years `impute.previous_year` looks back.
+pub const MAX_YEARS: usize = 4;
+
+/// Most steps one `impute.precedence` may have.
+pub const MAX_STEPS: usize = 8;
+
 /// A repair operation with its parameters. In JSON the method is the tag:
 /// `{"method": "clamp", "min": 0.0}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81,6 +91,21 @@ pub enum Op {
         #[serde(default)]
         same_weekday: bool,
     },
+    /// Holes and missing timestamps become zero.
+    #[serde(rename = "impute.zero")]
+    ImputeZero {},
+    /// Holes and missing timestamps get the usable sample at the same time of day on the
+    /// same date one to `years` calendar years earlier (29 February becomes 28 February in
+    /// a year without one), or the mean of the years that have one.
+    #[serde(rename = "impute.previous_year")]
+    ImputePreviousYear {
+        #[serde(default = "one_year")]
+        years: usize,
+    },
+    /// The imputing operations in order: each fills the holes and missing timestamps the
+    /// earlier ones left, and none builds on what an earlier one wrote.
+    #[serde(rename = "impute.precedence")]
+    ImputePrecedence { steps: Vec<Op> },
     /// The whole bins of `grid_ns` inside the window become one sample each, at the start of
     /// the bin, with the mean of the bin's usable, finite samples.
     #[serde(rename = "align.resample")]
@@ -108,15 +133,49 @@ impl Op {
             Op::Dedupe { .. } => "dedupe",
             Op::ImputeLinear { .. } => "impute.linear",
             Op::ImputeLikeDay { .. } => "impute.like_day",
+            Op::ImputeZero {} => "impute.zero",
+            Op::ImputePreviousYear { .. } => "impute.previous_year",
+            Op::ImputePrecedence { .. } => "impute.precedence",
             Op::AlignResample { .. } => "align.resample",
             Op::TransformAffine { .. } => "transform.affine",
         }
     }
+
+    /// Whether the operation fills holes and missing timestamps (and so may be a step of
+    /// `impute.precedence`).
+    pub fn is_imputing(&self) -> bool {
+        matches!(
+            self,
+            Op::ImputeLinear { .. }
+                | Op::ImputeLikeDay { .. }
+                | Op::ImputeZero {}
+                | Op::ImputePreviousYear { .. }
+        )
+    }
 }
 
 /// The names of all methods, in the order of ADR-0010.
-pub const METHODS: [&str; 7] =
-    ["mask", "clamp", "dedupe", "impute.linear", "impute.like_day", "align.resample", "transform.affine"];
+pub const METHODS: [&str; 10] = [
+    "mask",
+    "clamp",
+    "dedupe",
+    "impute.linear",
+    "impute.like_day",
+    "impute.zero",
+    "impute.previous_year",
+    "impute.precedence",
+    "align.resample",
+    "transform.affine",
+];
+
+/// What one step of an `impute.precedence` wrote.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepFill {
+    /// The step's method.
+    pub method: &'static str,
+    /// How many samples the step wrote (changed or added). Zero when it filled nothing.
+    pub filled: usize,
+}
 
 /// The result of a repair.
 #[derive(Debug, Clone, PartialEq)]
@@ -130,6 +189,9 @@ pub struct Repaired {
     /// Holes and missing timestamps an imputing operation had to leave as they were: no
     /// usable neighbour, a gap above `max_gap_ns`, or no reference day.
     pub unrepaired: usize,
+    /// For `impute.precedence`, what each step wrote, in the order of its steps; empty for
+    /// every other operation.
+    pub steps: Vec<StepFill>,
 }
 
 /// The samples an operation puts in place of the window's, and how many it could not repair.
@@ -139,6 +201,9 @@ pub(crate) struct Patch {
     pub values: Vec<f64>,
     pub quality: Vec<Quality>,
     pub unrepaired: usize,
+    /// Samples the operation adds (timestamps the frame did not have); rows it keeps or
+    /// changes are not counted against [`MAX_ADDED`].
+    pub added: usize,
 }
 
 impl Patch {
@@ -172,26 +237,96 @@ pub fn repair(raw: &SeriesFrame, window: Window, op: &Op) -> Result<Repaired> {
     if window.end <= window.start {
         return Err(invalid("the window must end after it starts"));
     }
+    if let Op::ImputePrecedence { steps } = op {
+        return precedence(raw, window, steps);
+    }
     let lo = raw.ts.partition_point(|&t| t < window.start);
     let hi = raw.ts.partition_point(|&t| t < window.end);
+    let known = fill::Usable::of(raw);
     let patch = match op {
         Op::Mask {} => ops::mask(raw, lo, hi),
         Op::Clamp { min, max } => ops::clamp(raw, lo, hi, *min, *max)?,
         Op::Dedupe { keep } => ops::dedupe(raw, lo, hi, *keep),
         Op::TransformAffine { scale, offset } => ops::affine(raw, lo, hi, *scale, *offset)?,
         Op::AlignResample { grid_ns } => ops::resample(raw, lo, hi, window, *grid_ns)?,
-        Op::ImputeLinear { max_gap_ns } => fill::linear(raw, lo, hi, window, *max_gap_ns)?,
-        Op::ImputeLikeDay { days, same_weekday } => {
-            fill::like_day(raw, lo, hi, window, *days, *same_weekday)?
-        }
+        imputing => step(raw, lo, hi, window, imputing, &known)?,
     };
-    let join = |before: &[i64], mid: &[i64], after: &[i64]| [before, mid, after].concat();
-    let ts = join(&raw.ts[..lo], &patch.ts, &raw.ts[hi..]);
+    joined(raw, lo, hi, op.method(), patch, Vec::new())
+}
+
+/// The patch one imputing operation makes on `raw` inside the window, building on the usable
+/// samples of `known` only.
+fn step(
+    raw: &SeriesFrame,
+    lo: usize,
+    hi: usize,
+    window: Window,
+    op: &Op,
+    known: &fill::Usable,
+) -> Result<Patch> {
+    match op {
+        Op::ImputeLinear { max_gap_ns } => fill::linear(raw, lo, hi, window, *max_gap_ns, known),
+        Op::ImputeLikeDay { days, same_weekday } => {
+            fill::like_day(raw, lo, hi, window, *days, *same_weekday, known)
+        }
+        Op::ImputeZero {} => fill::zero(raw, lo, hi, window),
+        Op::ImputePreviousYear { years } => fill::previous_year(raw, lo, hi, window, *years, known),
+        other => Err(invalid(format!("{} is not an imputing operation", other.method()))),
+    }
+}
+
+/// `raw` with the samples of `[lo, hi)` replaced by the patch, its lineage against `raw`.
+fn joined(
+    raw: &SeriesFrame,
+    lo: usize,
+    hi: usize,
+    method: &'static str,
+    patch: Patch,
+    steps: Vec<StepFill>,
+) -> Result<Repaired> {
+    let ts = [&raw.ts[..lo], &patch.ts, &raw.ts[hi..]].concat();
     let values = [&raw.values[..lo], &patch.values[..], &raw.values[hi..]].concat();
     let quality = [&raw.quality[..lo], &patch.quality[..], &raw.quality[hi..]].concat();
     let frame = SeriesFrame::new(raw.meta.clone(), ts, values, quality)?;
     let lineage = Lineage::diff(raw, &frame);
-    Ok(Repaired { method: op.method(), frame, lineage, unrepaired: patch.unrepaired })
+    Ok(Repaired { method, frame, lineage, unrepaired: patch.unrepaired, steps })
+}
+
+/// The steps in order: each fills the holes and missing timestamps the earlier ones left.
+/// What a step may build on is the usable samples of the frame as it came in, never what an
+/// earlier step wrote ("never estimate from estimates").
+fn precedence(raw: &SeriesFrame, window: Window, steps: &[Op]) -> Result<Repaired> {
+    if steps.is_empty() {
+        return Err(invalid("impute.precedence: at least one step is required"));
+    }
+    if steps.len() > MAX_STEPS {
+        return Err(invalid(format!("impute.precedence: at most {MAX_STEPS} steps")));
+    }
+    if let Some(bad) = steps.iter().find(|s| !s.is_imputing()) {
+        return Err(invalid(format!("impute.precedence: {} is not an imputing operation", bad.method())));
+    }
+    let known = fill::Usable::of(raw);
+    let mut current = raw.clone();
+    let mut filled = Vec::with_capacity(steps.len());
+    let mut added = 0usize;
+    for op in steps {
+        let lo = current.ts.partition_point(|&t| t < window.start);
+        let hi = current.ts.partition_point(|&t| t < window.end);
+        let patch = step(&current, lo, hi, window, op, &known)?;
+        let next = joined(&current, lo, hi, op.method(), patch, Vec::new())?;
+        // `MAX_ADDED` bounds the samples one operation adds, not one step of a precedence.
+        added = added.saturating_add(next.lineage.count(Action::Added));
+        if added > MAX_ADDED {
+            return Err(invalid(format!("the operation would add more than {MAX_ADDED} samples")));
+        }
+        filled.push(StepFill { method: op.method(), filled: next.lineage.len() });
+        current = next.frame;
+    }
+    let lo = current.ts.partition_point(|&t| t < window.start);
+    let hi = current.ts.partition_point(|&t| t < window.end);
+    let unrepaired = fill::unrepaired_left(&current, lo, hi, window)?;
+    let lineage = Lineage::diff(raw, &current);
+    Ok(Repaired { method: "impute.precedence", frame: current, lineage, unrepaired, steps: filled })
 }
 
 #[cfg(test)]

@@ -758,6 +758,52 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Not built (follow-ups below): the time-of-use registers and local-time days that spec
         042's out-of-scope list gave to S14-1, and published rules that no check parameter
         can express yet.
+- [x] **Spec 057, estimation methods and substitution codes** (S14-2):
+      `docs/specs/057-estimation-methods-and-substitution-codes.md`. Three repair operations
+      (`impute.zero`, `impute.previous_year`, the composite `impute.precedence`) and the
+      estimation presets `ubp` and `aemo`; a correction proposed with a preset stores the
+      precedence and carries `substitution: {"preset": "aemo", "codes": ["17", "15"]}`.
+      - A precedence step builds only on the usable samples of the input frame, never on what
+        an earlier step wrote (UBP's "never estimate from estimates"); `Repaired.steps`
+        reports what each step filled, and only steps that filled something leave a code.
+      - AEMO's five substitution types in their published order (17 linear ≤ 2 h, 14 like-day,
+        15 average like-day, 51 previous-year, 19 zero); type 14's like-day table is
+        approximated by the same weekday and its `source` says so. UBP numbers no types: its
+        two steps carry `estimated`.
+      - `impute.previous_year` skips over a gap it has no reference for: `hope` jumps to the
+        first timestamp a reference year reaches, and `leap_reach` lets a sample of a
+        28 February reach the 29th of a leap year (a calendar year is not a fixed shift);
+        `time.rs` gained the civil-date helpers it needs (`years_before`, `years_after`).
+      - `GET /api/corrections/presets`; `preset` on the propose and preview bodies; migration
+        0030 adds `corrections.substitution` (jsonb, null).
+      - Open: the corrections form (spec 037) still offers its seven methods and shows no
+        preset or code (follow-up below); the DB test ran in CI only, as always.
+      - Review of #168 (Fable 5.2, GLM-5.4): `impute.zero`'s lead timestamps are counted before
+        they are allocated (a window far before the first sample is refused at `MAX_ADDED` at
+        once), and a window that ends before the frame's first sample is filled to its own
+        bounds on the first sample's rhythm; the preset test's always-true assertion and the
+        `bool` in `to_dict`'s `_ns` conversion are fixed. Fixed since: `previous_year` now
+        reaches 29 February through a sample before the search window (`leap_reach`), and
+        `MAX_ADDED` counts only added timestamps (`Patch.added`). Review of head 9faf0ca
+        (Fable 5.2): a sample within half an interval before 28 February 00:00 reaches
+        29 February 00:00 (`leap_reach` looks from half an interval before 28 February on),
+        so early-stamped or jittered series no longer skip the midnight of the 29th
+        depending on where the window starts; `previous_year_adds_every_timestamp_that_has_a_reference`
+        holds the skip against the estimator over leap-day frames, and `imputers_only_estimate`
+        now covers `impute.zero`, `impute.previous_year` and a precedence.
+      - Review of head 23bc663 (Fable 5.2, GLM-5.4): a window inside an outage wider than the
+        read margin left the core with an empty frame and `impute.zero` wrote nothing though
+        it reported success. An empty frame with an interval now anchors the grid on the
+        window's start and fills the window to its own bounds (`impute.zero`,
+        `impute_zero_fills_an_empty_frame_to_the_windows_bounds`; DB test
+        `test_impute_zero_fills_a_window_inside_a_long_outage`).
+- [ ] **Estimation in the corrections form** (from spec 057): the form offers the preset
+      select with its steps and codes, the two new methods (`impute.zero`,
+      `impute.previous_year`) with their fields, and shows `substitution` on the correction
+      list and detail.
+- [ ] **Elexon/MHHS estimation precedence** (from spec 057): its published order starts with
+      methods that do not exist yet (copy from the check meter, register-advance
+      apportionment, profile-class defaults); add a preset once they do.
 - [x] **Spec 058, DST interval count and the monthly estimated share** (S14-3):
       `docs/specs/058-dst-interval-count-and-estimated-share.md`. Check 5
       (`tby.sampling_regularity`) gained its part (c): the expected samples per local day of a
