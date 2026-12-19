@@ -48,6 +48,11 @@ PREVIOUS_YEAR_DEFAULT_YEARS = 1
 # longer than a leap year.
 YEAR_NS = 366 * DAY_NS
 PRECEDENCE = "impute.precedence"
+# `impute.seasonal` and `impute.kalman` (spec 061): the default `periods`, and how many
+# intervals around the window the smoother takes observations from (the core's
+# `CONTEXT_STEPS`) plus the one the window's end is open by.
+SEASONAL_DEFAULT_PERIODS = 4
+KALMAN_CONTEXT_INTERVALS = 289
 MAX_REASON = 2000
 MAX_METHOD = 64
 MAX_RANGES = 1000
@@ -204,8 +209,12 @@ def context_margin_ns(method: str, params: Mapping[str, Any], interval_ns: int |
     `impute.linear`: `max_gap_ns`, or one day without it. `impute.like_day`: `days` reference
     days (weeks with `same_weekday`) plus one interval. `impute.zero`: one day, so that a
     window without a sample of its own still has an anchor. `impute.previous_year`: `years`
-    calendar years plus one interval. `impute.precedence`: the widest of its steps. The
-    others: nothing.
+    calendar years plus one interval. `impute.seasonal` and `impute.kalman` (spec 061,
+    behaviour 8): one more than `periods` periods, plus one interval for seasonal and the
+    smoother's context for kalman, which has no periods without `period_ns`. A series without
+    a stored interval gives kalman a day of context, as `impute.linear` reads without a
+    limit: with none the smoother would see no sample around a window that marks the gap.
+    `impute.precedence`: the widest of its steps. The others: nothing.
     """
     if method == "impute.linear":
         max_gap = params.get("max_gap_ns")
@@ -214,6 +223,15 @@ def context_margin_ns(method: str, params: Mapping[str, Any], interval_ns: int |
         days = params.get("days")
         step = 7 * DAY_NS if params.get("same_weekday") else DAY_NS
         return int(LIKE_DAY_DEFAULT_DAYS if days is None else days) * step + (interval_ns or 0)
+    if method in ("impute.seasonal", "impute.kalman"):
+        periods = params.get("periods")
+        period = params.get("period_ns")
+        if period is None:
+            period = DAY_NS if method == "impute.seasonal" else 0
+        around = (int(SEASONAL_DEFAULT_PERIODS if periods is None else periods) + 1) * int(period)
+        if method == "impute.seasonal":
+            return around + (interval_ns or 0)
+        return around + (KALMAN_CONTEXT_INTERVALS * interval_ns if interval_ns else DAY_NS)
     if method == "impute.zero":
         # One day, or two sampling intervals when the series is sparser (a weekly series): a
         # window inside a gap then still sees a sample to anchor its rhythm.

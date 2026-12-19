@@ -80,6 +80,28 @@ def test_context_margin_per_operation():
     assert margin("impute.like_day", {"days": 2}, 900 * 10**9) == 2 * DAY + 900 * 10**9
     assert margin("impute.like_day", {"days": 3, "same_weekday": True}, HOUR) == 21 * DAY + HOUR
     assert margin("impute.like_day", {"days": 1}, None) == DAY
+    # Spec 061: one more than `periods` periods, plus one interval for seasonal and the
+    # smoother's 289 for kalman; kalman without a period has no periods to read.
+    assert margin("impute.seasonal", {}, HOUR) == 5 * DAY + HOUR
+    weekly = {"period_ns": 7 * DAY, "periods": 2}
+    assert margin("impute.seasonal", weekly, 900 * 10**9) == 21 * DAY + 900 * 10**9
+    assert margin("impute.seasonal", {"period_ns": None, "periods": None}, None) == 5 * DAY
+    assert margin("impute.kalman", {}, HOUR) == 289 * HOUR
+    assert margin("impute.kalman", {"periods": 9, "max_gap_ns": HOUR}, HOUR) == 289 * HOUR
+    assert margin("impute.kalman", {"period_ns": DAY}, HOUR) == 5 * DAY + 289 * HOUR
+    # As steps of a precedence (spec 057) they count like any step: the widest wins.
+    steps = [
+        {"method": "impute.linear", "max_gap_ns": 2 * HOUR},
+        {"method": "impute.seasonal", "period_ns": 7 * DAY, "periods": 2},
+        {"method": "impute.kalman", "period_ns": DAY, "periods": 1},
+    ]
+    assert margin("impute.precedence", {"steps": steps}, HOUR) == 21 * DAY + HOUR
+    assert margin("impute.precedence", {"steps": steps[2:]}, HOUR) == 2 * DAY + 289 * HOUR
+    assert margin("impute.precedence", {"steps": [{"method": "impute.kalman"}]}, HOUR) == 289 * HOUR
+    assert margin("impute.precedence", {"steps": [{"method": "impute.seasonal"}]}, None) == 5 * DAY
+    # A series without a stored interval: a day of context for the smoother.
+    assert margin("impute.kalman", {"period_ns": 6 * HOUR, "periods": 1}, None) == 12 * HOUR + DAY
+    assert margin("impute.kalman", {}, None) == DAY
     for method in ("mask", "clamp", "dedupe", "align.resample", "transform.affine"):
         assert margin(method, {"grid_ns": HOUR, "min": 0}, HOUR) == 0
 

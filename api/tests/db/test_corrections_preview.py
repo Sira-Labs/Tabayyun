@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 
 from admin_support import ADAM, BOB, MIA, NED, ORG_B
-from db.test_corrections_api import H0, HOUR, HOURS, RAW, at, lab  # noqa: F401
+from db.test_corrections_api import DAY, H0, HOUR, HOURS, RAW, at, lab  # noqa: F401
 from tabayyun.db.models import DEFAULT_ORG_ID
 from tabayyun.services.cache import RunCache
 
@@ -170,6 +170,11 @@ async def test_preview_validation(lab):  # noqa: F811
         assert "days" in await refused(method="impute.like_day", params={"days": 0})
         assert await refused(method="dedupe", params={"keep": "middle"})
         assert "max_gap_ns" in await refused(method="impute.linear", params={"max_gap_ns": "1h"})
+        assert "periods" in await refused(method="impute.seasonal", params={"periods": 61})
+        assert "period_ns" in await refused(method="impute.seasonal", params={"period_ns": str(HOUR)})
+        assert "period_ns" in await refused(method="impute.seasonal", params={"period_ns": 10**9})
+        assert "period_ns" in await refused(method="impute.kalman", params={"period_ns": "-1"})
+        assert "max_gap_ns" in await refused(method="impute.kalman", params={"max_gap_ns": "0"})
         assert "method" in await refused(params={"method": "clamp"})
         assert "unknown field" in await refused(params={"unexpected": 1})
         assert "later than from" in await refused(**{"from": at(2), "to": at(2)})
@@ -197,6 +202,8 @@ async def test_preview_too_large(lab):  # noqa: F811
             ("mask", 0, HOURS, {}),
             # The window is small, what the operation reads around it is not.
             ("impute.linear", 8, 16, {}),
+            ("impute.seasonal", 8, 16, {"period_ns": str(2 * HOUR), "periods": 1}),
+            ("impute.kalman", 8, 16, {}),
         ):
             r = await c.post(url(lab), json=body(method, start, end, **params))
             assert (r.status_code, r.json()) == (422, {"detail": "window_too_large"}), method
