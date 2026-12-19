@@ -801,7 +801,9 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         order, proposes and computes one correction per repair step (the next versions of the
         series, reason `RepairFlow <name>`); `auto` approves each in order, re-scores once
         and, when no step failed, publishes to the publish step's targets (every enabled
-        target when it names none). `editor` leaves the corrections computed for an editor.
+        target when it names none). `editor` leaves the corrections computed for an editor —
+        one repair step per `editor` flow, since a step is computed on the latest approved
+        layer and only chains under `auto`.
       - Steps are validated by the core against a series-less metadata, so a `clamp` step
         names its bounds; one series' failed step is recorded in the run's summary and does
         not stop the others, and a run is `failed` only when it could not start or every

@@ -86,6 +86,11 @@ A flow has 1 to 8 steps. Each step is `{"op": <name>, "params": {…}}`, no othe
   the workspace's publish targets; empty or absent means every enabled target of the
   workspace at the time of the run. `publish` is no core operation and is refused in any
   other position or with any other parameter.
+- A flow with `approval_policy: editor` has **one repair step** (a publish step may follow):
+  each step is computed on the series' latest approved layer and an `editor` flow approves
+  nothing, so a second step would be computed on the first step's base and be stale as soon
+  as the editor decides the first. Several repair steps are refused with 422 on `steps`;
+  a pipeline runs with `auto`.
 
 ### Running a flow
 
@@ -257,15 +262,21 @@ Run it now: `POST /api/repair-flows/5d2a…/run` → `202` with the run; with in
 
 - `api/tests/test_repair_flows_service.py`: the validation of a flow's fields and steps —
   the core's message for a refused operation, `publish` only last and once, `target_ids`,
-  `*_ns` parameters at any depth, every wrong field at once.
+  `*_ns` parameters at any depth, an `editor` flow with one repair step (a publish step may
+  follow) and several refused, every wrong field at once.
 - `api/tests/db/test_repair_flows.py`: CRUD and validation across orgs and roles; a manual
   run under `auto` (correction version 1 approved by the flow, corrected layer, publication
   with the correction, publish target file, run history, a second run as version 2, a
   finished run left alone); `editor` leaves the correction computed until approved through
   the corrections API; two steps as versions 1 and 2 with the publish step's targets (named
-  and every enabled target); a flow without a dataset fails its run; the schedule claim, next
-  firing and queued job, and the same run executed once; a flow after a suite runs when the
-  suite's run succeeds and not for another suite.
+  and every enabled target); the failure semantics: a step that fails stops the series'
+  later steps, keeps the approved ones and publishes nothing, one series failing leaves the
+  others and the run `done` with `failed` counted, a run is `failed` with the first error
+  only when every series failed, and a publish target disabled or deleted after the flow was
+  written lands in `publish_errors` while the other targets are still published; a flow
+  without a dataset fails its run; the schedule claim, next firing and queued job, and the
+  same run executed once; a flow after a suite runs when the suite's run succeeds and not
+  for another suite.
 - `api/tests/db/test_rls.py`: the two tables in the tenant-table checks, the six routes with
   ids in the cross-org 404 check, the list in the org list check.
 - `api/tests/db/test_migrations.py`: the two tables in the expected tables; autogenerate
@@ -293,6 +304,9 @@ Run it now: `POST /api/repair-flows/5d2a…/run` → `202` with the run; with in
 - A flow of `editor` policy with a publish step: the publish targets of the step are not
   used; an editor's approval publishes to every enabled target (spec 038). If the step's
   targets should limit that publication, the approval route has to know the flow.
+- An `editor` flow of several repair steps: the approval route could compute the next step
+  when the editor approves one, so that a pipeline could be chained by hand. Until then
+  `editor` is one repair step and a pipeline runs with `auto`.
 - A `mask` or `clamp` step over a dataset whose window holds no cached row computes an empty
   correction (as a hand-made correction does); a flow does not skip such a series, and a run
   over many empty series makes one computed correction per step and series. A skip rule

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from admin_support import BOB, MIA
-from db.test_corrections_api import ESTIMATED, HOUR, HOUR0, HOURS, MISSING, RAW, Lab
+from db.test_corrections_api import ESTIMATED, GOOD, HOUR, HOUR0, HOURS, MISSING, RAW, Lab
 from tabayyun.db import for_org
 from tabayyun.db.models import DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID, Correction
 from tabayyun.routers.publishing import deps_of
@@ -26,6 +26,12 @@ WINDOW = {
     "end": (HOUR0 + timedelta(hours=HOURS + 1)).isoformat(),
 }
 STEPS = [{"op": "impute.linear", "params": {"max_gap_ns": str(6 * HOUR)}}]
+# A series of half-hourly rows over the same two days: 96 rows, over a `correction_max_rows`
+# that the hourly series fits.
+DENSE = [(h / 2, float(h), GOOD) for h in range(2 * HOURS)]
+# `WINDOW` reads 45 raw rows of the hourly series; after `impute.linear` fills its three gaps
+# the corrected layer holds 48 rows, so the step after it reads more than these.
+ROWS_BEFORE_GAPS = len(RAW)
 
 
 class FlowLab(Lab):
@@ -59,6 +65,17 @@ class FlowLab(Lab):
         )
         assert r.status_code == 201, r.text
         return r.json()["id"]
+
+    async def upload_rows(self, client, name: str, rows: list[tuple[float, float, int]]) -> str:
+        """Upload a series of its own from `(hour, value, quality)` rows."""
+        body = "ts,value\n" + "".join(f"{(HOUR0 + timedelta(hours=h)).isoformat()},{v}\n" for h, v, _ in rows)
+        r = await client.post(
+            "/api/runs", files={"file": ("f.csv", body.encode(), "text/csv")}, data={"series_id": name}
+        )
+        assert r.status_code == 202, r.text
+        run = (await client.get(f"/api/runs/{r.json()['id']}")).json()
+        assert run["status"] == "succeeded", run
+        return run["series"][0]["id"]
 
     async def flow(self, client, **body) -> dict:
         given = {
@@ -144,6 +161,16 @@ async def test_flow_crud_and_validation(lab):
         assert null.status_code == 422 and null.json()["detail"][0]["field"] == "name"
         policy = await c.patch(f"/api/repair-flows/{flow_id}", json={"approval_policy": "dual"})
         assert policy.status_code == 422 and policy.json()["detail"][0]["field"] == "approval_policy"
+        pipeline = await c.post(
+            "/api/repair-flows",
+            json={
+                "name": "editor-pipeline",
+                "dataset_id": lab.did,
+                "steps": [{"op": "mask"}, STEPS[0]],
+                "approval_policy": "editor",
+            },
+        )
+        assert pipeline.status_code == 422 and pipeline.json()["detail"][0]["field"] == "steps"
 
         off = await c.patch(f"/api/repair-flows/{flow_id}", json={"enabled": False})
         assert off.status_code == 200, off.text
@@ -321,6 +348,107 @@ async def test_two_steps_and_the_publish_step(lab):
         pubs = (await c.get(f"/api/series/{lab.sid}/publications")).json()["items"]
         assert {p["target"]["id"] for p in pubs} == {out, other}
         assert lab.file("other").exists()
+
+
+async def test_failed_step_keeps_earlier_approval_and_publishes_nothing(lab):
+    """A step that fails stops the series' later steps: the approved step before it stays in
+    the layer, the series is not published, and the run (its only series) is `failed` with
+    the step's error."""
+    # 45 raw rows fit `correction_max_rows`; the layer after the imputed step holds 48 rows,
+    # so the second step's read is refused as too large.
+    async with lab.client(correction_max_rows=ROWS_BEFORE_GAPS) as c:
+        target = await lab.target(c)
+        steps = [
+            STEPS[0],
+            {"op": "align.resample", "params": {"grid_ns": str(2 * HOUR)}},
+            {"op": "publish", "params": {"target_ids": [target]}},
+        ]
+        made = await lab.flow(c, name="Fails mid-way", steps=steps)
+        started = await lab.start(c, made["id"])
+        assert started["status"] == "failed" and started["error"] == "window too large"
+        summary = started["summary"]
+        entry = summary["series"][0]
+        assert [x["status"] for x in entry["corrections"]] == ["approved", "failed"]
+        assert entry["corrections"][1]["error"] == "window too large"
+        assert (entry["approved"], entry["publications"], entry["error"]) == (1, 0, "window too large")
+        assert (
+            summary["corrections"],
+            summary["approved"],
+            summary["publications"],
+            summary["failed"],
+        ) == (2, 1, 0, 1)
+        # The first step's repair stays in the layer; nothing was published.
+        assert await lab.layer("latest") == FILLED
+        pubs = (await c.get(f"/api/series/{lab.sid}/publications")).json()["items"]
+        assert pubs == [] and not lab.file().exists()
+
+
+async def test_one_series_failing_leaves_the_others(lab):
+    """One series' failure never stops the others: the run is `done`, the error is on that
+    series' entry and the other series is approved and published."""
+    async with lab.client() as c:
+        target = await lab.target(c)
+        dense = await lab.upload_rows(c, "dense", DENSE)
+        lab.did = await lab.dataset(c, name="two-series", series=[lab.sid, dense])
+    async with lab.client(correction_max_rows=ROWS_BEFORE_GAPS) as c:
+        made = await lab.flow(
+            c, name="One fails", steps=[*STEPS, {"op": "publish", "params": {"target_ids": [target]}}]
+        )
+        started = await lab.start(c, made["id"])
+        assert started["status"] == "done" and started["error"] is None
+        summary = started["summary"]
+        assert [s["external_id"] for s in summary["series"]] == ["dense", "flow"]
+        failed, fine = summary["series"]
+        assert failed["error"] == "window too large" and failed["approved"] == 0
+        assert [x["status"] for x in failed["corrections"]] == ["failed"]
+        assert (fine["error"], fine["approved"], fine["publications"]) == (None, 1, 1)
+        assert (summary["failed"], summary["approved"], summary["publications"]) == (1, 1, 1)
+        pubs = (await c.get(f"/api/series/{lab.sid}/publications")).json()["items"]
+        assert len(pubs) == 1 and lab.file().exists()
+
+
+async def test_run_is_failed_only_when_every_series_fails(lab):
+    """Every series ending in an error makes the run `failed` with the first series' error;
+    each series keeps its own error on its entry."""
+    async with lab.client() as c:
+        one = await lab.upload_rows(c, "dense-a", DENSE)
+        two = await lab.upload_rows(c, "dense-b", DENSE)
+        lab.did = await lab.dataset(c, name="both-fail", series=[one, two])
+    async with lab.client(correction_max_rows=ROWS_BEFORE_GAPS) as c:
+        made = await lab.flow(c, name="Both fail")
+        started = await lab.start(c, made["id"])
+        assert started["status"] == "failed" and started["error"] == "window too large"
+        summary = started["summary"]
+        assert [s["error"] for s in summary["series"]] == ["window too large", "window too large"]
+        assert (summary["failed"], summary["approved"], summary["corrections"]) == (2, 0, 2)
+
+
+async def test_publish_targets_disabled_or_deleted_after_the_flow_was_written(lab):
+    """A publish target disabled or deleted after the flow was written is named in
+    `publish_errors`; the flow still publishes to the other targets."""
+    async with lab.client() as c:
+        gone = await lab.target(c, name="gone", folder="gone")
+        off = await lab.target(c, name="off", folder="off")
+        live = await lab.target(c, name="live", folder="live")
+        made = await lab.flow(
+            c,
+            name="Targets move",
+            steps=[*STEPS, {"op": "publish", "params": {"target_ids": [gone, off, live]}}],
+        )
+        assert (await c.patch(f"/api/publish-targets/{off}", json={"enabled": False})).status_code == 200
+        assert (await c.delete(f"/api/publish-targets/{gone}")).status_code == 204
+        started = await lab.start(c, made["id"])
+        assert started["status"] == "done"
+        summary = started["summary"]
+        assert summary["publish_errors"] == [
+            f"publish target {gone} not found",
+            "publish target off is disabled",
+        ]
+        assert summary["publications"] == 1 and summary["series"][0]["publications"] == 1
+        pubs = (await c.get(f"/api/series/{lab.sid}/publications")).json()["items"]
+        assert [p["target"]["id"] for p in pubs] == [live]
+        assert lab.file("live").exists()
+        assert not lab.file("off").exists() and not lab.file("gone").exists()
 
 
 async def test_run_fails_when_the_dataset_is_gone(lab):

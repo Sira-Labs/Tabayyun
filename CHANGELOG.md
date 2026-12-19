@@ -12,7 +12,8 @@ All notable changes to this project are documented here. The format follows
   `dedupe`, `transform.affine`; impute: `impute.*` including precedence; align:
   `align.resample`) and an optional last `publish` step naming publish targets — triggered by
   a cron schedule, on request or after a successful run of a suite, under an approval policy
-  `auto` (the flow approves and publishes what it computed) or `editor` (an editor decides).
+  `auto` (the flow approves and publishes what it computed) or `editor` (an editor decides;
+  one repair step per `editor` flow, a pipeline of several steps runs with `auto`).
   `/api/repair-flows` with run history and `.../{id}/run`; migration 0031 adds `repair_flows`,
   `repair_flow_runs` and the claim function.
 - **Estimation methods and substitution codes (spec 057):** `impute.zero`,

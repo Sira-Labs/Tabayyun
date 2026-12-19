@@ -156,3 +156,22 @@ def test_too_many_steps() -> None:
     """A flow has at most eight steps."""
     steps = [{"op": "mask"} for _ in range(9)]
     assert errors_of(steps=steps)[0]["field"] == "steps"
+
+
+def test_editor_policy_takes_one_repair_step() -> None:
+    """An `editor` flow has one repair step: steps only chain when the flow approves the one
+    before, so several repair steps are refused on `steps`; a publish step may follow and
+    `auto` takes the pipeline."""
+    pipeline = [{"op": "mask"}, {"op": "impute.linear", "params": {"max_gap_ns": "3600000000000"}}]
+    found = errors_of(approval_policy="editor", steps=pipeline)
+    assert [e["field"] for e in found] == ["steps"]
+    assert "one repair step" in found[0]["message"]
+
+    one = repair_flows.validate(
+        data(approval_policy="editor", steps=[pipeline[0], {"op": "publish", "params": {}}])
+    )
+    assert [s["op"] for s in one.steps] == ["mask", "publish"]
+    assert [s["op"] for s in repair_flows.validate(data(approval_policy="auto", steps=pipeline)).steps] == [
+        "mask",
+        "impute.linear",
+    ]

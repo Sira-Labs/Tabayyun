@@ -7,11 +7,12 @@ dataset over the dataset's window resolved at the run's time: the common cases s
 day" in the dataset's window policy and the flow runs nightly.
 
 The approval policy decides who makes the correction the layer: `auto` approves each
-computed correction as the flow (no deciding user, the note names the flow), `editor` leaves
-them `computed` for an editor. With `auto`, the approved layer is re-scored and, when the
-flow has a publish step, published to the live targets of that step; nothing is published
-when a step failed. A series or a step that fails is recorded in the run's summary and does
-not stop the other series.
+computed correction as the flow (no deciding user, the note names the flow); `editor` leaves
+them `computed` for an editor and takes one repair step per flow, because steps are computed
+on the latest approved layer and only chain when the flow approves them itself. With `auto`,
+the approved layer is re-scored and, when the flow has a publish step, published to the live
+targets of that step; nothing is published when a step failed. A series or a step that fails
+is recorded in the run's summary and does not stop the other series.
 """
 
 from __future__ import annotations
@@ -225,6 +226,12 @@ def validate(data: FlowData) -> Clean:
     if data.approval_policy not in REPAIR_FLOW_POLICIES:
         problem("approval_policy", f"must be one of {', '.join(REPAIR_FLOW_POLICIES)}")
     steps = _validated_steps(data.steps, problem)
+    # Each step is computed on the series' latest approved layer: under `editor` nothing is
+    # approved between two steps, so a second one would be computed on the same base and be
+    # stale as soon as the editor decides the first. A pipeline needs `auto`.
+    repair_steps = [s for s in steps if s["op"] != PUBLISH]
+    if data.approval_policy == EDITOR and len(repair_steps) > 1:
+        problem("steps", "an editor flow has one repair step; several steps need the auto policy")
     if errors:
         raise FlowError(errors)
     return Clean(
