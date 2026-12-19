@@ -210,7 +210,9 @@ class Shim:
     def set_state(self, **changes: object) -> None:
         state = {
             "images": image_state(),
-            "compose_images": [WEB, API, DB_REF],
+            # Compose prints one image per service: web, api, worker, plugin-worker (the api
+            # image again), postgres.
+            "compose_images": [WEB, API, API, API, DB_REF],
             "healthy": True,
             "tables": "0",
             "revision": "0029",
@@ -456,6 +458,16 @@ def test_install_refuses_images_compose_resolves_beyond_the_bundle(shim: Shim) -
     calls = shim.calls()
     assert not [c for c in calls if c[0] == "load"]
     assert not [c for c in calls if c[:2] == ["compose", "-f"] and "up" in c]
+
+
+def test_install_accepts_repeated_references_of_the_same_bundle_image(shim: Shim) -> None:
+    """Compose prints one image per service, so the api image appears for api, worker and
+    plugin-worker: repeats of a bundled reference are the bundle's (the default shim state)."""
+    out = bundle(shim)
+    (out / ".env").write_text(f"TABAYYUN_TAG={TAG}\n")
+    result = shim.run(out / "install.sh", "--load-only")
+    assert result.returncode == 0, result.stderr
+    assert "images loaded" in result.stdout
 
 
 def test_install_accepts_an_interpolated_tag_that_compose_resolves_to_the_bundle(
@@ -762,6 +774,37 @@ def test_restore_skips_timescaledb_for_a_plain_dump_on_a_timescale_server(shim: 
     assert result.returncode == 0, result.stderr
     called = [c[-1] for c in shim.calls() if "psql" in c]
     assert not [sql for sql in called if "pre_restore" in sql or "post_restore" in sql or "EXTENSION" in sql]
+
+
+def test_restore_only_counts_the_extension_entry_not_the_word(shim: Shim) -> None:
+    """A plain dump of a database called `tabayyun_timescaledb` names it in the TOC header, and
+    a table may hold the word: only the extension's own TOC entry makes it a TimescaleDB dump."""
+    dump = write_dump(shim.tmp_path / "a.dump")
+    toc = (
+        ";     dbname: tabayyun_timescaledb\n"
+        "1; 0 0 TABLE public timescaledb_notes postgres\n"
+        "2; 0 0 EXTENSION - plpgsql postgres\n"
+    )
+    shim.set_state(images=image_state(), tables="5", timescale="1", toc=toc)
+    result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE), "--force")
+    assert result.returncode == 0, result.stderr
+    called = [c[-1] for c in shim.calls() if "psql" in c]
+    assert not [sql for sql in called if "pre_restore" in sql or "CREATE EXTENSION" in sql]
+
+
+def test_restore_finds_timescaledb_in_a_large_toc(shim: Shim) -> None:
+    """`grep -q` exits at the first match: through a pipe, `printf` gets SIGPIPE on a large TOC
+    and `pipefail` then reads as no match — the --force refusal would not run."""
+    dump = write_dump(shim.tmp_path / "a.dump")
+    toc = "1; 0 0 EXTENSION - timescaledb postgres\n" + "".join(
+        f"{i}; 0 0 TABLE public t{i} postgres\n" for i in range(2, 20_000)
+    )
+    shim.set_state(images=image_state(), tables="5", timescale="1", toc=toc)
+    result = shim.run(BACKUP / "restore.sh", "--dump", str(dump), "--file", str(COMPOSE), "--force")
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "empty database" in result.stderr
+    calls = shim.calls()
+    assert not [c for c in calls if "pg_restore" in c and "--list" not in c]
 
 
 def test_restore_refuses_a_timescale_dump_without_the_extension(shim: Shim) -> None:

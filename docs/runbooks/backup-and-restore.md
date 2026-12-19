@@ -97,7 +97,9 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
      migration 0004 does): the dump grants to it and a fresh cluster has no such role yet.
      Needs a connection with `CREATEROLE` or a superuser (the compose database user is a
      superuser); never `--no-acl`,
-   - when the dump carries TimescaleDB (`pg_restore --list` names it) and the server offers the
+   - when the dump carries TimescaleDB (its `pg_restore --list` TOC has the `EXTENSION -
+     timescaledb` entry; a source database named `tabayyun_timescaledb` in the header is not
+     one) and the server offers the
      extension (the compose database image does; a failed detection query exits 1 instead of
      skipping these calls), runs `CREATE EXTENSION IF NOT EXISTS timescaledb` and
      `SELECT timescaledb_pre_restore()` before `pg_restore`, and

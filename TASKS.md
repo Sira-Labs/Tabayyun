@@ -599,6 +599,16 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         (`test_install_refuses_images_compose_resolves_beyond_the_bundle`,
         `test_install_accepts_an_interpolated_tag_that_compose_resolves_to_the_bundle`; the
         docker shim answers `compose config --images`).
+      - Sixth review round (CodeRabbit, head `aa73b10`): `compose config --images` prints one
+        reference per service, so the api image appears for api, worker and plugin-worker —
+        the comparison now uses `sort -u` (repeated bundled references are the bundle's;
+        `test_install_accepts_repeated_references_of_the_same_bundle_image`). `restore.sh`
+        classifies a TimescaleDB dump by the TOC's own `EXTENSION - timescaledb` entry only
+        (a plain dump of a database called `tabayyun_timescaledb` no longer counts;
+        `test_restore_only_counts_the_extension_entry_not_the_word`) and reads the TOC with a
+        here-string: `printf | grep -q` gave `printf` SIGPIPE on a large TOC and `pipefail`
+        read the match as a failure, letting `--force` pass `--clean` for a TimescaleDB dump
+        (`test_restore_finds_timescaledb_in_a_large_toc`).
       - Owner: CI does not install `helm`, so the nine Helm-gated tests in
         `api/tests/test_helm_chart.py` (lint, render, toggles, worker Settings coverage) are
         skipped in the `python api` job and only run on a machine with helm (3.16 here).

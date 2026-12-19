@@ -137,7 +137,14 @@ if ! avail=$(run_psql "select count(*) from pg_available_extensions where name =
   exit 1
 fi
 dump_uses_timescale=0
-if printf '%s\n' "$toc" | grep -qi 'timescaledb'; then dump_uses_timescale=1; fi
+# The extension's own TOC entry: the TOC header names the source database (`; dbname: ...`),
+# which may hold the word (a plain dump of `tabayyun_timescaledb`), and a table or function
+# name is no extension either. A here-string, not a pipe: `grep -q` exits at the first match,
+# `printf` would get SIGPIPE on a large TOC, and with `pipefail` that reads as "no match"
+# (review of #164).
+if grep -qiE '^[0-9]+;[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+EXTENSION[[:space:]]+-[[:space:]]+timescaledb([[:space:]]|$)' <<< "$toc"; then
+  dump_uses_timescale=1
+fi
 if [ "$dump_uses_timescale" = 1 ] && [ "$avail" != "1" ]; then
   echo "the dump uses TimescaleDB, but the target offers no timescaledb extension" >&2
   exit 1

@@ -105,13 +105,15 @@ fi
 
 # Compose gives exported shell variables precedence over .env and interpolates ${...} inside
 # it, so the text checks above cannot say which images Compose selects. Ask Compose for the
-# image references it resolves and require exactly the bundle's (review of #164).
+# image references it resolves and require exactly the bundle's (review of #164). Compose
+# prints one reference per service, so a bundled image appears as often as services use it:
+# the references are compared as a set.
 if ! resolved=$("$DOCKER" compose -f compose.yaml config --images 2>/dev/null); then
   echo "could not resolve the compose images; check compose.yaml and TABAYYUN_TAG" >&2
   exit 1
 fi
-want_refs=$(awk '{print $1}' manifest.txt | sort)
-got_refs=$(printf '%s\n' "$resolved" | sed '/^[[:space:]]*$/d' | sort)
+want_refs=$(awk '{print $1}' manifest.txt | sort -u)
+got_refs=$(printf '%s\n' "$resolved" | sed '/^[[:space:]]*$/d' | sort -u)
 if [ "$got_refs" != "$want_refs" ]; then
   echo "compose resolves images other than the bundle's: $(printf '%s' "$got_refs" | tr '\n' ' ')" >&2
   echo "the bundle carries: $(printf '%s' "$want_refs" | tr '\n' ' ')" >&2

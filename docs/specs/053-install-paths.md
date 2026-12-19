@@ -92,9 +92,10 @@ The chart creates no Secret and no credentials of its own, holds no password in
    naming both. A value Compose interpolates (`${RELEASE_TAG}`) is not compared as text, and
    neither are `TABAYYUN_API_IMAGE` / `TABAYYUN_WEB_IMAGE` that interpolate. Before loading,
    `docker compose -f compose.yaml config --images` must resolve exactly the three references
-   of `manifest.txt` (in any order): an exported shell variable wins over `.env` in Compose, so
-   the resolved references are what would start; any other reference exits 1 naming both sets
-   (review of #164).
+   of `manifest.txt` as a set (Compose prints one line per service, so a bundled image used by
+   api, worker and plugin-worker repeats; `sort -u`): an exported shell variable wins over
+   `.env` in Compose, so the resolved references are what would start; any other reference
+   exits 1 naming both sets (review of #164).
 2. Loads `<dir>/tabayyun-images.tar.zst` with `zstd -d | docker load` and checks each
    manifest image id: `docker image inspect --format '{{.Id}}' <ref>` must equal the id of
    `manifest.txt`; when `docker load` lost a digest-only reference the script tags it again
@@ -147,9 +148,14 @@ The chart creates no Secret and no credentials of its own, holds no password in
 - TimescaleDB: runs `CREATE EXTENSION IF NOT EXISTS timescaledb` and
   `timescaledb_pre_restore()` before the restore and `timescaledb_post_restore()` after it
   (also after a failed restore), one connection, no `-j`, when the dump carries TimescaleDB
-  (the `pg_restore --list` output names it) and the server offers the extension
+  and the server offers the extension
   (`pg_available_extensions`; a failed detection query exits 1 instead of silently skipping
-  the calls). A plain dump restored onto a server that merely has TimescaleDB installed skips
+  the calls). A dump carries TimescaleDB when its `pg_restore --list` TOC has the extension's
+  own entry (`EXTENSION - timescaledb`) — not a header naming a source database
+  `tabayyun_timescaledb` or another object holding the word — and it is read with a
+  here-string, not a pipe: `grep -q` exits at the first match, a `printf` upstream would get
+  SIGPIPE on a large TOC and `pipefail` would read that as no match (review of #164). A plain
+  dump restored onto a server that merely has TimescaleDB installed skips
   those calls; a TimescaleDB dump onto a server without the extension exits 1 naming it.
 - Restores with `pg_restore -U tabayyun -d tabayyun --exit-on-error` (compose) or
   `pg_restore --exit-on-error -d <db>` (direct), with `--clean --if-exists` only for
@@ -243,6 +249,7 @@ arguments and answers `pull`, `image inspect`, `save`, `load`, `compose …` (in
   `test_install_refuses_another_image_reference_in_the_env_file`,
   `test_install_accepts_the_bundle_image_reference_in_the_env_file`,
   `test_install_refuses_images_compose_resolves_beyond_the_bundle`,
+  `test_install_accepts_repeated_references_of_the_same_bundle_image`,
   `test_install_accepts_an_interpolated_tag_that_compose_resolves_to_the_bundle`.
 - `test_backup_writes_dump_cache_and_sums`, `test_backup_failed_dump_leaves_no_file`,
   `test_backup_stops_at_once_when_the_output_folder_is_unwritable` (skipped as root).
@@ -252,6 +259,8 @@ arguments and answers `pull`, `image inspect`, `save`, `load`, `compose …` (in
   `test_restore_calls_post_restore_after_a_failed_restore`,
   `test_restore_force_refuses_a_timescaledb_dump_over_a_non_empty_target`,
   `test_restore_force_never_cleans_a_timescaledb_dump`,
+  `test_restore_only_counts_the_extension_entry_not_the_word`,
+  `test_restore_finds_timescaledb_in_a_large_toc`,
   `test_restore_refuses_a_dump_that_fails_its_checksum_file`,
   `test_restore_accepts_a_dump_that_matches_its_checksum_file`,
   `test_restore_refuses_a_missing_cache_archive_before_restoring`; the empty-target restore runs
