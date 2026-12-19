@@ -624,6 +624,31 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Web: a navigation that ended after jsdom was gone; the test setup waits for
         rendered routers to come to rest. Not reproduced locally, fixed from the stack.
 
+## Sprint 14 — metering pack and RepairFlows (started 19 Dec 2026)
+
+- [x] **Spec 058, DST interval count and the monthly estimated share** (S14-3):
+      `docs/specs/058-dst-interval-count-and-estimated-share.md`. Check 5
+      (`tby.sampling_regularity`) gained its part (c): the expected samples per local day of a
+      `timezone` parameter (default `UTC`) — 92/96/100 quarter-hours, 46/48/50 half-hours; a
+      clock-change day passes, any other count is a finding with the day's evidence. The API
+      answers `GET /api/series-groups/{id}/estimated-share?year=…` per local month of the
+      workspace: intervals, estimated, share of the metering group's interval series, from
+      the raw or a corrected layer.
+      - The local day starts at the first instant whose local date is that day, also where a
+        midnight is skipped (Africa/Cairo, 24 Apr 2026) or repeated; a day is judged only when
+        the evaluation window covers all its expected grid positions (no finding on the
+        partial first or last day of a frame).
+      - `chrono-tz` (already in `Cargo.lock` through arrow-array 59, advisory ignore in
+        `deny.toml`) gives the zones in the core; no new crate enters the tree.
+      - Open: the check takes its zone as a parameter; a new suite does not take the
+        workspace's zone yet (follow-up below); no web page for the share; the register and
+        reactive members are not part of it; no breakdown by substitution code.
+- [ ] **Workspace timezone as the default of check 5** (from spec 058): a suite created
+      without a `timezone` override leaves check 5 on `UTC`; fill it from
+      `workspaces.timezone` when a suite is created.
+- [ ] **Estimated share in the browser** (from spec 058): a meter page or the report shows
+      the monthly share of the API route `GET /api/series-groups/{id}/estimated-share`.
+
 ## Later sprints
 
 - [ ] **Scores that barely move** (26 Sep, owner: backlog for S10-6): on staging, `flow-a` had

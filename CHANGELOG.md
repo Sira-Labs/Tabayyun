@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **DST interval count and the monthly estimated share (spec 058):** check 5
+  (`tby.sampling_regularity`) judges the expected samples per local day of its new `timezone`
+  parameter (default `UTC`): 92/96/100 quarter-hours on a clock-change day pass, any other
+  day count is a finding; an unknown zone is refused when the check is built.
+  `GET /api/series-groups/{id}/estimated-share?year=…` returns, for a metering group's
+  interval series, the intervals, estimated samples and their share per local calendar month
+  of the workspace's timezone, from the raw layer or a corrected layer.
 - **Security pass 2 (spec 051):** an OWASP ASVS 5.0 Level 2 self-assessment with a verdict
   and evidence per requirement (`docs/security/asvs-l2-self-assessment.md`: of the 204 that
   apply, 136 met, 62 partly, 6 not met), a threat model (`docs/architecture/threat-model.md`)
