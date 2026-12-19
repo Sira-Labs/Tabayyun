@@ -81,10 +81,10 @@ pub(super) fn seasonal(
     window: Window,
     period_ns: i64,
     cycles: usize,
+    known: &Usable,
 ) -> Result<Patch> {
     let grid = check("impute.seasonal", raw, period_ns, cycles)?;
-    let known = Usable::of(raw);
-    let index_at = |t: i64| index(&known, t, period_ns, cycles, grid);
+    let index_at = |t: i64| index(known, t, period_ns, cycles, grid);
     // The seasonally adjusted value of a usable sample, when its phase has an index.
     let adjusted = |t: i64, v: f64| index_at(t).map(|s| v - s);
     let estimate = |t: i64| -> Option<f64> {
@@ -100,6 +100,6 @@ pub(super) fn seasonal(
         let out = s + level.unwrap_or(0.0);
         out.is_finite().then_some(out)
     };
-    let hope = |t: i64| next_index(&known, t, period_ns, cycles, grid);
-    fill(raw, lo, hi, window, Some(grid), estimate, hope)
+    let hope = |t: i64| next_index(known, t, period_ns, cycles, grid);
+    fill(raw, lo, hi, window, Some(grid), estimate, hope, None)
 }

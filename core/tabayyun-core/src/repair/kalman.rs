@@ -78,14 +78,14 @@ pub(super) fn kalman(
     window: Window,
     period_ns: i64,
     cycles: usize,
+    known: &Usable,
 ) -> Result<Patch> {
     let grid = seasonal::check("impute.kalman", raw, period_ns, cycles)?;
     let nothing = |_t: i64| None::<f64>;
     let nowhere = |_t: i64| None::<i64>;
     if raw.is_empty() {
-        return fill(raw, lo, hi, window, Some(grid), nothing, nowhere);
+        return fill(raw, lo, hi, window, Some(grid), nothing, nowhere, None);
     }
-    let known = Usable::of(raw);
     // Grid steps are counted from the frame's first timestamp, to the nearest one.
     let g = i128::from(grid);
     let anchor = i128::from(raw.ts[0]);
@@ -110,7 +110,7 @@ pub(super) fn kalman(
         if k < k_first || k > k_last {
             continue;
         }
-        let Some(s) = seasonal::index(&known, t, period_ns, cycles, grid) else { continue };
+        let Some(s) = seasonal::index(known, t, period_ns, cycles, grid) else { continue };
         let d = known.values[i] - s;
         if !d.is_finite() {
             continue;
@@ -125,7 +125,7 @@ pub(super) fn kalman(
     }
     let residuals: Vec<f64> = (0..n).filter(|&i| count[i] > 0).map(|i| obs[i]).collect();
     if residuals.is_empty() {
-        return fill(raw, lo, hi, window, Some(grid), nothing, nowhere);
+        return fill(raw, lo, hi, window, Some(grid), nothing, nowhere, None);
     }
     // The filter, then the smoother of Rauch, Tung and Striebel.
     let noise = noise_variance(&residuals);
@@ -173,10 +173,10 @@ pub(super) fn kalman(
         if !level.is_finite() {
             return None;
         }
-        let s = seasonal::index(&known, t, period_ns, cycles, grid)?;
+        let s = seasonal::index(known, t, period_ns, cycles, grid)?;
         let out = s + level;
         out.is_finite().then_some(out)
     };
     // There is an observation, so every timestamp of the window has a smoothed level.
-    fill(raw, lo, hi, window, Some(grid), estimate, Some)
+    fill(raw, lo, hi, window, Some(grid), estimate, Some, None)
 }

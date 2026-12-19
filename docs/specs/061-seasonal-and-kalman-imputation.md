@@ -86,6 +86,9 @@ values stay finite (like `impute.like_day`).
    interval); the others keep the margin they had.
 6. **Errors.** A parameter the operation cannot use and a window past the step limit of
    behaviour 3 are `InvalidParams`; nothing is returned.
+7. **Precedence.** Both are imputing operations (`Op::is_imputing`): they may be steps of
+   `impute.precedence` (spec 057), and like the other steps build on the usable samples of
+   the frame as it came in, never on what an earlier step wrote.
 
 ## Acceptance criteria
 
@@ -135,9 +138,10 @@ with both methods.
 
 ## Out of scope
 
-- `impute.seasonal` and `impute.kalman` as steps of `impute.precedence` and in the published
-  estimation presets of spec 057: a follow-up once spec 057 is merged.
+- `impute.seasonal` and `impute.kalman` in the published estimation presets of spec 057: a
+  follow-up (they are already steps of `impute.precedence`).
 - Maximum-likelihood estimation of the noise variances, and parameters for them (`r`, level,
   slope).
 - Smoothing a window longer than 500 000 intervals in chunks.
 - A seasonal operation for group checks.
+- The corrections web form's method list.

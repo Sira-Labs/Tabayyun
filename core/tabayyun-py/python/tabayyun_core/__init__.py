@@ -363,7 +363,7 @@ def repair(
     quality_col: str | None = None,
     max_ranges: int = 1000,
 ) -> dict[str, Any]:
-    """Apply one repair operation to ``[start_ns, end_ns)`` of a series (specs 034, 035).
+    """Apply one repair operation to ``[start_ns, end_ns)`` of a series (specs 034, 035, 057).
 
     ``op`` names the method and its parameters, for example
     ``{"method": "impute.linear", "max_gap_ns": 3_600_000_000_000}``. The table is only read.
@@ -371,8 +371,9 @@ def repair(
     Returns ``method``, ``unrepaired`` (holes and missing timestamps left as they were),
     ``changed``, ``added`` and ``removed`` (samples that differ from the input), ``rows`` and
     ``window`` (the repaired rows inside the window, a ``pyarrow.RecordBatch`` with ``ts``,
-    ``value`` and ``quality``), and ``ranges``: the touched timestamps as at most
-    ``max_ranges`` runs ``{start_ns, end_ns, changed, added, removed}``.
+    ``value`` and ``quality``), ``ranges``: the touched timestamps as at most
+    ``max_ranges`` runs ``{start_ns, end_ns, changed, added, removed}``, and ``steps``: for
+    ``impute.precedence`` what each step filled as ``{"method", "filled"}``, empty otherwise.
 
     Raises ``ValueError`` for an unknown method, a refused parameter or an empty window.
     """

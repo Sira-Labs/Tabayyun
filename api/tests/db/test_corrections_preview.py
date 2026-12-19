@@ -55,7 +55,17 @@ async def test_preview_counts_and_curves(lab):  # noqa: F811
         assert seen["ranges"] == [
             {"from": at(10), "to": str(H0 + 12 * HOUR + 1), "changed": 0, "added": 3, "removed": 0}
         ]
-        assert set(seen) == {"window", "shown", "base_version", "stats", "ranges", "before", "after"}
+        assert set(seen) == {
+            "window",
+            "shown",
+            "base_version",
+            "stats",
+            "ranges",
+            "before",
+            "after",
+            "substitution",
+        }
+        assert seen["substitution"] is None
         before, after = curve(seen["before"]), curve(seen["after"])
         assert (seen["before"]["n_raw"], seen["after"]["n_raw"]) == (9, 12)
         assert all(isinstance(t, str) for t in seen["after"]["ts"])

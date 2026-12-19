@@ -17,9 +17,9 @@ import json
 import re
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -31,8 +31,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import CORRECTION_STATUSES, CorrectedRange, Correction, Finding, Series, User
 from tabayyun.jobs.names import APPLY_REPAIR_TASK, RUNS_QUEUE
+from tabayyun.services import estimation, series_chart
 from tabayyun.services import series as series_service
-from tabayyun.services import series_chart
 from tabayyun.services.cache import LAYER_COLUMNS, RAW_LAYER, CacheError, RunCache, corrected_layer
 from tabayyun.services.runs import DEFER_JOB_SQL
 from tabayyun.services.timeconv import CORE_NS_MAX, CORE_NS_MIN, to_core_ns
@@ -44,6 +44,12 @@ DAY_NS = 86_400 * 10**9
 LIKE_DAY_DEFAULT_DAYS = 4
 # `impute.seasonal` and `impute.kalman`'s default `cycles` (spec 061).
 CYCLES_DEFAULT = 7
+# `impute.previous_year`'s default `years` (spec 057).
+PREVIOUS_YEAR_DEFAULT_YEARS = 1
+# One calendar year in days, for the read margin of `impute.previous_year`; a year is never
+# longer than a leap year.
+YEAR_NS = 366 * DAY_NS
+PRECEDENCE = "impute.precedence"
 MAX_REASON = 2000
 MAX_METHOD = 64
 MAX_RANGES = 1000
@@ -118,6 +124,8 @@ class Proposal:
     end_ns: int
     reason: str
     finding_id: uuid.UUID | None = None
+    # The estimation preset the proposal named, if any (spec 057).
+    preset: str | None = None
 
 
 # Pure helpers
@@ -139,6 +147,32 @@ def parse_ns(value: object, name: str) -> int:
     return parsed
 
 
+def _params_in(value: Any) -> Any:
+    """`*_ns` values as integers, at any depth (steps of `impute.precedence` included)."""
+    if isinstance(value, Mapping):
+        return {
+            k: parse_ns(v, k) if k.endswith("_ns") and v is not None else _params_in(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_params_in(v) for v in value]
+    return value
+
+
+def _params_out(value: Any) -> Any:
+    """`*_ns` integers as strings, at any depth."""
+    if isinstance(value, Mapping):
+        return {
+            k: str(v)
+            if k.endswith("_ns") and isinstance(v, int) and not isinstance(v, bool)
+            else _params_out(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_params_out(v) for v in value]
+    return value
+
+
 def params_in(params: Mapping[str, Any]) -> dict[str, Any]:
     """Parameters as stored and as the core takes them: `*_ns` values become integers.
 
@@ -147,15 +181,12 @@ def params_in(params: Mapping[str, Any]) -> dict[str, Any]:
     """
     if "method" in params:
         raise InvalidCorrectionError("params must not name the method")
-    return {k: parse_ns(v, k) if k.endswith("_ns") and v is not None else v for k, v in params.items()}
+    return cast("dict[str, Any]", _params_in(params))
 
 
 def params_out(params: Mapping[str, Any]) -> dict[str, Any]:
     """Parameters as the API returns them: `*_ns` integers become strings."""
-    return {
-        k: str(v) if k.endswith("_ns") and isinstance(v, int) and not isinstance(v, bool) else v
-        for k, v in params.items()
-    }
+    return cast("dict[str, Any]", _params_out(params))
 
 
 def operation(method: str, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -170,11 +201,14 @@ def series_meta(series: Series) -> dict[str, Any]:
 
 
 def context_margin_ns(method: str, params: Mapping[str, Any], interval_ns: int | None) -> int:
-    """How far around its window an operation looks (spec 035, behaviour 2).
+    """How far around its window an operation looks (spec 035, behaviour 2; spec 057).
 
     `impute.linear`: `max_gap_ns`, or one day without it. `impute.like_day`: `days` reference
     days (weeks with `same_weekday`) plus one interval. `impute.seasonal` and `impute.kalman`:
-    `cycles` periods each side plus one interval (spec 061). The others: nothing.
+    `cycles` periods each side plus one interval (spec 061). `impute.zero`: one day, so that a
+    window without a sample of its own still has an anchor. `impute.previous_year`: `years`
+    calendar years plus one interval. `impute.precedence`: the widest of its steps. The
+    others: nothing.
     """
     if method == "impute.linear":
         max_gap = params.get("max_gap_ns")
@@ -188,6 +222,23 @@ def context_margin_ns(method: str, params: Mapping[str, Any], interval_ns: int |
         cycles = params.get("cycles")
         step = DAY_NS if period is None else int(period)
         return int(CYCLES_DEFAULT if cycles is None else cycles) * step + (interval_ns or 0)
+    if method == "impute.zero":
+        # One day, or two sampling intervals when the series is sparser (a weekly series): a
+        # window inside a gap then still sees a sample to anchor its rhythm.
+        return max(DAY_NS, 2 * (interval_ns or 0))
+    if method == "impute.previous_year":
+        years = params.get("years")
+        return int(PREVIOUS_YEAR_DEFAULT_YEARS if years is None else years) * YEAR_NS + (interval_ns or 0)
+    if method == PRECEDENCE:
+        steps = params.get("steps")
+        if not isinstance(steps, list):
+            return 0
+        margins = [
+            context_margin_ns(str(s["method"]), {k: v for k, v in s.items() if k != "method"}, interval_ns)
+            for s in steps
+            if isinstance(s, Mapping) and isinstance(s.get("method"), str)
+        ]
+        return max(margins, default=0)
     return 0
 
 
@@ -276,15 +327,36 @@ def _check_operation(series: Series, method: str, stored: Mapping[str, Any]) -> 
         raise InvalidCorrectionError(first_line(exc)) from exc
 
 
+def _resolve(
+    method: str | None, params: Mapping[str, Any], preset: str | None
+) -> tuple[str, Mapping[str, Any]]:
+    """The operation a proposal names: a method with its parameters, or a preset's steps.
+
+    Raises:
+        InvalidCorrectionError: neither or both given, or an unknown preset.
+    """
+    if preset is not None:
+        if method is not None or params:
+            raise InvalidCorrectionError("give a preset or a method, not both")
+        found = estimation.preset(preset)
+        if found is None:
+            raise InvalidCorrectionError(f"unknown preset; known presets: {estimation.known_ids()}")
+        return PRECEDENCE, {"steps": estimation.operation_steps(found)}
+    if method is None:
+        raise InvalidCorrectionError("method is required")
+    return method, params
+
+
 def validate(
     series: Series,
     *,
-    method: str,
+    method: str | None,
     params: Mapping[str, Any],
     from_: object,
     to: object,
     reason: str,
     finding_id: uuid.UUID | None = None,
+    preset: str | None = None,
 ) -> Proposal:
     """Check a proposal against the core and the spec's limits.
 
@@ -292,18 +364,31 @@ def validate(
         InvalidCorrectionError: with the core's message for a refused operation, or which
             field is wrong.
     """
+    method, params = _resolve(method, params, preset)
     stored, start_ns, end_ns = _parse_operation(method, params, from_, to)
     trimmed = reason.strip()
     if not 1 <= len(trimmed) <= MAX_REASON:
         raise InvalidCorrectionError(f"reason must have 1 to {MAX_REASON} characters")
     _check_operation(series, method, stored)
     return Proposal(
-        method=method, params=stored, start_ns=start_ns, end_ns=end_ns, reason=trimmed, finding_id=finding_id
+        method=method,
+        params=stored,
+        start_ns=start_ns,
+        end_ns=end_ns,
+        reason=trimmed,
+        finding_id=finding_id,
+        preset=preset,
     )
 
 
 def validate_preview(
-    series: Series, *, method: str, params: Mapping[str, Any], from_: object, to: object
+    series: Series,
+    *,
+    method: str | None,
+    params: Mapping[str, Any],
+    from_: object,
+    to: object,
+    preset: str | None = None,
 ) -> Proposal:
     """Check a preview's operation and window as `validate` does a proposal's (spec 037); a
     preview has no reason and no finding.
@@ -311,9 +396,10 @@ def validate_preview(
     Raises:
         InvalidCorrectionError: as `validate`.
     """
+    method, params = _resolve(method, params, preset)
     stored, start_ns, end_ns = _parse_operation(method, params, from_, to)
     _check_operation(series, method, stored)
-    return Proposal(method=method, params=stored, start_ns=start_ns, end_ns=end_ns, reason="")
+    return Proposal(method=method, params=stored, start_ns=start_ns, end_ns=end_ns, reason="", preset=preset)
 
 
 # Reads
@@ -447,6 +533,24 @@ async def read_layer(
 # Propose
 
 
+def _proposed_substitution(preset: str) -> dict[str, Any]:
+    """What a correction proposed with `preset` stores at first (spec 057): the preset, no
+    code used yet, and the codes of its steps as they stand now. They travel with the
+    correction so that editing the preset table later changes no stored correction's codes."""
+    found = estimation.preset(preset)
+    codes = [] if found is None else estimation.step_codes(found)
+    return {"preset": preset, "codes": [], "step_codes": codes}
+
+
+def substitution_out(stored: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The API's form of a stored substitution: the preset and the codes it used (spec 057).
+    The step codes stored beside them are internal and not part of the answer."""
+    if not isinstance(stored, Mapping):
+        return None
+    codes = stored.get("codes")
+    return {"preset": stored.get("preset"), "codes": list(codes) if isinstance(codes, list) else []}
+
+
 async def _finding_exists(session: AsyncSession, series_id: uuid.UUID, finding_id: uuid.UUID) -> bool:
     stmt = select(Finding.id).where(Finding.id == finding_id, Finding.series_id == series_id).limit(1)
     return (await session.execute(stmt)).first() is not None
@@ -478,6 +582,7 @@ async def propose(
         status="proposed",
         method=proposal.method,
         params=proposal.params,
+        substitution=None if proposal.preset is None else _proposed_substitution(proposal.preset),
         window_start_ns=proposal.start_ns,
         window_end_ns=proposal.end_ns,
         reason=proposal.reason,
@@ -513,6 +618,11 @@ class _Inputs:
     read_end_ns: int
     base_version: int | None
     layers: list[Layered]
+    # The estimation preset the correction was proposed with, if any (spec 057), and the
+    # codes of its steps as they stood at proposal (stored with it; None for a correction
+    # stored before they were kept, which falls back to the table).
+    preset: str | None = None
+    step_codes: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -521,6 +631,8 @@ class _Result:
 
     stats: dict[str, int]
     ranges: list[dict[str, int]]
+    # The substitution codes of the preset's steps that wrote samples (spec 057).
+    codes: list[str] = field(default_factory=list)
 
 
 async def _fail(factory: async_sessionmaker[AsyncSession], correction_id: uuid.UUID, error: str) -> None:
@@ -551,6 +663,8 @@ async def _plan(
     start_ns: int,
     end_ns: int,
     max_rows: int,
+    preset: str | None = None,
+    step_codes: Sequence[str] | None = None,
 ) -> _Inputs | str:
     """What computing the operation on the series' corrected layer reads: the window with the
     operation's margin, on the highest approved version. A line when that is too much."""
@@ -579,7 +693,25 @@ async def _plan(
         read_end_ns=read_end,
         base_version=base_version,
         layers=layers,
+        preset=preset,
+        step_codes=None if step_codes is None else tuple(step_codes),
     )
+
+
+def _preset_of(correction: Correction) -> str | None:
+    """The estimation preset a stored correction was proposed with, if any."""
+    stored = correction.substitution
+    value = stored.get("preset") if isinstance(stored, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def _step_codes_of(correction: Correction) -> tuple[str, ...] | None:
+    """The codes of the preset's steps as stored at proposal, in their order."""
+    stored = correction.substitution
+    value = stored.get("step_codes") if isinstance(stored, dict) else None
+    if isinstance(value, list) and all(isinstance(c, str) for c in value):
+        return tuple(value)
+    return None
 
 
 async def _inputs(session: AsyncSession, correction_id: uuid.UUID, max_rows: int) -> _Inputs | str | None:
@@ -599,6 +731,8 @@ async def _inputs(session: AsyncSession, correction_id: uuid.UUID, max_rows: int
         start_ns=correction.window_start_ns,
         end_ns=correction.window_end_ns,
         max_rows=max_rows,
+        preset=_preset_of(correction),
+        step_codes=_step_codes_of(correction),
     )
     session.expunge(series)
     return planned
@@ -645,9 +779,23 @@ async def _repaired(inputs: _Inputs, base: pa.RecordBatch | None, max_rows: int)
     return out
 
 
-def _result(out: Mapping[str, Any]) -> _Result:
+def _result(
+    out: Mapping[str, Any], preset: str | None = None, step_codes: Sequence[str] | None = None
+) -> _Result:
     stats = {name: int(out[name]) for name in ("rows", "changed", "added", "removed", "unrepaired")}
-    return _Result(stats=stats, ranges=[{k: int(v) for k, v in r.items()} for r in out["ranges"]])
+    codes: list[str] = []
+    if preset is not None:
+        if step_codes is None:
+            found = estimation.preset(preset)
+            if found is not None:
+                codes = estimation.codes_used(found, out.get("steps"))
+        else:
+            codes = estimation.codes_for(step_codes, out.get("steps"))
+    return _Result(
+        stats=stats,
+        ranges=[{k: int(v) for k, v in r.items()} for r in out["ranges"]],
+        codes=codes,
+    )
 
 
 async def _run(cache: RunCache, inputs: _Inputs, max_rows: int) -> _Result:
@@ -668,7 +816,7 @@ async def _run(cache: RunCache, inputs: _Inputs, max_rows: int) -> _Result:
             series_id=str(inputs.series.id),
             batch=window,
         )
-    return _result(out)
+    return _result(out, inputs.preset, inputs.step_codes)
 
 
 async def _store(
@@ -696,6 +844,10 @@ async def _store(
         correction.stats = result.stats
         correction.base_version = inputs.base_version
         correction.error = None
+        if inputs.preset is not None:
+            stored = dict(correction.substitution or {})
+            stored.update(preset=inputs.preset, codes=list(result.codes))
+            correction.substitution = stored
         correction.computed_at = await _db_now(session)
         for r in result.ranges:
             session.add(
@@ -759,6 +911,8 @@ class Preview:
     ranges: list[dict[str, int]]
     before: pa.RecordBatch | None
     after: pa.RecordBatch | None
+    # `{"preset": <id>, "codes": [...]}` for a preview of a preset, else None (spec 057).
+    substitution: dict[str, Any] | None = None
 
 
 def _between(batch: pa.RecordBatch | None, start_ns: int, end_ns: int) -> pa.RecordBatch | None:
@@ -798,6 +952,7 @@ async def preview(
         start_ns=proposal.start_ns,
         end_ns=proposal.end_ns,
         max_rows=max_rows,
+        preset=proposal.preset,
     )
     if isinstance(inputs, str):
         raise WindowTooLargeError
@@ -824,8 +979,9 @@ async def preview(
         if str(exc) == WINDOW_TOO_LARGE:
             raise WindowTooLargeError from exc
         raise InvalidCorrectionError(str(exc)) from exc
-    result = _result(out)
+    result = _result(out, proposal.preset)
     before = _between(read, shown_start, shown_end)
+    substitution = None if proposal.preset is None else {"preset": proposal.preset, "codes": result.codes}
     return Preview(
         start_ns=proposal.start_ns,
         end_ns=proposal.end_ns,
@@ -836,6 +992,7 @@ async def preview(
         ranges=result.ranges,
         before=before,
         after=overlay(before, [(proposal.start_ns, proposal.end_ns, out["window"])]),
+        substitution=substitution,
     )
 
 
@@ -937,6 +1094,7 @@ def to_dict(
         "status": correction.status,
         "method": correction.method,
         "params": params_out(correction.params),
+        "substitution": substitution_out(correction.substitution),
         "window": {"from": str(correction.window_start_ns), "to": str(correction.window_end_ns)},
         "reason": correction.reason,
         "finding_id": None if correction.finding_id is None else str(correction.finding_id),
