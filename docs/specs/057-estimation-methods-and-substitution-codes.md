@@ -21,7 +21,9 @@ so a settlement auditor can see what kind of estimate a corrected version holds.
 As a metering analyst I propose a correction of a day of a meter's series with the AEMO
 preset. The short gaps are linearly interpolated (type 17), the two long ones come from the
 average like-day (type 15); the correction says `{"preset": "aemo", "codes": ["17", "15"]}`,
-so later I can show which estimation each sample of that version is.
+so later I can say which estimation methods that version used. The codes belong to the
+correction as a whole, one per method that wrote samples: the filled samples themselves are
+marked `estimated` (spec 034), not attributed to a step.
 
 ## Interface
 
@@ -130,16 +132,21 @@ Both bodies take `preset: string | null` beside `method` and `params`.
 ### Substitution on a correction (migration 0030)
 
 `corrections.substitution` (jsonb, null): null for a correction proposed without a preset;
-otherwise `{"preset": <id>, "codes": [...]}`. At proposal `codes` is empty; when the
-correction is computed, `codes` lists the codes of the preset's steps that wrote samples, in
-the preset's order, each once (a step that filled nothing contributes no code). The API's
-correction object gains `"substitution"` beside `"params"`.
+otherwise `{"preset": <id>, "codes": [...], "step_codes": [...]}`. At proposal `codes` is
+empty and `step_codes` holds the codes of the preset's steps in its order as they stood then
+(the preset is a template: an edit of the table afterwards changes neither the steps nor the
+codes of this correction). When the correction is computed, `codes` lists the codes of those
+stored steps that wrote samples, in the preset's order, each once (a step that filled nothing
+contributes no code). The API's correction object gains `"substitution"` beside `"params"`,
+`{"preset": <id>, "codes": [...]}` — `step_codes` is internal and not part of the answer.
 
 ### Read margin (spec 035, behaviour 2)
 
-`impute.zero` reads one day around its window (an anchor sample when the window holds none);
-`impute.previous_year` `years` × 366 days plus one interval; `impute.precedence` the widest
-margin of its steps. `params_in` and `params_out` convert `*_ns` keys inside `steps` too.
+`impute.zero` reads one day around its window — or two sampling intervals when the series is
+sparser than that (a weekly series), so that a window inside a gap still sees an anchor
+sample; `impute.previous_year` `years` × 366 days plus one interval; `impute.precedence` the
+widest margin of its steps. `params_in` and `params_out` convert `*_ns` keys inside `steps`
+too.
 
 ## Behaviour
 
@@ -164,9 +171,10 @@ margin of its steps. `params_in` and `params_out` convert `*_ns` keys inside `st
 8. **Codes follow what was written.** A step that filled no sample (no hole of the right
    size, no reference) leaves no code: a correction that only needed linear shows `["17"]`;
    one whose linear step filled nothing shows the next code only. The order is the preset's.
-9. **The stored correction is self-contained.** Its `method` is `impute.precedence` and its
-   `params.steps` are the expanded steps (with `*_ns` as strings in the API); `substitution`
-   names the preset it came from. Changing the table later changes no stored correction.
+9. **The stored correction is self-contained.** Its `method` is `impute.precedence`, its
+   `params.steps` are the expanded steps (with `*_ns` as strings in the API), and
+   `substitution` names the preset it came from and keeps that preset's step codes. Changing
+   the table later changes no stored correction, neither its steps nor its codes.
 10. **No database test for the table is needed.** The preset table is pure and tested
     without a database; the API test proposes with a preset on the 48-hour series of the
     corrections tests (hours 10–12 of the first day missing, hourly): the AEMO preset cannot
@@ -191,8 +199,10 @@ margin of its steps. `params_in` and `params_out` convert `*_ns` keys inside `st
 
 Core (`core/tabayyun-core/src/repair/tests.rs`): `impute_zero_fills_holes_and_missing_timestamps_with_zero`,
 `impute_zero_fills_the_windows_end_without_a_following_sample`,
+`impute_zero_counts_only_the_timestamps_it_adds`,
 `impute_previous_year_takes_the_same_date_a_year_earlier`,
 `impute_previous_year_holds_a_leap_day_with_the_days_around_it`,
+`impute_previous_year_reaches_a_leap_day_through_a_sample_before_the_search`,
 `impute_previous_year_skips_a_gap_without_references`,
 `impute_precedence_applies_the_steps_in_order`,
 `a_precedence_step_never_builds_on_what_an_earlier_step_wrote`,
@@ -208,7 +218,8 @@ API without a database (`api/tests/test_estimation_presets.py`):
 `test_a_proposal_names_a_preset_or_a_method_not_both`,
 `test_ns_parameters_inside_steps_are_converted_too`,
 `test_the_new_imputers_read_around_their_window`,
-`test_a_preset_correction_reports_the_steps_that_filled_samples`.
+`test_a_preset_correction_reports_the_steps_that_filled_samples`,
+`test_the_codes_travel_with_the_correction_not_the_table`.
 
 API with the database (`api/tests/db/test_corrections_api.py`):
 `test_a_preset_proposes_a_precedence_operation_and_records_its_codes`.
@@ -219,15 +230,23 @@ API with the database (`api/tests/db/test_corrections_api.py`):
   usable sample at or after the time the year earlier of `t` looks at, and answers with the
   same date that many years later than half an interval before it (`years_after`, the right
   inverse of `years_before`). A gap with no reference anywhere near it (the 6 000 001-second
-  gap of spec 034's test) is counted without being walked; a promise that a leap-day fallback
-  makes one step early only costs that timestamp's own count.
+  gap of spec 034's test) is counted without being walked. A sample on 28 February is also
+  the reference of the 29 February `years` later when that year has one (its clamped date):
+  the skip looks at the sample just before its search too, so a leap day reachable only
+  through such a sample is filled, not skipped over (`leap_reach`).
+- `MAX_ADDED` counts the samples an operation adds, not the rows of its patch: `Patch.added`
+  sums the timestamps a fill adds (the interior and tail of `fill`, the lead of
+  `impute.zero`), so a window of many existing samples is not refused for the one timestamp
+  missing before them.
 - `fill` takes a `tail`: the time after the frame's last sample a bridge may reach. Only
   `impute.zero` passes one (the window's end plus one interval), because it needs no sample
   after the window to know what is missing; the other imputers keep spec 034's "nothing
   after the frame's last sample", whose guesses would be unjustified.
 - `impute.zero` also fills the timestamps before the frame's first sample that lie inside the
   window (only when the frame has no sample before the window): the first sample's rhythm
-  anchors them. `MAX_ADDED` bounds both the fill and that leading part.
+  anchors them. `MAX_ADDED` bounds both the fill and that leading part. The read margin
+  follows the series' interval (two of them when the series is sparser than one day), so a
+  window inside a gap of a weekly series still sees an anchor sample.
 - Calendar arithmetic is in `time.rs` without a dependency: `civil_from_days`,
   `days_from_civil`, `is_leap_year`, `years_before`, `years_after` (the last two in `i128`,
   for the ends of the timestamp range). `format_utc` now shares `civil_from_days`.
@@ -239,7 +258,11 @@ API with the database (`api/tests/db/test_corrections_api.py`):
   grid implies comes back counted, nothing is written.
 - `_resolve` in the corrections service turns method-or-preset into one operation and is the
   only place that refuses the combinations; the stored correction's preset is read from
-  `substitution` on compute, so a worker needs no other column.
+  `substitution` on compute, so a worker needs no other column. The preset's step codes are
+  stored with the correction at proposal (`substitution.step_codes`, internal); `codes_for`
+  zips them with the core's `steps` list, `codes_used` is the fallback for a correction
+  stored before they were kept, and `substitution_out` is what the API shows (`preset` and
+  `codes`).
 - The precedence's `params.steps` in API answers keep their `method` keys; `params_in` and
   `params_out` descend into lists and mappings and only convert keys ending in `_ns`.
 

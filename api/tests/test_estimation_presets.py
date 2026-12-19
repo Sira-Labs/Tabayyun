@@ -130,10 +130,13 @@ def test_ns_parameters_inside_steps_are_converted_too():
 
 
 def test_the_new_imputers_read_around_their_window():
-    """`impute.zero` one day (to see the sample after the window), `impute.previous_year`
-    its calendar years plus one interval, `impute.precedence` the widest of its steps."""
+    """`impute.zero` one day, or two sampling intervals for a series sparser than that,
+    `impute.previous_year` its calendar years plus one interval, `impute.precedence` the
+    widest of its steps."""
     margin = corrections.context_margin_ns
     assert margin("impute.zero", {}, HOUR) == DAY
+    assert margin("impute.zero", {}, 7 * DAY) == 14 * DAY
+    assert margin("impute.zero", {}, None) == DAY
     assert margin("impute.previous_year", {}, None) == 366 * DAY
     assert margin("impute.previous_year", {"years": 2}, HOUR) == 2 * 366 * DAY + HOUR
     aemo = steps_of("aemo")
@@ -182,3 +185,42 @@ def test_a_preset_correction_reports_the_steps_that_filled_samples():
         max_ranges=100,
     )
     assert plain["steps"] == [] and plain["added"] == 3
+
+
+def test_the_codes_travel_with_the_correction_not_the_table(monkeypatch):
+    """A correction stores the preset's codes at proposal: editing the table afterwards
+    changes none of its codes, and what it used is still reported. Without the stored codes
+    (a correction from before they were kept) the table is read, and a table that lost the
+    preset gives no code rather than another one."""
+    aemo = estimation.preset("aemo")
+    assert aemo is not None
+    stored = corrections._proposed_substitution("aemo")
+    assert stored == {"preset": "aemo", "codes": [], "step_codes": ["17", "14", "15", "51", "19"]}
+    assert corrections.substitution_out(stored) == {"preset": "aemo", "codes": []}
+    steps_out = [{"filled": n} for n in (0, 0, 3, 0, 0)]
+    core_out = {
+        "rows": 1,
+        "changed": 0,
+        "added": 3,
+        "removed": 0,
+        "unrepaired": 0,
+        "ranges": [],
+        "steps": steps_out,
+    }
+    changed = estimation.Preset(id="aemo", name="AEMO", standard="s", summary="s", steps=(aemo.steps[2],))
+    monkeypatch.setattr(estimation, "PRESETS", (changed,))
+    result = corrections._result(core_out, "aemo", stored["step_codes"])
+    assert result.codes == ["15"]
+    assert corrections.substitution_out({**stored, "codes": result.codes}) == {
+        "preset": "aemo",
+        "codes": ["15"],
+    }
+    # Without the stored codes (a correction from before they were kept) the table is read,
+    # position by position: with the table changed to one step, the first filled step gets
+    # its one code.
+    one_step = corrections._result({**core_out, "steps": [{"filled": 3}]}, "aemo", None)
+    assert one_step.codes == ["15"]
+    # A correction whose preset is not in the table any more still uses its stored codes.
+    monkeypatch.setattr(estimation, "PRESETS", ())
+    assert corrections._result(core_out, "aemo", stored["step_codes"]).codes == ["15"]
+    assert corrections._result(core_out, "aemo", None).codes == []

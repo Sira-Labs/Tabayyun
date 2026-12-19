@@ -6,7 +6,7 @@ use crate::error::Result;
 use crate::finding::Window;
 use crate::frame::SeriesFrame;
 use crate::quality::Quality;
-use crate::time::{years_after, years_before, NS_PER_DAY};
+use crate::time::{civil_from_days, days_from_civil, is_leap_year, years_after, years_before, NS_PER_DAY};
 
 /// The usable samples of a frame, in time order: what an estimate may build on.
 pub(super) struct Usable {
@@ -74,11 +74,10 @@ fn fill(
     tail: Option<i64>,
 ) -> Result<Patch> {
     let mut patch = Patch::default();
-    let mut added = 0usize;
     let count = |n: i128| usize::try_from(n).unwrap_or(usize::MAX);
     // The timestamps missing between the samples at `from` and `to`, inside the window. The
     // arithmetic is in i128: the samples may be the whole range of i64 apart.
-    let mut bridge = |patch: &mut Patch, from: i64, to: i64| -> Result<()> {
+    let bridge = |patch: &mut Patch, from: i64, to: i64| -> Result<()> {
         let Some(grid) = grid.map(i128::from) else { return Ok(()) };
         let (start, end) = (i128::from(from), i128::from(to));
         if end - start <= grid + grid / 2 {
@@ -104,8 +103,8 @@ fn fill(
             }
             match estimate(at) {
                 Some(v) => {
-                    added += 1;
-                    if added > MAX_ADDED {
+                    patch.added += 1;
+                    if patch.added > MAX_ADDED {
                         return Err(invalid(format!(
                             "the operation would add more than {MAX_ADDED} samples"
                         )));
@@ -263,7 +262,7 @@ pub(super) fn zero(raw: &SeriesFrame, lo: usize, hi: usize, window: Window) -> R
             }
             if t >= low {
                 let n = usize::try_from((t - low) / grid + 1).unwrap_or(usize::MAX);
-                if patch.ts.len().saturating_add(n) > MAX_ADDED {
+                if patch.added.saturating_add(n) > MAX_ADDED {
                     return Err(invalid(format!("the operation would add more than {MAX_ADDED} samples")));
                 }
                 let mut at = t - (n as i128 - 1) * grid;
@@ -272,6 +271,7 @@ pub(super) fn zero(raw: &SeriesFrame, lo: usize, hi: usize, window: Window) -> R
                     values: vec![0.0; n],
                     quality: vec![Quality::Estimated; n],
                     unrepaired: patch.unrepaired,
+                    added: patch.added.saturating_add(n),
                 };
                 for _ in 0..n {
                     joined.ts.push(at as i64);
@@ -285,6 +285,20 @@ pub(super) fn zero(raw: &SeriesFrame, lo: usize, hi: usize, window: Window) -> R
         }
     }
     Ok(patch)
+}
+
+/// The first time a reference `years` earlier can be a 29 February: for a sample on
+/// 28 February, half an interval before 29 February `years` later when that year has one
+/// (`years_before` maps 29 February to 28 February in a year without one); None otherwise.
+fn leap_reach(sample: i64, years: u32, half: i64) -> Option<i64> {
+    let (year, month, day) = civil_from_days(sample.div_euclid(NS_PER_DAY));
+    let target = year.checked_add(i64::from(years))?;
+    if month != 2 || day != 28 || !is_leap_year(target) {
+        return None;
+    }
+    let leaps = i128::from(days_from_civil(target, 2, 29)) * i128::from(NS_PER_DAY);
+    let tod = sample.rem_euclid(NS_PER_DAY).saturating_sub(half);
+    i64::try_from(leaps + i128::from(tod)).ok()
 }
 
 /// The holes and missing timestamps of the window get the usable sample at the same time of
@@ -323,9 +337,21 @@ pub(super) fn previous_year(
             .filter_map(|k| {
                 let shifted = years_before(t, k)?;
                 let from = shifted.saturating_sub(half);
-                let sample = *known.ts.get(known.ts.partition_point(|&u| u < from))?;
+                let at = known.ts.partition_point(|&u| u < from);
+                let sample = *known.ts.get(at)?;
                 // The first time from `t` on whose reference for this year reaches `sample`.
-                let reach = years_after(sample.saturating_sub(half), k)?;
+                let mut reach = years_after(sample.saturating_sub(half), k)?;
+                // A 29 February ahead of `t` looks at 28 February: the sample just before
+                // `from`, and `sample` itself (when it is on 28 February), can reach it.
+                let leap = [Some(sample), at.checked_sub(1).map(|i| known.ts[i])]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| leap_reach(s, k, half))
+                    .filter(|r| *r >= t && *r < reach)
+                    .min();
+                if let Some(r) = leap {
+                    reach = r;
+                }
                 Some(t.max(reach))
             })
             .min()
