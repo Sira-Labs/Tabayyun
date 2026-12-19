@@ -122,6 +122,31 @@ fn kalman_without_a_period_fills_a_short_gap() {
 }
 
 #[test]
+fn kalman_does_not_depend_on_the_unit_of_the_values() {
+    // The same signal in a unit where the square of a step leaves the numbers: the ratio
+    // chosen and so the estimate are the same share of the values.
+    let (ts, values) = smooth_signal();
+    let (raw, window) = without(&ts, &values, 500, 60);
+    let plain = repair(&raw, window, &kalman(None, None)).unwrap();
+    for unit in [1e160, 1e-160] {
+        let scaled: Vec<f64> = values.iter().map(|v| v * unit).collect();
+        let (raw, window) = without(&ts, &scaled, 500, 60);
+        let out = repair(&raw, window, &kalman(None, None)).unwrap();
+        assert_eq!(out.unrepaired, 0);
+        for (got, want) in out.frame.values[500..560].iter().zip(&plain.frame.values[500..560]) {
+            assert!((got / unit - want).abs() <= 1e-9 * want.abs().max(1.0), "{got} for {want} in {unit}");
+        }
+    }
+    // Three samples whose step squared is not a number any more: the rough series takes the
+    // largest ratio, and the hole lands near the middle of its neighbours, not on the far one.
+    let raw = frame(&[0.0, NAN, 1e160, 2e160]);
+    let out = repair(&raw, w(1, 2), &kalman(None, None)).unwrap();
+    let same = repair(&frame(&[0.0, NAN, 1.0, 2.0]), w(1, 2), &kalman(None, None)).unwrap();
+    assert!((out.frame.values[1] / 1e160 - same.frame.values[1]).abs() < 1e-9);
+    assert!((0.4..0.6).contains(&same.frame.values[1]), "{}", same.frame.values[1]);
+}
+
+#[test]
 fn kalman_respects_max_gap() {
     let (ts, values) = smooth_signal();
     let (raw, window) = without(&ts, &values, 500, 60);

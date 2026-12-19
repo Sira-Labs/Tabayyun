@@ -62,6 +62,13 @@ fn smooth(ts: &[i64], y: &[f64], grid: i64) -> Option<Vec<f64>> {
     for i in 1..n {
         steps[i] = (i128::from(ts[i]) - i128::from(ts[i - 1])) as f64 / grid as f64;
     }
+    // The filter runs on the observations as shares of the largest: the square of a huge
+    // innovation would leave the numbers, every likelihood would be the same and the first
+    // ratio would win. Neither the best ratio nor the levels depend on the unit.
+    let unit = y.iter().fold(0.0f64, |most, v| most.max(v.abs()));
+    let unit = if unit > 0.0 { unit } else { 1.0 };
+    let scaled: Vec<f64> = y.iter().map(|v| v / unit).collect();
+    let y = &scaled[..];
     let mut best = (RATIOS[0], filter(&steps, y, RATIOS[0]));
     for ratio in &RATIOS[1..] {
         let run = filter(&steps, y, *ratio);
@@ -75,6 +82,11 @@ fn smooth(ts: &[i64], y: &[f64], grid: i64) -> Option<Vec<f64>> {
     for i in (0..n - 1).rev() {
         let predicted = variance[i] + ratio * steps[i + 1];
         level[i] += variance[i] / predicted * (level[i + 1] - level[i]);
+    }
+    // A level lies between the smallest and the largest observation, so it has a value in
+    // their unit again.
+    for v in &mut level {
+        *v *= unit;
     }
     level.iter().all(|v| v.is_finite()).then_some(level)
 }
