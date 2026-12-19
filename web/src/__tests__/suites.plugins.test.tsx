@@ -6,7 +6,7 @@ import { draftOf } from "../suiteParams";
 import type { SuiteCheck } from "../suites";
 import { json, renderApp, stubFetch } from "./helpers";
 import { asRole } from "./sourcesFake";
-import { CATALOGUE, DATASETS, DATASET_ID, PLUGIN_CHECK, SUITE_ID, bodyOf, suite } from "./suitesFake";
+import { CATALOGUE, DATASETS, DATASET_ID, PLUGIN_CHECK, SUITE_ID, VEE_PRESETS, bodyOf, suite } from "./suitesFake";
 
 // Plugin checks in the suites pages (spec 046).
 
@@ -40,6 +40,7 @@ function backend(catalogue = WITH_PLUGIN, current = suite()) {
     const method = init?.method ?? "GET";
     if (url === "/api/checks/catalogue") return catalogue;
     if (url === "/api/datasets?limit=100") return DATASETS;
+    if (url === "/api/suites/presets") return VEE_PRESETS;
     if (method !== "GET") {
       sent.push({ method, url, body: bodyOf(init) });
       return json(current, method === "POST" ? 201 : 200);

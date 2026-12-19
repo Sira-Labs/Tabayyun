@@ -17,6 +17,7 @@ from tabayyun.db.models import CheckSuite, Run
 from tabayyun.plugins import is_plugin_id
 from tabayyun.plugins.registry import Registry
 from tabayyun.routers.runs import RunCreated, dispatch_dataset_run
+from tabayyun.services import presets as presets_service
 from tabayyun.services import suite_yaml
 from tabayyun.services import suites as suites_service
 from tabayyun.services.admin import audit
@@ -68,6 +69,8 @@ class SuiteCreate(BaseModel):
     schedule: str | None = None
     enabled: bool = True
     checks: list[CheckBody] | None = None
+    # A VEE rule preset (spec 056) the checks start with; cannot be combined with `checks`.
+    preset: str | None = None
 
 
 class SuitePatch(BaseModel):
@@ -142,6 +145,30 @@ class SuiteList(BaseModel):
 
     items: list[SuiteOut]
     next_cursor: str | None
+
+
+class PresetCheckOut(BaseModel):
+    """One check a VEE rule preset names, with the citation of each of its values (spec 056)."""
+
+    id: str
+    params: dict[str, Any]
+    sources: dict[str, str]
+
+
+class PresetOut(BaseModel):
+    """A VEE rule preset (spec 056): a standard's published thresholds as a suite template."""
+
+    id: str
+    name: str
+    standard: str
+    summary: str
+    checks: list[PresetCheckOut]
+
+
+class PresetList(BaseModel):
+    """The VEE rule presets, in the order of the spec's table."""
+
+    items: list[PresetOut]
 
 
 def _actor(request: Request, principal: Principal) -> audit.Actor:
@@ -276,7 +303,8 @@ async def create_suite(
     plugins: PluginsDep,
     body: SuiteCreate,
 ) -> SuiteOut:
-    """Create a suite. Without `checks` it runs every built-in check with its defaults."""
+    """Create a suite. Without `checks` it runs every built-in check with its defaults; with
+    `preset` (spec 056) the checks start with the VEE rule preset's values."""
     try:
         suite = await suites_service.create_suite(
             session,
@@ -288,6 +316,7 @@ async def create_suite(
             checks=_checks(body.checks),
             now=datetime.now(UTC),
             plugins=plugins,
+            preset=body.preset,
         )
     except suites_service.SuiteError as exc:
         raise _unprocessable(exc) from exc
@@ -350,6 +379,13 @@ async def list_suites(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return SuiteList(items=await _out(session, rows, plugins), next_cursor=next_cursor)
+
+
+@router.get("/presets", response_model=PresetList)
+async def list_presets(scope: ReadScope) -> PresetList:
+    """The VEE rule presets (spec 056) a new suite can be created from. Before `/{suite_id}`
+    in this module, so that `presets` is not read as a suite id."""
+    return PresetList(items=[PresetOut.model_validate(item) for item in presets_service.listed()])
 
 
 @router.get("/{suite_id}", response_model=SuiteOut)
