@@ -338,8 +338,9 @@ are in `deploy/README.md`, "Logs"; the same holds here.
   set a log driver for the whole host in `/etc/docker/daemon.json` (`journald`, `syslog`,
   `fluentd`, `gelf`, `loki`) and restart Docker, or per app in App Configs → *Service Update
   Override*. The host-wide setting applies to containers made after it: a container that
-  exists keeps the driver it was made with, so replace the apps' containers afterwards and
-  check what they use:
+  exists keeps the driver it was made with, and a driver named per app (the override below)
+  wins over the host's. So remove a per-app `LogDriver` override first if one was set, then
+  replace the apps' containers and check what they use:
 
   ```bash
   for app in tabayyun-api tabayyun-worker; do
