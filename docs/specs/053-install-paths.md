@@ -89,7 +89,12 @@ The chart creates no Secret and no credentials of its own, holds no password in
    Before loading, when `.env` exists, `TABAYYUN_TAG` must equal the tag in `manifest.txt`
    (`latest` is not in the bundle); the value follows compose's dotenv syntax (surrounding
    quotes and a trailing ` # comment` are not part of the tag); a different value exits 1
-   naming both.
+   naming both. A value Compose interpolates (`${RELEASE_TAG}`) is not compared as text, and
+   neither are `TABAYYUN_API_IMAGE` / `TABAYYUN_WEB_IMAGE` that interpolate. Before loading,
+   `docker compose -f compose.yaml config --images` must resolve exactly the three references
+   of `manifest.txt` (in any order): an exported shell variable wins over `.env` in Compose, so
+   the resolved references are what would start; any other reference exits 1 naming both sets
+   (review of #164).
 2. Loads `<dir>/tabayyun-images.tar.zst` with `zstd -d | docker load` and checks each
    manifest image id: `docker image inspect --format '{{.Id}}' <ref>` must equal the id of
    `manifest.txt`; when `docker load` lost a digest-only reference the script tags it again
@@ -228,14 +233,17 @@ The chart creates no Secret and no credentials of its own, holds no password in
 ## Test cases
 
 Unit (`api/tests/test_deploy_scripts.py`): a `docker` shim in a temporary `PATH` records its
-arguments and answers `pull`, `image inspect`, `save`, `load`, `compose …`.
+arguments and answers `pull`, `image inspect`, `save`, `load`, `compose …` (including
+`compose config --images`).
 - `test_bundle_writes_files_and_checksums`, `test_bundle_fails_on_pull_failure`,
   `test_bundle_tags_mirror_references_under_the_canonical_name`.
 - `test_install_check_names_a_changed_file`, `test_install_check_rejects_a_short_checksum_file`,
   `test_install_refuses_an_image_with_another_id`, `test_install_tags_a_reference_lost_by_load`,
   `test_install_load_only_does_not_start`, `test_install_waits_and_times_out`,
   `test_install_refuses_another_image_reference_in_the_env_file`,
-  `test_install_accepts_the_bundle_image_reference_in_the_env_file`.
+  `test_install_accepts_the_bundle_image_reference_in_the_env_file`,
+  `test_install_refuses_images_compose_resolves_beyond_the_bundle`,
+  `test_install_accepts_an_interpolated_tag_that_compose_resolves_to_the_bundle`.
 - `test_backup_writes_dump_cache_and_sums`, `test_backup_failed_dump_leaves_no_file`,
   `test_backup_stops_at_once_when_the_output_folder_is_unwritable` (skipped as root).
 - `test_restore_refuses_non_empty_target`, `test_restore_forces_over_non_empty`,

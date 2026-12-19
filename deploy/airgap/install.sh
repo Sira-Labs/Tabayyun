@@ -74,10 +74,15 @@ env_value() {
 if [ -f .env ]; then
   env_tag=$(env_value TABAYYUN_TAG)
   manifest_tag=$(head -n 1 manifest.txt | awk '{print $1}' | sed 's/^.*://')
-  if [ -n "$env_tag" ] && [ "$env_tag" != "$manifest_tag" ]; then
-    echo ".env selects TABAYYUN_TAG=$env_tag, but the bundle carries $manifest_tag; set TABAYYUN_TAG=$manifest_tag in .env" >&2
-    exit 1
-  fi
+  # A value Compose interpolates (`${RELEASE_TAG}`) is not compared as text: the resolved
+  # check below compares what Compose actually selects (review of #164).
+  case "$env_tag" in
+    ""|*'$'*|"$manifest_tag") ;;
+    *)
+      echo ".env selects TABAYYUN_TAG=$env_tag, but the bundle carries $manifest_tag; set TABAYYUN_TAG=$manifest_tag in .env" >&2
+      exit 1
+      ;;
+  esac
   # compose.yaml prefers TABAYYUN_API_IMAGE / TABAYYUN_WEB_IMAGE over the tag (promote-style
   # installs set them): a value that is not the bundle's reference asks compose for an image
   # the bundle does not carry, and `up -d` would try to pull it with no network.
@@ -87,11 +92,30 @@ if [ -f .env ]; then
     var=${pair%%:*}
     want=${pair#*:}
     got=$(env_value "$var")
-    if [ -n "$got" ] && [ "$got" != "$want" ]; then
-      echo ".env sets $var=$got, but the bundle carries $want; remove it or set it to $want" >&2
-      exit 1
-    fi
+    case "$got" in
+      ""|*'$'*) ;;
+      "$want") ;;
+      *)
+        echo ".env sets $var=$got, but the bundle carries $want; remove it or set it to $want" >&2
+        exit 1
+        ;;
+    esac
   done
+fi
+
+# Compose gives exported shell variables precedence over .env and interpolates ${...} inside
+# it, so the text checks above cannot say which images Compose selects. Ask Compose for the
+# image references it resolves and require exactly the bundle's (review of #164).
+if ! resolved=$("$DOCKER" compose -f compose.yaml config --images 2>/dev/null); then
+  echo "could not resolve the compose images; check compose.yaml and TABAYYUN_TAG" >&2
+  exit 1
+fi
+want_refs=$(awk '{print $1}' manifest.txt | sort)
+got_refs=$(printf '%s\n' "$resolved" | sed '/^[[:space:]]*$/d' | sort)
+if [ "$got_refs" != "$want_refs" ]; then
+  echo "compose resolves images other than the bundle's: $(printf '%s' "$got_refs" | tr '\n' ' ')" >&2
+  echo "the bundle carries: $(printf '%s' "$want_refs" | tr '\n' ' ')" >&2
+  exit 1
 fi
 
 if ! "$ZSTD" -dc tabayyun-images.tar.zst | "$DOCKER" load >/dev/null; then

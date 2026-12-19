@@ -590,6 +590,15 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         `.env`, so `deploy/backup/` must be copied there too, and that `/api/version` after the
         start shows the image's revision (at least the dump's, as the api migrates on start),
         not necessarily the printed one.
+      - Fifth review round (CodeRabbit, head `ce2eb79`): an exported shell variable wins over
+        `.env` in Compose, so a literal check of `.env` could not see an exported
+        `TABAYYUN_TAG` (or reject a valid `.env` value that interpolates, `${RELEASE_TAG}`).
+        `install.sh` skips interpolated values in the text checks and, before loading, compares
+        what `docker compose -f compose.yaml config --images` resolves with the three references
+        of `manifest.txt` — any other reference exits 1 naming both sets
+        (`test_install_refuses_images_compose_resolves_beyond_the_bundle`,
+        `test_install_accepts_an_interpolated_tag_that_compose_resolves_to_the_bundle`; the
+        docker shim answers `compose config --images`).
       - Owner: CI does not install `helm`, so the nine Helm-gated tests in
         `api/tests/test_helm_chart.py` (lint, render, toggles, worker Settings coverage) are
         skipped in the `python api` job and only run on a machine with helm (3.16 here).

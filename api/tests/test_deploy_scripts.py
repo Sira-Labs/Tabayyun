@@ -98,6 +98,12 @@ def main():
     if not rest:
         return 0
     verb = rest[0]
+    if verb == "config":
+        # `compose config --images`: the references Compose resolves (shell env, .env and its
+        # interpolation). The tests set what it answers; the default is the bundle's three.
+        for ref in state.get("compose_images", []):
+            print(ref)
+        return 0
     if verb == "up":
         return 0
     if verb == "run":
@@ -202,7 +208,13 @@ class Shim:
         self.set_state(images=image_state())
 
     def set_state(self, **changes: object) -> None:
-        state = {"images": image_state(), "healthy": True, "tables": "0", "revision": "0029"}
+        state = {
+            "images": image_state(),
+            "compose_images": [WEB, API, DB_REF],
+            "healthy": True,
+            "tables": "0",
+            "revision": "0029",
+        }
         state.update(changes)
         self.state_path.write_text(json.dumps(state))
 
@@ -418,6 +430,45 @@ def test_install_still_refuses_a_different_tag_with_a_comment(shim: Shim) -> Non
     result = shim.run(out / "install.sh", "--load-only")
     assert result.returncode == 1
     assert "TABAYYUN_TAG=latest" in result.stderr
+
+
+def test_install_refuses_images_compose_resolves_beyond_the_bundle(shim: Shim) -> None:
+    """An exported TABAYYUN_TAG wins over .env in Compose: what Compose resolves is what counts.
+
+    The text check of `.env` passes (it names the bundle's tag), but `compose config --images`
+    answers with `latest` references — the images the shell would start. install.sh refuses
+    before loading anything and before `up -d`.
+    """
+    out = bundle(shim)
+    (out / ".env").write_text(f"TABAYYUN_TAG={TAG}\n")
+    shim.set_state(
+        images=image_state(),
+        compose_images=[
+            "ghcr.io/sira-labs/tabayyun-web:latest",
+            "ghcr.io/sira-labs/tabayyun-api:latest",
+            DB_REF,
+        ],
+    )
+    result = shim.run(out / "install.sh", TABAYYUN_TAG="latest")
+    assert result.returncode == 1
+    assert "compose resolves images other than the bundle's" in result.stderr
+    assert f"the bundle carries: {API} {WEB} {DB_REF}" in result.stderr
+    calls = shim.calls()
+    assert not [c for c in calls if c[0] == "load"]
+    assert not [c for c in calls if c[:2] == ["compose", "-f"] and "up" in c]
+
+
+def test_install_accepts_an_interpolated_tag_that_compose_resolves_to_the_bundle(
+    shim: Shim,
+) -> None:
+    """`.env` may say TABAYYUN_TAG=${RELEASE_TAG}: Compose interpolates it, so the text check
+    skips it and the images Compose resolves are compared with the manifest instead."""
+    out = bundle(shim)
+    (out / ".env").write_text("TABAYYUN_TAG=${RELEASE_TAG}\n")
+    result = shim.run(out / "install.sh", "--load-only", RELEASE_TAG=TAG)
+    assert result.returncode == 0, result.stderr
+    assert "images loaded" in result.stdout
+    assert ["compose", "-f", "compose.yaml", "config", "--images"] in shim.calls()
 
 
 def test_install_refuses_another_image_reference_in_the_env_file(shim: Shim) -> None:
