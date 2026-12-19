@@ -289,10 +289,17 @@ def target_to_dict(target: PublishTarget) -> dict[str, Any]:
 
 
 async def request(
-    session: AsyncSession, series: Series, target: PublishTarget, *, user_id: uuid.UUID | None, defer: bool
+    session: AsyncSession,
+    series: Series,
+    target: PublishTarget,
+    *,
+    user_id: uuid.UUID | None,
+    defer: bool,
+    correction_id: uuid.UUID | None = None,
 ) -> Publication:
     """A queued publication of the series to the target by hand and, with `defer`, its job in
-    the caller's transaction.
+    the caller's transaction. `correction_id` names the approval that caused it (spec 059: a
+    repair flow's publish step); None for a publication by hand.
 
     Raises:
         TargetError: `target_disabled`; `not_corrected` for a series without an approved
@@ -302,7 +309,7 @@ async def request(
         raise TargetError(TARGET_DISABLED)
     if await corrections.latest_approved(session, series.id) is None:
         raise TargetError(NOT_CORRECTED)
-    publication = _queued(series, target, correction_id=None, user_id=user_id)
+    publication = _queued(series, target, correction_id=correction_id, user_id=user_id)
     session.add(publication)
     await session.flush()
     await session.refresh(publication)

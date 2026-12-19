@@ -393,6 +393,9 @@ class Correction(TenantMixin, Base):
     method: Mapped[str] = mapped_column(Text, nullable=False)
     # The operation's parameters without `method`; `*_ns` values are integers.
     params: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    # `{"preset": <id>, "codes": [...]}` for a correction proposed with an estimation preset
+    # (spec 057): the preset and, once computed, the codes that wrote samples; null otherwise.
+    substitution: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     window_start_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
     window_end_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
@@ -528,6 +531,84 @@ class PublishedSample(TenantMixin, Base):
     # 0 good, 1 uncertain, 2 bad, 3 estimated.
     quality: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+REPAIR_FLOW_POLICIES = ("auto", "editor")
+REPAIR_FLOW_TRIGGERS = ("schedule", "manual", "after_suite")
+REPAIR_FLOW_RUN_STATUSES = ("running", "done", "failed")
+REPAIR_FLOW_NAME_MAX = 100
+
+
+class RepairFlow(TenantMixin, Base):
+    """A scheduled pipeline of repair blocks over a dataset (spec 059): each repair step is
+    a Correction per series, and the optional last `publish` step writes the result to the
+    workspace's publish targets."""
+
+    __tablename__ = "repair_flows"
+    __table_args__ = (
+        CheckConstraint(_in("approval_policy", REPAIR_FLOW_POLICIES), name="approval_policy"),
+        CheckConstraint(f"char_length(name) BETWEEN 1 AND {REPAIR_FLOW_NAME_MAX}", name="name"),
+        # One name per workspace, case-insensitive, as reports and publish targets.
+        Index("uq_repair_flows_workspace_id_lower_name", "workspace_id", text("lower(name)"), unique=True),
+        # The scheduler's claim: enabled flows by the time they are due.
+        Index("ix_repair_flows_next_run_at", "next_run_at", postgresql_where=text("enabled")),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    # A deleted dataset leaves the flow, which then fails its runs until a new one is set.
+    dataset_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("datasets.id", ondelete="SET NULL")
+    )
+    # A suite whose successful runs trigger the flow (spec 059); a deleted suite removes it.
+    after_suite_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("check_suites.id", ondelete="SET NULL")
+    )
+    # Five-field cron in UTC; null means the flow only runs on request or after its suite.
+    schedule: Mapped[str | None] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # `[{"op": "impute.linear", "params": {"max_gap_ns": 7200000000000}}, {"op": "publish", ...}]`
+    steps: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default="[]")
+    # `auto`: the flow approves the corrections it computed; `editor`: an editor decides.
+    approval_policy: Mapped[str] = mapped_column(Text, nullable=False, server_default="editor")
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class RepairFlowRun(TenantMixin, Base):
+    """One firing of a repair flow (spec 059): a schedule, a suite run or a person."""
+
+    __tablename__ = "repair_flow_runs"
+    __table_args__ = (
+        CheckConstraint(_in("trigger", REPAIR_FLOW_TRIGGERS), name="trigger"),
+        CheckConstraint(_in("status", REPAIR_FLOW_RUN_STATUSES), name="status"),
+        # A flow's runs, newest first.
+        Index("ix_repair_flow_runs_flow_id_created_at", "flow_id", text("created_at DESC"), "id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    flow_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("repair_flows.id", ondelete="CASCADE"), nullable=False
+    )
+    trigger: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default="running")
+    # One line when the run as a whole failed (dataset gone, window refused).
+    error: Mapped[str | None] = mapped_column(Text)
+    # What it did per series: `{"window": {...}, "series": [...], "corrections": n, ...}`.
+    summary: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 SUGGESTION_DIRECTIONS = ("loosen",)

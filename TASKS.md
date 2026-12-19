@@ -758,6 +758,38 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Not built (follow-ups below): the time-of-use registers and local-time days that spec
         042's out-of-scope list gave to S14-1, and published rules that no check parameter
         can express yet.
+- [x] **Spec 057, estimation methods and substitution codes** (S14-2):
+      `docs/specs/057-estimation-methods-and-substitution-codes.md`. Three repair operations
+      (`impute.zero`, `impute.previous_year`, the composite `impute.precedence`) and the
+      estimation presets `ubp` and `aemo`; a correction proposed with a preset stores the
+      precedence and carries `substitution: {"preset": "aemo", "codes": ["17", "15"]}`.
+      - A precedence step builds only on the usable samples of the input frame, never on what
+        an earlier step wrote (UBP's "never estimate from estimates"); `Repaired.steps`
+        reports what each step filled, and only steps that filled something leave a code.
+      - AEMO's five substitution types in their published order (17 linear ≤ 2 h, 14 like-day,
+        15 average like-day, 51 previous-year, 19 zero); type 14's like-day table is
+        approximated by the same weekday and its `source` says so. UBP numbers no types: its
+        two steps carry `estimated`.
+      - `impute.previous_year` has no jump-ahead over a gap (a calendar year is not a fixed
+        shift); `time.rs` gained the civil-date helpers it needs (`years_before`).
+      - `GET /api/corrections/presets`; `preset` on the propose and preview bodies; migration
+        0030 adds `corrections.substitution` (jsonb, null).
+      - Open: the corrections form (spec 037) still offers its seven methods and shows no
+        preset or code (follow-up below); the DB test ran in CI only, as always.
+      - Review of #168 (Fable 5.2, GLM-5.4): `impute.zero`'s lead timestamps are counted before
+        they are allocated (a window far before the first sample is refused at `MAX_ADDED` at
+        once), and a window that ends before the frame's first sample is filled to its own
+        bounds on the first sample's rhythm; the preset test's always-true assertion and the
+        `bool` in `to_dict`'s `_ns` conversion are fixed. Fixed since: `previous_year` now
+        reaches 29 February through a sample before the search window (`leap_reach`), and
+        `MAX_ADDED` counts only added timestamps (`Patch.added`).
+- [ ] **Estimation in the corrections form** (from spec 057): the form offers the preset
+      select with its steps and codes, the two new methods (`impute.zero`,
+      `impute.previous_year`) with their fields, and shows `substitution` on the correction
+      list and detail.
+- [ ] **Elexon/MHHS estimation precedence** (from spec 057): its published order starts with
+      methods that do not exist yet (copy from the check meter, register-advance
+      apportionment, profile-class defaults); add a preset once they do.
 - [x] **Spec 058, DST interval count and the monthly estimated share** (S14-3):
       `docs/specs/058-dst-interval-count-and-estimated-share.md`. Check 5
       (`tby.sampling_regularity`) gained its part (c): the expected samples per local day of a
@@ -786,6 +818,30 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       `workspaces.timezone` when a suite is created.
 - [ ] **Estimated share in the browser** (from spec 058): a meter page or the report shows
       the monthly share of the API route `GET /api/series-groups/{id}/estimated-share`.
+- [x] **Spec 059, repair flows** (S14-4): `docs/specs/059-repair-flows.md`. A workspace defines
+      a flow of 1 to 8 steps over a dataset — the core's repair operations in order (`mask`,
+      `clamp`, `dedupe`, `transform.*` as the filter stage; `impute.*`; `align.resample`) and
+      an optional last `publish` step naming publish targets — with a cron schedule, an
+      optional suite whose successful runs trigger it, and an approval policy `auto` or
+      `editor`. Migration 0031 adds `repair_flows`, `repair_flow_runs` and
+      `tabayyun_claim_due_repair_flows`.
+      - A run resolves the dataset's window at its time and, per series in external id
+        order, proposes and computes one correction per repair step (the next versions of the
+        series, reason `RepairFlow <name>`); `auto` approves each in order, re-scores once
+        and, when no step failed, publishes to the publish step's targets (every enabled
+        target when it names none). `editor` leaves the corrections computed for an editor —
+        one repair step per `editor` flow, since a step is computed on the latest approved
+        layer and only chains under `auto`.
+      - Steps are validated by the core against a series-less metadata, so a `clamp` step
+        names its bounds; one series' failed step is recorded in the run's summary and does
+        not stop the others, and a run is `failed` only when it could not start or every
+        series failed.
+      - API: `/api/repair-flows` CRUD, `POST .../run`, run history; admin writes, viewer reads.
+        Jobs: the minute tick `tabayyun.run_due_repair_flows`, the run task
+        `tabayyun.run_repair_flow`; `enqueue_after_suite` in `dataset_runs._persist`;
+        `publishing.request` takes the `correction_id` a flow's publication was caused by.
+      - Not built: a web page, dual approval, a run reaper, a filter step of its own (the
+        filter stage is `mask`/`clamp`/`dedupe`). Open points are in the spec.
 - [ ] **Time-of-use registers and local-time days** (from S14-1, spec 042 out of scope):
       several registers per meter and days in a local time zone change the `metering` group
       kind, check 25 and the day boundaries of check 26; needs a spec.
