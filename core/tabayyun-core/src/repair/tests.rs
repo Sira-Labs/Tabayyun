@@ -243,6 +243,48 @@ fn impute_zero_fills_the_windows_end_without_a_following_sample() {
 }
 
 #[test]
+fn impute_zero_fills_a_window_that_ends_before_the_first_sample() {
+    // The window lies inside an outage that began before the read margin: its timestamps
+    // continue the first sample's rhythm back from below the window's end.
+    let mut raw = at(&[10, 11, 12], &[1.0, 2.0, 3.0]);
+    raw.meta.expected_interval_ns = Some(MIN);
+    let out = repair(&raw, w(0, 6), &Op::ImputeZero {}).unwrap();
+    let mut ts: Vec<i64> = (0..6).map(|t| t * MIN).collect();
+    ts.extend([10 * MIN, 11 * MIN, 12 * MIN]);
+    assert_eq!(out.frame.ts, ts);
+    assert_eq!(out.frame.values, vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
+    assert_eq!(out.frame.quality, vec![E, E, E, E, E, E, G, G, G]);
+    assert_eq!((out.unrepaired, out.lineage.count(Action::Added)), (0, 6));
+    // A window that ends between two of its rhythm's timestamps keeps only those below the end.
+    let out = repair(&raw, w(2, 5), &Op::ImputeZero {}).unwrap();
+    assert_eq!(out.frame.ts, vec![2 * MIN, 3 * MIN, 4 * MIN, 10 * MIN, 11 * MIN, 12 * MIN]);
+    assert_eq!(out.frame.values, vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
+    assert_eq!((out.unrepaired, out.lineage.count(Action::Added)), (0, 3));
+}
+
+#[test]
+fn impute_zero_refuses_a_lead_longer_than_the_limit_at_once() {
+    // About 6 million one-second timestamps before the first sample: the count is known
+    // before anything is allocated, so the call fails without walking them.
+    let second = 1_000_000_000;
+    let mut raw = SeriesFrame::with_default_quality(
+        SeriesMeta::new("s"),
+        vec![6_000_001 * second, 6_000_002 * second, 6_000_003 * second],
+        vec![1.0, 2.0, 3.0],
+    )
+    .unwrap();
+    raw.meta.expected_interval_ns = Some(second);
+    let err = repair(&raw, Window::new(0, 6_000_004 * second), &Op::ImputeZero {}).unwrap_err();
+    assert!(err.to_string().contains("more than"), "{err}");
+    // A lead within the limit is still filled when the window ends before the first sample.
+    let mut small = at(&[10, 11, 12], &[1.0, 2.0, 3.0]);
+    small.meta.expected_interval_ns = Some(MIN);
+    let out = repair(&small, w(0, 1), &Op::ImputeZero {}).unwrap();
+    assert_eq!(out.frame.ts.first(), Some(&0));
+    assert_eq!((out.frame.values[0], out.lineage.count(Action::Added)), (0.0, 1));
+}
+
+#[test]
 fn impute_previous_year_skips_a_gap_without_references() {
     // Two samples 6 000 001 seconds apart on a one-second rhythm: there is nothing a year
     // earlier, so the gap is counted without being walked.

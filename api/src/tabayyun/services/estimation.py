@@ -137,7 +137,7 @@ def to_dict(found: Preset) -> dict[str, Any]:
             {
                 "method": step.method,
                 "params": {
-                    k: str(v) if k.endswith("_ns") and isinstance(v, int) else v
+                    k: str(v) if k.endswith("_ns") and isinstance(v, int) and not isinstance(v, bool) else v
                     for k, v in step.params.items()
                 },
                 "code": step.code,
