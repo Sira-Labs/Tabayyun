@@ -422,6 +422,11 @@ def test_check_errors_carry_their_place():
             f"`{SPIKES}` has no parameter `nope`",
         ),
         ([{"id": SPIKES, "params": {"t": "high"}}], "checks[0].params", SPIKES),
+        (
+            [{"id": "tby.sampling_regularity", "params": {"timezone": "Mars/Olympus"}}],
+            "checks[0].params",
+            "tby.sampling_regularity",
+        ),
         ([], "checks", "a suite needs at least one check"),
         ([{"id": SPIKES, "enabled": False}], "checks", "at least one check must be switched on"),
     ]

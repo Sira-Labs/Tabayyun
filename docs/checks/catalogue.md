@@ -123,11 +123,19 @@ Profiles are versioned and stored; findings link to the profile they used.
 - **Dim:** integrity. **Sev:** medium.
 - **Algorithm:** (a) regularity score = share of IAT within ±`jitter_tol` of
   expected_interval; (b) changepoint on rolling modal IAT (sampling rate changed);
-  (c) for regular-interval series, expected samples per local day = 86400/interval,
-  except DST days (e.g. 92/100 quarter-hours, 46/50 half-hours); a mismatch on non-DST days
-  or the wrong pattern on DST days flags a timezone handling error.
-- **Params:** `jitter_tol` 10 %; `min_regularity` 0.9; `timezone` from workspace/series.
-- **Evidence:** regularity, old/new interval, per-day sample counts around DST dates.
+  (c) expected samples per local day of `timezone`: the local day's length divided by the
+  expected interval (92/96/100 quarter-hours, 46/48/50 half-hours; the tz database gives
+  23 h/25 h days, also where a midnight is skipped or repeated). Only days whose expected
+  grid positions all lie in the evaluation window are judged; the samples inside the day are
+  counted as they are — each assigned to the nearest grid position, so jitter around midnight
+  stays in its day — and a count other than expected, on a normal day or on a clock-change
+  day, is one finding (spec 058). An interval that does not divide 86 400 s is not judged.
+- **Params:** `jitter_tol` 10 %; `min_regularity` 0.9; `segment_ns` 1 day; `change_tol` 25 %;
+  `timezone` `"UTC"` (an IANA zone name, e.g. `Europe/Berlin`; an unknown one is refused when
+  the check is built).
+- **Evidence:** regularity, old/new interval; per day: `day` (day start, ns UTC), `local_date`,
+  `observed`, `expected`, `timezone`, `day_seconds`, `interval_ns`; metric `day_intervals` per
+  judged day, `regularity` per run.
 - **Sources:** arXiv 2501.07154; BDEW MaBiS 96/92/100; OPSD DST notes; Streamkap DST artefacts.
 
 ### 6. `tby.quality_flags` — Flag share and frozen-good

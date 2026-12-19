@@ -256,7 +256,7 @@ impl Registry {
                 parse::<checks::timestamp_integrity::TimestampIntegrity>(id, params)
             }
             checks::sampling_regularity::ID => {
-                parse::<checks::sampling_regularity::SamplingRegularity>(id, params)
+                checked(id, params, |c: &checks::sampling_regularity::SamplingRegularity| c.validate())
             }
             checks::value_type::ID => parse::<checks::value_type::ValueType>(id, params),
             checks::flatline::ID => parse::<checks::flatline::Flatline>(id, params),
@@ -728,6 +728,27 @@ mod tests {
         let mut off = cfg("tby.flatline", serde_json::json!({"min_run": -1}));
         off.enabled = false;
         assert!(Registry::validate(&[off]).is_err());
+    }
+
+    #[test]
+    fn unknown_timezone_is_invalid() {
+        let cfg = |params: serde_json::Value| CheckConfig {
+            id: checks::sampling_regularity::ID.into(),
+            params,
+            enabled: true,
+        };
+        Registry::validate(&[cfg(serde_json::json!({"timezone": "Europe/Berlin"}))]).unwrap();
+        Registry::validate(&[cfg(serde_json::Value::Null)]).unwrap();
+        let err = Registry::validate(&[cfg(serde_json::json!({"timezone": "Mars/Olympus"}))]).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidParams { ref check, ref reason } if check == checks::sampling_regularity::ID && reason.contains("unknown timezone")),
+            "{err}"
+        );
+        let err = Registry::validate(&[cfg(serde_json::json!({"jitter_tol": -0.1}))]).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidParams { ref check, .. } if check == checks::sampling_regularity::ID),
+            "{err}"
+        );
     }
     use crate::cross::{GroupKind, GroupMember, MemberRole};
     use crate::finding::{Dimension, Finding, Severity, Window};

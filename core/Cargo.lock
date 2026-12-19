@@ -2547,6 +2547,8 @@ version = "0.1.0"
 dependencies = [
  "arrow",
  "bytes",
+ "chrono",
+ "chrono-tz",
  "criterion",
  "futures",
  "object_store",

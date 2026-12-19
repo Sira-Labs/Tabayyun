@@ -531,6 +531,8 @@ ROUTES = [
     ("GET", "/api/sources/{source_id}/files", "source", None),
     # Spec 018: the residual of a group.
     ("GET", "/api/series-groups/{group_id}/residual", "group", None),
+    # Spec 058: the monthly estimated share of a meter's interval series.
+    ("GET", "/api/series-groups/{group_id}/estimated-share", "group", None),
     # Spec 027: check suites.
     ("GET", "/api/suites/{suite_id}", "suite", None),
     ("PATCH", "/api/suites/{suite_id}", "suite", {"name": "renamed"}),

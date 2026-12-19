@@ -11,9 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tabayyun.authz import ReadScope, WriteScope, get_session
-from tabayyun.db.models import SeriesGroup
+from tabayyun.db.models import SeriesGroup, Workspace
 from tabayyun.routers.windows import layer_or_422, read_layer_or_503, version_or_422, window_or_422
-from tabayyun.services import compare, series_chart
+from tabayyun.services import compare, estimated_share, series_chart
 from tabayyun.services import groups as groups_service
 
 router = APIRouter(prefix="/api/series-groups", tags=["series-groups"])
@@ -286,6 +286,95 @@ async def get_residual(
         residual=out.residual,
         band=BandOut(lo=out.lo, hi=out.hi) if out.lo is not None and out.hi is not None else None,
         missing=out.missing,
+    )
+
+
+class MonthShareOut(BaseModel):
+    """One local month of the estimated share (spec 058)."""
+
+    month: str
+    intervals: int
+    estimated: int
+    share: float
+
+
+class EstimatedShareOut(BaseModel):
+    """`GET /api/series-groups/{id}/estimated-share`: a meter's interval series per month."""
+
+    group_id: str
+    group_name: str
+    series_id: str
+    external_id: str
+    year: int
+    timezone: str
+    layer: str
+    layer_version: int | None
+    months: list[MonthShareOut]
+
+
+@router.get("/{group_id}/estimated-share", response_model=EstimatedShareOut)
+async def get_estimated_share(
+    group_id: str,
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    scope: ReadScope,
+    year: Annotated[int | None, Query(ge=1971, le=2199)] = None,
+    layer: Annotated[
+        str | None, Query(description="raw (the default) or corrected@latest", max_length=64)
+    ] = None,
+) -> EstimatedShareOut:
+    """The share of estimated samples of a meter's interval series, per calendar month of the
+    workspace's timezone (spec 058); `year` defaults to the current year of that zone.
+    `layer=corrected@latest` reads its corrected layer.
+
+    422 for a group that is not `metering`, an invalid layer or version, and `window_too_large`.
+    """
+    ref = layer_or_422(layer)
+    group = await groups_service.get_group(session, scope, _parse_id(group_id))
+    if group is None:
+        raise HTTPException(status_code=404, detail="series group not found")
+    if group.kind != "metering":
+        raise HTTPException(
+            status_code=422,
+            detail=[{"field": "kind", "message": "estimated share is for metering groups"}],
+        )
+    members = (await groups_service.members_of(session, [group.id]))[group.id]
+    interval = next((m for m in members if m.role == "interval"), None)
+    if interval is None:  # a metering group always has one; refuse rather than guess
+        raise HTTPException(
+            status_code=422,
+            detail=[{"field": "members", "message": "metering group has no interval series"}],
+        )
+    found, missing = await compare.series_by_id(session, scope, [interval.series_id])
+    if missing or not found:
+        raise HTTPException(status_code=404, detail="series not found")
+    series = found[0]
+    workspace = await session.get(Workspace, scope.workspace_id)
+    timezone = workspace.timezone if workspace is not None else "UTC"
+    year = estimated_share.current_year(timezone) if year is None else year
+    months = estimated_share.month_bounds(year, timezone)
+    window = (months[0].start_ns, months[-1].end_ns)
+    version = (await version_or_422(session, series, ref))[0]
+    extent = await series_chart.extent(session, series.id)
+    try:
+        series_chart.check_size(extent, *window, request.app.state.settings.chart_max_rows)
+    except series_chart.WindowTooLargeError as exc:
+        raise HTTPException(status_code=422, detail="window_too_large") from exc
+    batch = await read_layer_or_503(request.app.state.run_cache, session, series, window, version)
+    counts = estimated_share.monthly_counts(batch, months)
+    return EstimatedShareOut(
+        group_id=str(group.id),
+        group_name=group.name,
+        series_id=str(series.id),
+        external_id=series.external_id,
+        year=year,
+        timezone=timezone,
+        layer=ref.name,
+        layer_version=version,
+        months=[
+            MonthShareOut(month=c.month, intervals=c.intervals, estimated=c.estimated, share=c.share)
+            for c in counts
+        ],
     )
 
 
