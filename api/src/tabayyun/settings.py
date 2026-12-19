@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 SIGN_IN_METHODS = ("google", "github", "passkey")
 # The job queues, as `tabayyun.jobs.names.QUEUES` (a test pins the two together): that package
@@ -41,10 +42,21 @@ class Settings(BaseSettings):
         description="SQLAlchemy async URL of the app login (a member of tabayyun_app, spec 007) that "
         "the api and the worker use. Override in every non-dev environment.",
     )
+    database_password: SecretStr | None = Field(
+        default=None,
+        description="When set, replaces the password of `database_url` and is percent-encoded "
+        "into the URL, so a Secret value containing `@` or `/` still parses (the Helm chart "
+        "passes it from the Secret key TABAYYUN_APP_DB_PASSWORD).",
+    )
     migration_database_url: str | None = Field(
         default=None,
         description="URL of the table owner, used only by `python -m tabayyun.db.migrate`; unset "
         "means `database_url` (a single dev login).",
+    )
+    migration_database_password: SecretStr | None = Field(
+        default=None,
+        description="When set, replaces the password of `migration_database_url` and is "
+        "percent-encoded into the URL (the Helm chart passes it from POSTGRES_PASSWORD).",
     )
     db_pool_size: int = Field(default=5, ge=1, description="Connection pool size per process.")
     db_pool_max_overflow: int = Field(default=10, ge=0, description="Extra connections beyond the pool size.")
@@ -392,6 +404,24 @@ class Settings(BaseSettings):
         """Whether invitation emails are sent (an SMTP host is set)."""
         return bool((self.smtp_host or "").strip())
 
+    @model_validator(mode="after")
+    def _database_password_overrides(self) -> Self:
+        """Put the optional password settings into the URLs, percent-encoded.
+
+        A Helm Secret value can hold any character; the chart cannot encode it at render time
+        (Kubernetes expands `$(VAR)` verbatim), so the URL is assembled here where SQLAlchemy
+        quotes the password. The raw Secret value stays unchanged for other consumers.
+        """
+        if self.database_password is not None:
+            self.database_url = _with_password(self.database_url, self.database_password.get_secret_value())
+        if self.migration_database_password is not None:
+            if not self.migration_database_url:
+                raise ValueError("migration_database_password requires migration_database_url")
+            self.migration_database_url = _with_password(
+                self.migration_database_url, self.migration_database_password.get_secret_value()
+            )
+        return self
+
     @property
     def migration_url(self) -> str:
         """The owner URL migrations run with: `migration_database_url`, else `database_url`."""
@@ -455,6 +485,11 @@ class Settings(BaseSettings):
         if self.smtp_password and _is_placeholder(self.smtp_password.get_secret_value()):
             problems.append("TABAYYUN_SMTP_PASSWORD")
         return problems
+
+
+def _with_password(url: str, password: str) -> str:
+    """The URL with `password` as its password; SQLAlchemy percent-encodes it when rendering."""
+    return make_url(url).set(password=password).render_as_string(hide_password=False)
 
 
 def _is_placeholder(value: str) -> bool:

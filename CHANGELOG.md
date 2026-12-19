@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Install paths (spec 053):** a draft Helm chart for Kubernetes (`deploy/helm/tabayyun/`: api,
+  worker, optional plugin worker, web, the pinned TimescaleDB image as a StatefulSet or an
+  external database, optional Ingress; reads an existing Secret and creates none), an air-gap
+  bundle (`deploy/airgap/bundle.sh` saves the three images with a manifest and checksums,
+  `install.sh` verifies, loads and waits for the API) and backup/restore scripts
+  (`deploy/backup/`: `pg_dump -Fc` plus the cache archive, restore onto an empty database or
+  with `--force` for a plain PostgreSQL dump; a TimescaleDB dump only into an empty database)
+  with the runbooks `docs/runbooks/backup-and-restore.md` and
+  `air-gapped-install.md`.
 - **Estimation methods and substitution codes (spec 057):** `impute.zero`,
   `impute.previous_year` and `impute.precedence` in the core's repair module; the precedence
   tries imputing operations in order, each filling what the earlier ones left and none
