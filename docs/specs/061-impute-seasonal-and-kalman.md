@@ -134,14 +134,14 @@ reference.
 
 ## Acceptance criteria
 
-- [ ] On a synthetic series with a daily cycle, noise and a level that drifts (15 minutes,
+- [x] On a synthetic series with a daily cycle, noise and a level that drifts (15 minutes,
       14 days), `impute.seasonal` fills an injected gap of 6 hours and one of 24 hours with a
       root mean square error of at most 5 % of the series' range, and so does `impute.kalman`
       with a period of a day; `impute.like_day` on the same series is worse than both (the
       test asserts the order).
-- [ ] `impute.kalman` without a period fills a gap of one hour in a smooth noisy signal
+- [x] `impute.kalman` without a period fills a gap of one hour in a smooth noisy signal
       within 5 % of its range, and leaves a gap above `max_gap_ns` alone.
-- [ ] Both keep the properties of spec 034's imputers under the existing property tests:
+- [x] Both keep the properties of spec 034's imputers under the existing property tests:
       nothing outside the window changes, usable samples keep their values, everything
       written is finite and estimated, the lineage reverts to the raw frame, a second run
       changes nothing the first wrote.
@@ -150,15 +150,15 @@ reference.
       usable samples, so a second run can take them as references or edges and fill what the
       first had to leave. What holds, and is tested, is that it never touches a usable
       sample, the first run's estimates among them, and leaves no more unrepaired.)
-- [ ] Every error of behaviour 6 is refused with `InvalidParams` and a reason that names the
+- [x] Every error of behaviour 6 is refused with `InvalidParams` and a reason that names the
       parameter.
-- [ ] `METHODS` lists twelve (edited during implementation: nine before spec 057 merged); the
+- [x] `METHODS` lists twelve (edited during implementation: nine before spec 057 merged); the
       binding's test runs both operations from JSON.
-- [ ] The corrections API previews and applies both; the margin is the one of behaviour 8;
+- [x] The corrections API previews and applies both; the margin is the one of behaviour 8;
       the web form creates both and shows a stored one.
-- [ ] `docs/checks/catalogue.md` (repair table), spec 034's out-of-scope list and
+- [x] `docs/checks/catalogue.md` (repair table), spec 034's out-of-scope list and
       `CHANGELOG.md` say that the two exist.
-- [ ] `make lint` and `make test` pass.
+- [x] `make lint` and `make test` pass.
 
 ## Test cases
 
