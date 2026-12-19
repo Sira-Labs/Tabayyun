@@ -150,6 +150,16 @@ async def test_flow_crud_and_validation(lab):
         assert off.json()["enabled"] is False and off.json()["next_run_at"] is None
         on = await c.patch(f"/api/repair-flows/{flow_id}", json={"enabled": True, "name": "Renamed"})
         assert on.json()["next_run_at"] is not None and on.json()["name"] == "Renamed"
+        # A changed step (same count, other values) is a change: it is audited too.
+        other_steps = [{"op": "impute.linear", "params": {"max_gap_ns": str(3 * HOUR)}}]
+        changed = await c.patch(f"/api/repair-flows/{flow_id}", json={"steps": other_steps})
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["steps"] == other_steps
+        updates = [e for e in lab.env.events() if e.action == "repair_flow.updated"]
+        assert (
+            len(updates) == 3
+            and updates[-1].details["before"]["steps"] != updates[-1].details["after"]["steps"]
+        )
 
         # References that do not exist are refused with their field.
         unknown = await c.post(

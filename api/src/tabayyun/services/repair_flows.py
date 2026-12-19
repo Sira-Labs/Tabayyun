@@ -481,7 +481,8 @@ def run_to_dict(run: RepairFlowRun, *, summary: bool = False) -> dict[str, Any]:
 
 
 def audit_details(flow: RepairFlow) -> dict[str, Any]:
-    """What the audit log keeps of a flow."""
+    """What the audit log keeps of a flow, steps and their parameters included so that a
+    changed step is a changed detail."""
     return {
         "name": flow.name,
         "dataset_id": None if flow.dataset_id is None else str(flow.dataset_id),
@@ -489,7 +490,7 @@ def audit_details(flow: RepairFlow) -> dict[str, Any]:
         "schedule": flow.schedule,
         "enabled": flow.enabled,
         "approval_policy": flow.approval_policy,
-        "steps": len(flow.steps),
+        "steps": [{"op": str(s["op"]), "params": dict(s.get("params") or {})} for s in flow.steps],
     }
 
 
@@ -606,6 +607,13 @@ class _Plan:
     series: list[tuple[uuid.UUID, str]]
 
 
+def _note_publish_error(plan: _Plan, message: str) -> None:
+    """Record a publish target that could not be written, once per run (a target can fail for
+    every series, the run names it once)."""
+    if message not in plan.publish_errors:
+        plan.publish_errors.append(message)
+
+
 async def _finish(
     session: AsyncSession,
     run: RepairFlowRun,
@@ -614,10 +622,11 @@ async def _finish(
     *,
     error: str | None = None,
     summary: dict[str, Any] | None = None,
+    started_at: datetime | None = None,
 ) -> str:
     run.status = status
     run.error = error
-    run.started_at = run.started_at or now
+    run.started_at = run.started_at or started_at or now
     run.finished_at = now
     if summary is not None:
         run.summary = summary
@@ -846,6 +855,10 @@ async def _run_series(
                 for target_id in plan.targets:
                     target = await session.get(PublishTarget, target_id)
                     if target is None or target.workspace_id != plan.workspace_id:
+                        _note_publish_error(plan, f"publish target {target_id} not found")
+                        continue
+                    if not target.enabled:
+                        _note_publish_error(plan, f"publish target {target.name} is disabled")
                         continue
                     try:
                         publication = await publishing.request(
@@ -859,8 +872,8 @@ async def _run_series(
                         pubs.append(publication.id)
                         entry["publications"] += 1
                     except publishing.TargetError as exc:
-                        entry["error"] = entry["error"] or f"publish failed: {exc.code}"
-                        break
+                        _note_publish_error(plan, f"publish target {target.name}: {exc.code}")
+                        continue
         if inline:
             for publication_id in pubs:
                 try:
@@ -898,8 +911,8 @@ async def execute_run(
     jobs mode of the API, no worker) the re-scoring and the publications this run approves
     are done here instead of being queued.
     """
-    now = now or runs_service.utc_now()
-    plan = await _plan_run(factory, run_id, now)
+    started = now or runs_service.utc_now()
+    plan = await _plan_run(factory, run_id, started)
     if not isinstance(plan, _Plan):
         return plan
     series: list[dict[str, Any]] = []
@@ -917,13 +930,14 @@ async def execute_run(
         "publish_errors": plan.publish_errors,
         **totals,
     }
+    finished = runs_service.utc_now()
     async with factory() as session, session.begin():
         run = await session.get(RepairFlowRun, run_id, with_for_update=True)
         if run is None:
             return "missing"
         if run.status != "running":
             return run.status
-        await _finish(session, run, status, now, error=error, summary=summary)
+        await _finish(session, run, status, finished, error=error, summary=summary, started_at=started)
     log.info(
         "repair_flow.finished",
         run_id=str(run_id),
