@@ -23,6 +23,7 @@ from admin_support import ADAM, ALICE, BOB, CSRF, MIA, NED, ORG_B, WORKSPACE_B
 from db.test_auth_flow import PUBLIC
 from db.test_reports import MONDAY, World, seeded, yesterday
 from db.test_shares import NOT_FOUND, PASSWORD, PASSWORD_HEADER, SECRET, anonymous_app, token_hash
+from logs_support import configured
 from tabayyun.authz.scope import Scope
 from tabayyun.db import for_org
 from tabayyun.db.models import DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID
@@ -908,3 +909,32 @@ async def test_the_token_is_in_no_log_line_of_the_report_routes(desk):
     assert {line["event"] for line in lines} >= {"share.refused", "share.resource_deleted"}
     for secret in (token, PASSWORD, "scrypt$", token_hash(token).hex()):
         assert secret not in written
+
+
+@pytest.mark.parametrize("fmt", ["json", "console"])
+async def test_the_token_is_in_no_written_line_of_the_report_routes(desk, capsys, fmt):
+    """Spec 055: the same requests as the lines are written to stdout, in both formats, the
+    access line of each request among them."""
+    report = await desk.world.report()
+    issue = await desk.world.make(report["id"], MONDAY)
+    link = await desk.link(report["id"], password=PASSWORD)
+    token = link["token"]
+    with configured(fmt):
+        capsys.readouterr()
+        for path in ("", *routes(str(issue.id)), "/report/issues/x"):
+            await desk.anon.get(f"/api/share/{token}{path}")
+            await desk.anon.get(f"/api/share/{token}{path}", headers={PASSWORD_HEADER: PASSWORD})
+        assert (await desk.alice.delete(f"/api/reports/{report['id']}")).status_code == 204
+        await desk.anon.get(f"/api/share/{token}/report/issues/{issue.id}/series.csv")
+        out = capsys.readouterr().out
+    for secret in (token, PASSWORD, "scrypt$", token_hash(token).hex()):
+        assert secret not in out
+    assert "share.refused" in out and "share.resource_deleted" in out
+    assert out.count("http.request") >= 2 * (2 + len(routes(str(issue.id)))) + 2
+    assert f"/api/share/[token]/report/issues/{issue.id}/series.csv" in out
+    if fmt == "json":
+        lines = [json.loads(line) for line in out.splitlines()]
+        # Every line of a request carries its id; the access lines name the door without the token.
+        assert all("request_id" in line for line in lines)
+        paths = {line["path"] for line in lines if line["event"] == "http.request"}
+        assert all(path.startswith(("/api/share/[token]", "/api/reports/")) for path in paths), paths

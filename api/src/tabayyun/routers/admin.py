@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tabayyun.auth import client_ip, require_recent_passkey
+from tabayyun.auth.deps import remember_caller
 from tabayyun.authz import (
     Action,
     ForbiddenError,
@@ -67,20 +68,21 @@ async def admin(
         ip_address=client_ip(request),
         user_agent=request.headers.get("user-agent"),
     )
+    remember_caller(request, principal.user_id, principal.org_id)
     return Admin(session, principal, await members.org_role(session, principal), actor)
 
 
 async def org_admin(caller: Annotated[Admin, Depends(admin)]) -> Admin:
     """Org owner or admin, else 403 `forbidden`."""
     if not caller.is_org_admin:
-        raise admin_errors.ForbiddenError
+        raise admin_errors.ForbiddenError(required="org admin")
     return caller
 
 
 async def org_owner(caller: Annotated[Admin, Depends(admin)]) -> Admin:
     """Org owner, else 403 `forbidden`."""
     if caller.role is not OrgRole.OWNER:
-        raise admin_errors.ForbiddenError
+        raise admin_errors.ForbiddenError(required="org owner")
     return caller
 
 
@@ -91,7 +93,7 @@ async def any_admin(caller: Annotated[Admin, Depends(admin)]) -> Admin:
         return caller
     roles = await workspace_roles(caller.session, caller.principal)
     if not any(role is WorkspaceRole.ADMIN for _, role in roles):
-        raise admin_errors.ForbiddenError
+        raise admin_errors.ForbiddenError(required="org admin or workspace admin")
     return caller
 
 
@@ -102,7 +104,7 @@ async def workspace_admin(workspace_id: uuid.UUID, caller: Annotated[Admin, Depe
     except NotVisibleError as exc:
         raise admin_errors.NotFoundError from exc
     except ForbiddenError as exc:
-        raise admin_errors.ForbiddenError from exc
+        raise admin_errors.ForbiddenError(required="workspace admin") from exc
     return caller
 
 
@@ -388,7 +390,7 @@ async def list_admin_workspaces(caller: AnyAdmin) -> list[AdminWorkspaceOut]:
         if role is WorkspaceRole.ADMIN
     ]
     if not administered:
-        raise admin_errors.ForbiddenError
+        raise admin_errors.ForbiddenError(required="workspace admin")
     return administered
 
 

@@ -62,6 +62,11 @@ RULES: dict[str, Rule] = {
 }
 
 
+# Not a limit on requests: the window in which one refusal of a user on a route is written to
+# the audit log (spec 055, `auth.events.refused`). Counted by `first_in_window`.
+AUDIT_REFUSED = Rule("audit.refused", 1, MINUTE)
+
+
 @dataclass(frozen=True)
 class Decision:
     """The outcome of one counted request."""
@@ -109,6 +114,27 @@ async def hit(factory: async_sessionmaker[AsyncSession], rule: Rule, key: str, n
     if not allowed:
         log.info("rate.limited", bucket=rule.bucket, key=key, hits=hits)
     return Decision(allowed=allowed, hits=hits, retry_after=0 if allowed else seconds_left(now, rule.window))
+
+
+async def first_in_window(
+    factory: async_sessionmaker[AsyncSession], rule: Rule, key: str, now: datetime
+) -> bool:
+    """Count `key` in `rule`'s window holding `now` and say whether this was its first hit.
+
+    For something that is to happen once per window (an audit event of a refusal): the insert
+    and the update of `HIT_SQL` are one statement on the window's row, so of callers that
+    arrive together exactly one is told True. A database error is not caught: unlike a limit
+    on requests, nothing here may happen "anyway".
+    """
+    async with factory() as session, session.begin():
+        hits = int(
+            (
+                await session.execute(
+                    HIT_SQL, {"bucket": rule.bucket, "key": key, "start": window_start(now, rule.window)}
+                )
+            ).scalar_one()
+        )
+    return hits == 1
 
 
 REFUND_SQL = text(

@@ -16,8 +16,8 @@ def check_role_change(actor: OrgRole, target: OrgRole, new: OrgRole | None, owne
     `owners` is the number of active owners, the target included when they are one.
     """
     if actor not in (OrgRole.OWNER, OrgRole.ADMIN):
-        raise ForbiddenError
+        raise ForbiddenError(required="org admin")
     if OrgRole.OWNER in (target, new) and actor is not OrgRole.OWNER:
-        raise ForbiddenError
+        raise ForbiddenError(required="org owner")
     if target is OrgRole.OWNER and new is not OrgRole.OWNER and owners <= 1:
         raise ConflictError("last_owner")

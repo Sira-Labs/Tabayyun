@@ -172,15 +172,28 @@ async def remove_member(
     await session.execute(
         delete(OrgMembership).where(OrgMembership.org_id == actor.org_id, OrgMembership.user_id == user_id)
     )
-    await session.execute(
-        update(AuthSession)
-        .where(
-            AuthSession.user_id == user_id,
-            AuthSession.org_id == actor.org_id,
-            AuthSession.revoked_at.is_(None),
+    ended = (
+        await session.execute(
+            update(AuthSession)
+            .where(
+                AuthSession.user_id == user_id,
+                AuthSession.org_id == actor.org_id,
+                AuthSession.revoked_at.is_(None),
+            )
+            .values(revoked_at=func.now())
+            .returning(AuthSession.id)
         )
-        .values(revoked_at=func.now())
-    )
+    ).all()
+    if ended:
+        # The sign-in side of the removal (spec 055): whose sessions ended, by whom and why.
+        await audit.record(
+            session,
+            actor,
+            "auth.session_revoked",
+            "user",
+            user_id,
+            details={"reason": "member_removed", "count": len(ended)},
+        )
     await audit.record(
         session,
         actor,
