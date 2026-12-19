@@ -123,8 +123,8 @@ async def test_a_malformed_id_is_replaced_never_echoed(sent):
     scope_headers = [(b"x-request-id", sent.encode("latin-1"))]
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        request = c.build_request("GET", "/t/ok")
-        request.headers.raw.extend(scope_headers)
+        request = c.build_request("GET", "/t/ok", headers=scope_headers)
+        assert scope_headers[0] in request.headers.raw
         with capture_logs(processors=[structlog.contextvars.merge_contextvars]) as events:
             r = await c.send(request)
     returned = r.headers["x-request-id"]

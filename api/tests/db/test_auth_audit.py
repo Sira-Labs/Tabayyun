@@ -21,6 +21,7 @@ from logs_support import STAMP, configured, json_lines
 from synth_csv import faulty_csv
 from tabayyun import logs
 from tabayyun.auth import SESSION_COOKIE
+from tabayyun.auth import events as auth_events_module
 from tabayyun.db.models import DEFAULT_ORG_ID
 from tabayyun.jobs import make_app
 from tabayyun.jobs.names import RUN_CHECKS_TASK, RUNS_QUEUE
@@ -386,6 +387,30 @@ async def test_the_limit_holds_for_refusals_that_arrive_together(admin_env):
     # 40 requests may straddle the turn of a minute: one event per window they fell in.
     windows = admin_env.sql("SELECT window_start, hits FROM rate_limits WHERE bucket = 'audit.refused'")
     assert len(events) == len(windows) <= 2 and sum(hits for _, hits in windows) == 40
+
+
+async def test_an_event_that_cannot_be_written_does_not_use_the_window_up(admin_env, monkeypatch):
+    """The count and the event are one transaction: when the write fails, the count is taken
+    back, and the next refusal of the same minute is the one that is recorded."""
+    write = auth_events_module.write
+    calls = 0
+
+    async def failing_once(*args: Any, **kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("audit write failed")
+        await write(*args, **kwargs)
+
+    monkeypatch.setattr(auth_events_module, "write", failing_once)
+    async with admin_env.client(MIA) as mia:
+        group = uuid.uuid4()
+        with pytest.raises(RuntimeError, match="audit write failed"):
+            await mia.patch(f"/api/series-groups/{group}", json={"name": "x"})
+        assert admin_env.sql("SELECT hits FROM rate_limits WHERE bucket = 'audit.refused'") == []
+        assert refusals(admin_env) == []
+        assert (await mia.patch(f"/api/series-groups/{group}", json={"name": "x"})).status_code == 403
+    assert len(refusals(admin_env)) == 1
 
 
 async def test_a_404_and_a_refusal_of_nobody_are_no_events(admin_env):

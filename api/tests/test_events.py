@@ -8,10 +8,12 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
+import structlog
 
 from tabayyun.authz.scope import Scope
 from tabayyun.events import FINDING_CREATED, RESYNC, RUN_COMPLETED, Event, MalformedEventError
 from tabayyun.events.broker import BUFFER, Broker, TooManyStreamsError
+from tabayyun.events.listener import Listener
 from tabayyun.events.stream import KEEP_ALIVE, EventStreamResponse, frame, stream
 
 ORG_A, ORG_B = uuid.uuid4(), uuid.uuid4()
@@ -207,3 +209,19 @@ async def test_response_gives_the_place_back_when_the_stream_ends():
     await asyncio.wait_for(response(scope, receive, send), 5)
     assert bytes(body).startswith(b"retry: 5000")
     assert broker.streams == 0
+
+
+async def test_the_listener_task_does_not_keep_the_context_of_what_started_it():
+    """The first `/api/events` request starts the shared task: its request id (spec 055) is
+    not on the task's log lines, which outlive the request."""
+    seen: list[dict[str, object]] = []
+
+    class Recording(Listener):
+        async def _run(self) -> None:
+            seen.append(dict(structlog.contextvars.get_contextvars()))
+
+    listener = Recording("postgresql://unused", Broker(max_streams=1))
+    with structlog.contextvars.bound_contextvars(request_id="first-request-1"):
+        listener.ensure_started()
+        await asyncio.sleep(0.01)
+    assert seen == [{}]

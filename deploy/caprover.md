@@ -337,7 +337,19 @@ are in `deploy/README.md`, "Logs"; the same holds here.
   services with Docker's default log driver (`json-file`): to send the lines to a collector,
   set a log driver for the whole host in `/etc/docker/daemon.json` (`journald`, `syslog`,
   `fluentd`, `gelf`, `loki`) and restart Docker, or per app in App Configs → *Service Update
-  Override*:
+  Override*. The host-wide setting applies to containers made after it: a container that
+  exists keeps the driver it was made with, so replace the apps' containers afterwards and
+  check what they use:
+
+  ```bash
+  for app in tabayyun-api tabayyun-worker; do
+    docker service update --force "srv-captain--$app"
+  done
+  docker ps --filter name=srv-captain--tabayyun -q \
+    | xargs docker inspect --format '{{.Name}} {{.HostConfig.LogConfig.Type}}'
+  ```
+
+  The per-app override:
 
   ```yaml
   TaskTemplate:

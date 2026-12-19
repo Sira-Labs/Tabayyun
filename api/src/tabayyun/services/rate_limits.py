@@ -116,24 +116,24 @@ async def hit(factory: async_sessionmaker[AsyncSession], rule: Rule, key: str, n
     return Decision(allowed=allowed, hits=hits, retry_after=0 if allowed else seconds_left(now, rule.window))
 
 
-async def first_in_window(
-    factory: async_sessionmaker[AsyncSession], rule: Rule, key: str, now: datetime
-) -> bool:
-    """Count `key` in `rule`'s window holding `now` and say whether this was its first hit.
+async def first_in_window(session: AsyncSession, rule: Rule, key: str, now: datetime) -> bool:
+    """Count `key` in `rule`'s window holding `now`, in `session`'s transaction, and say
+    whether this was its first hit.
 
-    For something that is to happen once per window (an audit event of a refusal): the insert
-    and the update of `HIT_SQL` are one statement on the window's row, so of callers that
-    arrive together exactly one is told True. A database error is not caught: unlike a limit
-    on requests, nothing here may happen "anyway".
+    For something that is to happen once per window (an audit event of a refusal), done in
+    the same transaction as the count: when it fails, the count rolls back with it and the
+    next caller is the first again. The insert and the update of `HIT_SQL` are one statement
+    on the window's row and hold its lock until the commit, so of callers that arrive
+    together exactly one is told True. A database error is not caught: unlike a limit on
+    requests, nothing here may happen "anyway".
     """
-    async with factory() as session, session.begin():
-        hits = int(
-            (
-                await session.execute(
-                    HIT_SQL, {"bucket": rule.bucket, "key": key, "start": window_start(now, rule.window)}
-                )
-            ).scalar_one()
-        )
+    hits = int(
+        (
+            await session.execute(
+                HIT_SQL, {"bucket": rule.bucket, "key": key, "start": window_start(now, rule.window)}
+            )
+        ).scalar_one()
+    )
     return hits == 1
 
 

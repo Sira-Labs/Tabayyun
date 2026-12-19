@@ -142,17 +142,20 @@ async def refused(
 ) -> bool:
     """Record a 403 for a signed-in caller, at most once per user, route, method and minute.
 
-    The limit is a row of `rate_limits` (spec 015): the insert that counts the first refusal
-    of the window is the one that writes the event, so of any number of requests refused at
-    once, on any number of api replicas, exactly one writes. Returns whether this one did.
+    The limit is a row of `rate_limits` (spec 015), counted in the transaction that writes
+    the event: of any number of requests refused at once, on any number of api replicas,
+    exactly one writes, and a write that fails does not use the window up. Returns whether
+    this one did.
     """
     route, method = _route_of(request), request.method
     key = hashlib.sha256(f"{user_id}\n{method}\n{route}".encode()).hexdigest()
-    if not await rate_limits.first_in_window(factory, rate_limits.AUDIT_REFUSED, key, now):
-        return False
     details: dict[str, Any] = {"route": route, "method": method, "reason": reason}
     if required is not None:
         details["required"] = required
+    # One transaction for the count and the event: an event that cannot be written takes its
+    # count back, so the next refusal of the window writes it.
     async with factory() as db, db.begin():
+        if not await rate_limits.first_in_window(db, rate_limits.AUDIT_REFUSED, key, now):
+            return False
         await write(db, who(request, user_id, org_id), REFUSED, "route", route, details)
     return True

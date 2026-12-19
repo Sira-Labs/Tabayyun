@@ -613,8 +613,9 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         because Procrastinate allows one waiting job per queueing lock.
       - The 500 of an unhandled error is JSON (`detail`, `request_id`), no longer plain text.
       - `auth.refused` is limited per user, route template, method and minute by a row of
-        `rate_limits`; a failure of that counter or of the audit write answers 500, it does
-        not let the refusal go unrecorded. Every refusal is still a log line.
+        `rate_limits`, counted in the transaction that writes the event (review of #167): a
+        write that fails takes its count back and answers 500, so the next refusal of the
+        window is recorded. Every refusal is still a log line.
       - Events without an org (a failed sign-in, a user who is no member yet) are recorded in
         the default org: `audit_events.org_id` is NOT NULL under RLS, one install has one org.
       - Not recorded as events: a 403 of the CSRF guard or without a session, the `no_access`
@@ -629,6 +630,9 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Not verified: the image, any deployed install, the old-worker window that motivated
         the queueing lock, sign-in events against a real Keycloak in a browser, the web in a
         browser, the cost of the access line under load.
+- [ ] Run the `cosign verify` of `deploy/README.md` ("Verifying an image") by hand against a
+      released image, from a machine with cosign: so far only the release workflow's own
+      verification is shown (spec 051, "After the merge").
 - [ ] **Rest of the observability pass**: OpenTelemetry traces (G5); export and retention of
       logs and of the audit log (G4, with the Owner line above); host clock sync (G14).
 - [ ] **Second factor for all users per org** (G2); **retention per workspace** (G3);

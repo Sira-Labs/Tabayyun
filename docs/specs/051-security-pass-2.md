@@ -319,5 +319,11 @@ baseline.
 The fourth criterion is ticked: the releases since the merge sign both images and verify
 them. The `images (api)` job of `7d6c0fb` logs "signature verified for
 ghcr.io/sira-labs/tabayyun-api@sha256:043a324e…", "SBOM attestation present (SPDX)" and
-"Provenance attestation present (SLSA)". `cosign verify` was not run by hand from outside
-the workflow.
+"Provenance attestation present (SLSA)". That is what the criterion asks for: the release
+verifies and would have failed without them.
+
+The plan above also asked for a run of `cosign verify` by hand against the pushed tags
+before ticking. That run has not happened: the sessions that work on this repository have
+no `cosign`. It checks something else than the criterion (that the command of
+`deploy/README.md` works as written from outside the workflow) and stays open as an item
+in `TASKS.md`.
