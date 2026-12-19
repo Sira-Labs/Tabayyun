@@ -27,8 +27,9 @@ QUEUES = ("runs", "maintenance", "mail", "fetch", PLUGINS_QUEUE)
 SHARE_LINK_TTL_CEILING = timedelta(days=3650)
 
 
-# Names of Python's `logging` levels that are not one of the four this setting has.
-LOG_LEVEL_ALIASES = {"warn": "warning", "critical": "error", "fatal": "error"}
+# Names of Python's `logging` levels that are not one of the four this setting has, each as
+# the nearest of the four: `notset` writes everything, and there is no level above `error`.
+LOG_LEVEL_ALIASES = {"notset": "debug", "warn": "warning", "critical": "error", "fatal": "error"}
 
 
 class Settings(BaseSettings):

@@ -437,6 +437,7 @@ def test_the_worker_of_the_image_and_of_make_is_the_entry_point_that_configures_
     ("given", "level"),
     [
         ("WARN", "warning"),
+        ("NOTSET", "debug"),
         ("CRITICAL", "error"),
         ("fatal", "error"),
         (" Warning ", "warning"),
