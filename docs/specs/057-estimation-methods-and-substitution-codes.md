@@ -119,7 +119,10 @@ Both bodies take `preset: string | null` beside `method` and `params`.
 1. `preset` alone: the operation is `impute.precedence` with the preset's steps as `params`
    (`{"steps": [{"method": "impute.linear", "max_gap_ns": 7200000000000}, …]}`), validated by
    the core like any other operation. The correction is stored with that method and those
-   parameters, and `substitution` `{"preset": "aemo", "codes": []}`.
+   parameters, and `substitution` `{"preset": "aemo", "codes": [], "step_codes": [...]}`:
+   `codes` is empty until it is computed, and `step_codes` keeps the preset's step codes as
+   they stand at proposal time, so editing the preset table later changes no stored
+   correction's codes (`substitution` in the answer carries only `preset` and `codes`).
 2. `preset` with `method` or with non-empty `params`: 422, "give a preset or a method, not
    both". Unknown `preset`: 422, "unknown preset; known presets: ubp, aemo". Neither:
    422, "method is required".
@@ -203,8 +206,10 @@ Core (`core/tabayyun-core/src/repair/tests.rs`): `impute_zero_fills_holes_and_mi
 `impute_previous_year_takes_the_same_date_a_year_earlier`,
 `impute_previous_year_holds_a_leap_day_with_the_days_around_it`,
 `impute_previous_year_reaches_a_leap_day_through_a_sample_before_the_search`,
+`impute_previous_year_fills_every_leap_day_hour_a_partial_reference_day_reaches`,
 `impute_previous_year_skips_a_gap_without_references`,
 `impute_precedence_applies_the_steps_in_order`,
+`impute_precedence_counts_the_added_samples_across_its_steps`,
 `a_precedence_step_never_builds_on_what_an_earlier_step_wrote`,
 `invalid_precedence_steps_are_errors`; the property tests of spec 034 (`raw_never_changes`,
 `imputers_only_estimate`) run over the new operations too; `time.rs`:
@@ -230,14 +235,16 @@ API with the database (`api/tests/db/test_corrections_api.py`):
   usable sample at or after the time the year earlier of `t` looks at, and answers with the
   same date that many years later than half an interval before it (`years_after`, the right
   inverse of `years_before`). A gap with no reference anywhere near it (the 6 000 001-second
-  gap of spec 034's test) is counted without being walked. A sample on 28 February is also
-  the reference of the 29 February `years` later when that year has one (its clamped date):
-  the skip looks at the sample just before its search too, so a leap day reachable only
-  through such a sample is filled, not skipped over (`leap_reach`).
+  gap of spec 034's test) is counted without being walked. A 29 February ahead of `t` looks
+  at 28 February `k` years earlier, and every usable sample of that 28 February reaches its
+  own hour of the 29th: the skip takes the first such sample whose hour is not wholly before
+  `t` (`leap_reach`), whether or not a sample lies at or after the search time. A leap day
+  reachable through any sample of that 28 February is therefore filled, not skipped over.
 - `MAX_ADDED` counts the samples an operation adds, not the rows of its patch: `Patch.added`
   sums the timestamps a fill adds (the interior and tail of `fill`, the lead of
   `impute.zero`), so a window of many existing samples is not refused for the one timestamp
-  missing before them.
+  missing before them. A precedence sums what its steps added and refuses once the total
+  passes `MAX_ADDED`, never per step alone.
 - `fill` takes a `tail`: the time after the frame's last sample a bridge may reach. Only
   `impute.zero` passes one (the window's end plus one interval), because it needs no sample
   after the window to know what is missing; the other imputers keep spec 034's "nothing

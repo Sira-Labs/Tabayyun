@@ -301,6 +301,18 @@ fn leap_reach(sample: i64, years: u32, half: i64) -> Option<i64> {
     i64::try_from(leaps + i128::from(tod)).ok()
 }
 
+/// The 29 February on or after `t`: its year and the instant of its midnight.
+fn next_leap_day(t: i64) -> Option<(i64, i64)> {
+    let (year, month, day) = civil_from_days(t.div_euclid(NS_PER_DAY));
+    let this_year = is_leap_year(year) && (month < 2 || (month == 2 && day <= 29));
+    let mut leap = if this_year { year } else { year.checked_add(1)? };
+    while !is_leap_year(leap) {
+        leap = leap.checked_add(1)?;
+    }
+    let start = i128::from(days_from_civil(leap, 2, 29)) * i128::from(NS_PER_DAY);
+    Some((leap, i64::try_from(start).ok()?))
+}
+
 /// The holes and missing timestamps of the window get the usable sample at the same time of
 /// day on the same date one to `years` calendar years earlier (29 February becomes 28
 /// February in a year without one), or the mean of the years that have one.
@@ -333,26 +345,40 @@ pub(super) fn previous_year(
     };
     let half = grid / 2;
     let hope = |t: i64| -> Option<i64> {
+        let next_leap = next_leap_day(t);
         (1..=years)
             .filter_map(|k| {
                 let shifted = years_before(t, k)?;
                 let from = shifted.saturating_sub(half);
                 let at = known.ts.partition_point(|&u| u < from);
-                let sample = *known.ts.get(at)?;
-                // The first time from `t` on whose reference for this year reaches `sample`.
-                let mut reach = years_after(sample.saturating_sub(half), k)?;
-                // A 29 February ahead of `t` looks at 28 February: the sample just before
-                // `from`, and `sample` itself (when it is on 28 February), can reach it.
-                let leap = [Some(sample), at.checked_sub(1).map(|i| known.ts[i])]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|s| leap_reach(s, k, half))
-                    .filter(|r| *r >= t && *r < reach)
-                    .min();
-                if let Some(r) = leap {
-                    reach = r;
+                let mut reach =
+                    known.ts.get(at).and_then(|&sample| years_after(sample.saturating_sub(half), k));
+                // A 29 February ahead of `t` looks at 28 February `k` years earlier. Every
+                // sample of that 28 February reaches its own hour of the 29th, so the first
+                // one whose hour is not wholly before `t` gives the first time the 29th can
+                // be filled for this `k` (years_before is not monotone across the leap).
+                if let Some((leap, day)) = next_leap {
+                    if let Some(reference) = leap.checked_sub(i64::from(k)) {
+                        if !is_leap_year(reference) {
+                            let day28 =
+                                i128::from(days_from_civil(reference, 2, 28)) * i128::from(NS_PER_DAY);
+                            if let Ok(day28) = i64::try_from(day28) {
+                                let span = day.saturating_sub(day28);
+                                let first = t.saturating_sub(span).saturating_sub(half).max(day28);
+                                let i = known.ts.partition_point(|&u| u < first);
+                                if let Some(&sample) = known.ts.get(i) {
+                                    if sample < day28.saturating_add(NS_PER_DAY) {
+                                        if let Some(r) = leap_reach(sample, k, half) {
+                                            let r = r.max(t);
+                                            reach = Some(reach.map_or(r, |x| x.min(r)));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                Some(t.max(reach))
+                Some(t.max(reach?))
             })
             .min()
     };

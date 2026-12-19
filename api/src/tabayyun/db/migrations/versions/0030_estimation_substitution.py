@@ -1,8 +1,9 @@
 """Estimation presets and substitution codes (spec 057).
 
 - `corrections.substitution`: null for a correction proposed without a preset; otherwise
-  `{"preset": <id>, "codes": [...]}` — the estimation preset it was proposed with and, once
-  computed, the substitution codes of the steps that wrote samples, in precedence order.
+  `{"preset": <id>, "codes": [...], "step_codes": [...]}` — the estimation preset it was
+  proposed with, the preset's step codes as they stood at proposal time, and, once computed,
+  the substitution codes of the steps that wrote samples, in precedence order.
 
 No new table and no new policy: the column belongs to `corrections`, whose row-level
 security by `org_id` and grants to `tabayyun_app` stay as they are.

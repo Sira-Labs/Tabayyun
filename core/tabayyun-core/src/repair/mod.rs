@@ -308,11 +308,17 @@ fn precedence(raw: &SeriesFrame, window: Window, steps: &[Op]) -> Result<Repaire
     let known = fill::Usable::of(raw);
     let mut current = raw.clone();
     let mut filled = Vec::with_capacity(steps.len());
+    let mut added = 0usize;
     for op in steps {
         let lo = current.ts.partition_point(|&t| t < window.start);
         let hi = current.ts.partition_point(|&t| t < window.end);
         let patch = step(&current, lo, hi, window, op, &known)?;
         let next = joined(&current, lo, hi, op.method(), patch, Vec::new())?;
+        // `MAX_ADDED` bounds the samples one operation adds, not one step of a precedence.
+        added = added.saturating_add(next.lineage.count(Action::Added));
+        if added > MAX_ADDED {
+            return Err(invalid(format!("the operation would add more than {MAX_ADDED} samples")));
+        }
         filled.push(StepFill { method: op.method(), filled: next.lineage.len() });
         current = next.frame;
     }

@@ -393,6 +393,89 @@ fn impute_previous_year_reaches_a_leap_day_through_a_sample_before_the_search() 
 }
 
 #[test]
+fn impute_previous_year_fills_every_leap_day_hour_a_partial_reference_day_reaches() {
+    // Hourly: 28 February 2023 has samples only up to 14:00, with nothing until 5 March; 2024
+    // has samples up to 15:00 on 28 February, then 1 March 12:00. Hours 00:00-14:00 of
+    // 29 February 2024 each have a reference at the same hour on 28 February 2023, so all
+    // fifteen are filled; the skip must not pass over the earlier hours of the 29th.
+    let at = |y, m, d, h| crate::time::days_from_civil(y, m, d) * NS_PER_DAY + h * NS_PER_HOUR;
+    let mut ts = Vec::new();
+    let mut values = Vec::new();
+    for h in 0..=14 {
+        ts.push(at(2023, 2, 28, h));
+        values.push(100.0 + h as f64);
+    }
+    ts.push(at(2023, 3, 5, 0));
+    values.push(1.0);
+    for h in 0..=15 {
+        ts.push(at(2024, 2, 28, h));
+        values.push(200.0 + h as f64);
+    }
+    ts.push(at(2024, 3, 1, 12));
+    values.push(2.0);
+    let mut meta = SeriesMeta::new("s");
+    meta.expected_interval_ns = Some(NS_PER_HOUR);
+    let raw = SeriesFrame::with_default_quality(meta, ts, values).unwrap();
+    let window = Window::new(at(2024, 2, 28, 0), at(2024, 3, 2, 0));
+    let out = repair(&raw, window, &Op::ImputePreviousYear { years: 1 }).unwrap();
+    let filled: Vec<(i64, f64)> = out
+        .lineage
+        .ts
+        .iter()
+        .copied()
+        .zip(out.lineage.after.iter().copied())
+        .filter(|(t, _)| *t >= at(2024, 2, 29, 0) && *t < at(2024, 3, 1, 0))
+        .collect();
+    let expected: Vec<(i64, f64)> = (0..=14).map(|h| (at(2024, 2, 29, h), 100.0 + h as f64)).collect();
+    assert_eq!(filled, expected);
+}
+
+#[test]
+fn impute_precedence_counts_the_added_samples_across_its_steps() {
+    // `MAX_ADDED` bounds what the whole operation adds. `like_day` fills the missing minute
+    // of 2 January and the 1,439 minutes of 3 January, and `zero` fills the long gap after
+    // that; the total is exactly MAX_ADDED, and one more missing minute is refused. Either
+    // step alone adds fewer than MAX_ADDED, so a count per step would let this through.
+    let minute = NS_PER_MIN;
+    let minutes_per_day = NS_PER_DAY / minute;
+    let day1 = crate::time::days_from_civil(1970, 1, 1) * NS_PER_DAY;
+    let build = |extra: i64| {
+        let mut ts = Vec::new();
+        let mut values = Vec::new();
+        for m in 0..minutes_per_day {
+            ts.push(day1 + m * minute);
+            values.push(1.0 + m as f64);
+        }
+        for m in 0..minutes_per_day {
+            if m == 700 {
+                continue;
+            }
+            ts.push(day1 + NS_PER_DAY + m * minute);
+            values.push(2.0 + m as f64);
+        }
+        let last = *ts.last().unwrap();
+        // One minute of 2 January is missing, and `R - 1 + extra` minutes after 2 January's
+        // last sample: the raw frame has R + extra missing timestamps in the window.
+        let gap = (MAX_ADDED as i64 - 1 + extra) * minute;
+        ts.push(last + gap + minute);
+        values.push(9.0);
+        let mut meta = SeriesMeta::new("s");
+        meta.expected_interval_ns = Some(minute);
+        let raw = SeriesFrame::with_default_quality(meta, ts, values).unwrap();
+        let window = Window::new(day1, last + gap + 2 * minute);
+        (raw, window)
+    };
+    let op = Op::ImputePrecedence {
+        steps: vec![Op::ImputeLikeDay { days: 1, same_weekday: false }, Op::ImputeZero {}],
+    };
+    let (raw, window) = build(0);
+    let out = repair(&raw, window, &op).unwrap();
+    assert_eq!(out.lineage.count(Action::Added), MAX_ADDED);
+    let (raw, window) = build(1);
+    assert!(repair(&raw, window, &op).is_err());
+}
+
+#[test]
 fn impute_zero_counts_only_the_timestamps_it_adds() {
     // One sample in the window, preceded by exactly MAX_ADDED missing timestamps: that is
     // the limit, and the sample the frame already had does not count against it.
