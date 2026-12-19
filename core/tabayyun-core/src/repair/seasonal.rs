@@ -74,6 +74,7 @@ pub(super) fn check(method: &str, raw: &SeriesFrame, period_ns: i64, cycles: usi
     Ok(grid)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn seasonal(
     raw: &SeriesFrame,
     lo: usize,
@@ -81,17 +82,26 @@ pub(super) fn seasonal(
     window: Window,
     period_ns: i64,
     cycles: usize,
+    max_gap_ns: Option<i64>,
     known: &Usable,
 ) -> Result<Patch> {
     let grid = check("impute.seasonal", raw, period_ns, cycles)?;
+    if max_gap_ns.is_some_and(|g| g <= 0) {
+        return Err(invalid("impute.seasonal: max_gap_ns must be positive"));
+    }
     let index_at = |t: i64| index(known, t, period_ns, cycles, grid);
     // The seasonally adjusted value of a usable sample, when its phase has an index.
     let adjusted = |t: i64, v: f64| index_at(t).map(|s| v - s);
     let estimate = |t: i64| -> Option<f64> {
         let s = index_at(t)?;
         // The level between the usable samples around `t`, on the series with the seasonal
-        // index removed; the weighted form stays a number for huge values of opposite sign.
+        // index removed, when they are close enough; the weighted form stays a number for
+        // huge values of opposite sign.
         let level = known.around(t).and_then(|((t0, v0), (t1, v1))| {
+            let close = max_gap_ns.is_none_or(|g| i128::from(t1) - i128::from(t0) <= i128::from(g));
+            if !close {
+                return None;
+            }
             let (d0, d1) = (adjusted(t0, v0)?, adjusted(t1, v1)?);
             let share = (t as i128 - t0 as i128) as f64 / (t1 as i128 - t0 as i128) as f64;
             let direct = d0 + (d1 - d0) * share;

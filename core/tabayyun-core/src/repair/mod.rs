@@ -104,13 +104,16 @@ pub enum Op {
     },
     /// Holes and missing timestamps get the seasonal index of their phase of `period_ns` on
     /// up to `cycles` periods before and after, plus the level on the line between the
-    /// seasonally adjusted usable samples around them.
+    /// seasonally adjusted usable samples around them — with `max_gap_ns`, only when those
+    /// two are at most that far apart.
     #[serde(rename = "impute.seasonal")]
     ImputeSeasonal {
         #[serde(default = "one_day")]
         period_ns: i64,
         #[serde(default = "default_cycles")]
         cycles: usize,
+        #[serde(default)]
+        max_gap_ns: Option<i64>,
     },
     /// Holes and missing timestamps get the seasonal index of their phase of `period_ns` plus
     /// the local linear trend of the seasonally adjusted series, smoothed by a Kalman filter
@@ -306,8 +309,8 @@ fn step(
         Op::ImputeLikeDay { days, same_weekday } => {
             fill::like_day(raw, lo, hi, window, *days, *same_weekday, known)
         }
-        Op::ImputeSeasonal { period_ns, cycles } => {
-            seasonal::seasonal(raw, lo, hi, window, *period_ns, *cycles, known)
+        Op::ImputeSeasonal { period_ns, cycles, max_gap_ns } => {
+            seasonal::seasonal(raw, lo, hi, window, *period_ns, *cycles, *max_gap_ns, known)
         }
         Op::ImputeKalman { period_ns, cycles } => {
             kalman::kalman(raw, lo, hi, window, *period_ns, *cycles, known)

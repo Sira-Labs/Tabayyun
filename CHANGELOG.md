@@ -72,10 +72,12 @@ All notable changes to this project are documented here. The format follows
   of a repeating cycle (`period_ns`, default one day and a multiple of the sampling interval;
   `cycles`, default 7) with the mean of the usable samples at the same phase of the periods
   around, and put the level back with a line between the seasonally adjusted samples around
-  the gap (`impute.seasonal`) or with a local linear trend smoothed by a Kalman filter and a
-  Rauch–Tung–Striebel smoother (`impute.kalman`); a correction reads `cycles · period_ns`
-  around its window for them. On a daily-cycle test series both recover an injected gap
-  within 5 % RMSE.
+  the gap (`impute.seasonal`, with `max_gap_ns` as its limit) or with a local linear trend
+  smoothed by a Kalman filter and a Rauch–Tung–Striebel smoother (`impute.kalman`); a
+  correction reads `max_gap_ns` (default `cycles · period_ns`) plus `cycles · period_ns`
+  around its window for the one and twice `cycles · period_ns` for the other. Both are steps
+  of `impute.precedence`. On a daily-cycle test series both recover an injected gap within
+  5 % RMSE.
 - **Security pass 2 (spec 051):** an OWASP ASVS 5.0 Level 2 self-assessment with a verdict
   and evidence per requirement (`docs/security/asvs-l2-self-assessment.md`: of the 204 that
   apply, 136 met, 62 partly, 6 not met), a threat model (`docs/architecture/threat-model.md`)

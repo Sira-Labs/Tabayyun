@@ -83,17 +83,21 @@ pub(super) fn kalman(
     let grid = seasonal::check("impute.kalman", raw, period_ns, cycles)?;
     let nothing = |_t: i64| None::<f64>;
     let nowhere = |_t: i64| None::<i64>;
-    if raw.is_empty() {
-        return fill(raw, lo, hi, window, Some(grid), nothing, nowhere, None);
-    }
-    // Grid steps are counted from the frame's first timestamp, to the nearest one.
+    // Grid steps are counted from the frame's first timestamp (from the window's start when
+    // the frame is empty), to the nearest one.
     let g = i128::from(grid);
-    let anchor = i128::from(raw.ts[0]);
+    let anchor = if raw.is_empty() { i128::from(window.start) } else { i128::from(raw.ts[0]) };
     let step_of = |t: i64| -> i128 { (i128::from(t) - anchor + g / 2).div_euclid(g) };
     let (first, last) = (step_of(window.start), step_of(window.end - 1));
     let window_steps = last - first + 1;
-    if window_steps > MAX_STEPS as i128 {
+    // The grid positions the half-open window itself holds; the rounded end may touch one
+    // step more.
+    let positions = (i128::from(window.end) - i128::from(window.start) + g - 1) / g;
+    if positions > MAX_STEPS as i128 {
         return Err(invalid(format!("impute.kalman: the window spans more than {MAX_STEPS} grid steps")));
+    }
+    if raw.is_empty() {
+        return fill(raw, lo, hi, window, Some(grid), nothing, nowhere, None);
     }
     // The span the smoother runs over: the window and `cycles` periods on each side, shortened
     // so that the span stays within the limit.
@@ -123,10 +127,21 @@ pub(super) fn kalman(
             count[at] = c + 1;
         }
     }
-    let residuals: Vec<f64> = (0..n).filter(|&i| count[i] > 0).map(|i| obs[i]).collect();
-    if residuals.is_empty() {
+    let raw_residuals: Vec<f64> = (0..n).filter(|&i| count[i] > 0).map(|i| obs[i]).collect();
+    if raw_residuals.is_empty() {
         return fill(raw, lo, hi, window, Some(grid), nothing, nowhere, None);
     }
+    // The model works on the residuals divided by their largest magnitude: squares and
+    // products of huge values would leave the numbers. The smoothed level comes back in the
+    // series' units by the same factor.
+    let biggest = raw_residuals.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let scale = if biggest > 0.0 { biggest } else { 1.0 };
+    for i in 0..n {
+        if count[i] > 0 {
+            obs[i] /= scale;
+        }
+    }
+    let residuals: Vec<f64> = raw_residuals.iter().map(|v| v / scale).collect();
     // The filter, then the smoother of Rauch, Tung and Striebel.
     let noise = noise_variance(&residuals);
     let (level_var, slope_var) = (noise / 100.0, noise / 1_000_000.0);
@@ -174,7 +189,7 @@ pub(super) fn kalman(
             return None;
         }
         let s = seasonal::index(known, t, period_ns, cycles, grid)?;
-        let out = s + level;
+        let out = s + level * scale;
         out.is_finite().then_some(out)
     };
     // There is an observation, so every timestamp of the window has a smoothed level.

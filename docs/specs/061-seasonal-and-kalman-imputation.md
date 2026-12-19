@@ -29,21 +29,23 @@ the other days (`impute.like_day`), which misses a level that has drifted.
 
 | Method | Parameters | What it does inside the window |
 |---|---|---|
-| `impute.seasonal` | `period_ns` (default one day: 86 400 × 10⁹ ns), `cycles` (1 to 60, default 7) | holes and missing timestamps get the seasonal index of their phase plus the level interpolated between the usable samples around them |
+| `impute.seasonal` | `period_ns` (default one day: 86 400 × 10⁹ ns), `cycles` (1 to 60, default 7), `max_gap_ns` (default: no limit) | holes and missing timestamps get the seasonal index of their phase plus the level interpolated between the usable samples around them, when those are at most `max_gap_ns` apart |
 | `impute.kalman` | `period_ns`, `cycles` (same defaults) | holes and missing timestamps get the seasonal index of their phase plus the local linear trend of the seasonally adjusted series, smoothed by a Kalman filter and a Rauch–Tung–Striebel smoother |
 
-`{"method": "impute.seasonal"}` and `{"method": "impute.kalman"}` take both defaults. Both
+`{"method": "impute.seasonal"}` and `{"method": "impute.kalman"}` take the defaults. Both
 names join `METHODS` after `impute.like_day`:
 
 `mask`, `clamp`, `dedupe`, `impute.linear`, `impute.like_day`, `impute.seasonal`,
-`impute.kalman`, `align.resample`, `transform.affine`.
+`impute.kalman`, `impute.zero`, `impute.previous_year`, `impute.precedence`, `align.resample`,
+`transform.affine`.
 
 ### The seasonal index
 
 `period_ns` must be a positive multiple of the sampling interval (the series' metadata, else
-the modal interval of the data) and at least two intervals; `cycles` must be 1 to 60. An
-operation without a sampling interval, with a period that is not such a multiple, or with
-`cycles` outside 1 to 60 is `InvalidParams`, like the other imputers.
+the modal interval of the data) and at least two intervals; `cycles` must be 1 to 60, and
+`max_gap_ns`, when given, positive. An operation without a sampling interval, with a period
+that is not such a multiple, or with `cycles` outside 1 to 60 (or a `max_gap_ns` of 0 or less)
+is `InvalidParams`, like the other imputers.
 
 The phase of a time `t` is `t mod period_ns`. The **seasonal index** `s(t)` is the mean of
 the usable samples within half a sampling interval of `t ± k · period_ns` for
@@ -57,10 +59,12 @@ values stay finite (like `impute.like_day`).
    timestamps inside the window on the series' rhythm are added, what is written is
    `estimated`, and what cannot be estimated stays as it is and is counted in `unrepaired`.
 2. **`impute.seasonal`.** An estimate at `t` exists when `s(t)` exists. Let `(t0, v0)` be
-   the last usable sample before `t` and `(t1, v1)` the first after it (anywhere in the
-   frame, as in `impute.linear`). When `s(t0)` and `s(t1)` exist too, the level is the line
-   between the seasonally adjusted values `v0 − s(t0)` and `v1 − s(t1)` at `t`; otherwise the
-   level is 0. The estimate is `s(t) + level`.
+   the last usable sample before `t` and `(t1, v1)` the first after it (the usable samples of
+   the frame, as in `impute.linear`). When `t1 − t0` is at most `max_gap_ns` (no limit
+   without it) and `s(t0)` and `s(t1)` exist too, the level is the line between the seasonally
+   adjusted values `v0 − s(t0)` and `v1 − s(t1)` at `t`; otherwise the level is 0. The
+   estimate is `s(t) + level`. A correction's read margin (behaviour 5) is what bounds the
+   samples the line reaches: its default `max_gap_ns` is `cycles · period_ns`.
 3. **`impute.kalman`.** Every usable sample whose phase has a seasonal index gives the
    observation `d = v − s(t)`; a sample without an index is not an observation. Observations
    sit on the sampling grid (the grid step nearest to their timestamp; several on one step
@@ -73,17 +77,26 @@ values stay finite (like `impute.like_day`).
    a prediction only. The Rauch–Tung–Striebel smoother gives the smoothed level `ℓ(k)`, and
    the estimate is `s(t) + ℓ(k(t))`. The smoother runs over the window widened by
    `cycles · period_ns` on both sides, shortened when that would exceed 500 000 grid steps
-   of the sampling interval (a quarter-hourly year is 35 040); a window that spans more than
-   500 000 grid steps is `InvalidParams`. Without any observation nothing is estimated and
-   every hole is `unrepaired`.
+   of the sampling interval (a quarter-hourly year is 35 040); a window that holds more than
+   500 000 grid positions is `InvalidParams` (exactly 500 000 works). The residuals are
+   divided by their largest magnitude before the model runs — squares and products of huge
+   values leave the numbers — and `ℓ` is multiplied by that factor in the estimate, so a
+   scale factor on the series scales the estimate by it. Without any observation nothing is
+   estimated and every hole is `unrepaired`; with observations every timestamp of the window
+   is visited and only those whose phase has a seasonal index are estimated.
 4. **Skip ahead.** `impute.seasonal` looks ahead the way `impute.like_day` does: the missing
    timestamps before the next time with a seasonal index are counted as `unrepaired` without
    being visited, so a gap of years costs only what can be filled in it. `impute.kalman`
-   estimates every timestamp of the window when there is an observation, and none when
-   there is not.
-5. **API read margin.** `context_margin_ns` (spec 035, behaviour 2) gives both methods
-   `cycles · period_ns` on each side plus one interval (defaults: seven days and one
-   interval); the others keep the margin they had.
+   visits every timestamp of the window when there is an observation — estimating those that
+   have a seasonal index — and none when there is not.
+5. **API read margin.** `context_margin_ns` (spec 035, behaviour 2) gives:
+   - `impute.seasonal`: `max_gap_ns` (default `cycles · period_ns`) plus `cycles · period_ns`,
+     plus one interval — the samples the level line reaches and their seasonal references;
+   - `impute.kalman`: twice `cycles · period_ns` plus one interval — its smoother runs
+     `cycles` periods past the window and the observations there look one period further
+     for their references.
+   With those margins the API's result is the one a frame of the whole history gives. The
+   others keep the margin they had.
 6. **Errors.** A parameter the operation cannot use and a window past the step limit of
    behaviour 3 are `InvalidParams`; nothing is returned.
 7. **Precedence.** Both are imputing operations (`Op::is_imputing`): they may be steps of
@@ -97,13 +110,19 @@ values stay finite (like `impute.like_day`).
 - [x] An injected gap on a daily-cycle series is recovered within 5 % RMSE (of the series'
       peak-to-peak range) by `impute.seasonal` and by `impute.kalman`.
 - [x] `impute.seasonal` reproduces the seasonal index of a pure daily cycle and the level of
-      a linear trend; `impute.kalman` smooths the level of a noisy series across a gap.
+      a linear trend, and draws the level line only when the samples around the gap are within
+      `max_gap_ns`; `impute.kalman` smooths the level of a noisy series across a gap and a
+      scale factor on the series scales its estimates by that factor.
 - [x] Parameters the operations cannot use are errors: `period_ns` not a multiple of the
-      interval, shorter than two intervals, `cycles` 0 or above 60, a frame without an
-      interval.
+      interval, shorter than two intervals, `cycles` 0 or above 60, `max_gap_ns` 0, a frame
+      without an interval, a window of more than 500 000 grid positions (exactly 500 000
+      works).
 - [x] The property tests `raw_never_changes` and `imputers_only_estimate` cover both
-      operations.
-- [x] The API read margin of both methods is `cycles · period_ns` plus one interval.
+      operations, and both work as steps of `impute.precedence`.
+- [x] The API read margin is `max_gap_ns` (default `cycles · period_ns`) plus
+      `cycles · period_ns` plus one interval for `impute.seasonal`, and twice
+      `cycles · period_ns` plus one interval for `impute.kalman` — the frame each operation
+      uses is inside the read, so the API's result is the one of the whole history.
 
 ## Test cases
 
@@ -115,6 +134,9 @@ Unit (`core/tabayyun-core/src/repair/tests.rs`):
 - `impute_seasonal_corrects_the_level_of_a_trend` — a linear trend (`10 · day + hour`) with a
   gap on the last day, whose references all lie before it: the level line between the usable
   samples around the gap gives the true values.
+- `impute_seasonal_draws_the_level_line_only_within_max_gap_ns` — the same trend with
+  `max_gap_ns` at the gap's width (the true values), below it (the seasonal index alone) and
+  without a limit (the true values).
 - `impute_seasonal_and_kalman_recover_an_injected_gap_within_five_percent` — fourteen hourly
   days of `100 + 30 sin(2π h / 24) + 2 · day` with daily cycle, trend and a little noise; a
   gap of half a day is filled by both operations and the RMSE over the gap is at most 5 % of
@@ -123,10 +145,15 @@ Unit (`core/tabayyun-core/src/repair/tests.rs`):
   not repeat with the day and a six-hour gap: the estimates stay within 0.3 of the level,
   closer than the seasonal index of the phase alone; and a frame without a reference at any
   phase estimates nothing and counts every hole.
+- `impute_kalman_keeps_huge_residuals_finite` — the same shape at 1 and at 10¹⁶⁰: the
+  estimates of the huge series are those of the small one times 10¹⁶⁰.
 - `seasonal_and_kalman_refuse_parameters_they_cannot_use` — period not a multiple of the
-  interval, period of one interval, `cycles` 0 and 61, and a frame without an interval
-  (the last for `impute.seasonal`); a window of more than 500 000 grid steps for
-  `impute.kalman`.
+  interval, period of one interval, `cycles` 0 and 61, `max_gap_ns` 0, and a frame without an
+  interval (the last for `impute.seasonal`); a window of more than 500 000 grid positions and
+  an empty frame with such a window for `impute.kalman`, and exactly 500 000 positions
+  accepted.
+- `seasonal_and_kalman_are_steps_of_a_precedence` — a precedence of either operation and
+  `impute.zero` fills as the operation alone does, and `zero` fills nothing behind it.
 - `operations_read_from_json_and_name_their_method` — both JSON forms with and without
   parameters, and defaults filled in.
 

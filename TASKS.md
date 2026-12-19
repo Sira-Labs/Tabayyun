@@ -840,20 +840,26 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       half an interval of the same phase of `period_ns` (default one day, a positive multiple
       of the sampling interval) one to `cycles` periods before and after (default 7, 1 to
       60). `impute.seasonal` adds the level on the line between the seasonally adjusted
-      usable samples around the gap; `impute.kalman` adds the local linear trend of the
-      seasonally adjusted series, smoothed by a Kalman filter and a Rauch–Tung–Striebel
-      smoother over the window widened by `cycles` periods each side (shortened to 500 000
-      grid steps).
+      usable samples around the gap, when they are at most `max_gap_ns` apart (default: no
+      limit; in a correction `cycles · period_ns`); `impute.kalman` adds the local linear
+      trend of the seasonally adjusted series, smoothed by a Kalman filter and a
+      Rauch–Tung–Striebel smoother over the window widened by `cycles` periods each side
+      (shortened to 500 000 grid steps).
       - The observation variance of the trend model is estimated from the data (median
         absolute deviation of the differences of successive observations, halved; a twentieth
         of the largest adjusted value when there are fewer than four differences); the level
-        and slope process variances are `r / 100` and `r / 10⁶` per step. A window of more
-        than 500 000 grid steps is refused, and a frame with no observation estimates nothing
-        and counts every hole.
+        and slope process variances are `r / 100` and `r / 10⁶` per step. The residuals are
+        divided by their largest magnitude before the model runs and the smoothed level is
+        multiplied back, so a huge series stays finite and scales by the same factor. A
+        window that holds more than 500 000 grid positions is refused (exactly 500 000
+        works), and a frame with no observation estimates nothing and counts every hole.
       - `impute.seasonal` looks ahead the way `impute.like_day` does: the missing timestamps
         before the next time with a seasonal index are counted without being visited.
-      - The API read margin (`context_margin_ns`) gives both methods `cycles · period_ns` plus
-        one interval.
+      - The API read margin (`context_margin_ns`) gives `impute.seasonal` `max_gap_ns`
+        (default `cycles · period_ns`) plus `cycles · period_ns` plus one interval and
+        `impute.kalman` twice `cycles · period_ns` plus one interval, so the result of a
+        correction is the one of the whole history (CodeRabbit review of #172: the smoother
+        and the observations in its margin look one period further for their references).
       - Both are imputing operations like `impute.linear`: they may be steps of
         `impute.precedence` (spec 057) and build on the usable samples of the frame as it came
         in, never on what an earlier step wrote.

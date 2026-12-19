@@ -726,7 +726,7 @@ fn operations_read_from_json_and_name_their_method() {
     assert_eq!(ops[1], Op::Clamp { min: None, max: Some(5.0) });
     assert_eq!(ops[2], Op::Dedupe { keep: Keep::First });
     assert_eq!(ops[4], Op::ImputeLikeDay { days: 4, same_weekday: false });
-    assert_eq!(ops[5], Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 7 });
+    assert_eq!(ops[5], Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 7, max_gap_ns: None });
     assert_eq!(ops[6], Op::ImputeKalman { period_ns: NS_PER_DAY, cycles: 7 });
     assert_eq!(ops[9], Op::ImputePrecedence { steps: vec![Op::ImputeZero {}] });
     assert_eq!(ops[11], Op::TransformAffine { scale: 1.0, offset: 2.0 });
@@ -923,7 +923,7 @@ fn impute_seasonal_fills_from_the_same_phase_of_other_days() {
     }
     let raw = SeriesFrame::new(SeriesMeta::new("s"), ts, values, quality).unwrap();
     let window = Window::new(2 * NS_PER_DAY, 4 * NS_PER_DAY);
-    let op = Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 2 };
+    let op = Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 2, max_gap_ns: None };
     let out = repair(&raw, window, &op).unwrap();
     let got: Vec<(i64, Action, f64)> = (0..out.lineage.len())
         .map(|i| (out.lineage.ts[i] / hour, out.lineage.action[i], out.lineage.after[i]))
@@ -959,7 +959,9 @@ fn impute_seasonal_corrects_the_level_of_a_trend() {
     }
     let raw = SeriesFrame::with_default_quality(SeriesMeta::new("s"), ts, values).unwrap();
     let window = Window::new(4 * NS_PER_DAY, 5 * NS_PER_DAY);
-    let out = repair(&raw, window, &Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 2 }).unwrap();
+    let out =
+        repair(&raw, window, &Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 2, max_gap_ns: None })
+            .unwrap();
     assert_eq!(out.lineage.after, vec![45.0, 46.0, 47.0]);
     assert_eq!(out.unrepaired, 0);
 }
@@ -988,7 +990,7 @@ fn impute_seasonal_and_kalman_recover_an_injected_gap_within_five_percent() {
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
     let range = most - least;
     for op in [
-        Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 7 },
+        Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 7, max_gap_ns: None },
         Op::ImputeKalman { period_ns: NS_PER_DAY, cycles: 7 },
     ] {
         let method = op.method();
@@ -1059,10 +1061,11 @@ fn seasonal_and_kalman_refuse_parameters_they_cannot_use() {
     .unwrap();
     let window = Window::new(0, 2 * NS_PER_DAY);
     let ops = [
-        Op::ImputeSeasonal { period_ns: 90 * MIN, cycles: 1 },
-        Op::ImputeSeasonal { period_ns: hour, cycles: 1 },
-        Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 0 },
-        Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 61 },
+        Op::ImputeSeasonal { period_ns: 90 * MIN, cycles: 1, max_gap_ns: None },
+        Op::ImputeSeasonal { period_ns: hour, cycles: 1, max_gap_ns: None },
+        Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 0, max_gap_ns: None },
+        Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 61, max_gap_ns: None },
+        Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 1, max_gap_ns: Some(0) },
         Op::ImputeKalman { period_ns: 90 * MIN, cycles: 1 },
         Op::ImputeKalman { period_ns: hour, cycles: 1 },
         Op::ImputeKalman { period_ns: NS_PER_DAY, cycles: 0 },
@@ -1073,16 +1076,82 @@ fn seasonal_and_kalman_refuse_parameters_they_cannot_use() {
     }
     // A frame without a sampling interval: the seasonal index has no phase to look at.
     let lone = at(&[0], &[1.0]);
-    assert!(repair(&lone, w(0, 1), &Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 1 }).is_err());
-    // A window longer than the smoother's limit of 500 000 grid steps.
+    assert!(repair(
+        &lone,
+        w(0, 1),
+        &Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 1, max_gap_ns: None }
+    )
+    .is_err());
+    // A window of more than 500 000 grid positions; exactly 500 000 works, and so does an
+    // empty frame within the limit.
     let wide = Window::new(0, 500_001 * hour);
     assert!(repair(&raw, wide, &Op::ImputeKalman { period_ns: NS_PER_DAY, cycles: 7 }).is_err());
-    assert!(repair(
-        &raw,
-        Window::new(0, 499_999 * hour),
-        &Op::ImputeKalman { period_ns: NS_PER_DAY, cycles: 7 }
-    )
-    .is_ok());
+    let op = Op::ImputeKalman { period_ns: NS_PER_DAY, cycles: 7 };
+    assert!(repair(&raw, Window::new(0, 500_000 * hour), &op).is_ok());
+    let mut meta = SeriesMeta::new("s");
+    meta.expected_interval_ns = Some(hour);
+    let empty = SeriesFrame::with_default_quality(meta, vec![], vec![]).unwrap();
+    assert!(repair(&empty, wide, &op).is_err());
+}
+
+#[test]
+fn impute_seasonal_draws_the_level_line_only_within_max_gap_ns() {
+    // The trend of `impute_seasonal_corrects_the_level_of_a_trend`: the usable samples around
+    // the gap at 05:00 to 07:00 are 04:00 and 08:00, four hours apart.
+    let hour = NS_PER_HOUR;
+    let (mut ts, mut values) = (Vec::new(), Vec::new());
+    for h in 0..5 * 24 {
+        let (day, of_day) = (h / 24, h % 24);
+        if day == 4 && (5..=7).contains(&of_day) {
+            continue;
+        }
+        ts.push(h * hour);
+        values.push(of_day as f64 + 10.0 * day as f64);
+    }
+    let raw = SeriesFrame::with_default_quality(SeriesMeta::new("s"), ts, values).unwrap();
+    let window = Window::new(4 * NS_PER_DAY, 5 * NS_PER_DAY);
+    let run = |max_gap_ns| {
+        repair(&raw, window, &Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 2, max_gap_ns }).unwrap()
+    };
+    assert_eq!(run(Some(4 * hour)).lineage.after, vec![45.0, 46.0, 47.0]);
+    // Too far apart: the seasonal index alone — the mean of day 2's and day 3's value at that
+    // hour, 30, 31 and 32.
+    assert_eq!(run(Some(3 * hour)).lineage.after, vec![30.0, 31.0, 32.0]);
+    assert_eq!(run(None).lineage.after, vec![45.0, 46.0, 47.0]);
+}
+
+#[test]
+fn impute_kalman_keeps_huge_residuals_finite() {
+    // Hourly, four days: a daily cycle of 1 with day 2 shifted by a quarter, and a gap on day
+    // 2; the same shape at 1e160. The model works on the residuals divided by their largest
+    // magnitude, so the estimates are those of the small series times 1e160.
+    let hour = NS_PER_HOUR;
+    let shape = |h: i64| {
+        let (day, of_day) = (h / 24, h % 24);
+        1.0 + 0.5 * (2.0 * std::f64::consts::PI * of_day as f64 / 24.0).sin()
+            + if day == 2 { 0.25 } else { 0.0 }
+    };
+    let build = |unit: f64| {
+        let (mut ts, mut values) = (Vec::new(), Vec::new());
+        for h in 0..4 * 24 {
+            let (day, of_day) = (h / 24, h % 24);
+            if day == 2 && (5..=7).contains(&of_day) {
+                continue;
+            }
+            ts.push(h * hour);
+            values.push(unit * shape(h));
+        }
+        SeriesFrame::with_default_quality(SeriesMeta::new("s"), ts, values).unwrap()
+    };
+    let window = Window::new(2 * NS_PER_DAY, 3 * NS_PER_DAY);
+    let op = Op::ImputeKalman { period_ns: NS_PER_DAY, cycles: 2 };
+    let small = repair(&build(1.0), window, &op).unwrap();
+    let huge = repair(&build(1e160), window, &op).unwrap();
+    assert_eq!((small.lineage.len(), huge.lineage.len()), (3, 3));
+    for (x, y) in small.lineage.after.iter().zip(&huge.lineage.after) {
+        assert!(y.is_finite(), "{y}");
+        assert!((y / 1e160 - x).abs() <= 1e-9 * x.abs(), "{x} at 1 against {y} at 1e160");
+    }
 }
 
 #[test]
@@ -1102,7 +1171,7 @@ fn seasonal_and_kalman_are_steps_of_a_precedence() {
     let raw = SeriesFrame::with_default_quality(SeriesMeta::new("s"), ts, values).unwrap();
     let window = Window::new(2 * NS_PER_DAY, 3 * NS_PER_DAY);
     for op in [
-        Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 2 },
+        Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 2, max_gap_ns: None },
         Op::ImputeKalman { period_ns: NS_PER_DAY, cycles: 2 },
     ] {
         let alone = repair(&raw, window, &op).unwrap();
@@ -1130,8 +1199,11 @@ fn any_op() -> impl Strategy<Value = Op> {
             .prop_map(|keep| Op::Dedupe { keep }),
         proptest::option::of(1..20i64).prop_map(|g| Op::ImputeLinear { max_gap_ns: g.map(|m| m * MIN) }),
         (1..4usize, any::<bool>()).prop_map(|(days, same_weekday)| Op::ImputeLikeDay { days, same_weekday }),
-        (1..3i64, 1..3usize)
-            .prop_map(|(days, cycles)| Op::ImputeSeasonal { period_ns: days * NS_PER_DAY, cycles }),
+        (1..3i64, 1..3usize).prop_map(|(days, cycles)| Op::ImputeSeasonal {
+            period_ns: days * NS_PER_DAY,
+            cycles,
+            max_gap_ns: None
+        }),
         (1..3i64, 1..3usize)
             .prop_map(|(days, cycles)| Op::ImputeKalman { period_ns: days * NS_PER_DAY, cycles }),
         Just(Op::ImputeZero {}),
@@ -1315,7 +1387,7 @@ proptest! {
             1 => Op::ImputeLikeDay { days: 2, same_weekday: false },
             2 => Op::ImputeZero {},
             3 => Op::ImputePreviousYear { years: 2 },
-            4 => Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 2 },
+            4 => Op::ImputeSeasonal { period_ns: NS_PER_DAY, cycles: 2, max_gap_ns: None },
             5 => Op::ImputeKalman { period_ns: NS_PER_DAY, cycles: 2 },
             _ => Op::ImputePrecedence {
                 steps: vec![

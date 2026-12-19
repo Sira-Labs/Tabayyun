@@ -204,8 +204,11 @@ def context_margin_ns(method: str, params: Mapping[str, Any], interval_ns: int |
     """How far around its window an operation looks (spec 035, behaviour 2; spec 057).
 
     `impute.linear`: `max_gap_ns`, or one day without it. `impute.like_day`: `days` reference
-    days (weeks with `same_weekday`) plus one interval. `impute.seasonal` and `impute.kalman`:
-    `cycles` periods each side plus one interval (spec 061). `impute.zero`: one day, so that a
+    days (weeks with `same_weekday`) plus one interval. `impute.seasonal`: `max_gap_ns`
+    (default `cycles` periods) plus `cycles` periods, plus one interval — the samples its level
+    line reaches and their seasonal references (spec 061). `impute.kalman`: twice `cycles`
+    periods plus one interval — its smoother runs `cycles` periods past the window and the
+    observations there look one period further. `impute.zero`: one day, so that a
     window without a sample of its own still has an anchor. `impute.previous_year`: `years`
     calendar years plus one interval. `impute.precedence`: the widest of its steps. The
     others: nothing.
@@ -217,11 +220,18 @@ def context_margin_ns(method: str, params: Mapping[str, Any], interval_ns: int |
         days = params.get("days")
         step = 7 * DAY_NS if params.get("same_weekday") else DAY_NS
         return int(LIKE_DAY_DEFAULT_DAYS if days is None else days) * step + (interval_ns or 0)
-    if method in ("impute.seasonal", "impute.kalman"):
+    if method == "impute.seasonal":
+        period = params.get("period_ns")
+        cycles = params.get("cycles")
+        period_ns_ = DAY_NS if period is None else int(period)
+        reach = int(CYCLES_DEFAULT if cycles is None else cycles) * period_ns_
+        gap = params.get("max_gap_ns")
+        return (reach if gap is None else int(gap)) + reach + (interval_ns or 0)
+    if method == "impute.kalman":
         period = params.get("period_ns")
         cycles = params.get("cycles")
         step = DAY_NS if period is None else int(period)
-        return int(CYCLES_DEFAULT if cycles is None else cycles) * step + (interval_ns or 0)
+        return 2 * int(CYCLES_DEFAULT if cycles is None else cycles) * step + (interval_ns or 0)
     if method == "impute.zero":
         # One day, or two sampling intervals when the series is sparser (a weekly series): a
         # window inside a gap then still sees a sample to anchor its rhythm.
