@@ -568,8 +568,11 @@ async def test_a_preset_proposes_a_precedence_operation_and_records_its_codes(la
         assert made["stats"] == {"rows": 8, "changed": 0, "added": 3, "removed": 0, "unrepaired": 0}
         assert (await c.get(f"/api/corrections/{made['id']}")).json()["substitution"] == made["substitution"]
 
-        # The preview reports the same codes and stores nothing.
-        seen = (await c.post(f"/api/series/{lab.sid}/corrections/preview", json=body)).json()
+        # The preview reports the same codes and stores nothing; its body has no reason.
+        preview_body = {"preset": "aemo", "from": at(8), "to": at(16)}
+        seen_response = await c.post(f"/api/series/{lab.sid}/corrections/preview", json=preview_body)
+        assert seen_response.status_code == 200, seen_response.text
+        seen = seen_response.json()
         assert seen["substitution"] == {"preset": "aemo", "codes": ["15"]}
         assert seen["stats"] == made["stats"]
 
