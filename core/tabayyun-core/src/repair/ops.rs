@@ -14,6 +14,7 @@ fn copy(raw: &SeriesFrame, lo: usize, hi: usize) -> Patch {
         values: raw.values[lo..hi].to_vec(),
         quality: raw.quality[lo..hi].to_vec(),
         unrepaired: 0,
+        added: 0,
     }
 }
 

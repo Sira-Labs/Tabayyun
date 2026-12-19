@@ -536,3 +536,97 @@ async def test_versions_are_allocated_once(lab):
         assert seen == [[7, 6, 5], [4, 3, 2], [1]]
     versions = lab.env.sql("SELECT series_id, version FROM corrections")
     assert len(versions) == len(set(versions)) == 8
+
+
+async def test_a_preset_proposes_a_precedence_operation_and_records_its_codes(lab):
+    """A correction proposed with an estimation preset stores the preset's steps as one
+    `impute.precedence` operation, and its substitution carries the preset and the codes of
+    the steps that wrote samples (spec 057)."""
+    async with lab.client() as c:
+        table = (await c.get("/api/corrections/presets")).json()
+        assert [p["id"] for p in table["items"]] == ["ubp", "aemo"]
+        aemo = table["items"][1]
+        assert [s["code"] for s in aemo["steps"]] == ["17", "14", "15", "51", "19"]
+        assert aemo["steps"][0]["params"] == {"max_gap_ns": str(2 * HOUR)}
+
+        body = {"preset": "aemo", "from": at(8), "to": at(16), "reason": "gap"}
+        r = await c.post(f"/api/series/{lab.sid}/corrections", json=body)
+        assert r.status_code == 201, r.text
+        made = r.json()
+        assert (made["status"], made["method"]) == ("computed", "impute.precedence")
+        assert [s["method"] for s in made["params"]["steps"]] == [
+            "impute.linear",
+            "impute.like_day",
+            "impute.like_day",
+            "impute.previous_year",
+            "impute.zero",
+        ]
+        assert made["params"]["steps"][0] == {"method": "impute.linear", "max_gap_ns": str(2 * HOUR)}
+        # Linear cannot bridge the 4-hour gap; the average like-day (code 15) fills it from
+        # the same hours of the second day.
+        assert made["substitution"] == {"preset": "aemo", "codes": ["15"]}
+        assert made["stats"] == {"rows": 8, "changed": 0, "added": 3, "removed": 0, "unrepaired": 0}
+        assert (await c.get(f"/api/corrections/{made['id']}")).json()["substitution"] == made["substitution"]
+
+        # The preview reports the same codes and stores nothing; its body has no reason.
+        preview_body = {"preset": "aemo", "from": at(8), "to": at(16)}
+        seen_response = await c.post(f"/api/series/{lab.sid}/corrections/preview", json=preview_body)
+        assert seen_response.status_code == 200, seen_response.text
+        seen = seen_response.json()
+        assert seen["substitution"] == {"preset": "aemo", "codes": ["15"]}
+        assert seen["stats"] == made["stats"]
+
+        # A plain correction has no preset and so no substitution.
+        plain = await lab.propose(c, "mask", 20, 22)
+        assert plain["substitution"] is None
+
+        # A preset with a method, an unknown preset, or neither: 422 with the reason.
+        both = await c.post(
+            f"/api/series/{lab.sid}/corrections",
+            json={"preset": "aemo", "method": "mask", "from": at(8), "to": at(16), "reason": "x"},
+        )
+        assert both.status_code == 422 and "not both" in both.json()["detail"]
+        unknown = await c.post(
+            f"/api/series/{lab.sid}/corrections",
+            json={"preset": "nope", "from": at(8), "to": at(16), "reason": "x"},
+        )
+        assert unknown.status_code == 422 and "known presets: ubp, aemo" in unknown.json()["detail"]
+        neither = await c.post(
+            f"/api/series/{lab.sid}/corrections",
+            json={"from": at(8), "to": at(16), "reason": "x"},
+        )
+        assert neither.status_code == 422 and "method is required" in neither.json()["detail"]
+
+
+async def test_impute_zero_fills_a_window_inside_a_long_outage(admin_env, tmp_path):
+    """A window whose read range holds no sample at all is still filled — to its own bounds
+    on the series' interval grid (spec 057) — and is not reported as nothing to repair."""
+    lab = Lab(admin_env, tmp_path)
+    rows = "ts,value\n" + "".join(
+        f"{(HOUR0 + timedelta(hours=h)).isoformat()},{float(h)}\n"
+        for h in list(range(0, 6)) + list(range(200, 206))
+    )
+    async with lab.client() as c:
+        r = await c.post(
+            "/api/runs",
+            files={"file": ("gap.csv", rows.encode(), "text/csv")},
+            data={"series_id": "gap"},
+        )
+        assert r.status_code == 202, r.text
+        run = (await c.get(f"/api/runs/{r.json()['id']}")).json()
+        assert run["status"] == "succeeded", run
+        lab.sid = run["series"][0]["id"]
+        patched = await c.patch(f"/api/series/{lab.sid}", json={"expected_interval_ns": HOUR})
+        assert patched.status_code == 200, patched.text
+
+        # Hours 100 to 124 lie inside the outage 6 to 200: the one-day read margin on each
+        # side holds no sample, so the core receives an empty frame.
+        made = await lab.propose(c, "impute.zero", 100, 124)
+        assert (made["status"], made["error"]) == ("computed", None)
+        assert made["stats"] == {"rows": 24, "changed": 0, "added": 24, "removed": 0, "unrepaired": 0}
+        one = (await c.get(f"/api/corrections/{made['id']}")).json()
+        assert one["ranges"] == [
+            {"from": at(100), "to": str(int(at(123)) + 1), "changed": 0, "added": 24, "removed": 0}
+        ]
+        approved = await c.post(f"/api/corrections/{made['id']}/approve", json={})
+        assert approved.status_code == 200, approved.text
