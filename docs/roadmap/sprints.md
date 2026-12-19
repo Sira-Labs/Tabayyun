@@ -277,7 +277,7 @@ Goal: a pilot site can install and trust it.
 | S13-2 | Reports: scheduled quality report, CSV and PDF export, shareable | S | report emailed on schedule (spec 048: definition, issues, schedule, mail, CSV and PDF; spec 049: sharing a report) |
 | S13-3 | Performance run: 100k tags × 1 year synthetic on 8 cores in under one hour; criterion benchmarks per kernel; profiling fixes | M | numbers in `docs/roadmap/roadmap.md` |
 | S13-4 | Security: ASVS L2 self-assessment, threat model, pen-test prep, SBOM and image signing verified, pip-audit and cargo-audit gates | M | checklist complete, findings fixed |
-| S13-5 | Install paths: Helm chart draft, air-gap tarball script, backup and restore runbook (Postgres dump + cache copy) | S | restore rehearsal on a fresh server |
+| S13-5 | Install paths: Helm chart draft, air-gap tarball script, backup and restore runbook (Postgres dump + cache copy) | S | restore rehearsal on a fresh server (spec 053: chart, bundle, scripts, rehearsal on a local PostgreSQL 16; fresh server by the owner) |
 | S13-6 | Detection benchmark: synthetic corpus run, ≥95 % detection at ≤2 % false positives per check, published table | M | table in docs |
 | S13-7 | Release 0.1: tag, changelog, GHCR images, pilot install on Hetzner validated end to end | M | `v0.1.0` tag, release notes |
 
