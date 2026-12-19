@@ -117,9 +117,17 @@ images are public, so it pulls without logging in.
 
 ## Air-gapped installs
 
+`deploy/airgap/bundle.sh` builds a bundle on a connected host (the three images, `compose.yaml`,
+`.env.example`, `install.sh`, `manifest.txt`, `SHA256SUMS`) and `install.sh` verifies, loads
+and starts it on the target host. Steps, updating and what a site does without a network:
+[`docs/runbooks/air-gapped-install.md`](../docs/runbooks/air-gapped-install.md). By hand:
+
 ```bash
-docker pull ghcr.io/sira-labs/tabayyun-api:latest ghcr.io/sira-labs/tabayyun-web:latest timescale/timescaledb:latest-pg17
-docker save ghcr.io/sira-labs/tabayyun-api:latest ghcr.io/sira-labs/tabayyun-web:latest timescale/timescaledb:latest-pg17 | zstd > tabayyun-images.tar.zst
+docker pull ghcr.io/sira-labs/tabayyun-api:<version> ghcr.io/sira-labs/tabayyun-web:<version> \
+  timescale/timescaledb:2.30.1-pg17@sha256:c79fa5891443d1cdf6de5258d4c2bdb8cde29052c45df2062b13d351e0202005
+docker save ghcr.io/sira-labs/tabayyun-api:<version> ghcr.io/sira-labs/tabayyun-web:<version> \
+  timescale/timescaledb:2.30.1-pg17@sha256:c79fa5891443d1cdf6de5258d4c2bdb8cde29052c45df2062b13d351e0202005 \
+  | zstd > tabayyun-images.tar.zst
 # on the target host
 zstd -d < tabayyun-images.tar.zst | docker load
 ```
@@ -140,6 +148,21 @@ Tabayyun host, for example from a USB drive or through a one-way data diode:
    (60 s by default); copy to a temporary name such as `jan.csv.part` and rename it when done.
    A changed file is read again and its values replace the earlier ones.
 4. The source page lists every file read, with its rows and series, or why it failed.
+
+## Kubernetes: Helm chart (draft)
+
+[`deploy/helm/tabayyun/`](helm/tabayyun/README.md) renders the api, the worker, the optional
+plugin worker, the web app and (unless `postgres.enabled=false`) the pinned database image as a
+StatefulSet, from an existing Secret that holds the environment. It is linted and rendered in
+the tests and has not been installed on a cluster: a draft, not a supported path yet.
+
+## Backup and restore
+
+`deploy/backup/backup.sh` dumps PostgreSQL (`pg_dump -Fc`) and archives `/data/cache`;
+`deploy/backup/restore.sh` restores onto an empty database (or over one with `--force`). Both
+have a compose mode (default) and a `--direct <url>` mode. What is in a backup, how to restore
+onto a fresh host, how to verify and the rehearsal record:
+[`docs/runbooks/backup-and-restore.md`](../docs/runbooks/backup-and-restore.md).
 
 ## Local development
 

@@ -1,0 +1,19 @@
+apiVersion: v2
+name: tabayyun
+description: Tabayyun - self-hosted time-series data-quality platform (draft chart)
+type: application
+# The chart's own version. appVersion is the last published release and informational only:
+# the images are named by api.tag/digest and web.tag/digest (a required value), because the
+# chart needs a build that reads the database password settings of spec 053 and none is
+# released yet (0.1.0 was never pushed to GHCR).
+version: 0.1.0
+appVersion: "0.6.13"
+home: https://siralabs.org
+sources:
+  - https://github.com/Sira-Labs/Tabayyun
+keywords:
+  - time-series
+  - data-quality
+  - timescaledb
+maintainers:
+  - name: Sira Labs
