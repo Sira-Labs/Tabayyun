@@ -598,11 +598,39 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       setting that cannot be read from a session). Blocks the baseline's "No secrets in code".
 - [ ] Owner: HSTS preload for the production domain, and a disclosure mailbox if GitHub's
       private reporting is not enough. Defaults: no preload; private reporting only.
-- [ ] **Spec 055, structured logs and sign-in events** (first part of the observability
-      pass below: G5, G7). In progress.
-- [ ] **Observability pass** (ASVS gaps G4, G5, G7): structlog is never configured, so logs
-      are console text without a request id or a UTC stamp; sign-in, sign-out and refused
-      access as audit events; Keycloak events in the realm template; export of logs.
+- [ ] Owner: switch on user and admin events in staging's Keycloak realm (it was imported
+      from the earlier template; steps in `deploy/caprover.md`, 4a step 9). Blocks nothing in
+      the app; until then Keycloak keeps no record of its own of logins. Default: left off.
+- [ ] Owner: decide where the container logs of staging and production go and how long they
+      are kept (a server setting; today Docker's `json-file` without a size limit). Blocks
+      ASVS V16.1.1, V16.4.2, V16.4.3 (G4). Default: they stay on the host as now.
+- [x] **Spec 055, structured logs and sign-in events** (G5 but OpenTelemetry, G7). Done
+      19 Dec 2026.
+      - The request id reaches the worker in the job's `queueing_lock`
+        (`req:<id>:<random>`), not in its arguments: the release deploys the api before the
+        worker, and an old worker fails a job that has an argument it does not declare. The
+        column was unused (NULL in all three defer statements); the random part is needed
+        because Procrastinate allows one waiting job per queueing lock.
+      - The 500 of an unhandled error is JSON (`detail`, `request_id`), no longer plain text.
+      - `auth.refused` is limited per user, route template, method and minute by a row of
+        `rate_limits`; a failure of that counter or of the audit write answers 500, it does
+        not let the refusal go unrecorded. Every refusal is still a log line.
+      - Events without an org (a failed sign-in, a user who is no member yet) are recorded in
+        the default org: `audit_events.org_id` is NOT NULL under RLS, one install has one org.
+      - Not recorded as events: a 403 of the CSRF guard or without a session, the `no_access`
+        of `/api/auth/me`, an invalid back-channel logout token (log lines only).
+        `auth.sign_in_failed` has no limit of its own beyond the callback's 20 per minute.
+      - Libraries log from `warning`, only uvicorn, Procrastinate and Alembic's migrations
+        from `info`: httpx at `info` would log every URL it calls, a webhook's included.
+      - The web shows the request id with 5xx errors only: many places compare a 4xx
+        message with a code, so appending to it would break them.
+      - Five existing tests assert more than before (audit rows now include the sign-in and
+        the refusal; the 500 body has the request id); none asserts less.
+      - Not verified: the image, any deployed install, the old-worker window that motivated
+        the queueing lock, sign-in events against a real Keycloak in a browser, the web in a
+        browser, the cost of the access line under load.
+- [ ] **Rest of the observability pass**: OpenTelemetry traces (G5); export and retention of
+      logs and of the audit log (G4, with the Owner line above); host clock sync (G14).
 - [ ] **Second factor for all users per org** (G2); **retention per workspace** (G3);
       **per-tenant limits on uploads, runs, exports** (G6); **back-channel logout hardening**
       (G11: `typ`, `exp`, `jti`); **key strength** (G20: realm key, OPC UA client keys, scrypt
