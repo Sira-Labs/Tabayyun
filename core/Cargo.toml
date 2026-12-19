@@ -16,6 +16,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# The local days of check 5 (spec 058). Already in Cargo.lock through arrow-array 59, with the
+# advisory ignore in deny.toml; taking it directly adds no crate to the tree.
+chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 csv = "1"
 proptest = "1"
