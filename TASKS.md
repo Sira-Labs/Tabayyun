@@ -776,7 +776,11 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         `deny.toml`) gives the zones in the core; no new crate enters the tree.
       - Open: the check takes its zone as a parameter; a new suite does not take the
         workspace's zone yet (follow-up below); no web page for the share; the register and
-        reactive members are not part of it; no breakdown by substitution code.
+        reactive members are not part of it; no breakdown by substitution code. Two CodeRabbit
+        notes (minor): a day whose counting bucket starts before the run's window (bucket start
+        = window start at local midnight) can read one short when the midnight sample jitters
+        back out of the frame; and `_first_instant_ns` can name a later boundary in a zone
+        whose fall-back crosses local midnight (America/Goose_Bay, 2009-11-01).
 - [ ] **Workspace timezone as the default of check 5** (from spec 058): a suite created
       without a `timezone` override leaves check 5 on `UTC`; fill it from
       `workspaces.timezone` when a suite is created.
