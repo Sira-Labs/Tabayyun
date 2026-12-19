@@ -24,7 +24,7 @@ from tabayyun import core
 from tabayyun import plugins as plugin_ids
 from tabayyun.authz.scope import Scope
 from tabayyun.db import for_org
-from tabayyun.db.models import CheckSuite, Dataset, Run
+from tabayyun.db.models import CheckSuite, Dataset, Run, Workspace
 from tabayyun.plugins.manifest import validate_params
 from tabayyun.plugins.registry import Registry
 from tabayyun.services import dataset_runs, presets, suite_rules, suite_yaml
@@ -41,6 +41,9 @@ MIN_INTERVAL = timedelta(minutes=5)
 DAY_MINUTES = 24 * 60
 CLAIM_DUE_SQL = text("SELECT suite_id, org_id, workspace_id FROM tabayyun_claim_due_suites(:now)")
 ACTIVE_STATUSES = ("queued", "running")
+# Check 5 judges its local days in a timezone (spec 058); a new suite takes the workspace's
+# zone for it when the suite sets none (spec 060).
+SAMPLING_REGULARITY = "tby.sampling_regularity"
 
 
 class SuiteError(ValueError):
@@ -130,6 +133,29 @@ def checks_for(
         known = ", ".join(presets.known_ids())
         raise SuiteError("preset", f"unknown preset `{preset}`; known: {known}")
     return checks_for_preset(chosen)
+
+
+def with_workspace_timezone(checks: list[dict[str, Any]], timezone: str) -> list[dict[str, Any]]:
+    """Check 5's `timezone` set to the workspace's zone when the suite leaves it out (spec 060).
+
+    Only the creation of a suite fills it: a stored suite is its own, so a later change of the
+    workspace's zone touches no suite. UTC is left out because it is the core's default.
+    """
+    if timezone == "UTC":
+        return checks
+    out: list[dict[str, Any]] = []
+    for check in checks:
+        params = check.get("params") or {}
+        if check["id"] == SAMPLING_REGULARITY and "timezone" not in params:
+            check = {**check, "params": {**params, "timezone": timezone}}
+        out.append(check)
+    return out
+
+
+async def _workspace_timezone(session: AsyncSession, scope: Scope) -> str:
+    """The workspace's timezone, "UTC" when the row is missing."""
+    workspace = await session.get(Workspace, scope.workspace_id)
+    return workspace.timezone if workspace is not None else "UTC"
 
 
 def validate_name(name: str) -> str:
@@ -351,13 +377,15 @@ async def create_suite(
 ) -> CheckSuite:
     """Validate and store a new suite in the caller's transaction. `plugins` are the plugin
     checks the suite may name. `preset` names a VEE rule preset (spec 056) whose values the
-    checks start with; it cannot be combined with `checks`.
+    checks start with; it cannot be combined with `checks`. Check 5 takes the workspace's
+    timezone when the suite sets none (spec 060).
 
     Raises SuiteError (422) or SuiteNameTakenError (409).
     """
     name = validate_name(name)
     schedule = validate_schedule(schedule)
-    stored = checks_for(checks, preset, plugins)
+    timezone = await _workspace_timezone(session, scope)
+    stored = with_workspace_timezone(checks_for(checks, preset, plugins), timezone)
     await _dataset_or_error(session, scope, dataset_id)
     if await _name_taken(session, scope, name):
         raise SuiteNameTakenError
