@@ -588,8 +588,13 @@ async def fire_due_flows(factory: async_sessionmaker[AsyncSession], now: datetim
         due = [(r.flow_id, r.org_id) for r in rows]
     queued: list[uuid.UUID] = []
     for flow_id, org_id in due:
-        if await queue_due_flow(for_org(factory, org_id), flow_id, now):
-            queued.append(flow_id)
+        try:
+            if await queue_due_flow(for_org(factory, org_id), flow_id, now):
+                queued.append(flow_id)
+        except Exception:
+            # A flow that cannot be queued must not cost the others their tick; the claim's
+            # lease makes this one due again after the recovery time (spec 059).
+            log.exception("repair_flow.queue_failed", flow_id=str(flow_id))
     return queued
 
 
@@ -799,17 +804,13 @@ async def _run_series(
     max_rows: int,
     *,
     inline: bool,
+    entry: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """One series through the repair steps and the optional publish step; errors are kept
-    on the entry and never raise."""
-    entry: dict[str, Any] = {
-        "id": str(series_id),
-        "external_id": external_id,
-        "corrections": [],
-        "approved": 0,
-        "publications": 0,
-        "error": None,
-    }
+    on the entry and never raise. `entry` is filled in place, so the caller keeps the
+    corrections done before an unexpected error."""
+    if entry is None:
+        entry = _series_entry(series_id, external_id)
     log_ = log.bind(series_id=str(series_id), flow_id=str(plan.flow_id))
     last_approved: uuid.UUID | None = None
     for step in plan.steps:
@@ -890,6 +891,18 @@ async def _run_series(
     return entry
 
 
+def _series_entry(series_id: uuid.UUID, external_id: str) -> dict[str, Any]:
+    """A series' entry in the run summary, before any step ran."""
+    return {
+        "id": str(series_id),
+        "external_id": external_id,
+        "corrections": [],
+        "approved": 0,
+        "publications": 0,
+        "error": None,
+    }
+
+
 def _totals(series: Sequence[Mapping[str, Any]]) -> dict[str, int]:
     """The run summary's counts."""
     return {
@@ -924,9 +937,25 @@ async def execute_run(
         return plan
     series: list[dict[str, Any]] = []
     for series_id, external_id in plan.series:
-        series.append(
-            await _run_series(factory, plan, series_id, external_id, cache, deps, max_rows, inline=inline)
-        )
+        entry = _series_entry(series_id, external_id)
+        try:
+            await _run_series(
+                factory,
+                plan,
+                series_id,
+                external_id,
+                cache,
+                deps,
+                max_rows,
+                inline=inline,
+                entry=entry,
+            )
+        except Exception as exc:
+            # A series' unexpected error (a dropped connection, an engine error) is kept on
+            # its entry; the others still run and the run still finishes (spec 059).
+            log.exception("repair_flow.series_failed", series_id=str(series_id), flow_id=str(plan.flow_id))
+            entry["error"] = runs_service.error_line(exc)
+        series.append(entry)
     totals = _totals(series)
     all_failed = bool(series) and all(e["error"] is not None for e in series)
     status = "failed" if all_failed else "done"

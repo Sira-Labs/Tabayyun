@@ -15,7 +15,9 @@ All notable changes to this project are documented here. The format follows
   `auto` (the flow approves and publishes what it computed) or `editor` (an editor decides;
   one repair step per `editor` flow, a pipeline of several steps runs with `auto`).
   `/api/repair-flows` with run history and `.../{id}/run`; migration 0031 adds `repair_flows`,
-  `repair_flow_runs` and the claim function.
+  `repair_flow_runs` and the claim function. An unexpected error in one series stays on its
+  summary entry and the other series still run; a flow that cannot be queued does not stop
+  the other due flows of that tick.
 - **Estimation methods and substitution codes (spec 057):** `impute.zero`,
   `impute.previous_year` and `impute.precedence` in the core's repair module; the precedence
   tries imputing operations in order, each filling what the earlier ones left and none

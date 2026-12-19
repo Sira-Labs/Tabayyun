@@ -842,6 +842,12 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         `publishing.request` takes the `correction_id` a flow's publication was caused by.
       - Not built: a web page, dual approval, a run reaper, a filter step of its own (the
         filter stage is `mask`/`clamp`/`dedupe`). Open points are in the spec.
+      - Review follow-ups (CodeRabbit, head ac5aa20): `execute_run` catches an unexpected
+        error of a series (an engine error escaping a step) on its summary entry — the
+        corrections done before it stay, the other series still run and the run finishes
+        `done` (or `failed` when every series ended in an error); a flow whose queueing fails
+        in `fire_due_flows` is logged and skipped while the other due flows of the tick are
+        still queued (its claim's lease makes it due again). Both have DB tests.
 - [ ] **Time-of-use registers and local-time days** (from S14-1, spec 042 out of scope):
       several registers per meter and days in a local time zone change the `metering` group
       kind, check 25 and the day boundaries of check 26; needs a spec.

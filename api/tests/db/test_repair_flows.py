@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from admin_support import BOB, MIA
 from db.test_corrections_api import ESTIMATED, GOOD, HOUR, HOUR0, HOURS, MISSING, RAW, Lab
@@ -405,6 +406,66 @@ async def test_one_series_failing_leaves_the_others(lab):
         assert (summary["failed"], summary["approved"], summary["publications"]) == (1, 1, 1)
         pubs = (await c.get(f"/api/series/{lab.sid}/publications")).json()["items"]
         assert len(pubs) == 1 and lab.file().exists()
+
+
+async def test_an_unexpected_error_in_a_series_keeps_its_earlier_step_and_the_others(lab, monkeypatch):
+    """A database error that escapes a step stays on that series' entry: its approved earlier
+    step is kept, the other series still runs, and the run finishes `done`."""
+    async with lab.client() as c:
+        dense = await lab.upload_rows(c, "dense", DENSE)
+        lab.did = await lab.dataset(c, name="surprise", series=[lab.sid, dense])
+    real = repair_flows._propose_step
+
+    async def boom(factory, plan, step, series_id):
+        if str(series_id) == lab.sid and step["op"] == "align.resample":
+            raise SQLAlchemyError("server closed the connection unexpectedly")
+        return await real(factory, plan, step, series_id)
+
+    monkeypatch.setattr(repair_flows, "_propose_step", boom)
+    async with lab.client() as c:
+        steps = [STEPS[0], {"op": "align.resample", "params": {"grid_ns": str(2 * HOUR)}}]
+        made = await lab.flow(c, name="Unexpected", steps=steps)
+        started = await lab.start(c, made["id"])
+        assert started["status"] == "done" and started["error"] is None
+        summary = started["summary"]
+        assert [s["external_id"] for s in summary["series"]] == ["dense", "flow"]
+        fine, failed = summary["series"]
+        assert failed["error"] == "server closed the connection unexpectedly"
+        assert [x["status"] for x in failed["corrections"]] == ["approved"]
+        assert failed["approved"] == 1
+        assert fine["error"] is None and fine["approved"] == 2
+        assert (summary["failed"], summary["approved"]) == (1, 3)
+
+
+async def test_a_flow_that_cannot_be_queued_leaves_the_others_their_tick(lab, monkeypatch):
+    """One flow whose queueing fails does not stop the tick: the other due flow is queued
+    and the failed one keeps no run (its claim's lease makes it due again)."""
+    async with lab.client() as c:
+        first = await lab.flow(c, name="First")
+        second = await lab.flow(c, name="Second")
+    now = datetime.now(UTC)
+    lab.env.sql(
+        "UPDATE repair_flows SET next_run_at = now() - interval '2 minutes' WHERE id = :id",
+        id=uuid.UUID(first["id"]),
+    )
+    lab.env.sql(
+        "UPDATE repair_flows SET next_run_at = now() - interval '1 minute' WHERE id = :id",
+        id=uuid.UUID(second["id"]),
+    )
+    real = repair_flows.queue_due_flow
+
+    async def flaky(factory, flow_id, when):
+        if str(flow_id) == first["id"]:
+            raise RuntimeError("the database is busy")
+        return await real(factory, flow_id, when)
+
+    monkeypatch.setattr(repair_flows, "queue_due_flow", flaky)
+    queued = await repair_flows.fire_due_flows(lab.factory, now)
+    assert queued == [uuid.UUID(second["id"])]
+    runs = lab.env.sql(
+        "SELECT flow_id FROM repair_flow_runs ORDER BY created_at",
+    )
+    assert [str(r.flow_id) for r in runs] == [second["id"]]
 
 
 async def test_run_is_failed_only_when_every_series_fails(lab):
