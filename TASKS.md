@@ -782,7 +782,13 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         bounds on the first sample's rhythm; the preset test's always-true assertion and the
         `bool` in `to_dict`'s `_ns` conversion are fixed. Fixed since: `previous_year` now
         reaches 29 February through a sample before the search window (`leap_reach`), and
-        `MAX_ADDED` counts only added timestamps (`Patch.added`).
+        `MAX_ADDED` counts only added timestamps (`Patch.added`). Review of head 9faf0ca
+        (Fable 5.2): a sample within half an interval before 28 February 00:00 reaches
+        29 February 00:00 (`leap_reach` looks from half an interval before 28 February on),
+        so early-stamped or jittered series no longer skip the midnight of the 29th
+        depending on where the window starts; `previous_year_adds_every_timestamp_that_has_a_reference`
+        holds the skip against the estimator over leap-day frames, and `imputers_only_estimate`
+        now covers `impute.zero`, `impute.previous_year` and a precedence.
 - [ ] **Estimation in the corrections form** (from spec 057): the form offers the preset
       select with its steps and codes, the two new methods (`impute.zero`,
       `impute.previous_year`) with their fields, and shows `substitution` on the correction

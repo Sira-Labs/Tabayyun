@@ -431,6 +431,34 @@ fn impute_previous_year_fills_every_leap_day_hour_a_partial_reference_day_reache
 }
 
 #[test]
+fn impute_previous_year_reaches_a_leap_day_through_a_sample_before_its_reference_day() {
+    // Hourly: samples at 23:40 on 27 February 2027, 22:00 on 28 February 2028 and 02:00 on
+    // 29 February 2028. The 2027 sample lies 20 minutes before 28 February 00:00, which is
+    // inside the half interval of the hour: it fills 29 February 2028 00:00 with 7.0, and
+    // the skip must stop at the 29th — the same result whether the window starts before or
+    // at the midnight (the other two hours, 23:00 and 01:00, have no reference).
+    let at =
+        |y, m, d, h, min| crate::time::days_from_civil(y, m, d) * NS_PER_DAY + h * NS_PER_HOUR + min * MIN;
+    let ts = vec![at(2027, 2, 27, 23, 40), at(2028, 2, 28, 22, 0), at(2028, 2, 29, 2, 0)];
+    let mut meta = SeriesMeta::new("s");
+    meta.expected_interval_ns = Some(NS_PER_HOUR);
+    let raw = SeriesFrame::with_default_quality(meta, ts, vec![7.0, 9.0, 11.0]).unwrap();
+
+    let before = Window::new(at(2028, 2, 28, 22, 0), at(2028, 2, 29, 2, 0));
+    let out = repair(&raw, before, &Op::ImputePreviousYear { years: 1 }).unwrap();
+    assert_eq!(out.lineage.ts, vec![at(2028, 2, 29, 0, 0)]);
+    assert_eq!(out.lineage.after, vec![7.0]);
+    assert_eq!(out.lineage.quality_after, vec![Some(E)]);
+    assert_eq!(out.unrepaired, 2);
+
+    let midnight = Window::new(at(2028, 2, 29, 0, 0), at(2028, 2, 29, 2, 0));
+    let out = repair(&raw, midnight, &Op::ImputePreviousYear { years: 1 }).unwrap();
+    assert_eq!(out.lineage.ts, vec![at(2028, 2, 29, 0, 0)]);
+    assert_eq!(out.lineage.after, vec![7.0]);
+    assert_eq!(out.unrepaired, 1);
+}
+
+#[test]
 fn impute_precedence_counts_the_added_samples_across_its_steps() {
     // `MAX_ADDED` bounds what the whole operation adds. `like_day` fills the missing minute
     // of 2 January and the 1,439 minutes of 3 January, and `zero` fills the long gap after
@@ -901,6 +929,44 @@ fn any_frame() -> impl Strategy<Value = SeriesFrame> {
     })
 }
 
+/// An hourly frame over the last days of February 2026, 2027 and 2028: slots near every hour
+/// are kept or left out (some samples sit just inside, on and just outside half an interval),
+/// so gaps cover 29 February 2028 and its references a year and two years earlier.
+fn leap_frame() -> impl Strategy<Value = SeriesFrame> {
+    let half = NS_PER_HOUR / 2;
+    let offset = prop_oneof![
+        8 => Just(0i64),
+        1 => Just(half - 1),
+        1 => Just(half),
+        1 => Just(1 - half),
+        1 => Just(-half),
+        1 => Just(20 * NS_PER_MIN),
+        1 => Just(-20 * NS_PER_MIN),
+    ];
+    proptest::collection::vec((any::<bool>(), offset, -100.0..100.0f64), 0..(3 * 5 * 24))
+        .prop_map(|slots| {
+            let (mut ts, mut values) = (Vec::new(), Vec::new());
+            for (i, (keep, off, value)) in slots.into_iter().enumerate() {
+                if !keep {
+                    continue;
+                }
+                let year = [2026i64, 2027, 2028][i / 120];
+                let t = crate::time::days_from_civil(year, 2, 26) * NS_PER_DAY
+                    + (i / 24 % 5) as i64 * NS_PER_DAY
+                    + (i % 24) as i64 * NS_PER_HOUR
+                    + off;
+                if ts.last().is_none_or(|&last| t > last) {
+                    ts.push(t);
+                    values.push(value);
+                }
+            }
+            let mut meta = SeriesMeta::new("s");
+            meta.expected_interval_ns = Some(NS_PER_HOUR);
+            SeriesFrame::with_default_quality(meta, ts, values).unwrap()
+        })
+        .prop_filter("at least two samples", |f: &SeriesFrame| f.len() >= 2)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(600))]
 
@@ -956,10 +1022,55 @@ proptest! {
         prop_assert_eq!(out.unrepaired, missing - expected.len() + holes - out.lineage.count(Action::Changed));
     }
 
+    /// Skipping ahead across a leap day misses nothing: previous-year adds exactly the
+    /// missing timestamps for which a plain search over all usable samples finds a reference
+    /// within half an interval of the same date a year or two earlier.
+    #[test]
+    fn previous_year_adds_every_timestamp_that_has_a_reference(raw in leap_frame(), years in 1..=2usize) {
+        let half = NS_PER_HOUR / 2;
+        let window = Window::new(raw.ts[0], *raw.ts.last().unwrap() + NS_PER_HOUR);
+        let out = repair(&raw, window, &Op::ImputePreviousYear { years }).unwrap();
+        let has_reference = |t: i64| {
+            (1..=years as u32)
+                .filter_map(|k| crate::time::years_before(t, k))
+                .any(|at| raw.ts.iter().any(|&u| u.abs_diff(at) <= half as u64))
+        };
+        let mut expected = Vec::new();
+        let mut missing = 0usize;
+        for pair in raw.ts.windows(2) {
+            let mut t = pair[0] + NS_PER_HOUR;
+            while pair[1] - pair[0] > NS_PER_HOUR + half && pair[1] - t > half {
+                missing += 1;
+                if has_reference(t) {
+                    expected.push(t);
+                }
+                t += NS_PER_HOUR;
+            }
+        }
+        let added: Vec<i64> = (0..out.lineage.len())
+            .filter(|&i| out.lineage.action[i] == Action::Added)
+            .map(|i| out.lineage.ts[i])
+            .collect();
+        prop_assert_eq!(&added, &expected);
+        prop_assert_eq!(out.unrepaired, missing - expected.len());
+    }
+
     /// What an imputer writes is finite and estimated, and it never removes a sample.
     #[test]
-    fn imputers_only_estimate(raw in any_frame(), like_day in any::<bool>(), start in -5..400i64, length in 1..3000i64) {
-        let op = if like_day { Op::ImputeLikeDay { days: 2, same_weekday: false } } else { Op::ImputeLinear { max_gap_ns: None } };
+    fn imputers_only_estimate(raw in any_frame(), kind in 0..5u8, start in -5..400i64, length in 1..3000i64) {
+        let op = match kind {
+            0 => Op::ImputeLinear { max_gap_ns: None },
+            1 => Op::ImputeLikeDay { days: 2, same_weekday: false },
+            2 => Op::ImputeZero {},
+            3 => Op::ImputePreviousYear { years: 2 },
+            _ => Op::ImputePrecedence {
+                steps: vec![
+                    Op::ImputePreviousYear { years: 1 },
+                    Op::ImputeLikeDay { days: 1, same_weekday: false },
+                    Op::ImputeZero {},
+                ],
+            },
+        };
         let out = repair(&raw, w(start, start + length), &op).unwrap();
         prop_assert_eq!(out.lineage.count(Action::Removed), 0);
         for i in 0..out.lineage.len() {

@@ -207,12 +207,16 @@ Core (`core/tabayyun-core/src/repair/tests.rs`): `impute_zero_fills_holes_and_mi
 `impute_previous_year_holds_a_leap_day_with_the_days_around_it`,
 `impute_previous_year_reaches_a_leap_day_through_a_sample_before_the_search`,
 `impute_previous_year_fills_every_leap_day_hour_a_partial_reference_day_reaches`,
+`impute_previous_year_reaches_a_leap_day_through_a_sample_before_its_reference_day`,
 `impute_previous_year_skips_a_gap_without_references`,
 `impute_precedence_applies_the_steps_in_order`,
 `impute_precedence_counts_the_added_samples_across_its_steps`,
 `a_precedence_step_never_builds_on_what_an_earlier_step_wrote`,
 `invalid_precedence_steps_are_errors`; the property tests of spec 034 (`raw_never_changes`,
-`imputers_only_estimate`) run over the new operations too; `time.rs`:
+`imputers_only_estimate`) run over the new operations too, and
+`previous_year_adds_every_timestamp_that_has_a_reference` holds the skip against the estimator
+over hourly frames around the leap days of 2026 to 2028, with samples just inside, on and just
+outside half an interval; `time.rs`:
 `civil_dates_round_trip_and_years_go_back_calendar_years`.
 
 API without a database (`api/tests/test_estimation_presets.py`):
@@ -237,9 +241,13 @@ API with the database (`api/tests/db/test_corrections_api.py`):
   inverse of `years_before`). A gap with no reference anywhere near it (the 6 000 001-second
   gap of spec 034's test) is counted without being walked. A 29 February ahead of `t` looks
   at 28 February `k` years earlier, and every usable sample of that 28 February reaches its
-  own hour of the 29th: the skip takes the first such sample whose hour is not wholly before
-  `t` (`leap_reach`), whether or not a sample lies at or after the search time. A leap day
-  reachable through any sample of that 28 February is therefore filled, not skipped over.
+  own hour of the 29th: the skip takes the first usable sample from half an interval before
+  28 February 00:00 on (`leap_reach`), whether or not a sample lies at or after the search
+  time. A sample within half an interval before 28 February 00:00 reaches 29 February 00:00,
+  because the reference of 29 February 00:00 is 28 February 00:00; without that, a series
+  with early-stamped or jittered samples skipped the midnight of the 29th depending on where
+  the window started. A leap day reachable through any sample at or within half an interval
+  before 28 February is therefore filled, not skipped over.
 - `MAX_ADDED` counts the samples an operation adds, not the rows of its patch: `Patch.added`
   sums the timestamps a fill adds (the interior and tail of `fill`, the lead of
   `impute.zero`), so a window of many existing samples is not refused for the one timestamp

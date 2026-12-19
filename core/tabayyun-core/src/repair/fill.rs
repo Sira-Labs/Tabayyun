@@ -287,18 +287,26 @@ pub(super) fn zero(raw: &SeriesFrame, lo: usize, hi: usize, window: Window) -> R
     Ok(patch)
 }
 
-/// The first time a reference `years` earlier can be a 29 February: for a sample on
-/// 28 February, half an interval before 29 February `years` later when that year has one
-/// (`years_before` maps 29 February to 28 February in a year without one); None otherwise.
+/// The first time a 29 February `years` later can be filled by a sample: for a sample on
+/// 28 February, half an interval before its own time of day on the 29th (`years_before`
+/// maps 29 February to 28 February in a year without one). A sample within half an interval
+/// before 28 February 00:00 reaches 29 February 00:00, and one within half an interval after
+/// 1 March 00:00 the last time of the 29th. None when the target year has no 29 February or
+/// the sample lies outside that window around 28 February.
 fn leap_reach(sample: i64, years: u32, half: i64) -> Option<i64> {
-    let (year, month, day) = civil_from_days(sample.div_euclid(NS_PER_DAY));
+    let (year, _, _) = civil_from_days(sample.div_euclid(NS_PER_DAY));
     let target = year.checked_add(i64::from(years))?;
-    if month != 2 || day != 28 || !is_leap_year(target) {
+    let day28 = i128::from(days_from_civil(year, 2, 28)) * i128::from(NS_PER_DAY);
+    let offset = i128::from(sample) - day28;
+    if !is_leap_year(target)
+        || offset < -i128::from(half)
+        || offset >= i128::from(NS_PER_DAY) + i128::from(half)
+    {
         return None;
     }
     let leaps = i128::from(days_from_civil(target, 2, 29)) * i128::from(NS_PER_DAY);
-    let tod = sample.rem_euclid(NS_PER_DAY).saturating_sub(half);
-    i64::try_from(leaps + i128::from(tod)).ok()
+    let reach = leaps + (offset - i128::from(half)).max(0);
+    i64::try_from(reach).ok()
 }
 
 /// The 29 February on or after `t`: its year and the instant of its midnight.
@@ -355,23 +363,22 @@ pub(super) fn previous_year(
                     known.ts.get(at).and_then(|&sample| years_after(sample.saturating_sub(half), k));
                 // A 29 February ahead of `t` looks at 28 February `k` years earlier. Every
                 // sample of that 28 February reaches its own hour of the 29th, so the first
-                // one whose hour is not wholly before `t` gives the first time the 29th can
-                // be filled for this `k` (years_before is not monotone across the leap).
-                if let Some((leap, day)) = next_leap {
+                // one gives the first time the 29th can be filled for this `k`
+                // (years_before is not monotone across the leap). A sample within half an
+                // interval before 28 February 00:00 reaches 29 February 00:00, so the
+                // search starts half an interval before the day, not at it.
+                if let Some((leap, _)) = next_leap {
                     if let Some(reference) = leap.checked_sub(i64::from(k)) {
                         if !is_leap_year(reference) {
                             let day28 =
                                 i128::from(days_from_civil(reference, 2, 28)) * i128::from(NS_PER_DAY);
                             if let Ok(day28) = i64::try_from(day28) {
-                                let span = day.saturating_sub(day28);
-                                let first = t.saturating_sub(span).saturating_sub(half).max(day28);
+                                let first = day28.saturating_sub(half);
                                 let i = known.ts.partition_point(|&u| u < first);
                                 if let Some(&sample) = known.ts.get(i) {
-                                    if sample < day28.saturating_add(NS_PER_DAY) {
-                                        if let Some(r) = leap_reach(sample, k, half) {
-                                            let r = r.max(t);
-                                            reach = Some(reach.map_or(r, |x| x.min(r)));
-                                        }
+                                    if let Some(r) = leap_reach(sample, k, half) {
+                                        let r = r.max(t);
+                                        reach = Some(reach.map_or(r, |x| x.min(r)));
                                     }
                                 }
                             }
