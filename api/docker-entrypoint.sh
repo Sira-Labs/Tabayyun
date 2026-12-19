@@ -19,7 +19,10 @@ fi
 case "$role" in
   api)
     python -m tabayyun.db.migrate upgrade head
-    exec uvicorn tabayyun.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips "*"
+    # No access log of uvicorn's: the api writes one line per request itself, with the request
+    # id and without a share link's token (spec 055).
+    exec uvicorn tabayyun.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips "*" \
+      --no-access-log
     ;;
   worker)
     exec python -m tabayyun.jobs

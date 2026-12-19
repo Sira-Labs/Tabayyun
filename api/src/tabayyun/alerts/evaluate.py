@@ -15,16 +15,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tabayyun.alerts.matching import ScoreValues, finding_matches, score_crossing
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import AlertNotification, AlertRule, Finding, Run, Score, Series
+from tabayyun.logs import JOB_TRACE
 
 log = structlog.get_logger()
 
 # Matches a notification keeps as they are told; the rest is only counted.
 MAX_ITEMS = 50
-# A job for the worker, to run at `scheduled_at`.
+# A job for the worker, to run at `scheduled_at`. The queueing lock names the request (or the
+# job of a request) that defers it, as in `services.runs.DEFER_JOB_SQL`.
 DEFER_AT_SQL = text(
-    "SELECT procrastinate_defer_jobs_v1(ARRAY[ROW(:queue, :task, 0, NULL, NULL, CAST(:args AS jsonb), "
+    "SELECT procrastinate_defer_jobs_v1(ARRAY[ROW(:queue, :task, 0, NULL, :trace, CAST(:args AS jsonb), "
     "CAST(:scheduled_at AS timestamptz))::procrastinate_job_to_defer_v1])"
-)
+).bindparams(JOB_TRACE)
 
 
 async def defer_job(

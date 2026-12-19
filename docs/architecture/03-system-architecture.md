@@ -239,7 +239,13 @@ flowchart LR
 ## Cross-cutting
 
 - **Observability:** OpenTelemetry traces/metrics in both languages; Prometheus endpoint;
-  structured JSON logs without PII; per-run metrics (series/sec, cache hit ratio).
+  structured JSON logs without PII; per-run metrics (series/sec, cache hit ratio). Built so
+  far (spec 055): the logs. The api and the worker write one JSON object per line to stdout
+  (`TABAYYUN_LOG_FORMAT`, `json` in prod), with a UTC stamp, the service and the id of the
+  request, which the api takes from `X-Request-ID` or makes, returns on every answer and
+  hands to the jobs the request queues; shipping the lines is the container runtime's.
+  Sign-ins, sign-outs, ended sessions and refused access are audit events. Traces, metrics
+  and the Prometheus endpoint are not built.
 - **Configuration:** environment variables and mounted secret files only; `.env.example`
   documents every variable; startup validates config and refuses to run with defaults for
   secrets.

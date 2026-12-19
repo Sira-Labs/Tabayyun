@@ -24,6 +24,23 @@ All notable changes to this project are documented here. The format follows
   `substitution: {"preset": "aemo", "codes": [...]}` with the codes of the steps that wrote
   samples. Migration 0030 adds `corrections.substitution`. The corrections form does not
   offer presets or the new methods yet.
+- **Structured logs (spec 055):** the api, the worker and the migration step write one line
+  per event on stdout with the same keys (`timestamp` in UTC, `level`, `event`, `logger`,
+  `service`, `commit`, `request_id` or `job_id`); `TABAYYUN_LOG_FORMAT=json` (the default in
+  `prod`) makes each line one JSON object, uvicorn's, Procrastinate's and Alembic's lines
+  included. `TABAYYUN_LOG_LEVEL` sets the level and is now read: `debug`, `info`, `warning`
+  or `error` in any case (`notset`, `warn`, `critical` and `fatal` are taken as the nearest of the four);
+  any other value stops the api, the worker and the migration at start.
+- Every response carries `X-Request-ID` (a well-formed id of the client is kept, anything
+  else replaced); the id is on every log line of the request and of the jobs it queued, and
+  in the body of a 500. The web shows it with a server error.
+- The audit log records sign-ins, sign-outs, ended sessions with the reason, failed sign-ins
+  and refused requests of a signed-in user (`auth.signed_in`, `auth.signed_out`,
+  `auth.session_revoked`, `auth.sign_in_failed`, `auth.refused`; a refusal at most once per
+  user, route, method and minute). The audit page filters by them.
+- The Keycloak realm template keeps user and admin events for 90 days; `deploy/README.md`
+  ("Logs") and `deploy/caprover.md` say how to collect the lines. A realm imported from the
+  earlier template needs the events switched on by hand (`deploy/caprover.md`, 4a step 9).
 - **Install paths (spec 053):** a draft Helm chart for Kubernetes (`deploy/helm/tabayyun/`: api,
   worker, optional plugin worker, web, the pinned TimescaleDB image as a StatefulSet or an
   external database, optional Ingress; reads an existing Secret and creates none), an air-gap

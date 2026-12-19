@@ -169,14 +169,38 @@ the browser (the CSP allows `'self'` only).
 
 | What | Where it goes | Holds |
 |---|---|---|
-| Application log of the api and the worker (structlog, event name plus fields) | The container's standard output; the host or CapRover keeps it | Ids of users, orgs, runs and sources; addresses on rate-limit lines; reasons of refused sign-ins; never tokens, passwords or credentials |
-| Access log of the api (uvicorn) | The same | Method, path (a share link's token replaced), status |
+| Application log of the api and the worker (spec 055: one JSON object per line in prod, with a UTC `timestamp`, `level`, `event`, `logger`, `service`, the build's `commit` and the `request_id` or `job_id` the line belongs to; the lines of uvicorn, Procrastinate, Alembic and `warnings` in the same form) | The container's standard output; the host or CapRover keeps it, and the operator's log driver ships it (`deploy/README.md`, "Logs") | Ids of users, orgs, runs and sources; addresses on rate-limit lines; reasons of refused sign-ins; never tokens, passwords, cookies, headers, query strings or credentials |
+| Access line of the api (`http.request`, written by the api; uvicorn's own access log is off) | The same | Method, path (a share link's token replaced, no query string), status, duration, the request id, the user id of a signed-in request |
 | Access log of the edge | The edge container; CapRover's nginx on CapRover | Paths as requested: **a share link's token is in it** (R6) |
-| `audit_events` | Postgres, append-only for the app login | Who (user, address, agent) changed which membership, role, team, workspace, invitation, source, credential, suite, alert rule, report, share or publish target, and every view of a share link |
-| Keycloak's events | Keycloak; off in the realm template (G7) | Sign-ins and their failures |
+| `audit_events` | Postgres, append-only for the app login | Who (user, address, agent) changed which membership, role, team, workspace, invitation, source, credential, suite, alert rule, report, share or publish target, every view of a share link, and since spec 055 who signed in and out, whose session was ended and why, which sign-ins failed and which requests of a signed-in user were refused |
+| Keycloak's events | Keycloak; on in the realm template since spec 055 (user and admin events, 90 days). A realm imported from an earlier file needs them set by hand (`deploy/caprover.md`, 4a step 9) | Sign-ins and their failures, changes in the admin console without the changed representation |
 
-Log lines are not JSON, carry no request id and no explicit time zone, and nothing is
-shipped off the host (G4, G5).
+Nothing is shipped off the host by Tabayyun itself, no install has a log driver or a
+retention set (G4), and there are no traces (G5).
+
+### Security events
+
+The events an investigation looks for, in one list (spec 055). "Audit" is a row of
+`audit_events` with actor, address and agent; "log" is a line of the application log with
+the request's id. Every request is also one `http.request` line with its status.
+
+| Event | Where | When |
+|---|---|---|
+| `auth.signed_in` | audit, log (`auth.login`) | A sign-in ended in a session: the user and the method |
+| `auth.signed_out` | audit, log (`auth.logout`) | The user signed out of this browser |
+| `auth.session_revoked` | audit, log | Sessions were ended otherwise: `device`, `others` (the user, from another browser), `replaced` (a new sign-in in the same browser), `backchannel` (the identity provider), `user_disabled`, `member_removed` (an admin); who ended them and how many |
+| `auth.sign_in_failed` | audit, log (`auth.rejected`) | A sign-in did not end in a session: `login_expired`, `login_cancelled`, `idp_error`, `idp_unavailable`, `invalid_token`, `passkey_required`, `account_disabled` |
+| `auth.refused` | audit (at most one per user, route, method and minute), log (every one) | A 403 for a signed-in caller: the route, the method, what was required |
+| `auth.rejected` with `csrf_header`, `csrf_origin`, `invalid_logout_token` | log | An unsafe request without the CSRF header or from a foreign origin; a back-channel logout token that does not verify |
+| `rate.limited`, `rate.unavailable`, `rate.disabled` | log | A request over its limit; the counter could not be written; limits switched off in prod |
+| `request.too_large` | log | A body over its route's limit |
+| `share.refused`; `share.viewed` | log; audit | A link that is expired, revoked, switched off or has a wrong password; a link opened (without an actor) |
+| `db.rls_violation`, `db.rls_bypassed` | log, at `error` | A write outside the request's org; a database login that bypasses row-level security |
+| `auth.idp_unavailable`, `mail.failed`, `run.crashed`, an unhandled error (`Exception in ASGI application`) | log | A control or a dependency failed; the traceback is the line's `exception` field |
+| Membership, role, team, workspace, invitation, source, credential, suite, alert, report, share and publish changes | audit | Every change, in its transaction |
+
+A 404 is not a security event of its own: it is also the answer for another tenant's rows
+and for a mistyped id, and is found as the request's access line with its user id.
 
 ## STRIDE per component
 
@@ -209,7 +233,7 @@ Evidence paths are under `api/src/tabayyun/` or `api/tests/` unless they start e
 | S: sign-in as somebody else | OIDC code flow with PKCE, `state`, `nonce`; signature, issuer, audience and a verified email checked (`auth/oidc.py`, `tests/auth/test_oidc.py`, `tests/db/test_auth_flow.py`) | Accounts are linked by verified email across Google and GitHub; ordinary users have no enforced second factor | Accepted (G15); G2 |
 | S: session fixation or reuse | A new random token per sign-in, the browser's previous session revoked, idle and absolute expiry, revocation on the server | 30 days absolute lifetime | G10 |
 | T: a member changes what their role does not allow | One `authorize()` path with deny by default; row-level security below it (`authz/policy.py`, `tests/db/test_rls.py`) | A route that forgets its dependency: caught for every route with a path id (`test_every_route_with_a_path_id_is_covered`), not for a route without one | Pen test |
-| R: a change cannot be traced | `audit_events` for membership, role, share, credential, source, suite, report and publish changes, append-only | Sign-ins and refused requests are log lines only; logs are not shipped | G7, G4 |
+| R: a change cannot be traced | `audit_events` for membership, role, share, credential, source, suite, report and publish changes, and since spec 055 for sign-ins, sign-outs, ended sessions, failed sign-ins and refused requests, append-only; every log line names its request | Logs are not shipped and the audit log has no export; a refusal is one audit event per user, route and minute (every one is a log line) | G4 |
 | I: another tenant's data | `org_id` on every tenant table with a policy; the app login cannot bypass it, and prod refuses a login that can (`tests/db/test_app_role.py`); other orgs get 404 on every route (`tests/db/test_rls.py`) | A bug inside a `SECURITY DEFINER` function, which runs as the owner outside row-level security: about fifteen `tabayyun_*` functions (login, invitations, the share lookup, the jobs that claim work across orgs). The share lookup is tested to return ids only (`tests/db/test_shares.py::test_the_functions_tell_nothing_but_the_share_and_its_org`); the others were not reviewed one by one in this pass | Pen test |
 | I: internals in errors or docs | A fixed text for unhandled errors; no docs or schema in prod; `/healthz` and `/api/version` show the queue depth and the commit on purpose | Version disclosure helps an attacker pick an exploit | Accepted |
 | D: expensive requests | Body limit, row caps per request (`settings.py`), a cap on live streams, pagination caps | A tenant can queue many runs; a dataset run's memory grows with the dataset | G6; open in `TASKS.md` |
@@ -306,7 +330,7 @@ read first.
 | Id | Risk | Why it is left | Follow-up |
 |---|---|---|---|
 | R1 | An account is taken over through a phished or reused Google or GitHub sign-in, because no second factor is enforced for ordinary users | Enforcement per org comes with enterprise SSO | G2 |
-| R2 | An incident cannot be reconstructed: sign-ins and refused requests are in container logs without request ids, and nothing leaves the host | The observability pass is its own story | G4, G5, G7 |
+| R2 | An incident cannot be reconstructed once the host is lost or its logs are rotated away: the lines are structured and joined by request id, and sign-ins are in the audit log (spec 055), but nothing leaves the host and no retention is set | Shipping and retention are per install and not decided; the audit export is its own story | G4 |
 | R3 | Data is lost for good: no backups yet | Being built with the production server | G8 |
 | R4 | One tenant slows the install for all: runs, uploads and exports have no per-tenant limit | Planned with quotas | G6 |
 | R5 | A flaw nobody on the project sees: no outside test yet; a change reaches staging without a person reading the diff | Owner decision on the pen test; production stays behind the owner's approval | G16 |

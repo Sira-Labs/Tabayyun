@@ -13,11 +13,15 @@ from typing import Any
 
 import structlog
 from fastapi import Depends, FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import DBAPIError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from tabayyun import __version__
+from tabayyun import __version__, logs
 from tabayyun.auth import CsrfMiddleware, OidcClient, build_oidc
+from tabayyun.auth import events as auth_events
+from tabayyun.auth.deps import caller_of
 from tabayyun.authz import get_principal
 from tabayyun.body_limit import BodyLimitMiddleware
 from tabayyun.connectors import NetPolicy
@@ -25,12 +29,19 @@ from tabayyun.db import DB_OK, check_db, guard_schema, make_engine, make_session
 from tabayyun.db.roles import check_login, is_rls_violation
 from tabayyun.events.broker import Broker
 from tabayyun.events.listener import Listener
-from tabayyun.headers import SecurityHeadersMiddleware, loggable_path, redact_access_log, server_error
+from tabayyun.headers import (
+    SecurityHeadersMiddleware,
+    internal_error,
+    loggable_path,
+    redact_access_log,
+    server_error,
+)
 from tabayyun.jobs import libpq_conninfo
 from tabayyun.jobs.names import WORKER_APPLICATION_NAME
 from tabayyun.limits import RateLimitedError
 from tabayyun.limits import response_for as rate_limited_response
 from tabayyun.plugins.registry import Registry as PluginRegistry
+from tabayyun.request_log import RequestLogMiddleware
 from tabayyun.routers import (
     admin,
     alerts,
@@ -58,6 +69,7 @@ from tabayyun.routers import (
     workspaces,
 )
 from tabayyun.secrets import Keyring
+from tabayyun.services import rate_limits
 from tabayyun.services import runs as runs_service
 from tabayyun.services.admin.errors import AdminError
 from tabayyun.services.cache import RunCache
@@ -74,9 +86,15 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     `oidc` replaces the client built from the settings (tests serve a fake IdP through it).
     """
     settings = settings or get_settings()
+    # First, so that what the checks below say is written in the configured format (spec 055).
+    logs.configure(
+        service="api", fmt=settings.resolved_log_format, level=settings.log_level, commit=settings.commit
+    )
     settings.require_secrets_in_prod()
     oidc = oidc or build_oidc(settings)
-    # The link door of a share has its token in the path (spec 040): not in the access log.
+    # The link door of a share has its token in the path (spec 040). The api writes its own
+    # line per request and drops uvicorn's access log (spec 055); a server that logs its
+    # access lines elsewhere still gets them without the token.
     redact_access_log()
     # Lazy: no connection is opened until the first request or the startup guard.
     engine = make_engine(settings)
@@ -131,6 +149,8 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     app.add_middleware(BodyLimitMiddleware)
     # Added last, so it is outermost and also covers the refusals of the two above (spec 015).
     app.add_middleware(SecurityHeadersMiddleware)
+    # Outermost of all: the request id is bound before anything logs, and is on every answer.
+    app.add_middleware(RequestLogMiddleware)
     app.include_router(auth.router)
     # The link door of a share (spec 040, ADR-0020) is read without login: it is outside the
     # signed-in routers below, depends on no principal, and its token opens no other route.
@@ -192,9 +212,47 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
             content["errors"] = exc.errors
         return JSONResponse(status_code=exc.status, content=content)
 
+    async def record_refusal(request: Request, reason: str, required: str | None) -> None:
+        """A 403 for a signed-in caller is an audit event, `auth.refused` (spec 055), at most
+        one per user, route and minute; always a log line. A 403 of nobody (the CSRF guard,
+        a request without a session) is not: there is no one to name."""
+        caller = await caller_of(request)
+        if caller is None:
+            return
+        user_id, org_id = caller
+        clock = getattr(request.app.state, "clock", rate_limits.utc_now)
+        written = await auth_events.refused(
+            app.state.session_factory,
+            request,
+            user_id,
+            org_id,
+            reason=reason,
+            required=required,
+            now=clock(),
+        )
+        log.info(
+            "auth.refused",
+            user_id=str(user_id),
+            method=request.method,
+            path=loggable_path(request.url.path),
+            reason=reason,
+            required=required,
+            audited=written,
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
+        """FastAPI's own answer to an `HTTPException`; a 403 is recorded first. A 404 is not:
+        it is also the answer for another tenant's rows, and would record every mistyped id."""
+        if exc.status_code == 403:
+            await record_refusal(request, str(exc.detail), getattr(exc, "required", None))
+        return await http_exception_handler(request, exc)
+
     @app.exception_handler(AdminError)
     async def admin_refused(request: Request, exc: AdminError) -> JSONResponse:
         """A refused admin request answers its status with its code; the transaction rolled back."""
+        if exc.status == 403:
+            await record_refusal(request, exc.code, getattr(exc, "required", None))
         return JSONResponse(status_code=exc.status, content={"detail": exc.code})
 
     @app.exception_handler(DBAPIError)
@@ -205,7 +263,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
             raise exc
         path = loggable_path(request.url.path)
         log.error("db.rls_violation", method=request.method, path=path, error=str(exc.orig))
-        return JSONResponse(status_code=500, content={"detail": "internal error"})
+        return internal_error("internal error")
 
     @app.get("/healthz", tags=["ops"])
     async def healthz() -> dict[str, Any]:

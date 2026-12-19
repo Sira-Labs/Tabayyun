@@ -106,7 +106,9 @@ async def test_rls_violation_is_logged_and_answers_500(settings, fresh_schema):
                 transport=ASGITransport(app=app), base_url="http://test", headers={"X-Tabayyun-Request": "1"}
             ) as c:
                 r = await c.post("/_test/foreign-team")
-        assert r.status_code == 500 and r.json() == {"detail": "internal error"}
+        # Spec 055: the answer names the id of the request, and nothing else of the error.
+        request_id = r.headers["x-request-id"]
+        assert r.status_code == 500 and r.json() == {"detail": "internal error", "request_id": request_id}
         assert [e["path"] for e in logs if e["event"] == "db.rls_violation"] == ["/_test/foreign-team"]
     finally:
         await app.state.engine.dispose()

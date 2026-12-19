@@ -50,6 +50,7 @@ from tabayyun.connectors import (
 from tabayyun.connectors.plan import Call, Pacer, plan_calls, settled_end
 from tabayyun.db.models import Series, Source, SourceFetch
 from tabayyun.jobs.names import CHECK_SOURCE_TASK, FETCH_QUEUE, FETCH_WINDOW_TASK, INGEST_SOURCE_TASK
+from tabayyun.logs import JOB_TRACE
 from tabayyun.services import coverage as coverage_service
 from tabayyun.services import source_metadata
 from tabayyun.services.admin import audit
@@ -73,10 +74,11 @@ DATA_TRIGGERS = (*WINDOW_TRIGGERS, "ingest")
 TASK_TRIGGERS = ("check", "search", "metadata")
 
 # Procrastinate's defer function with a lock: one fetch per source runs at a time.
+# The queueing lock names the deferring request, as in `services.runs.DEFER_JOB_SQL`.
 DEFER_LOCKED_SQL = text(
-    "SELECT procrastinate_defer_jobs_v1(ARRAY[ROW(:queue, :task, 0, :lock, NULL, CAST(:args AS jsonb), NULL)"
-    "::procrastinate_job_to_defer_v1])"
-)
+    "SELECT procrastinate_defer_jobs_v1(ARRAY[ROW("
+    ":queue, :task, 0, :lock, :trace, CAST(:args AS jsonb), NULL)::procrastinate_job_to_defer_v1])"
+).bindparams(JOB_TRACE)
 CLAIM_DUE_SQL = text("SELECT source_id, org_id, workspace_id FROM tabayyun_claim_due_sources(:now, :types)")
 PRUNE_SQL = text("SELECT tabayyun_prune_source_fetches(:before)")
 
