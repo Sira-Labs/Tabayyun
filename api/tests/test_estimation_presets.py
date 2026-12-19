@@ -112,7 +112,7 @@ def test_a_proposal_names_a_preset_or_a_method_not_both():
     method, params = corrections._resolve(None, {}, "aemo")
     assert method == "impute.precedence"
     assert params == {"steps": steps_of("aemo")}
-    assert method, params == corrections._resolve("mask", {"keep": "last"}, None)
+    assert corrections._resolve("mask", {"keep": "last"}, None) == ("mask", {"keep": "last"})
     assert corrections._resolve("mask", {}, None) == ("mask", {})
 
 

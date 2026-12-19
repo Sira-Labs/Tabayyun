@@ -718,6 +718,12 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         0030 adds `corrections.substitution` (jsonb, null).
       - Open: the corrections form (spec 037) still offers its seven methods and shows no
         preset or code (follow-up below); the DB test ran in CI only, as always.
+      - Review of #168 (Fable 5.2, GLM-5.4): `impute.zero`'s lead timestamps are counted before
+        they are allocated (a window far before the first sample is refused at `MAX_ADDED` at
+        once), and a window that ends before the frame's first sample is filled to its own
+        bounds on the first sample's rhythm; the preset test's always-true assertion and the
+        `bool` in `to_dict`'s `_ns` conversion are fixed. Open should-fix: `previous_year`'s
+        jump-ahead can step past 29 February and skip fillable timestamps.
 - [ ] **Estimation in the corrections form** (from spec 057): the form offers the preset
       select with its steps and codes, the two new methods (`impute.zero`,
       `impute.previous_year`) with their fields, and shows `substitution` on the correction

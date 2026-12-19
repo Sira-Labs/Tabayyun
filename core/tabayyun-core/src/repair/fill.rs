@@ -240,43 +240,47 @@ pub(super) fn like_day(
 /// The holes and missing timestamps of the window become zero. It needs no sample before or
 /// after the window: missing timestamps from the window's start to the first sample the frame
 /// has and from its last sample to the window's end are zero too, on that sample's rhythm
-/// (no interval: holes only).
+/// (no interval: holes only). A window that ends before the frame's first sample is filled to
+/// its own bounds: its timestamps continue the first sample's rhythm back from below it.
 pub(super) fn zero(raw: &SeriesFrame, lo: usize, hi: usize, window: Window) -> Result<Patch> {
     let grid = interval(raw);
     let tail = grid.map(|g| window.end.saturating_add(g));
     let mut patch = fill(raw, lo, hi, window, grid, |_| Some(0.0), Some, tail)?;
-    if let Some(grid) = grid {
+    if let (Some(grid), Some(&first)) = (grid, raw.ts.first()) {
         if lo == 0 {
-            if let Some(&first) = raw.ts.first() {
-                // The timestamps before the frame's first sample that lie inside the window,
-                // on its rhythm: zero needs no sample before them to know what is missing.
-                let grid = i128::from(grid);
-                let (low, high) = (i128::from(window.start), i128::from(window.end));
-                let mut lead = Vec::new();
-                let mut t = i128::from(first) - grid;
-                while t >= low && t < high {
-                    lead.push(t as i64);
-                    t -= grid;
+            // The timestamps before the frame's first sample that lie inside the window, on
+            // its rhythm: zero needs no sample before them to know what is missing. The count
+            // is known before anything is allocated: a window that reaches far back is
+            // refused at once, not walked.
+            let grid = i128::from(grid);
+            let (low, high) = (i128::from(window.start), i128::from(window.end));
+            let mut t = i128::from(first) - grid;
+            if t >= high {
+                // The first sample is at or after the window's end: start at the last grid
+                // point below the end on the first sample's rhythm.
+                let steps = (t - high) / grid + 1;
+                t -= steps * grid;
+            }
+            if t >= low {
+                let n = usize::try_from((t - low) / grid + 1).unwrap_or(usize::MAX);
+                if patch.ts.len().saturating_add(n) > MAX_ADDED {
+                    return Err(invalid(format!("the operation would add more than {MAX_ADDED} samples")));
                 }
-                if !lead.is_empty() {
-                    lead.reverse();
-                    if patch.ts.len() + lead.len() > MAX_ADDED {
-                        return Err(invalid(format!(
-                            "the operation would add more than {MAX_ADDED} samples"
-                        )));
-                    }
-                    let lead_len = lead.len();
-                    let mut joined = Patch {
-                        ts: lead,
-                        values: vec![0.0; lead_len],
-                        quality: vec![Quality::Estimated; lead_len],
-                        unrepaired: patch.unrepaired,
-                    };
-                    joined.ts.extend_from_slice(&patch.ts);
-                    joined.values.extend_from_slice(&patch.values);
-                    joined.quality.extend_from_slice(&patch.quality);
-                    patch = joined;
+                let mut at = t - (n as i128 - 1) * grid;
+                let mut joined = Patch {
+                    ts: Vec::with_capacity(n),
+                    values: vec![0.0; n],
+                    quality: vec![Quality::Estimated; n],
+                    unrepaired: patch.unrepaired,
+                };
+                for _ in 0..n {
+                    joined.ts.push(at as i64);
+                    at += grid;
                 }
+                joined.ts.extend_from_slice(&patch.ts);
+                joined.values.extend_from_slice(&patch.values);
+                joined.quality.extend_from_slice(&patch.quality);
+                patch = joined;
             }
         }
     }
