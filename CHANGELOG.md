@@ -7,6 +7,26 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Repair flows (spec 059, ADR-0010):** a workspace defines a scheduled pipeline of 1 to 8
+  repair steps over a dataset — the core's operations in order (filter: `mask`, `clamp`,
+  `dedupe`, `transform.affine`; impute: `impute.*` including precedence; align:
+  `align.resample`) and an optional last `publish` step naming publish targets — triggered by
+  a cron schedule, on request or after a successful run of a suite, under an approval policy
+  `auto` (the flow approves and publishes what it computed) or `editor` (an editor decides;
+  one repair step per `editor` flow, a pipeline of several steps runs with `auto`).
+  `/api/repair-flows` with run history and `.../{id}/run`; migration 0031 adds `repair_flows`,
+  `repair_flow_runs` and the claim function. An unexpected error in one series stays on its
+  summary entry and the other series still run; a flow that cannot be queued does not stop
+  the other due flows of that tick.
+- **Estimation methods and substitution codes (spec 057):** `impute.zero`,
+  `impute.previous_year` and `impute.precedence` in the core's repair module; the precedence
+  tries imputing operations in order, each filling what the earlier ones left and none
+  building on what an earlier one wrote. `GET /api/corrections/presets` lists the estimation
+  presets `ubp` and `aemo` (AEMO's substitution types 17, 14, 15, 51 and 19 in their
+  published order); a correction proposed with `preset` stores the precedence and carries
+  `substitution: {"preset": "aemo", "codes": [...]}` with the codes of the steps that wrote
+  samples. Migration 0030 adds `corrections.substitution`. The corrections form does not
+  offer presets or the new methods yet.
 - **Structured logs (spec 055):** the api, the worker and the migration step write one line
   per event on stdout with the same keys (`timestamp` in UTC, `level`, `event`, `logger`,
   `service`, `commit`, `request_id` or `job_id`); `TABAYYUN_LOG_FORMAT=json` (the default in
