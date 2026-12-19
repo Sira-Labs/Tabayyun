@@ -6,7 +6,7 @@ use crate::error::Result;
 use crate::finding::Window;
 use crate::frame::SeriesFrame;
 use crate::quality::Quality;
-use crate::time::{years_before, NS_PER_DAY};
+use crate::time::{years_after, years_before, NS_PER_DAY};
 
 /// The usable samples of a frame, in time order: what an estimate may build on.
 pub(super) struct Usable {
@@ -55,12 +55,14 @@ fn interval(raw: &SeriesFrame) -> Option<i64> {
 /// A timestamp is missing where two neighbouring samples are more than one and a half
 /// intervals apart; the missing ones continue the earlier sample's rhythm. The neighbours
 /// may lie outside the window, but nothing is added before the first sample of the frame or
-/// after its last.
+/// after its last — except up to the `tail` time, for an operation that needs no sample
+/// after the window to fill what lies inside it (`impute.zero`).
 ///
 /// `hope` answers, for a time inside a gap, with the first time from there on at which
 /// `estimate` can succeed, or `None` when it cannot anywhere in the rest of the gap. The
 /// missing timestamps before that time are counted as unrepaired without being visited, so
 /// a gap of years costs only what can be filled in it.
+#[allow(clippy::too_many_arguments)]
 fn fill(
     raw: &SeriesFrame,
     lo: usize,
@@ -69,6 +71,7 @@ fn fill(
     grid: Option<i64>,
     estimate: impl Fn(i64) -> Option<f64>,
     hope: impl Fn(i64) -> Option<i64>,
+    tail: Option<i64>,
 ) -> Result<Patch> {
     let mut patch = Patch::default();
     let mut added = 0usize;
@@ -130,7 +133,8 @@ fn fill(
         }
         previous = Some(raw.ts[i]);
     }
-    if let (Some(p), Some(&next)) = (previous, raw.ts.get(hi)) {
+    let next = raw.ts.get(hi).copied().or(tail);
+    if let (Some(p), Some(next)) = (previous, next) {
         bridge(&mut patch, p, next)?;
     }
     Ok(patch)
@@ -152,7 +156,7 @@ fn mean_of(found: &[f64]) -> Option<f64> {
 /// every hole of the frame inside the window and every timestamp a grid implies between two
 /// samples that the frame does not have.
 pub(super) fn unrepaired_left(raw: &SeriesFrame, lo: usize, hi: usize, window: Window) -> Result<usize> {
-    Ok(fill(raw, lo, hi, window, interval(raw), |_| None, |_| None)?.unrepaired)
+    Ok(fill(raw, lo, hi, window, interval(raw), |_| None, |_| None, None)?.unrepaired)
 }
 
 pub(super) fn linear(
@@ -184,7 +188,7 @@ pub(super) fn linear(
     // either every missing timestamp of the gap can be estimated, or none. `estimate` gives
     // a value whenever `around` does, so `hope` promises nothing it cannot keep.
     let hope = |t: i64| around(t).map(|_| t);
-    fill(raw, lo, hi, window, interval(raw), estimate, hope)
+    fill(raw, lo, hi, window, interval(raw), estimate, hope, None)
 }
 
 pub(super) fn like_day(
@@ -230,20 +234,63 @@ pub(super) fn like_day(
             .min()
             .and_then(|at| i64::try_from(at).ok())
     };
-    fill(raw, lo, hi, window, Some(grid), estimate, hope)
+    fill(raw, lo, hi, window, Some(grid), estimate, hope, None)
 }
 
-/// The holes and missing timestamps of the window become zero. No interval: holes only.
+/// The holes and missing timestamps of the window become zero. It needs no sample before or
+/// after the window: missing timestamps from the window's start to the first sample the frame
+/// has and from its last sample to the window's end are zero too, on that sample's rhythm
+/// (no interval: holes only).
 pub(super) fn zero(raw: &SeriesFrame, lo: usize, hi: usize, window: Window) -> Result<Patch> {
-    fill(raw, lo, hi, window, interval(raw), |_| Some(0.0), Some)
+    let grid = interval(raw);
+    let tail = grid.map(|g| window.end.saturating_add(g));
+    let mut patch = fill(raw, lo, hi, window, grid, |_| Some(0.0), Some, tail)?;
+    if let Some(grid) = grid {
+        if lo == 0 {
+            if let Some(&first) = raw.ts.first() {
+                // The timestamps before the frame's first sample that lie inside the window,
+                // on its rhythm: zero needs no sample before them to know what is missing.
+                let grid = i128::from(grid);
+                let (low, high) = (i128::from(window.start), i128::from(window.end));
+                let mut lead = Vec::new();
+                let mut t = i128::from(first) - grid;
+                while t >= low && t < high {
+                    lead.push(t as i64);
+                    t -= grid;
+                }
+                if !lead.is_empty() {
+                    lead.reverse();
+                    if patch.ts.len() + lead.len() > MAX_ADDED {
+                        return Err(invalid(format!(
+                            "the operation would add more than {MAX_ADDED} samples"
+                        )));
+                    }
+                    let lead_len = lead.len();
+                    let mut joined = Patch {
+                        ts: lead,
+                        values: vec![0.0; lead_len],
+                        quality: vec![Quality::Estimated; lead_len],
+                        unrepaired: patch.unrepaired,
+                    };
+                    joined.ts.extend_from_slice(&patch.ts);
+                    joined.values.extend_from_slice(&patch.values);
+                    joined.quality.extend_from_slice(&patch.quality);
+                    patch = joined;
+                }
+            }
+        }
+    }
+    Ok(patch)
 }
 
 /// The holes and missing timestamps of the window get the usable sample at the same time of
 /// day on the same date one to `years` calendar years earlier (29 February becomes 28
 /// February in a year without one), or the mean of the years that have one.
 ///
-/// There is no jump-ahead over a gap: a calendar year is not a fixed shift, so `hope`
-/// promises only the timestamp asked about and the gap is walked at the grid's pace.
+/// `hope` skips the timestamps of a gap that lie before any reference comes into reach: for
+/// each year, the usable sample at or after the time the year earlier of `t` looks at, and
+/// the same date that many years later than half an interval before that sample. A gap with
+/// no reference anywhere near it is counted without being walked.
 pub(super) fn previous_year(
     raw: &SeriesFrame,
     lo: usize,
@@ -258,12 +305,26 @@ pub(super) fn previous_year(
     let Some(grid) = interval(raw) else {
         return Err(invalid("impute.previous_year needs the series' sampling interval"));
     };
+    let years = years as u32;
     let estimate = |t: i64| {
-        let found: Vec<f64> = (1..=years as u32)
+        let found: Vec<f64> = (1..=years)
             .filter_map(|k| years_before(t, k))
             .filter_map(|at| known.near(at, grid / 2))
             .collect();
         mean_of(&found)
     };
-    fill(raw, lo, hi, window, Some(grid), estimate, Some)
+    let half = grid / 2;
+    let hope = |t: i64| -> Option<i64> {
+        (1..=years)
+            .filter_map(|k| {
+                let shifted = years_before(t, k)?;
+                let from = shifted.saturating_sub(half);
+                let sample = *known.ts.get(known.ts.partition_point(|&u| u < from))?;
+                // The first time from `t` on whose reference for this year reaches `sample`.
+                let reach = years_after(sample.saturating_sub(half), k)?;
+                Some(t.max(reach))
+            })
+            .min()
+    };
+    fill(raw, lo, hi, window, Some(grid), estimate, hope, None)
 }

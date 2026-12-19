@@ -272,6 +272,20 @@ pub fn years_before(ts: i64, years: u32) -> Option<i64> {
     i64::try_from(earlier).ok()
 }
 
+/// The same time of day `years` calendar years after `ts` (UTC); the right inverse of
+/// [`years_before`] (29 February becomes 28 February in a year without one). None when the
+/// result lies outside the range of an `i64` count of nanoseconds.
+pub fn years_after(ts: i64, years: u32) -> Option<i64> {
+    let days = ts.div_euclid(NS_PER_DAY);
+    let time_of_day = ts.rem_euclid(NS_PER_DAY);
+    let (year, month, day) = civil_from_days(days);
+    let year = year.checked_add(i64::from(years))?;
+    let day = if month == 2 && day == 29 && !is_leap_year(year) { 28 } else { day };
+    let later =
+        i128::from(days_from_civil(year, month, day)) * i128::from(NS_PER_DAY) + i128::from(time_of_day);
+    i64::try_from(later).ok()
+}
+
 /// An instant as UTC text for a summary: `2024-01-03` at midnight, else `2024-01-03 06:30Z`
 /// (seconds are dropped).
 pub fn format_utc(ns: i64) -> String {
@@ -311,6 +325,10 @@ mod tests {
         assert_eq!(format_utc(years_before(t, 4).unwrap()), "2020-02-29 06:30Z");
         let t = 1_704_067_200 * NS_PER_SEC; // 2024-01-01
         assert_eq!(format_utc(years_before(t, 1).unwrap()), "2023-01-01");
+        assert_eq!(format_utc(years_after(t, 1).unwrap()), "2025-01-01");
+        let leap = 1_709_188_200 * NS_PER_SEC; // 2024-02-29 06:30Z
+        assert_eq!(format_utc(years_after(leap, 1).unwrap()), "2025-02-28 06:30Z");
+        assert_eq!(years_before(years_after(leap, 4).unwrap(), 4), Some(leap));
         assert!(is_leap_year(2024) && !is_leap_year(2100) && is_leap_year(2000));
     }
 

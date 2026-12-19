@@ -35,10 +35,17 @@ Three operations join the seven of spec 034. In JSON the method is the tag, as t
 | `impute.previous_year` | `years`: 1 to 4, default 1 | holes and missing timestamps get the usable sample at the same time of day on the same date one to `years` calendar years earlier, within half a sampling interval; the mean when several of those years have one |
 | `impute.precedence` | `steps`: 1 to 8 imputing operations | the steps in order: each fills the holes and missing timestamps the earlier ones left |
 
-- `impute.zero` needs no interval: without one it fills the holes it finds and adds no
-  missing timestamp. `impute.previous_year` needs the sampling interval, as `impute.like_day`
-  does. 29 February becomes 28 February in a year that has no 29th (2024-02-29 looks at
+- `impute.zero` needs no interval and no reference: without an interval it fills the holes
+  it finds and adds no missing timestamp. With one it also fills the missing timestamps from
+  the window's start up to the first sample the frame has and from its last sample up to the
+  window's end, on that sample's rhythm — so a window inside a gap wider than the read
+  margin is filled to its own bounds. It never writes outside the window.
+  `impute.previous_year` needs the sampling interval, as `impute.like_day` does.
+  29 February becomes 28 February in a year that has no 29th (2024-02-29 looks at
   2023-02-28 with `years` 1 and at 2020-02-29 with `years` 4).
+- `impute.previous_year` skips a gap it has no reference for, as `impute.like_day` skips
+  ahead (spec 034): the timestamps before the next reference comes into reach are counted as
+  unrepaired without being walked, so a gap of years costs only what can be filled in it.
 - A step of `impute.precedence` is one of `impute.linear`, `impute.like_day`, `impute.zero`,
   `impute.previous_year`; anything else, an empty list, more than 8 steps or a step inside a
   step is an error. Each step's parameters are validated as when it runs alone.
@@ -130,7 +137,7 @@ correction object gains `"substitution"` beside `"params"`.
 
 ### Read margin (spec 035, behaviour 2)
 
-`impute.zero` reads one day around its window (to see the sample after it);
+`impute.zero` reads one day around its window (an anchor sample when the window holds none);
 `impute.previous_year` `years` × 366 days plus one interval; `impute.precedence` the widest
 margin of its steps. `params_in` and `params_out` convert `*_ns` keys inside `steps` too.
 
@@ -139,10 +146,12 @@ margin of its steps. `params_in` and `params_out` convert `*_ns` keys inside `st
 5. **What is estimated, and how.** Every imputing operation of this spec fills only holes
    (non-finite value or quality not usable) and missing timestamps inside its window, as
    spec 034 defines them, and writes finite values of quality `estimated`; it never removes
-   or adds samples outside the window. `impute.zero` writes `0.0`. `impute.previous_year`
-   looks at the same time of day one to `years` calendar years before in UTC, accepts a
-   usable sample within half an interval of that instant, and averages the years that have
-   one. What none of the steps could estimate stays as it was and is counted.
+   or adds samples outside the window. `impute.zero` writes `0.0` and needs no reference: it
+   fills holes and bridges between the frame's samples as `fill` does, and additionally the
+   window's grid from its start to the first sample and from the last sample to its end.
+   `impute.previous_year` looks at the same time of day one to `years` calendar years before
+   in UTC, accepts a usable sample within half an interval of that instant, and averages the
+   years that have one. What none of the steps could estimate stays as it was and is counted.
 6. **The precedence.** Steps run over the same window in order; the second fills what the
    first left, and so on. Each step sees the frame with the earlier steps' samples in it as
    *targets*, but only the frame as it came in as *references* (rule above). The lineage of
@@ -181,8 +190,10 @@ margin of its steps. `params_in` and `params_out` convert `*_ns` keys inside `st
 ## Test cases
 
 Core (`core/tabayyun-core/src/repair/tests.rs`): `impute_zero_fills_holes_and_missing_timestamps_with_zero`,
+`impute_zero_fills_the_windows_end_without_a_following_sample`,
 `impute_previous_year_takes_the_same_date_a_year_earlier`,
 `impute_previous_year_holds_a_leap_day_with_the_days_around_it`,
+`impute_previous_year_skips_a_gap_without_references`,
 `impute_precedence_applies_the_steps_in_order`,
 `a_precedence_step_never_builds_on_what_an_earlier_step_wrote`,
 `invalid_precedence_steps_are_errors`; the property tests of spec 034 (`raw_never_changes`,
@@ -204,13 +215,22 @@ API with the database (`api/tests/db/test_corrections_api.py`):
 
 ## Implementation notes
 
-- `impute.previous_year` has no jump-ahead over a gap (spec 034's `hope`): a calendar year is
-  not a fixed shift, so `hope` promises only the timestamp asked about and a gap is walked at
-  the grid's pace. What can be added is still bounded by `MAX_ADDED`; the frame that is
-  walked is the read window plus its margin.
+- `impute.previous_year` skips ahead like `impute.like_day`: for each year it takes the first
+  usable sample at or after the time the year earlier of `t` looks at, and answers with the
+  same date that many years later than half an interval before it (`years_after`, the right
+  inverse of `years_before`). A gap with no reference anywhere near it (the 6 000 001-second
+  gap of spec 034's test) is counted without being walked; a promise that a leap-day fallback
+  makes one step early only costs that timestamp's own count.
+- `fill` takes a `tail`: the time after the frame's last sample a bridge may reach. Only
+  `impute.zero` passes one (the window's end plus one interval), because it needs no sample
+  after the window to know what is missing; the other imputers keep spec 034's "nothing
+  after the frame's last sample", whose guesses would be unjustified.
+- `impute.zero` also fills the timestamps before the frame's first sample that lie inside the
+  window (only when the frame has no sample before the window): the first sample's rhythm
+  anchors them. `MAX_ADDED` bounds both the fill and that leading part.
 - Calendar arithmetic is in `time.rs` without a dependency: `civil_from_days`,
-  `days_from_civil`, `is_leap_year`, `years_before` (the last in `i128`, for the ends of the
-  timestamp range). `format_utc` now shares `civil_from_days`.
+  `days_from_civil`, `is_leap_year`, `years_before`, `years_after` (the last two in `i128`,
+  for the ends of the timestamp range). `format_utc` now shares `civil_from_days`.
 - In `repair`, the single-operation path and the steps of a precedence go through the same
   `step()`; `joined()` builds the frame of a patch and its lineage. `fill::Usable` is
   computed once from the input frame and handed to every step.

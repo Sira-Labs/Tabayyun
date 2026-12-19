@@ -202,9 +202,10 @@ def context_margin_ns(method: str, params: Mapping[str, Any], interval_ns: int |
     """How far around its window an operation looks (spec 035, behaviour 2; spec 057).
 
     `impute.linear`: `max_gap_ns`, or one day without it. `impute.like_day`: `days` reference
-    days (weeks with `same_weekday`) plus one interval. `impute.zero`: one day, to see the
-    sample after the window. `impute.previous_year`: `years` calendar years plus one
-    interval. `impute.precedence`: the widest of its steps. The others: nothing.
+    days (weeks with `same_weekday`) plus one interval. `impute.zero`: one day, so that a
+    window without a sample of its own still has an anchor. `impute.previous_year`: `years`
+    calendar years plus one interval. `impute.precedence`: the widest of its steps. The
+    others: nothing.
     """
     if method == "impute.linear":
         max_gap = params.get("max_gap_ns")

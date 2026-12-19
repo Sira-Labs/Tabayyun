@@ -220,6 +220,42 @@ fn impute_zero_fills_holes_and_missing_timestamps_with_zero() {
     assert_eq!((out.frame.values, out.frame.quality), (vec![0.0], vec![E]));
 }
 
+#[test]
+fn impute_zero_fills_the_windows_end_without_a_following_sample() {
+    // Minutes 0 to 2 present, then nothing is read after them: the window runs to minute 6.
+    let mut raw = at(&[0, 1, 2], &[1.0, 2.0, 3.0]);
+    raw.meta.expected_interval_ns = Some(MIN);
+    let out = repair(&raw, w(0, 6), &Op::ImputeZero {}).unwrap();
+    assert_eq!(out.frame.ts, (0..6).map(|t| t * MIN).collect::<Vec<_>>());
+    assert_eq!(out.frame.values, vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0]);
+    assert_eq!((out.unrepaired, out.lineage.count(Action::Added)), (0, 3));
+    // Before the frame's first sample the window fills on that sample's rhythm too.
+    let out = repair(&raw, w(-3, 3), &Op::ImputeZero {}).unwrap();
+    assert_eq!(out.frame.ts, (-3..3).map(|t| t * MIN).collect::<Vec<_>>());
+    assert_eq!(out.frame.values, vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
+    // A window around a later piece of the frame: minutes 0 and 1 missing before minute 2.
+    let later = at(&[3, 4, 5], &[3.0, 4.0, 5.0]);
+    let mut later = later;
+    later.meta.expected_interval_ns = Some(MIN);
+    let out = repair(&later, w(0, 6), &Op::ImputeZero {}).unwrap();
+    assert_eq!(out.frame.ts, (0..6).map(|t| t * MIN).collect::<Vec<_>>());
+    assert_eq!(out.frame.values, vec![0.0, 0.0, 0.0, 3.0, 4.0, 5.0]);
+}
+
+#[test]
+fn impute_previous_year_skips_a_gap_without_references() {
+    // Two samples 6 000 001 seconds apart on a one-second rhythm: there is nothing a year
+    // earlier, so the gap is counted without being walked.
+    let second = 1_000_000_000;
+    let mut raw =
+        SeriesFrame::with_default_quality(SeriesMeta::new("s"), vec![0, 6_000_001 * second], vec![1.0, 2.0])
+            .unwrap();
+    raw.meta.expected_interval_ns = Some(second);
+    let all = Window::new(0, i64::MAX);
+    let out = repair(&raw, all, &Op::ImputePreviousYear { years: 1 }).unwrap();
+    assert_eq!((out.unrepaired, out.lineage.len(), out.frame.len()), (6_000_000, 0, 2));
+}
+
 /// The first hour of the days given as `(year, month, day)`, hourly values `base + h`.
 fn days_hourly(days: &[(i64, u32, u32)], base: f64) -> SeriesFrame {
     let mut ts = Vec::new();
