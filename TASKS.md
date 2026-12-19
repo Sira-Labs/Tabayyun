@@ -787,6 +787,30 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       in a preset or in a YAML document (`create_suite` fills it, `PATCH` creates nothing). The
       stored zone is the suite's own: a later change of the workspace's zone touches no suite.
       `docs/specs/060-workspace-timezone-check-5.md`; a `UTC` workspace stores no override.
+- [x] **Spec 061, seasonal and Kalman imputation** (S14-5):
+      `docs/specs/061-seasonal-and-kalman-imputation.md`. `impute.seasonal` and
+      `impute.kalman` in the repair module fill the holes and missing timestamps of a
+      repeating cycle. Both take a **seasonal index**: the mean of the usable samples within
+      half an interval of the same phase of `period_ns` (default one day, a positive multiple
+      of the sampling interval) one to `cycles` periods before and after (default 7, 1 to
+      60). `impute.seasonal` adds the level on the line between the seasonally adjusted
+      usable samples around the gap; `impute.kalman` adds the local linear trend of the
+      seasonally adjusted series, smoothed by a Kalman filter and a Rauch–Tung–Striebel
+      smoother over the window widened by `cycles` periods each side (shortened to 500 000
+      grid steps).
+      - The observation variance of the trend model is estimated from the data (median
+        absolute deviation of the differences of successive observations, halved; a twentieth
+        of the largest adjusted value when there are fewer than four differences); the level
+        and slope process variances are `r / 100` and `r / 10⁶` per step. A window of more
+        than 500 000 grid steps is refused, and a frame with no observation estimates nothing
+        and counts every hole.
+      - `impute.seasonal` looks ahead the way `impute.like_day` does: the missing timestamps
+        before the next time with a seasonal index are counted without being visited.
+      - The API read margin (`context_margin_ns`) gives both methods `cycles · period_ns` plus
+        one interval.
+      - Follow-ups below: the two methods as steps of `impute.precedence` and in the
+        estimation presets (spec 057), the corrections web form's method list, parameters
+        for the noise variances.
 - [ ] **`clean_timezone` and the core's zone set** (from the spec 060 review): the admin API
       accepts what Python's `zoneinfo` opens (`Factory`, `posixrules` on Debian) and the core's
       chrono-tz refuses them, so the spec 060 fill skips such a workspace zone and check 5
@@ -804,6 +828,11 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       class), the outstation time tolerances (UBP 3 min, Elexon 15 min), the maximum-kWh
       table and the estimated-share guideline (UBP p.105, ≤10 % a month; check 6 counts
       quality flags, not estimation). Each needs a parameter or a check.
+- [ ] **`impute.seasonal` and `impute.kalman` as precedence steps, in the presets and in the
+      web** (from spec 061): neither is a step of `impute.precedence` nor in the published
+      estimation presets (spec 057), the corrections form's method list
+      (`web/src/corrections.ts`) does not offer them, and their noise variances are fixed
+      ratios of the data-derived observation variance (no parameters).
 
 ## Later sprints
 

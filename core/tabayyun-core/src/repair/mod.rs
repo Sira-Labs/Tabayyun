@@ -7,8 +7,10 @@
 //! mark what they fill as estimated.
 
 mod fill;
+mod kalman;
 mod lineage;
 mod ops;
+mod seasonal;
 
 pub use lineage::{Action, Lineage, LineageRange};
 
@@ -16,6 +18,7 @@ use crate::error::{Error, Result};
 use crate::finding::Window;
 use crate::frame::SeriesFrame;
 use crate::quality::Quality;
+use crate::time::NS_PER_DAY;
 use serde::{Deserialize, Serialize};
 
 /// Most samples one operation may add. A stray far timestamp would otherwise ask an imputer
@@ -38,6 +41,14 @@ pub enum Keep {
 
 fn default_days() -> usize {
     4
+}
+
+fn one_day() -> i64 {
+    NS_PER_DAY
+}
+
+fn default_cycles() -> usize {
+    7
 }
 
 /// A repair operation with its parameters. In JSON the method is the tag:
@@ -81,6 +92,26 @@ pub enum Op {
         #[serde(default)]
         same_weekday: bool,
     },
+    /// Holes and missing timestamps get the seasonal index of their phase of `period_ns` on
+    /// up to `cycles` periods before and after, plus the level on the line between the
+    /// seasonally adjusted usable samples around them.
+    #[serde(rename = "impute.seasonal")]
+    ImputeSeasonal {
+        #[serde(default = "one_day")]
+        period_ns: i64,
+        #[serde(default = "default_cycles")]
+        cycles: usize,
+    },
+    /// Holes and missing timestamps get the seasonal index of their phase of `period_ns` plus
+    /// the local linear trend of the seasonally adjusted series, smoothed by a Kalman filter
+    /// and a Rauch–Tung–Striebel smoother.
+    #[serde(rename = "impute.kalman")]
+    ImputeKalman {
+        #[serde(default = "one_day")]
+        period_ns: i64,
+        #[serde(default = "default_cycles")]
+        cycles: usize,
+    },
     /// The whole bins of `grid_ns` inside the window become one sample each, at the start of
     /// the bin, with the mean of the bin's usable, finite samples.
     #[serde(rename = "align.resample")]
@@ -108,6 +139,8 @@ impl Op {
             Op::Dedupe { .. } => "dedupe",
             Op::ImputeLinear { .. } => "impute.linear",
             Op::ImputeLikeDay { .. } => "impute.like_day",
+            Op::ImputeSeasonal { .. } => "impute.seasonal",
+            Op::ImputeKalman { .. } => "impute.kalman",
             Op::AlignResample { .. } => "align.resample",
             Op::TransformAffine { .. } => "transform.affine",
         }
@@ -115,8 +148,17 @@ impl Op {
 }
 
 /// The names of all methods, in the order of ADR-0010.
-pub const METHODS: [&str; 7] =
-    ["mask", "clamp", "dedupe", "impute.linear", "impute.like_day", "align.resample", "transform.affine"];
+pub const METHODS: [&str; 9] = [
+    "mask",
+    "clamp",
+    "dedupe",
+    "impute.linear",
+    "impute.like_day",
+    "impute.seasonal",
+    "impute.kalman",
+    "align.resample",
+    "transform.affine",
+];
 
 /// The result of a repair.
 #[derive(Debug, Clone, PartialEq)]
@@ -184,6 +226,10 @@ pub fn repair(raw: &SeriesFrame, window: Window, op: &Op) -> Result<Repaired> {
         Op::ImputeLikeDay { days, same_weekday } => {
             fill::like_day(raw, lo, hi, window, *days, *same_weekday)?
         }
+        Op::ImputeSeasonal { period_ns, cycles } => {
+            seasonal::seasonal(raw, lo, hi, window, *period_ns, *cycles)?
+        }
+        Op::ImputeKalman { period_ns, cycles } => kalman::kalman(raw, lo, hi, window, *period_ns, *cycles)?,
     };
     let join = |before: &[i64], mid: &[i64], after: &[i64]| [before, mid, after].concat();
     let ts = join(&raw.ts[..lo], &patch.ts, &raw.ts[hi..]);

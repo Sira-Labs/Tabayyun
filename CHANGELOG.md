@@ -58,6 +58,15 @@ All notable changes to this project are documented here. The format follows
   change of the workspace's zone touches no stored suite (`PATCH` fills nothing), and a `UTC`
   workspace stores no override; a zone the core refuses (`Factory`) is left out and check 5
   stays on `UTC`.
+- **Seasonal and Kalman imputation (spec 061):** the repair module has two more imputing
+  operations, `impute.seasonal` and `impute.kalman`. Both fill holes and missing timestamps
+  of a repeating cycle (`period_ns`, default one day and a multiple of the sampling interval;
+  `cycles`, default 7) with the mean of the usable samples at the same phase of the periods
+  around, and put the level back with a line between the seasonally adjusted samples around
+  the gap (`impute.seasonal`) or with a local linear trend smoothed by a Kalman filter and a
+  Rauch–Tung–Striebel smoother (`impute.kalman`); a correction reads `cycles · period_ns`
+  around its window for them. On a daily-cycle test series both recover an injected gap
+  within 5 % RMSE.
 - **Security pass 2 (spec 051):** an OWASP ASVS 5.0 Level 2 self-assessment with a verdict
   and evidence per requirement (`docs/security/asvs-l2-self-assessment.md`: of the 204 that
   apply, 136 met, 62 partly, 6 not met), a threat model (`docs/architecture/threat-model.md`)

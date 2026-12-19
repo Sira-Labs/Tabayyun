@@ -71,7 +71,8 @@ def test_overlay_replaces_window_rows():
 
 
 def test_context_margin_per_operation():
-    """`impute.linear` and `impute.like_day` read around the window; the others do not."""
+    """`impute.linear`, `impute.like_day`, `impute.seasonal` and `impute.kalman` read around
+    the window; the others do not."""
     margin = corrections.context_margin_ns
     assert margin("impute.linear", {"max_gap_ns": 6 * HOUR}, HOUR) == 6 * HOUR
     assert margin("impute.linear", {}, HOUR) == DAY
@@ -80,6 +81,10 @@ def test_context_margin_per_operation():
     assert margin("impute.like_day", {"days": 2}, 900 * 10**9) == 2 * DAY + 900 * 10**9
     assert margin("impute.like_day", {"days": 3, "same_weekday": True}, HOUR) == 21 * DAY + HOUR
     assert margin("impute.like_day", {"days": 1}, None) == DAY
+    assert margin("impute.seasonal", {}, HOUR) == 7 * DAY + HOUR
+    assert margin("impute.seasonal", {"period_ns": 7 * DAY, "cycles": 2}, HOUR) == 14 * DAY + HOUR
+    assert margin("impute.kalman", {}, None) == 7 * DAY
+    assert margin("impute.kalman", {"period_ns": 12 * HOUR, "cycles": 3}, HOUR) == 36 * HOUR + HOUR
     for method in ("mask", "clamp", "dedupe", "align.resample", "transform.affine"):
         assert margin(method, {"grid_ns": HOUR, "min": 0}, HOUR) == 0
 

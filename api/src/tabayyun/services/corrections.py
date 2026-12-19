@@ -42,6 +42,8 @@ log = structlog.get_logger()
 DAY_NS = 86_400 * 10**9
 # `impute.like_day`'s default `days` (spec 034).
 LIKE_DAY_DEFAULT_DAYS = 4
+# `impute.seasonal` and `impute.kalman`'s default `cycles` (spec 061).
+CYCLES_DEFAULT = 7
 MAX_REASON = 2000
 MAX_METHOD = 64
 MAX_RANGES = 1000
@@ -171,7 +173,8 @@ def context_margin_ns(method: str, params: Mapping[str, Any], interval_ns: int |
     """How far around its window an operation looks (spec 035, behaviour 2).
 
     `impute.linear`: `max_gap_ns`, or one day without it. `impute.like_day`: `days` reference
-    days (weeks with `same_weekday`) plus one interval. The others: nothing.
+    days (weeks with `same_weekday`) plus one interval. `impute.seasonal` and `impute.kalman`:
+    `cycles` periods each side plus one interval (spec 061). The others: nothing.
     """
     if method == "impute.linear":
         max_gap = params.get("max_gap_ns")
@@ -180,6 +183,11 @@ def context_margin_ns(method: str, params: Mapping[str, Any], interval_ns: int |
         days = params.get("days")
         step = 7 * DAY_NS if params.get("same_weekday") else DAY_NS
         return int(LIKE_DAY_DEFAULT_DAYS if days is None else days) * step + (interval_ns or 0)
+    if method in ("impute.seasonal", "impute.kalman"):
+        period = params.get("period_ns")
+        cycles = params.get("cycles")
+        step = DAY_NS if period is None else int(period)
+        return int(CYCLES_DEFAULT if cycles is None else cycles) * step + (interval_ns or 0)
     return 0
 
 
