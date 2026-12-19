@@ -8,7 +8,7 @@ import uuid
 import yaml
 
 from admin_support import ALICE, MIA
-from db.test_suites_api import _dataset, _suite
+from db.test_suites_api import _dataset, _set_timezone, _suite
 
 SPIKES = "tby.spikes"
 EXAMPLE = """\
@@ -390,3 +390,42 @@ async def test_rules_through_the_json_api(admin_env, tmp_path):
         assert admin_env.sql("SELECT checks FROM check_suites")[0].checks == [
             {"id": SPIKES, "enabled": True, "params": {}}
         ]
+
+
+async def test_a_yaml_suite_takes_the_workspace_timezone_for_check_5(admin_env, db_url, tmp_path):
+    """Spec 060: the YAML import goes through `create_suite`, so an imported suite takes the
+    workspace's zone for check 5; the export carries it and reads back unchanged."""
+    sampling = "tby.sampling_regularity"
+    doc = (
+        "suite: Berlin, hourly\n"
+        "dataset: Plant A\n"
+        "checks:\n"
+        "  - check: tby.sampling_regularity\n"
+        "  - check: tby.spikes\n"
+    )
+    async with admin_env.client(ALICE, cache_url=str(tmp_path)) as alice:
+        await _dataset(alice, "Plant A")
+        _set_timezone(db_url, "Europe/Berlin")
+        try:
+            r = await alice.post("/api/suites/yaml", json={"yaml": doc})
+            assert r.status_code == 201, r.text
+            suite = r.json()
+            assert {c["id"]: c["params"] for c in suite["checks"]} == {
+                sampling: {"timezone": "Europe/Berlin"},
+                SPIKES: {},
+            }
+            exported = (await alice.get(f"/api/suites/{suite['id']}/yaml")).json()["yaml"]
+            assert "timezone: Europe/Berlin" in exported
+            saved = await alice.put(f"/api/suites/{suite['id']}/yaml", json={"yaml": exported})
+            assert saved.status_code == 200 and saved.json() == suite, saved.text
+
+            # A document naming its own zone keeps it.
+            own_doc = doc.replace("suite: Berlin, hourly", "suite: UTC, hourly").replace(
+                "  - check: tby.sampling_regularity\n",
+                "  - check: tby.sampling_regularity\n    params: {timezone: UTC}\n",
+            )
+            r = await alice.post("/api/suites/yaml", json={"yaml": own_doc})
+            assert r.status_code == 201, r.text
+            assert {c["id"]: c["params"] for c in r.json()["checks"]}[sampling] == {"timezone": "UTC"}
+        finally:
+            _set_timezone(db_url, "UTC")

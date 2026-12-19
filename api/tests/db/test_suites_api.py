@@ -6,7 +6,10 @@ import math
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import create_engine, text
+
 from admin_support import ALICE, MIA
+from tabayyun.db.models import DEFAULT_WORKSPACE_ID
 
 HOUR0 = datetime(2026, 1, 1, tzinfo=UTC)
 WINDOW = {"start": HOUR0.isoformat(), "end": (HOUR0 + timedelta(hours=96)).isoformat()}
@@ -439,3 +442,69 @@ async def test_a_viewer_reads_the_presets_and_cannot_create_from_one(admin_env, 
         assert r.status_code == 200 and [p["id"] for p in r.json()["items"]] == PRESET_IDS
         r = await mia.post("/api/suites", json={"name": "mine", "dataset_id": dataset, "preset": "ubp"})
         assert r.status_code == 403
+
+
+SAMPLING = "tby.sampling_regularity"
+
+
+def _set_timezone(db_url: str, timezone: str) -> None:
+    """The default workspace's timezone, as the admin API would set it (spec 058's tests)."""
+    engine = create_engine(db_url)
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE workspaces SET timezone = :tz WHERE id = :id"),
+            {"tz": timezone, "id": DEFAULT_WORKSPACE_ID},
+        )
+    engine.dispose()
+
+
+async def test_a_new_suite_takes_the_workspace_timezone_for_check_5(admin_env, db_url, tmp_path):
+    """Spec 060: check 5 gets the workspace's zone at creation unless the suite sets one; a
+    stored suite keeps its zone when the workspace's changes, and PATCH fills nothing."""
+    async with admin_env.client(ALICE, cache_url=str(tmp_path)) as alice:
+        dataset = await _dataset(alice)
+        _set_timezone(db_url, "Europe/Berlin")
+        try:
+            suite = await _suite(alice, dataset, name="berlin")
+            assert {c["id"]: c["params"] for c in suite["checks"] if c["params"]} == {
+                SAMPLING: {"timezone": "Europe/Berlin"}
+            }
+            assert (await alice.get(f"/api/suites/{suite['id']}")).json() == suite
+
+            # A zone the suite sets itself stays, in `checks` as in a preset suite.
+            explicit = await _suite(
+                alice, dataset, name="utc", checks=[{"id": SAMPLING, "params": {"timezone": "UTC"}}]
+            )
+            assert explicit["checks"][0]["id"] == SAMPLING
+            assert explicit["checks"][0]["params"] == {"timezone": "UTC"}
+            from_preset = await _suite(alice, dataset, name="ubp", preset="ubp")
+            assert {c["id"]: c["params"] for c in from_preset["checks"]}[SAMPLING] == {
+                "timezone": "Europe/Berlin"
+            }
+
+            # PATCH creates nothing: a check list sent without a zone stays without one.
+            r = await alice.patch(f"/api/suites/{suite['id']}", json={"checks": [{"id": SAMPLING}]})
+            assert r.status_code == 200, r.text
+            assert [(c["id"], c["params"]) for c in r.json()["checks"]] == [(SAMPLING, {})]
+
+            # An existing suite is untouched by a change of the workspace's zone; a new one
+            # takes the new zone.
+            _set_timezone(db_url, "Asia/Riyadh")
+            stored = (await alice.get(f"/api/suites/{explicit['id']}")).json()
+            assert stored["checks"][0]["params"] == {"timezone": "UTC"}
+            riyadh = await _suite(alice, dataset, name="riyadh")
+            assert {c["id"]: c["params"] for c in riyadh["checks"] if c["params"]} == {
+                SAMPLING: {"timezone": "Asia/Riyadh"}
+            }
+
+            # A zone Python's zoneinfo accepts but the core refuses (`Factory`) is left out:
+            # check 5 keeps its UTC default and the suite is still created (spec 060).
+            _set_timezone(db_url, "Factory")
+            factory = await _suite(alice, dataset, name="factory")
+            assert all(c["params"] == {} for c in factory["checks"])
+        finally:
+            _set_timezone(db_url, "UTC")
+
+        # The default zone (UTC) adds no override: the core's default is already UTC.
+        plain = await _suite(alice, dataset, name="plain")
+        assert all(c["params"] == {} for c in plain["checks"])

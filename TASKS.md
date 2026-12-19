@@ -781,9 +781,17 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         = window start at local midnight) can read one short when the midnight sample jitters
         back out of the frame; and `_first_instant_ns` can name a later boundary in a zone
         whose fall-back crosses local midnight (America/Goose_Bay, 2009-11-01).
-- [ ] **Workspace timezone as the default of check 5** (from spec 058): a suite created
-      without a `timezone` override leaves check 5 on `UTC`; fill it from
-      `workspaces.timezone` when a suite is created.
+- [x] **Spec 060, the workspace's timezone as the default of check 5** (from spec 058): a
+      suite created in a workspace whose zone is not `UTC` stores that zone as `timezone` on
+      check 5 (`tby.sampling_regularity`) when the suite's checks leave it out — in `checks`,
+      in a preset or in a YAML document (`create_suite` fills it, `PATCH` creates nothing). The
+      stored zone is the suite's own: a later change of the workspace's zone touches no suite.
+      `docs/specs/060-workspace-timezone-check-5.md`; a `UTC` workspace stores no override.
+- [ ] **`clean_timezone` and the core's zone set** (from the spec 060 review): the admin API
+      accepts what Python's `zoneinfo` opens (`Factory`, `posixrules` on Debian) and the core's
+      chrono-tz refuses them, so the spec 060 fill skips such a workspace zone and check 5
+      stays on `UTC`. Tightening `clean_timezone` to the core's set needs a decision about
+      existing workspace rows.
 - [ ] **Estimated share in the browser** (from spec 058): a meter page or the report shows
       the monthly share of the API route `GET /api/series-groups/{id}/estimated-share`.
 - [ ] **Time-of-use registers and local-time days** (from S14-1, spec 042 out of scope):

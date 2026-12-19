@@ -52,6 +52,12 @@ All notable changes to this project are documented here. The format follows
   completeness finding. A day holds no sample only if none of its grid positions does (a
   sample belongs to the nearest grid position), and `min_regularity` 0 still switches part
   (a) off as before.
+- **Check 5 takes the workspace's timezone (spec 060):** a suite created in a workspace whose
+  zone is not `UTC` stores `timezone` on check 5 (`tby.sampling_regularity`) as that zone,
+  unless the suite's own checks name one; the zone is the suite's own afterwards, so a later
+  change of the workspace's zone touches no stored suite (`PATCH` fills nothing), and a `UTC`
+  workspace stores no override; a zone the core refuses (`Factory`) is left out and check 5
+  stays on `UTC`.
 - **Security pass 2 (spec 051):** an OWASP ASVS 5.0 Level 2 self-assessment with a verdict
   and evidence per requirement (`docs/security/asvs-l2-self-assessment.md`: of the 204 that
   apply, 136 met, 62 partly, 6 not met), a threat model (`docs/architecture/threat-model.md`)

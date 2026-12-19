@@ -132,7 +132,8 @@ Profiles are versioned and stored; findings link to the profile they used.
   day, is one finding (spec 058). An interval that does not divide 86 400 s is not judged.
 - **Params:** `jitter_tol` 10 %; `min_regularity` 0.9; `segment_ns` 1 day; `change_tol` 25 %;
   `timezone` `"UTC"` (an IANA zone name, e.g. `Europe/Berlin`; an unknown one is refused when
-  the check is built).
+  the check is built; a suite created in a workspace whose zone is not `UTC` stores the
+  workspace's zone here unless the suite sets one itself, spec 060).
 - **Evidence:** regularity, old/new interval; per day: `day` (day start, ns UTC), `local_date`,
   `observed`, `expected`, `timezone`, `day_seconds`, `interval_ns`; metric `day_intervals` per
   judged day, `regularity` per run.
