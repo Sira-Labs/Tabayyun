@@ -146,8 +146,13 @@ impl SamplingRegularity {
             if start < ctx.window.start || last_position >= i128::from(ctx.window.end) {
                 continue;
             }
-            let from = f.ts.partition_point(|&t| t < start);
-            let to = f.ts.partition_point(|&t| t < end);
+            // A sample belongs to the local day whose grid position is nearest to it: count
+            // the samples in `[start - interval/2, end - interval/2)` so that jitter around
+            // midnight (part (a) allows ±jitter_tol of the interval) cannot move a midnight
+            // sample into the neighbouring day and make a complete day read 1441 / 1439.
+            let half = i128::from(interval / 2);
+            let from = f.ts.partition_point(|&t| i128::from(t) < i128::from(start) - half);
+            let to = f.ts.partition_point(|&t| i128::from(t) < i128::from(end) - half);
             let observed = (to - from) as i64;
             out.metrics.push(metric(ID, f, "day_intervals", start, observed as f64));
             if observed != expected {
@@ -450,6 +455,23 @@ mod tests {
         assert_eq!(days.len(), 1);
         assert_eq!(days[0].ts, start);
         assert_eq!(days[0].value, 96.0);
+    }
+
+    #[test]
+    fn jittered_complete_days_pass() {
+        // 1–4 January 2026 UTC, quarter-hours. Jitter of -2 s (well inside jitter_tol 10 %)
+        // puts the midnight samples of 2 and 3 January at 23:59:58 of the day before; counted
+        // as raw timestamps the days read 97, 96 and 95. Every day is complete (96).
+        let mut f = series(midnight("UTC", 2026, 1, 1), midnight("UTC", 2026, 1, 4), 15 * NS_PER_MIN);
+        assert_eq!(f.len(), 3 * 96);
+        for k in [96usize, 192] {
+            f.ts[k] -= 2 * NS_PER_SEC;
+        }
+        let out = SamplingRegularity::default().run(&f, &ctx(&f)).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        let counts: Vec<f64> =
+            out.metrics.iter().filter(|m| m.name == "day_intervals").map(|m| m.value).collect();
+        assert_eq!(counts, vec![96.0, 96.0, 96.0]);
     }
 
     #[test]

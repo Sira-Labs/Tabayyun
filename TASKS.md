@@ -711,7 +711,9 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - The local day starts at the first instant whose local date is that day, also where a
         midnight is skipped (Africa/Cairo, 24 Apr 2026) or repeated; a day is judged only when
         the evaluation window covers all its expected grid positions (no finding on the
-        partial first or last day of a frame).
+        partial first or last day of a frame). A sample counts in the day of the grid
+        position nearest to it (bucket `[start − interval/2, end − interval/2)`), so jitter
+        within `jitter_tol` around midnight cannot make a complete day read 1441 / 1439.
       - `chrono-tz` (already in `Cargo.lock` through arrow-array 59, advisory ignore in
         `deny.toml`) gives the zones in the core; no new crate enters the tree.
       - Open: the check takes its zone as a parameter; a new suite does not take the

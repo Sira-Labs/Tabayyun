@@ -49,9 +49,12 @@ half-hours — and a day whose count differs is a finding.
    that the window only partly covers are therefore not judged; a frame of whole days is judged
    from its first to its last day. A local day that holds no sample at all is the completeness
    check's finding and is not judged here.
-4. Observed is the number of samples of the frame whose timestamp falls in
-   `[day_start, day_end)` — all samples, whatever their quality (a missing sample is the
-   completeness check's finding as well).
+4. Observed is the number of samples of the frame that belong to the day's grid: a sample is
+   assigned to the grid position nearest to it, so the samples counted are those in
+   `[day_start − interval/2, day_end − interval/2)` — all samples, whatever their quality. A
+   sample with sub-interval jitter around midnight therefore stays in its own day instead of
+   turning a complete day into 1441 / 1439 (a missing sample is the completeness check's
+   finding as well).
 5. Observed ≠ expected gives one finding over the day window: dimension integrity, the check's
    severity, `score_impact` = the window's overlap fraction. Summary names the local date,
    observed, expected and the zone. Evidence: `day` (day start, ns UTC), `local_date`
@@ -126,8 +129,9 @@ Behaviour:
 Core (`checks::sampling_regularity::tests`): `dst_spring_forward_day_passes`,
 `dst_fall_back_day_passes`, `normal_day_missing_an_interval_is_flagged`,
 `spring_forward_day_padded_to_96_is_flagged`, `utc_day_with_92_samples_is_flagged`,
-`partial_edge_days_are_not_judged`, `non_dividing_interval_judges_no_day`; registry
-(`registry::tests`): `unknown_timezone_is_invalid`.
+`partial_edge_days_are_not_judged`, `jittered_complete_days_pass` (midnight samples 2 s early,
+within `jitter_tol`, still count in their own day), `non_dividing_interval_judges_no_day`;
+registry (`registry::tests`): `unknown_timezone_is_invalid`.
 
 API unit (`api/tests/test_estimated_share.py`): `month_bounds_follow_dst` (Berlin, 23 h and
 25 h days' months), `month_bounds_of_a_zone_whose_midnight_is_skipped` (Africa/Cairo),

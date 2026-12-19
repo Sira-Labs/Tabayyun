@@ -127,8 +127,9 @@ Profiles are versioned and stored; findings link to the profile they used.
   expected interval (92/96/100 quarter-hours, 46/48/50 half-hours; the tz database gives
   23 h/25 h days, also where a midnight is skipped or repeated). Only days whose expected
   grid positions all lie in the evaluation window are judged; the samples inside the day are
-  counted as they are and a count other than expected — on a normal day or on a clock-change
-  day — is one finding (spec 058). An interval that does not divide 86 400 s is not judged.
+  counted as they are — each assigned to the nearest grid position, so jitter around midnight
+  stays in its day — and a count other than expected, on a normal day or on a clock-change
+  day, is one finding (spec 058). An interval that does not divide 86 400 s is not judged.
 - **Params:** `jitter_tol` 10 %; `min_regularity` 0.9; `segment_ns` 1 day; `change_tol` 25 %;
   `timezone` `"UTC"` (an IANA zone name, e.g. `Europe/Berlin`; an unknown one is refused when
   the check is built).
