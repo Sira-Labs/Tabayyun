@@ -338,17 +338,22 @@ are in `deploy/README.md`, "Logs"; the same holds here.
   set a log driver for the whole host in `/etc/docker/daemon.json` (`journald`, `syslog`,
   `fluentd`, `gelf`, `loki`) and restart Docker, or per app in App Configs → *Service Update
   Override*. The host-wide setting applies to containers made after it: a container that
-  exists keeps the driver it was made with, and a driver named per app (the override below)
-  wins over the host's. So remove a per-app `LogDriver` override first if one was set, then
-  replace the apps' containers and check what they use:
+  exists keeps the driver it was made with, and a driver named on the service (the override
+  below) wins over the host's. Clearing the override in CapRover does not take the driver
+  off a service that already has it, so after the host-wide change name the driver on each
+  service once (here `journald`; use the one of `daemon.json`), which also replaces the
+  containers, and check what they use:
 
   ```bash
   for app in tabayyun-api tabayyun-worker; do
-    docker service update --force "srv-captain--$app"
+    docker service update --log-driver journald --force "srv-captain--$app"
   done
   docker ps --filter name=srv-captain--tabayyun -q \
     | xargs docker inspect --format '{{.Name}} {{.HostConfig.LogConfig.Type}}'
   ```
+
+  A driver's own options go with `--log-opt`. Neither command was run on a CapRover host
+  for this page; they are from Docker's reference.
 
   The per-app override:
 
