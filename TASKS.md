@@ -545,6 +545,80 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         tags.
       - No per-address exemption from rate limits was built for a tester; the page names
         `TABAYYUN_RATE_LIMITS=false` for a test install.
+- [x] **Spec 053, install paths** (S13-5): Helm chart draft (`deploy/helm/tabayyun/`), air-gap
+      bundle (`deploy/airgap/bundle.sh`, `install.sh`) and backup/restore scripts with runbooks
+      (`deploy/backup/backup.sh`, `restore.sh`, `docs/runbooks/`). Done, except a rehearsal on a
+      fresh server (owner work).
+      - The chart renders, lints and has no Secret template: it reads `existingSecret` and the
+        database image pinned in `deploy/compose.yaml` (a test keeps the two equal). Not
+        installed on a cluster; no ServiceAccount, RBAC, NetworkPolicy, HPA or backup CronJob.
+      - The bundle writes `manifest.txt` with each image's reference, registry digest and image
+        id; `install.sh` compares image ids after `docker load` (which can lose a digest-only
+        reference and is then tagged again from the id) and waits for the api's healthcheck.
+      - `backup.sh`/`restore.sh` have a compose mode and a `--direct <url>` mode; the restore
+        refuses a non-empty target (exit 2) unless `--force` and checks the dump with
+        `pg_restore --list` first. The scripts are tested through a docker shim.
+      - Rehearsal (PostgreSQL 16.2, direct mode): dump of 49 tables / 9 rows, restore into a
+        fresh database equal in every table, `alembic_version` 0029, the cache folder byte-equal;
+        refusal of the non-empty target exit 2. Not rehearsed: a fresh server, compose mode, a
+        real `.env` or Keycloak realm.
+      - Second review round (18 Dec): the worker imports every `Settings` field it may read
+        from the Secret (`TABAYYUN_PUBLIC_URL`, `TABAYYUN_TIMESCALE`,
+        `TABAYYUN_MASTER_KEY_PREVIOUS`, `TABAYYUN_AUTH_MODE`, `TABAYYUN_LOG_LEVEL`, the DB pool
+        and plugin sandbox settings, session/invitation TTLs), pinned by a test against
+        `Settings.model_fields`; the ConfigMap holds only `TABAYYUN_ENV` and
+        `TABAYYUN_TRUSTED_PROXIES` so one source per key; `backup.sh` exits 1 on an unwritable
+        `--out` instead of looping on the stamp; `restore.sh` uses `--clean --if-exists` only
+        with `--force`, checks `--cache` and `SHA256SUMS-<stamp>` before restoring;
+        `install.sh` refuses a foreign `TABAYYUN_API_IMAGE`/`TABAYYUN_WEB_IMAGE`;
+        `bundle.sh` removes its staging folder with `rm -rf` (dotfiles too).
+      - Third review round (Fable 5.2): `restore.sh --force` is refused (exit 2, naming the
+        empty database) for a dump that carries TimescaleDB when the target is not empty, and
+        `--clean` is never passed for such a dump — `pg_restore --clean` drops and recreates
+        the `timescaledb` extension in one session, which TimescaleDB refuses, so the target
+        was emptied before the restore failed (`test_restore_force_refuses_a_timescaledb_dump_over_a_non_empty_target`,
+        `test_restore_force_never_cleans_a_timescaledb_dump`; spec 053 and the runbook's
+        "over a running install" section give the drop/recreate-database route).
+      - Fourth review round (CodeRabbit, head `1ac68f1`): the chart no longer defaults the
+        images to `Chart.appVersion` — the chart passes `TABAYYUN_DATABASE_PASSWORD` /
+        `TABAYYUN_MIGRATION_DATABASE_PASSWORD`, which published images up to v0.6.13 do not
+        read, so `helm template` now fails without `api.tag`/`api.digest` (or
+        `web.tag`/`web.digest`) (`test_chart_requires_an_image_tag_or_digest`); `appVersion`
+        is informational and set to 0.6.13; the settings test names
+        `migration_database_url=None` in its rejection case, independent of the shell. The
+        runbook now also says that the fresh-host procedure downloads only `compose.yaml` and
+        `.env`, so `deploy/backup/` must be copied there too, and that `/api/version` after the
+        start shows the image's revision (at least the dump's, as the api migrates on start),
+        not necessarily the printed one.
+      - Fifth review round (CodeRabbit, head `ce2eb79`): an exported shell variable wins over
+        `.env` in Compose, so a literal check of `.env` could not see an exported
+        `TABAYYUN_TAG` (or reject a valid `.env` value that interpolates, `${RELEASE_TAG}`).
+        `install.sh` skips interpolated values in the text checks and, before loading, compares
+        what `docker compose -f compose.yaml config --images` resolves with the three references
+        of `manifest.txt` — any other reference exits 1 naming both sets
+        (`test_install_refuses_images_compose_resolves_beyond_the_bundle`,
+        `test_install_accepts_an_interpolated_tag_that_compose_resolves_to_the_bundle`; the
+        docker shim answers `compose config --images`).
+      - Sixth review round (CodeRabbit, head `aa73b10`): `compose config --images` prints one
+        reference per service, so the api image appears for api, worker and plugin-worker —
+        the comparison now uses `sort -u` (repeated bundled references are the bundle's;
+        `test_install_accepts_repeated_references_of_the_same_bundle_image`). `restore.sh`
+        classifies a TimescaleDB dump by the TOC's own `EXTENSION - timescaledb` entry only
+        (a plain dump of a database called `tabayyun_timescaledb` no longer counts;
+        `test_restore_only_counts_the_extension_entry_not_the_word`) and reads the TOC with a
+        here-string: `printf | grep -q` gave `printf` SIGPIPE on a large TOC and `pipefail`
+        read the match as a failure, letting `--force` pass `--clean` for a TimescaleDB dump
+        (`test_restore_finds_timescaledb_in_a_large_toc`).
+      - Owner: CI does not install `helm`, so the nine Helm-gated tests in
+        `api/tests/test_helm_chart.py` (lint, render, toggles, worker Settings coverage) are
+        skipped in the `python api` job and only run on a machine with helm (3.16 here).
+        Installing helm in `.github/workflows/ci.yml` (e.g. `azure/setup-helm`) is a workflow
+        edit the loop does not make.
+- [ ] Owner: rehearse a restore on a fresh server (or a fresh VM) with the runbook's steps and
+      a real `.env`, then tick the story's "restore rehearsal on a fresh server". Until then
+      the compose/TimescaleDB restore path (the default) is untested against TimescaleDB: the
+      script now restores an empty target without `--clean` (TimescaleDB's documented sequence);
+      rehearse it against the pinned `timescale/timescaledb` image.
 - [x] **Code review of 17 Dec 2026, part B (on top of this spec)** — the findings in spec
       051's own text and code: V5.2.1 is `partly` (the 50 MiB file check runs after the
       multipart is spooled; at most 51 MiB ever reaches disk, G24), body-limit and signing
