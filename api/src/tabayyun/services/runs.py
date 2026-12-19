@@ -29,6 +29,7 @@ from tabayyun import core, events, plugins
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import Run, Score, Upload
 from tabayyun.jobs.names import PLUGINS_QUEUE, RUN_CHECKS_TASK, RUNS_QUEUE
+from tabayyun.logs import JOB_TRACE
 from tabayyun.services import coverage as coverage_service
 from tabayyun.services import findings as findings_service
 from tabayyun.services import overview as overview_service
@@ -47,11 +48,13 @@ STALE_AFTER = timedelta(minutes=30)
 WORKER_LOST = "worker lost"
 
 # Procrastinate's defer function, called on the run's own connection so that the job and the
-# run row commit or roll back together (ADR-0004). Priority 0, no locks, run immediately.
+# run row commit or roll back together (ADR-0004). Priority 0, no lock, run immediately. The
+# queueing lock names the request that defers the job, when there is one (spec 055,
+# `logs.job_trace`): the worker binds it to the job's log lines.
 DEFER_JOB_SQL = text(
-    "SELECT procrastinate_defer_jobs_v1(ARRAY[ROW(:queue, :task, 0, NULL, NULL, CAST(:args AS jsonb), NULL)"
+    "SELECT procrastinate_defer_jobs_v1(ARRAY[ROW(:queue, :task, 0, NULL, :trace, CAST(:args AS jsonb), NULL)"
     "::procrastinate_job_to_defer_v1])"
-)
+).bindparams(JOB_TRACE)
 
 
 REAP_SQL = text("SELECT tabayyun_reap_stale_runs(:older_than)")

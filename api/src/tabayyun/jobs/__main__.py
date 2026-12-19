@@ -11,7 +11,7 @@ import asyncio
 
 import structlog
 
-from tabayyun import __version__
+from tabayyun import __version__, logs
 from tabayyun.db import guard_schema, make_engine
 from tabayyun.db.roles import check_login
 from tabayyun.jobs import app, runtime
@@ -25,6 +25,9 @@ log = structlog.get_logger()
 async def main() -> None:
     """Guard the schema, then serve jobs until the process is stopped."""
     settings = get_settings()
+    logs.configure(
+        service="worker", fmt=settings.resolved_log_format, level=settings.log_level, commit=settings.commit
+    )
     engine = make_engine(settings)
     try:
         revision = await guard_schema(engine)

@@ -17,6 +17,16 @@
   "ssoSessionIdleTimeout": 43200,
   "ssoSessionMaxLifespan": 2592000,
   "accessTokenLifespan": 300,
+  "eventsEnabled": true,
+  "eventsExpiration": 7776000,
+  "eventsListeners": [
+    "jboss-logging"
+  ],
+  "adminEventsEnabled": true,
+  "adminEventsDetailsEnabled": false,
+  "attributes": {
+    "adminEventsExpiration": "7776000"
+  },
   "browserFlow": "tabayyun browser",
   "firstBrokerLoginFlow": "tabayyun first broker login",
   "webAuthnPolicyPasswordlessRpEntityName": "Tabayyun",

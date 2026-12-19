@@ -3,13 +3,19 @@ path, uvicorn's access log among them, name it without the token (no database)."
 
 from __future__ import annotations
 
+import json
 import logging
 
 import pytest
+import structlog
+from httpx import ASGITransport, AsyncClient
 from uvicorn.logging import AccessFormatter
 
+from logs_support import configured
+from tabayyun.body_limit import MAX_BODY_BYTES
 from tabayyun.headers import ACCESS_LOGGER, REDACTED, ShareTokenLogFilter, loggable_path, redact_access_log
 from tabayyun.main import create_app
+from tabayyun.settings import Settings
 from tenancy import app_settings
 
 TOKEN = "Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cQ"
@@ -104,3 +110,82 @@ def test_create_app_installs_the_filter_once(caplog):
     with caplog.at_level(logging.INFO, logger=ACCESS_LOGGER):
         logger.info('%s - "%s %s HTTP/%s" %d', "203.0.113.7:1", "GET", f"/api/share/{TOKEN}", "1.1", 404)
     assert TOKEN not in caplog.text and f"/api/share/{REDACTED}" in caplog.text
+
+
+# Spec 055: the same scenarios as the lines are written, in both formats. What a client
+# sends to prove who it is never reaches a line: the token in the path, a link's password, a
+# session cookie, an `Authorization` header, the query string.
+PASSWORD = "correct horse battery staple"
+COOKIE = "c2Vzc2lvbi1jb29raWUtdmFsdWUtMDEyMzQ1Njc4OQ"
+BEARER = "ZXlKaGJHY2lPaUpTVXpJMU5pSjkuc2VjcmV0"
+QUERY_SECRET = "cXVlcnktc2VjcmV0LXZhbHVl"
+SECRETS = (TOKEN, PASSWORD, COOKIE, BEARER, QUERY_SECRET)
+SENT = {
+    "X-Tabayyun-Share-Password": PASSWORD,
+    "Cookie": f"__Host-tby_session={COOKIE}",
+    "Authorization": f"Bearer {BEARER}",
+}
+
+
+async def _requests_through_the_link_door(app) -> None:
+    """Requests whose path holds a token and that the api logs for more than their access
+    line: refused by the CSRF guard, refused as too large (declared and chunked), not found."""
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test", headers=SENT) as c:
+        door = f"/api/share/{TOKEN}"
+        assert (await c.get(f"{door}/nothing-here?key={QUERY_SECRET}")).status_code == 404
+        assert (
+            await c.post(f"{door}/unlock?key={QUERY_SECRET}", json={"password": PASSWORD})
+        ).status_code == 403
+        csrf = {"X-Tabayyun-Request": "1"}
+        big = b"x" * (MAX_BODY_BYTES + 1)
+        assert (await c.post(f"{door}/report/issues/{ISSUE}", content=big, headers=csrf)).status_code == 413
+
+        async def chunked():
+            yield big
+
+        await c.post(f"{door}/nothing-here", content=chunked(), headers=csrf)
+        # uvicorn's own access line for the same request, should a server still write one.
+        logging.getLogger(ACCESS_LOGGER).info(
+            '%s - "%s %s HTTP/%s" %d', "203.0.113.7:1", "GET", f"{door}/chart?key={QUERY_SECRET}", "1.1", 200
+        )
+
+
+@pytest.mark.parametrize("fmt", ["json", "console"])
+async def test_no_written_line_holds_a_secret_in_either_format(fmt, capsys):
+    with configured(fmt):
+        app = create_app(Settings(env="test", log_format=fmt))
+        capsys.readouterr()
+        await _requests_through_the_link_door(app)
+        out = capsys.readouterr().out
+    for secret in SECRETS:
+        assert secret not in out, secret
+    # The lines are there, and name the door without its token.
+    assert out.count("http.request") == 4 and out.count("request.too_large") >= 1
+    assert out.count("auth.rejected") == 1 and "csrf_header" in out
+    assert out.count(f"/api/share/{REDACTED}") >= 6
+    # uvicorn's access line is not written a second time by the api.
+    assert "203.0.113.7" not in out
+    if fmt == "json":
+        lines = [json.loads(line) for line in out.splitlines()]
+        assert all(set(line) >= {"timestamp", "level", "event", "logger", "service"} for line in lines)
+        paths = {line["path"] for line in lines if "path" in line}
+        assert paths == {
+            f"/api/share/{REDACTED}/nothing-here",
+            f"/api/share/{REDACTED}/unlock",
+            f"/api/share/{REDACTED}/report/issues/{ISSUE}",
+        }
+        # No line has a field for a header, a cookie or a query string at all.
+        keys = {key for line in lines for key in line}
+        assert not keys & {"headers", "cookie", "cookies", "authorization", "query", "password", "body"}
+
+
+@pytest.mark.parametrize("fmt", ["json", "console"])
+async def test_the_structured_events_of_those_scenarios_hold_no_secret(fmt):
+    with configured(fmt):
+        app = create_app(Settings(env="test", log_format=fmt))
+        with structlog.testing.capture_logs() as events:
+            await _requests_through_the_link_door(app)
+    assert len([e for e in events if e["event"] == "http.request"]) == 4
+    for secret in SECRETS:
+        assert secret not in str(events), secret

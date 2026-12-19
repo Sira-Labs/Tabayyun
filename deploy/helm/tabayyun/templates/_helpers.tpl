@@ -116,6 +116,7 @@ deploy/.env.example carries them, a partial one leaves the setting unset as envF
 {{- $secret := include "tabayyun.secretName" . -}}
 {{- $keys := list
   "TABAYYUN_LOG_LEVEL"
+  "TABAYYUN_LOG_FORMAT"
   "TABAYYUN_SESSION_SECRET"
   "TABAYYUN_AUTH_MODE"
   "TABAYYUN_PUBLIC_URL"

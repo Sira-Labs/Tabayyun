@@ -373,11 +373,12 @@ Profiles are versioned and stored; findings link to the profile they used.
   member; a lone deviating member is the bin's suspect. Runs shorter than `min_duration` are
   dropped, runs closer than `min_duration` merge; one finding per episode, on the member that
   was the suspect in ≥ 80 % of its bins, else on the first member with `suspect` null.
-  Tolerance: `tolerance`, else `tolerance_pct` of the members' median magnitude, else
-  k × 1.4826 × MAD of the differences (pair) or of the deviations from the bin median without
+  Tolerance: `tolerance`, else `tolerance_pct` (a percentage: 5 % is 5.0) of the members' median
+  magnitude, else k × 1.4826 × MAD of the differences (pair) or of the deviations from the bin median without
   the median member's own 0 (three or more), floored at 2 × the coarsest resolution. Metric
   `max_abs_diff:<group>` per member and day. Class-accuracy presets (meters: 1.5 × class
-  accuracy at full load) are S14-1.
+  accuracy at full load) are not a suite preset (spec 056): that tolerance is an absolute
+  value per meter class, which the check has no parameter for; it is in `TASKS.md`.
 - **Params:** `tolerance`, `tolerance_pct`, `k` 4, `min_duration` 15 min, `grid` auto; group
   `params` override them.
 - **Sources:** Elexon main/check 1.5 × class; AEMO check meter 5 %.
@@ -407,8 +408,9 @@ A meter is a `metering` series group (spec 042, ADR-0021): exactly one `interval
 most one `reactive` series (reactive energy per interval), at least two members. Group
 `params`: `multiplier` (register units × multiplier = the interval series' unit, default 1)
 and `rollover` (the value at which the register starts again at 0, default none). The
-thresholds that UBP, AEMO, Elexon and MHHS publish are parameter values of the checks below;
-selectable presets come with S14-1. The register and the reactive series are optional members: when
+thresholds that UBP, AEMO, Elexon and MHHS publish are parameter values of the checks below,
+and a new suite can start from them as a **rule preset** (spec 056): the presets are listed
+under the three checks. The register and the reactive series are optional members: when
 one has no data the group still runs, and the check that needs it gives no output.
 
 ### 25. `energy.metering.register_reconciliation` — Interval sum vs register advance
@@ -486,6 +488,29 @@ one has no data the group still runs, and the check that needs it gives no outpu
 - **Evidence:** `group_id`, `group_name`, `members`, `intervals`, `reactive_max`,
   `reactive_sum`, `threshold`, `from`, `to`.
 - **Sources:** UBP §1.4.5.
+
+### Rule presets (spec 056)
+
+A new suite can start from one of the VEE rule presets: a standard's published thresholds as
+the checks' overrides (`GET /api/suites/presets`; the **Rule preset** select on `/suites/new`).
+A preset is a template — once the suite exists its checks are its own, and nothing remembers
+the preset.
+
+| Preset | Standard | Values |
+|---|---|---|
+| `ubp` | NAESB UBP (Unbundled Metering) §1.4–1.5 | 25 `multipliers` 2 (§1.4.3); 26 `pct` 0.25, `recent` `30d` (§1.5.1); 26b `reactive_pulses` 4 (§1.4.5) |
+| `aemo` | AEMO Metrology Procedure Part B §10.2–10.3 | 26 `zeros_quantile` 0.99 (§10.2(c)); 23 `tolerance_pct` 5.0 (§10.3, check meter 5 %) |
+| `elexon-weekly` | Elexon BSCP502 App. 4.1.5 (mini-MAR, weekly) | 25 `pct` 0.007, `period` `7d`, `multipliers` 0 |
+| `elexon-daily` | Elexon BSCP502 App. 4.1.5 (mini-MAR, daily) | 25 `pct` 0.05, `period` `1d`, `multipliers` 0 |
+| `mhhs` | MHHS METH002 §2.16 (Meter Advance Reconciliation) | 25 `pct` 0.001, `multipliers` 0 |
+
+`multipliers` 0 in the percentage rules: the tolerance is the larger of `multipliers ×
+multiplier` and `pct × advance`, so a percentage rule alone switches the multiplier term off.
+Elexon's weekly and daily rules differ in period and percentage, hence two presets. AEMO's
+`tolerance_pct` is applied by check 23 to the pair's median magnitude, not to the main meter
+alone (spec 056). Published values that no check parameter can express yet (the spike ratio
+1.8, the class-accuracy tolerance, the clock tolerances, the maximum-kWh table, the
+estimated share) are listed in `TASKS.md`.
 
 A PV site's location is two keys of a series' metadata, `latitude` and `longitude` (degrees,
 north and east positive, both or neither; spec 043,

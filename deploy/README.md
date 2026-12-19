@@ -43,8 +43,9 @@ cosign 3 (the release signs with the version the pinned `sigstore/cosign-install
 installs, 3.1.5 at the time of writing). A version tag (`0.6.9`) is the staging-tested
 digest with one more name, so its signature is the one made when `main` built it.
 
-To pin what you verified, deploy by digest: `docker buildx imagetools inspect "$IMAGE"`
-prints it, and `TABAYYUN_API_IMAGE=ghcr.io/sira-labs/tabayyun-api@sha256:…` (and
+A tag can move between two commands (branch, version and `latest` tags move with every
+release), so resolve the tag to its digest once, verify `repository@sha256:…` and deploy
+that same reference: `docker buildx imagetools inspect "$IMAGE"` prints the digest, and `TABAYYUN_API_IMAGE=ghcr.io/sira-labs/tabayyun-api@sha256:…` (and
 `TABAYYUN_WEB_IMAGE`) in `.env` make the compose bundle use exactly that image.
 
 Each image also carries two attestations that BuildKit wrote at build time, stored in the
@@ -279,7 +280,8 @@ Set both on the api. What to know when you run it:
   **Rotating that secret ends every link**, as it ends every session; the links have to be
   made again. Without the secret (dev mode) links cannot be made.
 - The token is part of the link's URL (`/share/{token}`, and `/api/share/{token}` behind
-  it). The api keeps it out of its own log lines and out of uvicorn's access log; a proxy
+  it). The api keeps it out of its own log lines, its access line (`http.request`) included,
+  and writes no uvicorn access log ("Logs" below); a proxy
   in front of Tabayyun that writes an access log would record it, so switch that log off for
   these two paths or treat it as a secret.
 - Links are limited per client address (120 requests a minute), per link (600) and per link
@@ -304,6 +306,76 @@ exits with code 3 and restarts until then) and processes the queues `runs`, `mai
 `TABAYYUN_WORKER_QUEUES` (comma-separated) names the queues a worker serves. Unset, a worker
 serves every queue, and the `plugins` queue only when it has a plugin directory
 (`TABAYYUN_PLUGIN_DIR`). The bundle sets it on both workers.
+
+## Logs
+
+The api and the worker write their log to standard output, one event per line, and nowhere
+else (spec 055). With `TABAYYUN_ENV=prod` a line is one JSON object:
+
+```json
+{"timestamp": "2026-12-18T10:30:05.123Z", "level": "info", "event": "http.request", "logger": "tabayyun.request_log", "service": "api", "commit": "7d6c0fb", "request_id": "1f3a9c2e-7b1d-4c8e-9f00-aa11bb22cc33", "user_id": "5ed6a8ee-587c-4eee-a709-c467894ee177", "method": "POST", "path": "/api/runs", "status": 202, "duration_ms": 41.7}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TABAYYUN_LOG_FORMAT` | `json` in `prod`, `console` otherwise | `json` for a log collector, `console` for a person reading a terminal; the fields are the same |
+| `TABAYYUN_LOG_LEVEL` | `info` | `debug`, `info`, `warning` or `error`: the least severe level written. Health checks (`/healthz`) are logged at `debug` |
+
+Every line has `timestamp` (UTC, milliseconds), `level`, `event`, `logger` and `service`
+(`api` or `worker`), and `commit` when the image was built with one. The lines of uvicorn,
+of the job library (Procrastinate), of the migrations and of Python's `warnings` have the same
+keys; a traceback is the one field `exception`, never lines of its own. Line breaks and
+control characters in a value are escaped, so a value cannot forge a line.
+
+**Following one request.** The api gives every request an id, returns it as `X-Request-ID`
+on every answer and names it in the body of a 500. It takes the id a client or a proxy in
+front sends in `X-Request-ID` when that is 8 to 64 characters of `[A-Za-z0-9._-]`, and makes
+its own otherwise, so an edge that sets the header and logs it joins its access log to the
+api's lines. The web app shows the id with a server error ("… (request 1f3a…)"). Search the
+log for `request_id`: the request's own lines, its access line (`http.request`: method,
+path, status, duration, `user_id` when signed in) and the lines of every job the request
+queued, which also carry `job_id` and `task`. A periodic job has a `job_id` and no
+`request_id`. The id travels to the worker in the job's `queueing_lock` column
+(`req:<request id>:<random>`), which Tabayyun uses for nothing else.
+
+**Fields worth indexing:** `timestamp`, `level`, `event`, `service`, `request_id`, `job_id`,
+`user_id`, `status`, `path`, `task`. `event` is a fixed name (`auth.rejected`,
+`db.rls_violation`, `run.crashed`, `rate.limited`); a library's line has its message there.
+
+**What is not in a line:** a share link's token (the path is written as
+`/api/share/[token]/…`), query strings, request and response bodies, cookies, the
+`Authorization` header, a link's password, connector credentials, and a mail's recipients
+beyond their count. uvicorn's own access log is switched off (`--no-access-log` in the
+image), and the api drops its lines should a start forget the flag. Lines do hold user ids
+and client addresses: treat the log as personal data. A reverse proxy in front of the api
+still logs the paths it sees, a share link's token included ("Shares" above).
+
+**Shipping and keeping them is the operator's.** Tabayyun has no log shipper, no log file
+and no retention setting: point the container runtime's log driver at whatever collects
+logs. With Docker that is the `logging` key of a service (or `log-driver` in
+`/etc/docker/daemon.json` for the whole host), for instance in a `compose.override.yaml`:
+
+```yaml
+services:
+  api:
+    logging: &tabayyun-logs
+      driver: json-file        # or journald, syslog, fluentd, gelf, loki, awslogs
+      options: {max-size: "50m", max-file: "5"}
+  worker:
+    logging: *tabayyun-logs
+```
+
+With a driver other than `json-file`, `local` or `journald`, `docker logs` and
+`docker compose logs` no longer show the lines (or only a recent local copy, depending on
+the Docker version): read them in the collector. Docker's default (`json-file` without
+`max-size`) keeps everything on the host's disk until the container is removed, so set a limit or a shipping driver before a pilot. How long to
+keep logs is your decision, with your data-protection officer: long enough to investigate
+an incident, no longer than the purpose allows. Who signed in, who signed out, whose session
+was ended, which sign-ins failed and which requests of a signed-in user were refused are
+also in the audit log (**Admin** → Audit log, area "Sign-ins and refusals"), which lives in
+Postgres, is append-only for the application and is covered by the database backup; the
+identity provider records its side too once the realm's events are on (`deploy/caprover.md`,
+section 4a). Exporting the audit log to another system is not built yet.
 
 ## Plugin checks
 

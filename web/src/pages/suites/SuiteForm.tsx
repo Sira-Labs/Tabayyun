@@ -1,10 +1,19 @@
-// The form of a new or existing suite (spec 027): name, dataset, schedule, enabled, checks.
+// The form of a new or existing suite (spec 027): name, dataset, schedule, enabled, checks;
+// and for a new suite the VEE rule preset it starts from (spec 056).
 import { useQuery } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { buttonClass } from "../../components/Brand";
-import { checksOf, draftOf } from "../../suiteParams";
+import { applyPreset, checksOf, draftOf, presetValueLines } from "../../suiteParams";
 import { SCHEDULE_PRESETS, describeCron, hasFiveFields } from "../../suiteSchedule";
-import { suiteErrors, suitesApi, type CatalogueCheck, type Dataset, type Suite, type SuiteInput } from "../../suites";
+import {
+  suiteErrors,
+  suitesApi,
+  type CatalogueCheck,
+  type Dataset,
+  type Suite,
+  type SuiteInput,
+  type VeePreset,
+} from "../../suites";
 import { ErrorLine, inputClass, panelClass, selectClass } from "../admin/ui";
 import { CheckFields } from "./CheckFields";
 import { FieldError, mutedClass } from "./parts";
@@ -18,13 +27,26 @@ export function useSuiteFormData() {
   return { catalogue, datasets };
 }
 
-/** "Loading" and load errors of the form's data, or nothing once both are there. */
-export function FormDataStatus({ data }: { data: ReturnType<typeof useSuiteFormData> }) {
+/** The VEE rule presets of the new-suite form (spec 056). */
+export function usePresetList() {
+  return useQuery({ queryKey: ["suites", "presets"], queryFn: suitesApi.presets, staleTime: 300_000 });
+}
+
+/** "Loading" and load errors of the form's data, or nothing once all of it is there. */
+export function FormDataStatus({
+  data,
+  presets,
+}: {
+  data: ReturnType<typeof useSuiteFormData>;
+  presets?: ReturnType<typeof usePresetList>;
+}) {
+  const pending = data.catalogue.isPending || data.datasets.isPending || (presets?.isPending ?? false);
   return (
     <>
-      {(data.catalogue.isPending || data.datasets.isPending) && <p>Loading…</p>}
+      {pending && <p>Loading…</p>}
       <ErrorLine error={data.catalogue.error} prefix="Could not load the checks" />
       <ErrorLine error={data.datasets.error} prefix="Could not load the datasets" />
+      {presets && <ErrorLine error={presets.error} prefix="Could not load the rule presets" />}
     </>
   );
 }
@@ -34,6 +56,8 @@ type Props = {
   datasets: Dataset[];
   /** The suite being edited; absent for a new one. */
   suite?: Suite;
+  /** The VEE rule presets a new suite can start from (spec 056); none on an edit. */
+  presets?: VeePreset[];
   submitLabel: string;
   pending: boolean;
   /** The failed create or update, shown at its fields. */
@@ -43,7 +67,7 @@ type Props = {
 
 /** The suite form. It checks only what it can without the API (five cron fields, parameter
  * values of their kind, one check on); the API's 422 and 409 are shown at their fields. */
-export function SuiteForm({ catalogue, datasets, suite, submitLabel, pending, error, onSubmit }: Props) {
+export function SuiteForm({ catalogue, datasets, suite, presets, submitLabel, pending, error, onSubmit }: Props) {
   const [name, setName] = useState(suite?.name ?? "");
   const [datasetId, setDatasetId] = useState(suite?.dataset_id ?? "");
   const [cron, setCron] = useState(suite?.schedule ?? "");
@@ -52,6 +76,16 @@ export function SuiteForm({ catalogue, datasets, suite, submitLabel, pending, er
   const [local, setLocal] = useState<LocalErrors>({ params: {} });
   const api = suiteErrors(error);
   const schedule = cron.trim();
+  // A preset is a template of a new suite only: an existing suite's checks are its own.
+  const presetList = suite === undefined ? (presets ?? []) : [];
+  const [presetId, setPresetId] = useState("");
+  const chosenPreset = presetList.find((p) => p.id === presetId) ?? null;
+  const choosePreset = (id: string) => {
+    setPresetId(id);
+    // Another preset or None starts again from the defaults, so no value of the old one stays.
+    setDraft(applyPreset(catalogue, presetList.find((p) => p.id === id) ?? null));
+    setLocal((prev) => ({ schedule: prev.schedule, checks: prev.checks, params: {} }));
+  };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -168,6 +202,43 @@ export function SuiteForm({ catalogue, datasets, suite, submitLabel, pending, er
           </p>
         )}
         <FieldError id="suite-checks-error" message={local.checks ?? api.fields.checks} />
+        {presetList.length > 0 && (
+          <div className="flex flex-col gap-1 text-sm sm:max-w-xl">
+            <label htmlFor="suite-preset">Rule preset</label>
+            <select
+              id="suite-preset"
+              className={`${selectClass} min-h-11`}
+              value={presetId}
+              aria-describedby="suite-preset-help"
+              onChange={(e) => choosePreset(e.target.value)}
+            >
+              <option value="">None — check defaults</option>
+              {presetList.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.name} — {preset.standard}
+                </option>
+              ))}
+            </select>
+            <span id="suite-preset-help" className={`text-xs ${mutedClass}`}>
+              Starts the checks from a standard&apos;s published thresholds; choosing one fills their values in below, and
+              every value stays editable.
+            </span>
+            {chosenPreset && (
+              <div className={`space-y-1 text-xs ${mutedClass}`}>
+                <p>{chosenPreset.summary}</p>
+                <ul aria-label="Preset values" className="list-disc space-y-0.5 pl-5">
+                  {presetValueLines(chosenPreset, catalogue).map((line) => (
+                    <li key={line.key}>
+                      <span className="font-mono">{line.check}</span> <span className="font-mono">{line.param}</span>{" "}
+                      {line.value}
+                      {line.source && ` — ${line.source}`}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
         <CheckFields catalogue={catalogue} draft={draft} errors={local.params} onChange={setDraft} />
       </section>
       {paramErrors > 0 && (

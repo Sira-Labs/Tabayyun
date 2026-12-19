@@ -15,8 +15,10 @@ import logging
 
 from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, Response
+from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from tabayyun.logs import REQUEST_ID_HEADER, current_request_id
 
 API_HEADERS = {
     "x-content-type-options": "nosniff",
@@ -104,7 +106,21 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, with_headers)
 
 
+def internal_error(detail: str) -> JSONResponse:
+    """A 500 with a fixed text and the id of the request (spec 055), which is what a user can
+    pass on and an operator can search the logs for. Nothing of the error itself."""
+    request_id = current_request_id()
+    content = {"detail": detail} if request_id is None else {"detail": detail, "request_id": request_id}
+    return JSONResponse(status_code=500, content=content)
+
+
 async def server_error(request: Request, exc: Exception) -> Response:
     """The 500 for an unhandled error. Starlette sends it from outside every middleware, so it
-    carries the API headers itself; the exception is still raised on for the server's log."""
-    return PlainTextResponse("Internal Server Error", status_code=500, headers=API_HEADERS)
+    carries the API headers and the request id itself; the exception is still raised on for
+    the server's log."""
+    response = internal_error("Internal Server Error")
+    response.headers.update(API_HEADERS)
+    request_id = current_request_id()
+    if request_id is not None:
+        response.headers[REQUEST_ID_HEADER] = request_id
+    return response

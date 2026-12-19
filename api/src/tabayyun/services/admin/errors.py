@@ -27,8 +27,11 @@ class ForbiddenError(AdminError):
 
     status = 403
 
-    def __init__(self, code: str = "forbidden") -> None:
+    def __init__(self, code: str = "forbidden", *, required: str | None = None) -> None:
         super().__init__(code)
+        # What the route asked for, for the audit event `auth.refused` (spec 055); the client
+        # reads the code only.
+        self.required = required
 
 
 class ConflictError(AdminError):

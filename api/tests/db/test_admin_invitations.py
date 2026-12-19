@@ -201,5 +201,7 @@ async def test_signed_in_without_access_joins_on_me(env):
         me = await c.get("/api/auth/me")
         assert (me.status_code, me.json()["org"]["id"]) == (200, str(DEFAULT_ORG_ID))
         assert (await c.get("/api/sources")).status_code == 200
-    [(action, actor)] = sql(env, "SELECT action, actor_user_id FROM audit_events")
-    assert (action, actor) == ("member.joined", None)
+    events = sql(env, "SELECT action, actor_user_id FROM audit_events ORDER BY created_at, id")
+    [other] = sql(env, "SELECT id FROM users WHERE email = :e", e=OTHER)[0]
+    # Since spec 055 the sign-in and the refused request before the invitation are events too.
+    assert events == [("auth.signed_in", other), ("auth.refused", other), ("member.joined", None)]

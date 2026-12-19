@@ -27,11 +27,23 @@ QUEUES = ("runs", "maintenance", "mail", "fetch", PLUGINS_QUEUE)
 SHARE_LINK_TTL_CEILING = timedelta(days=3650)
 
 
+# Names of Python's `logging` levels that are not one of the four this setting has, each as
+# the nearest of the four: `notset` writes everything, and there is no level above `error`.
+LOG_LEVEL_ALIASES = {"notset": "debug", "warn": "warning", "critical": "error", "fatal": "error"}
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="TABAYYUN_", env_file=".env", extra="ignore")
 
     env: str = Field(default="dev", description="dev | test | prod")
-    log_level: str = "INFO"
+    log_format: Literal["json", "console"] | None = Field(
+        default=None,
+        description="json: one JSON object per line on stdout, for a log collector (spec 055); "
+        "console: the same fields for a person. Unset means json in prod and console elsewhere.",
+    )
+    log_level: Literal["debug", "info", "warning", "error"] = Field(
+        default="info", description="The least severe level the api and the worker write."
+    )
     commit: str | None = Field(
         default=None,
         description="Git commit the image was built from; the image build sets it, and the "
@@ -259,6 +271,26 @@ class Settings(BaseSettings):
             raise ValueError(f"share_link_max_ttl must be at most {SHARE_LINK_TTL_CEILING.days} days")
         return self
 
+    @field_validator("log_format", mode="before")
+    @classmethod
+    def _log_format(cls, value: object) -> object:
+        """Trimmed and lower-case; an empty value (a blank field of a deployment form) is unset."""
+        if not isinstance(value, str):
+            return value
+        return value.strip().lower() or None
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _log_level(cls, value: object) -> object:
+        """Trimmed and lower-case (`INFO` was this setting's default before spec 055); an empty
+        value is the default. Before spec 055 the setting took any text and nothing read it,
+        so the other names Python's `logging` has are taken as the level they mean, and an
+        install that had one of them set still starts."""
+        if not isinstance(value, str):
+            return value
+        name = value.strip().lower() or "info"
+        return LOG_LEVEL_ALIASES.get(name, name)
+
     @field_validator("plugin_dir", "worker_queues", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
@@ -393,6 +425,13 @@ class Settings(BaseSettings):
         if self.auth_mode is not None:
             return self.auth_mode
         return "oidc" if self.env == "prod" else "dev"
+
+    @property
+    def resolved_log_format(self) -> Literal["json", "console"]:
+        """The log format in force: the setting, else json in prod and console elsewhere."""
+        if self.log_format is not None:
+            return self.log_format
+        return "json" if self.env == "prod" else "console"
 
     @property
     def enabled_sign_in_methods(self) -> tuple[str, ...]:

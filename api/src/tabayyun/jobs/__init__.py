@@ -19,6 +19,7 @@ from tabayyun.jobs.names import (
     RUNS_QUEUE,
     WORKER_APPLICATION_NAME,
 )
+from tabayyun.logs import bind_job
 from tabayyun.settings import Settings, get_settings
 
 __all__ = [
@@ -54,7 +55,10 @@ def make_app(settings: Settings) -> App:
             conninfo=libpq_conninfo(settings.database_url),
             # Passed to every pooled connection (psycopg_pool's `kwargs`).
             kwargs={"application_name": worker_application_name(settings.commit)},
-        )
+        ),
+        # Every worker of this app binds the job's id, its task and the id of the request that
+        # deferred it to the job's log lines (spec 055).
+        worker_defaults={"worker_middleware": [bind_job]},
     )
 
 

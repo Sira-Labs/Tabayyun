@@ -27,7 +27,7 @@ from tabayyun.db import for_org
 from tabayyun.db.models import CheckSuite, Dataset, Run
 from tabayyun.plugins.manifest import validate_params
 from tabayyun.plugins.registry import Registry
-from tabayyun.services import dataset_runs, suite_rules, suite_yaml
+from tabayyun.services import dataset_runs, presets, suite_rules, suite_yaml
 from tabayyun.services import datasets as datasets_service
 from tabayyun.services import runs as runs_service
 from tabayyun.services.pagination import decode_keyset, encode_keyset
@@ -98,6 +98,38 @@ def default_checks() -> list[dict[str, Any]]:
     """Every built-in check, enabled, without overrides: what a new suite runs. Plugin checks
     are added to a suite by hand (spec 046)."""
     return [{"id": check_id, "enabled": True, "params": {}} for check_id in catalogue()]
+
+
+def checks_for_preset(preset: presets.Preset) -> list[dict[str, Any]]:
+    """The checks a suite created from a VEE rule preset starts with (spec 056): every
+    built-in check enabled, as without `checks`, with the preset's parameters stored as
+    overrides on the checks it names. Runs through `validate_checks`, so a preset value the
+    core refuses is a 422 and never a stored suite."""
+    overrides = preset.params()
+    checks = default_checks()
+    for check in checks:
+        if check["id"] in overrides:
+            check["params"] = dict(overrides[check["id"]])
+    return validate_checks(checks)
+
+
+def checks_for(
+    checks: Sequence[dict[str, Any]] | None,
+    preset: str | None,
+    plugins: Registry = NO_PLUGINS,
+) -> list[dict[str, Any]]:
+    """The checks a new suite stores: the `checks` the request sent, the values of the VEE
+    rule preset it names (spec 056), or every built-in check without overrides. A preset and
+    `checks` together, and an unknown preset, are a SuiteError at `preset`."""
+    if preset is None:
+        return default_checks() if checks is None else validate_checks(checks, plugins)
+    if checks is not None:
+        raise SuiteError("preset", "give a preset or checks, not both")
+    chosen = presets.get(preset)
+    if chosen is None:
+        known = ", ".join(presets.known_ids())
+        raise SuiteError("preset", f"unknown preset `{preset}`; known: {known}")
+    return checks_for_preset(chosen)
 
 
 def validate_name(name: str) -> str:
@@ -315,15 +347,17 @@ async def create_suite(
     checks: Sequence[dict[str, Any]] | None,
     now: datetime,
     plugins: Registry = NO_PLUGINS,
+    preset: str | None = None,
 ) -> CheckSuite:
     """Validate and store a new suite in the caller's transaction. `plugins` are the plugin
-    checks the suite may name.
+    checks the suite may name. `preset` names a VEE rule preset (spec 056) whose values the
+    checks start with; it cannot be combined with `checks`.
 
     Raises SuiteError (422) or SuiteNameTakenError (409).
     """
     name = validate_name(name)
     schedule = validate_schedule(schedule)
-    stored = default_checks() if checks is None else validate_checks(checks, plugins)
+    stored = checks_for(checks, preset, plugins)
     await _dataset_or_error(session, scope, dataset_id)
     if await _name_taken(session, scope, name):
         raise SuiteNameTakenError
