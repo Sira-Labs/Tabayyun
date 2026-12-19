@@ -68,6 +68,19 @@ export type Suite = {
   updated_at: string;
 };
 
+/** One check a VEE rule preset names (spec 056), with the citation of every value. */
+export type VeePresetCheck = { id: string; params: Record<string, unknown>; sources: Record<string, string> };
+
+/** A VEE rule preset (spec 056): a standard's published thresholds, a template for a new
+ * suite. Its `checks` are in catalogue order; a value names the publication it comes from. */
+export type VeePreset = {
+  id: string;
+  name: string;
+  standard: string;
+  summary: string;
+  checks: VeePresetCheck[];
+};
+
 /** A check as the API takes it; `rules` is sent only for a check that has some. */
 export type SuiteCheckInput = { id: string; enabled: boolean; params: Record<string, unknown>; rules?: SuiteRule[] };
 
@@ -184,6 +197,8 @@ export const suitesApi = {
   saveYaml: (id: string, yaml: string) => apiSend<Suite>("PUT", `${base(id)}/yaml`, { yaml }),
   runNow: (id: string) => apiSend<RunCreated>("POST", `${base(id)}/runs`),
   catalogue: () => apiGet<CatalogueCheck[]>("/api/checks/catalogue"),
+  /** The VEE rule presets a new suite can start from (spec 056). */
+  presets: () => apiGet<{ items: VeePreset[] }>("/api/suites/presets"),
   /** Every dataset of the workspace, for the form's menu. */
   datasets: () => allPages<Dataset>((cursor) => `/api/datasets?${page({ limit: 100, cursor })}`),
   runs: (id: string, cursor?: string, limit = 25) =>

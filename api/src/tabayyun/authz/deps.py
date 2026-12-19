@@ -16,9 +16,9 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tabayyun.auth.deps import require_session, settings_of
+from tabayyun.auth.deps import Forbidden, remember_caller, require_session, settings_of
 from tabayyun.authz.policy import ForbiddenError, NotVisibleError, authorize, visible_workspaces
-from tabayyun.authz.roles import Action
+from tabayyun.authz.roles import REQUIRED, Action
 from tabayyun.authz.scope import Principal, Scope
 from tabayyun.db import open_session
 from tabayyun.db.models import BOOTSTRAP_USER_ID, DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID, Workspace
@@ -34,7 +34,7 @@ async def get_principal(request: Request) -> Principal:
         return BOOTSTRAP_PRINCIPAL
     session = await require_session(request)
     if session.org_id is None:
-        raise HTTPException(status_code=403, detail="no_access")
+        raise Forbidden("no_access", required="org member")
     return Principal(user_id=session.user_id, org_id=session.org_id)
 
 
@@ -72,21 +72,28 @@ async def get_workspace_id(
     return fallback or DEFAULT_WORKSPACE_ID
 
 
+def forbidden(action: Action) -> Forbidden:
+    """The 403 of a role too low for `action`; the audit event names the role it needs."""
+    return Forbidden(f"not allowed to {action.value}", required=f"workspace {REQUIRED[action].value}")
+
+
 def require(action: Action) -> Callable[..., Awaitable[Scope]]:
     """Dependency that authorizes `action` in the request's workspace and returns its scope."""
 
     async def dependency(
+        request: Request,
         session: Annotated[AsyncSession, Depends(get_session)],
         principal: Annotated[Principal, Depends(get_principal)],
         workspace_id: Annotated[uuid.UUID, Depends(get_workspace_id)],
     ) -> Scope:
         """404 without any role in the workspace, 403 with a role too low for the action."""
+        remember_caller(request, principal.user_id, principal.org_id)
         try:
             await authorize(session, principal, action, workspace_id)
         except NotVisibleError as exc:
             raise HTTPException(status_code=404, detail="not found") from exc
         except ForbiddenError as exc:
-            raise HTTPException(status_code=403, detail=f"not allowed to {action.value}") from exc
+            raise forbidden(action) from exc
         return Scope(org_id=principal.org_id, workspace_id=workspace_id)
 
     return dependency

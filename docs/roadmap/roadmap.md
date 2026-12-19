@@ -99,6 +99,11 @@ baseline items checked; one pilot installation running.
 
 ## R2 — Energy and oil-and-gas depth (sprints 14–18; forecast in `sprints.md`)
 
+Progress log:
+- **2026-12-19** sprint 14: VEE rule presets (spec 056) — the UBP, AEMO, Elexon (weekly and
+  daily) and MHHS thresholds as suite templates, each value with its section; a **Rule
+  preset** select on `/suites/new` and `GET /api/suites/presets`.
+
 - Metering pack: VEE rule set (UBP/AEMO/Elexon presets), estimation methods with substitution
   types, DST interval-count rules, estimated-share reporting.
 - PV pack: clear-sky and daily insolation limits, data shifts (capacity change), soiling and

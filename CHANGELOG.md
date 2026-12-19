@@ -7,6 +7,23 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Structured logs (spec 055):** the api, the worker and the migration step write one line
+  per event on stdout with the same keys (`timestamp` in UTC, `level`, `event`, `logger`,
+  `service`, `commit`, `request_id` or `job_id`); `TABAYYUN_LOG_FORMAT=json` (the default in
+  `prod`) makes each line one JSON object, uvicorn's, Procrastinate's and Alembic's lines
+  included. `TABAYYUN_LOG_LEVEL` sets the level and is now read: `debug`, `info`, `warning`
+  or `error` in any case (`notset`, `warn`, `critical` and `fatal` are taken as the nearest of the four);
+  any other value stops the api, the worker and the migration at start.
+- Every response carries `X-Request-ID` (a well-formed id of the client is kept, anything
+  else replaced); the id is on every log line of the request and of the jobs it queued, and
+  in the body of a 500. The web shows it with a server error.
+- The audit log records sign-ins, sign-outs, ended sessions with the reason, failed sign-ins
+  and refused requests of a signed-in user (`auth.signed_in`, `auth.signed_out`,
+  `auth.session_revoked`, `auth.sign_in_failed`, `auth.refused`; a refusal at most once per
+  user, route, method and minute). The audit page filters by them.
+- The Keycloak realm template keeps user and admin events for 90 days; `deploy/README.md`
+  ("Logs") and `deploy/caprover.md` say how to collect the lines. A realm imported from the
+  earlier template needs the events switched on by hand (`deploy/caprover.md`, 4a step 9).
 - **Install paths (spec 053):** a draft Helm chart for Kubernetes (`deploy/helm/tabayyun/`: api,
   worker, optional plugin worker, web, the pinned TimescaleDB image as a StatefulSet or an
   external database, optional Ingress; reads an existing Secret and creates none), an air-gap
@@ -16,6 +33,13 @@ All notable changes to this project are documented here. The format follows
   with `--force` for a plain PostgreSQL dump; a TimescaleDB dump only into an empty database)
   with the runbooks `docs/runbooks/backup-and-restore.md` and
   `air-gapped-install.md`.
+- **VEE rule presets (spec 056):** a new suite can start from the published thresholds of a
+  metering standard: `ubp`, `aemo`, `elexon-weekly`, `elexon-daily` and `mhhs` set the
+  parameters of the register reconciliation, usage plausibility, reactive-without-active and
+  redundant-disagreement checks, each value with its publication and section
+  (`GET /api/suites/presets`; `POST /api/suites` with `preset`). On `/suites/new` the **Rule
+  preset** select fills the checks and shows every value with its citation. A preset is a
+  template: the suite's checks are its own afterwards.
 - **Estimation methods and substitution codes (spec 057):** `impute.zero`,
   `impute.previous_year` and `impute.precedence` in the core's repair module; the precedence
   tries imputing operations in order, each filling what the earlier ones left and none

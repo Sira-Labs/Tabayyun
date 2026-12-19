@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditEvent } from "../admin";
-import { describeDetails } from "../pages/admin/Audit";
+import { actorText, describeDetails } from "../pages/admin/Audit";
 import { adminRoute, adminState } from "./adminFake";
 import { renderApp, stubFetch } from "./helpers";
 
@@ -56,11 +56,59 @@ describe("Admin: audit log", () => {
       ["publish_target.", "Publish targets"],
       ["threshold_suggestion.", "Suggestions"],
       ["share.", "Shares"],
+      ["auth.", "Sign-ins and refusals"],
+      ["auth.signed_in", "Sign-ins: signed in"],
+      ["auth.signed_out", "Sign-ins: signed out"],
+      ["auth.session_revoked", "Sign-ins: session ended"],
+      ["auth.sign_in_failed", "Sign-ins: failed"],
+      ["auth.refused", "Sign-ins: access refused"],
     ]);
 
     await user.selectOptions(screen.getByRole("combobox", { name: "Area" }), "team.");
     await waitFor(() => expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(2));
     expect(screen.getByRole("table").textContent).toContain("team.created");
+  });
+
+  it("lists the sign-in events of spec 055 and says who acted when nobody was signed in", async () => {
+    const state = adminState();
+    state.audit = [
+      { ...event("e5", "auth.refused", { route: "/api/series-groups/{group_id}", method: "PATCH", reason: "not allowed to write", required: "workspace editor" }), target_type: "route" },
+      { ...event("e4", "auth.session_revoked", { reason: "backchannel", count: 1 }), actor: null },
+      { ...event("e3", "auth.sign_in_failed", { reason: "invalid_token", method: "google" }), actor: null, target_type: "sign_in" },
+      event("e2", "auth.signed_in", { method: "passkey" }),
+      event("e1", "team.created", { name: "ops" }),
+    ];
+    stubFetch(adminRoute(state));
+    const user = userEvent.setup();
+    renderApp("/admin?tab=audit");
+    await screen.findByRole("table");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Area" }), "auth.");
+    await waitFor(() => expect(screen.getByRole("table").textContent).not.toContain("team.created"));
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(5));
+    const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1).map((row) => row.textContent ?? "");
+    expect(rows[0]).toContain("ana@example.org");
+    expect(rows[0]).toContain("auth.refused");
+    expect(rows[0]).toContain("route: /api/series-groups/{group_id} · method: PATCH · reason: not allowed to write · required: workspace editor");
+    expect(rows[1]).toContain("identity provider");
+    expect(rows[1]).toContain("reason: backchannel · count: 1");
+    expect(rows[2]).toContain("nobody");
+    expect(rows[2]).toContain("auth.sign_in_failed");
+    expect(rows[3]).toContain("auth.signed_in");
+    expect(rows[3]).toContain("method: passkey");
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Area" }), "auth.sign_in_failed");
+    await waitFor(() => expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(2));
+  });
+
+  it("names the actor of an event without one", () => {
+    const who = { user_id: "u1", email: "ana@example.org", display_name: "Ana" };
+    expect(actorText({ actor: who, action: "auth.signed_in", details: {} })).toBe("ana@example.org");
+    expect(actorText({ actor: null, action: "auth.sign_in_failed", details: { reason: "login_expired" } })).toBe("nobody");
+    expect(actorText({ actor: null, action: "auth.session_revoked", details: { reason: "backchannel" } })).toBe("identity provider");
+    expect(actorText({ actor: null, action: "auth.session_revoked", details: { reason: "user_disabled" } })).toBe("system");
+    expect(actorText({ actor: null, action: "member.joined", details: {} })).toBe("system");
+    expect(actorText({ actor: null, action: "share.viewed", details: {} })).toBe("system");
   });
 
   it("describes nested changes", () => {

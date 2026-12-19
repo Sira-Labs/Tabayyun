@@ -24,6 +24,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from alembic.util import CommandError
 
+from tabayyun import logs
 from tabayyun.db.roles import ensure_app_login
 from tabayyun.settings import Settings, get_settings
 
@@ -119,6 +120,10 @@ def main(argv: list[str] | None = None) -> int:
         print("usage: python -m tabayyun.db.migrate upgrade [rev] | downgrade <rev> | current | check")  # noqa: T201
         return 2
     settings: Settings = get_settings()
+    # The api container migrates before it serves: its lines are the api's, in the same format.
+    logs.configure(
+        service="api", fmt=settings.resolved_log_format, level=settings.log_level, commit=settings.commit
+    )
     cfg = build_config(settings.migration_url)
     if args[0] == "upgrade":
         command.upgrade(cfg, args[1] if len(args) > 1 else "head")

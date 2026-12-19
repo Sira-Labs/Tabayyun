@@ -323,3 +323,119 @@ async def test_history_by_suite_id(admin_env, tmp_path):
         # Deleting the suite keeps its runs, without a suite.
         assert (await alice.delete(f"/api/suites/{one['id']}")).status_code == 204
         assert (await alice.get(f"/api/runs/{first}")).json()["suite_id"] is None
+
+
+# VEE rule presets as suite templates (spec 056). The expected values are written out from the
+# spec's table, not read from the implementation.
+PRESET_IDS = ["ubp", "aemo", "elexon-weekly", "elexon-daily", "mhhs"]
+RECONCILE = "energy.metering.register_reconciliation"
+PLAUSIBILITY = "energy.metering.usage_plausibility"
+REACTIVE = "energy.metering.reactive_without_active"
+REDUNDANT = "tby.redundant_disagreement"
+PRESET_PARAMS = {
+    "ubp": {
+        PLAUSIBILITY: {"pct": 0.25, "recent": "30d"},
+        RECONCILE: {"multipliers": 2},
+        REACTIVE: {"reactive_pulses": 4},
+    },
+    "aemo": {
+        PLAUSIBILITY: {"zeros_quantile": 0.99},
+        REDUNDANT: {"tolerance_pct": 5.0},
+    },
+    "elexon-weekly": {RECONCILE: {"pct": 0.007, "period": "7d", "multipliers": 0}},
+    "elexon-daily": {RECONCILE: {"pct": 0.05, "period": "1d", "multipliers": 0}},
+    "mhhs": {RECONCILE: {"pct": 0.001, "multipliers": 0}},
+}
+
+
+async def test_the_presets_route_lists_the_five_presets(admin_env, tmp_path):
+    async with admin_env.client(ALICE, cache_url=str(tmp_path)) as alice:
+        presets = (await alice.get("/api/suites/presets")).json()["items"]
+        assert [p["id"] for p in presets] == PRESET_IDS
+        catalogue = {c["id"]: c for c in (await alice.get("/api/checks/catalogue")).json()}
+        order = list(catalogue)
+        for preset in presets:
+            assert preset["name"] and preset["standard"] and preset["summary"], preset["id"]
+            assert [c["id"] for c in preset["checks"]] == list(PRESET_PARAMS[preset["id"]])
+            assert {c["id"]: c["params"] for c in preset["checks"]} == PRESET_PARAMS[preset["id"]]
+            positions = [order.index(c["id"]) for c in preset["checks"]]
+            assert positions == sorted(positions), preset["id"]
+            for check in preset["checks"]:
+                assert set(check["sources"]) == set(check["params"])
+                assert set(check["params"]) <= set(catalogue[check["id"]]["defaults"])
+                assert all(source.strip() for source in check["sources"].values())
+        assert presets[0]["standard"].startswith("NAESB UBP")
+        assert presets[0]["checks"][0]["sources"] == {"pct": "UBP §1.5.1", "recent": "UBP §1.5.1"}
+
+
+async def test_a_suite_from_a_preset_starts_with_its_values(admin_env, tmp_path):
+    async with admin_env.client(ALICE, cache_url=str(tmp_path)) as alice:
+        dataset = await _dataset(alice)
+        catalogue = (await alice.get("/api/checks/catalogue")).json()
+        suite = await _suite(alice, dataset, preset="ubp")
+        # Every built-in check, enabled, as without `checks`; the preset's values as overrides.
+        assert [c["id"] for c in suite["checks"]] == [c["id"] for c in catalogue]
+        assert all(c["enabled"] for c in suite["checks"])
+        assert {c["id"]: c["params"] for c in suite["checks"] if c["params"]} == PRESET_PARAMS["ubp"]
+        by_id = {c["id"]: c for c in suite["checks"]}
+
+        def threshold(check_id: str, param: str) -> tuple:
+            [t] = [t for t in by_id[check_id]["thresholds"] if t["param"] == param]
+            return t["value"], t["source"]
+
+        assert threshold(RECONCILE, "multipliers") == (2, "override")
+        assert threshold(RECONCILE, "pct") == (0.0, "default")
+        assert threshold(PLAUSIBILITY, "recent") == ("30d", "override")
+        assert threshold(PLAUSIBILITY, "min_days") == (14, "default")
+        assert threshold(REACTIVE, "reactive_pulses") == (4, "override")
+        assert by_id[REDUNDANT]["params"] == {}
+        assert threshold("tby.spikes", "t") == (4.0, "default")
+        # The stored suite reads back the same and is edited like any other suite.
+        assert (await alice.get(f"/api/suites/{suite['id']}")).json() == suite
+        r = await alice.patch(
+            f"/api/suites/{suite['id']}", json={"checks": [{"id": RECONCILE, "params": {"pct": 0.01}}]}
+        )
+        assert r.status_code == 200, r.text
+        assert [(c["id"], c["params"]) for c in r.json()["checks"]] == [(RECONCILE, {"pct": 0.01})]
+    [created] = admin_env.events("suite.created")
+    assert created.details == {"name": "nightly", "schedule": None}
+
+
+async def test_every_preset_creates_a_suite(admin_env, tmp_path):
+    async with admin_env.client(ALICE, cache_url=str(tmp_path)) as alice:
+        dataset = await _dataset(alice)
+        for preset in PRESET_IDS:
+            suite = await _suite(alice, dataset, name=f"suite-{preset}", preset=preset)
+            assert {c["id"]: c["params"] for c in suite["checks"] if c["params"]} == PRESET_PARAMS[preset]
+            assert all(c["params"] == {} for c in suite["checks"] if c["id"] not in PRESET_PARAMS[preset])
+
+
+async def test_preset_with_checks_and_an_unknown_preset_are_422(admin_env, tmp_path):
+    async with admin_env.client(ALICE, cache_url=str(tmp_path)) as alice:
+        dataset = await _dataset(alice)
+        body = {"name": "p", "dataset_id": dataset}
+        r = await alice.post("/api/suites", json=body | {"preset": "ubp", "checks": [{"id": "tby.spikes"}]})
+        assert r.status_code == 422 and _field(r) == "preset", r.text
+        r = await alice.post("/api/suites", json=body | {"preset": "nope"})
+        assert r.status_code == 422 and _field(r) == "preset", r.text
+        message = r.json()["detail"][0]["msg"]
+        assert "nope" in message and all(preset_id in message for preset_id in PRESET_IDS), message
+        assert (await alice.get("/api/suites")).json()["items"] == []
+
+        # `preset: null` is the ordinary default suite; PATCH has no preset field.
+        plain = await _suite(alice, dataset, name="null-preset", preset=None)
+        assert all(c["params"] == {} for c in plain["checks"])
+        assert (await alice.patch(f"/api/suites/{plain['id']}", json={"preset": "ubp"})).status_code == 422
+        stored = (await alice.get(f"/api/suites/{plain['id']}")).json()
+        assert all(c["params"] == {} for c in stored["checks"])
+
+
+async def test_a_viewer_reads_the_presets_and_cannot_create_from_one(admin_env, tmp_path):
+    settings = {"cache_url": str(tmp_path)}
+    async with admin_env.client(ALICE, **settings) as alice:
+        dataset = await _dataset(alice)
+    async with admin_env.client(MIA, **settings) as mia:
+        r = await mia.get("/api/suites/presets")
+        assert r.status_code == 200 and [p["id"] for p in r.json()["items"]] == PRESET_IDS
+        r = await mia.post("/api/suites", json={"name": "mine", "dataset_id": dataset, "preset": "ubp"})
+        assert r.status_code == 403

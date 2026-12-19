@@ -13,8 +13,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from tabayyun.auth.deps import remember_caller
 from tabayyun.authz import Principal, get_principal
-from tabayyun.authz.deps import get_workspace_id
+from tabayyun.authz.deps import forbidden, get_workspace_id
 from tabayyun.authz.policy import ForbiddenError, NotVisibleError, authorize
 from tabayyun.authz.roles import Action
 from tabayyun.authz.scope import Scope
@@ -35,6 +36,7 @@ async def _scope(request: Request, principal: Principal, workspace: str | None) 
     """The workspace the stream watches, authorized for reading: the `workspace` parameter
     (`EventSource` cannot send the header), else as on every other route."""
     factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
+    remember_caller(request, principal.user_id, principal.org_id)
     async with for_org(factory, principal.org_id)() as session, session.begin():
         if workspace is None:
             workspace_id = await get_workspace_id(request, session, principal)
@@ -48,7 +50,7 @@ async def _scope(request: Request, principal: Principal, workspace: str | None) 
         except NotVisibleError as exc:
             raise HTTPException(status_code=404, detail="not found") from exc
         except ForbiddenError as exc:
-            raise HTTPException(status_code=403, detail=f"not allowed to {Action.READ.value}") from exc
+            raise forbidden(Action.READ) from exc
     return Scope(org_id=principal.org_id, workspace_id=workspace_id)
 
 

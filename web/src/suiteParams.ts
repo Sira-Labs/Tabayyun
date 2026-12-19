@@ -1,6 +1,6 @@
 // The check part of the suite form (spec 027) as plain data: what the inputs hold, and the
 // checks the API gets from them. Only parameters the user set become overrides.
-import type { CatalogueCheck, RuleWhere, SuiteCheckInput, SuiteRule } from "./suites";
+import type { CatalogueCheck, RuleWhere, SuiteCheckInput, SuiteRule, VeePreset } from "./suites";
 
 /** How a parameter is edited, from its default: numbers, text and switches have their own
  * input; lists, objects and parameters decided at run time (a null default) are JSON text. */
@@ -57,6 +57,52 @@ export function draftOf(catalogue: CatalogueCheck[], checks: SuiteCheckInput[] |
 
 /** The key of a parameter's error: `check.param`. */
 export const paramKey = (checkId: string, param: string) => `${checkId}.${param}`;
+
+/** The form's state for a new suite from a VEE rule preset (spec 056): the checks' defaults
+ * with the preset's values filled in, as if typed by hand. `null` is the defaults alone. A
+ * check or parameter the catalogue does not have is left out: a preset newer than this bundle
+ * cannot make the form show an input that does not exist. */
+export function applyPreset(catalogue: CatalogueCheck[], preset: VeePreset | null): ChecksDraft {
+  const draft = draftOf(catalogue, null);
+  if (!preset) return draft;
+  for (const presetCheck of preset.checks) {
+    const info = catalogue.find((c) => c.id === presetCheck.id);
+    const entry = draft[presetCheck.id];
+    if (!info || !entry) continue;
+    for (const [param, value] of Object.entries(presetCheck.params)) {
+      if (!(param in info.defaults)) continue;
+      if (paramKind(info.defaults[param]) === "boolean") {
+        entry.values[param] = value === true;
+        entry.pinned = [...(entry.pinned ?? []), param];
+      } else {
+        entry.values[param] = valueText(value);
+      }
+    }
+  }
+  return draft;
+}
+
+/** The values of a VEE rule preset as one line each for the form: the check, the parameter,
+ * the value and the publication it comes from (spec 056). Only what the form can fill: a
+ * check or parameter the catalogue does not have is left out, as in `applyPreset`. */
+export function presetValueLines(
+  preset: VeePreset,
+  catalogue: CatalogueCheck[],
+): { key: string; check: string; param: string; value: string; source: string }[] {
+  return preset.checks.flatMap((check) => {
+    const info = catalogue.find((c) => c.id === check.id);
+    if (!info) return [];
+    return Object.entries(check.params)
+      .filter(([param]) => param in info.defaults)
+      .map(([param, value]) => ({
+        key: `${check.id}.${param}`,
+        check: check.id,
+        param,
+        value: valueText(value),
+        source: check.sources[param] ?? "",
+      }));
+  });
+}
 
 /** The checks the API gets, in the catalogue's order, with only the parameters that were set;
  * `errors` names the inputs that do not hold a value of their kind. A check that is off hides

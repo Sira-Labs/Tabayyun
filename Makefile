@@ -36,7 +36,7 @@ dev-bucket:
 	cd api && uv run python -c "from pyarrow import fs; fs.S3FileSystem(access_key='tabayyun-dev', secret_key='tabayyun-dev-secret', endpoint_override='localhost:9000', scheme='http', allow_bucket_creation=True).create_dir('tabayyun-cache')"
 
 api-dev:
-	cd api && uv run uvicorn tabayyun.main:app --reload --port 8000
+	cd api && uv run uvicorn tabayyun.main:app --reload --port 8000 --no-access-log
 
 # Job worker for the dev database (or set TABAYYUN_INLINE_JOBS=true and skip it).
 worker-dev:

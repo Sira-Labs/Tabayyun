@@ -672,9 +672,43 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       setting that cannot be read from a session). Blocks the baseline's "No secrets in code".
 - [ ] Owner: HSTS preload for the production domain, and a disclosure mailbox if GitHub's
       private reporting is not enough. Defaults: no preload; private reporting only.
-- [ ] **Observability pass** (ASVS gaps G4, G5, G7): structlog is never configured, so logs
-      are console text without a request id or a UTC stamp; sign-in, sign-out and refused
-      access as audit events; Keycloak events in the realm template; export of logs.
+- [ ] Owner: switch on user and admin events in staging's Keycloak realm (it was imported
+      from the earlier template; steps in `deploy/caprover.md`, 4a step 9). Blocks nothing in
+      the app; until then Keycloak keeps no record of its own of logins. Default: left off.
+- [ ] Owner: decide where the container logs of staging and production go and how long they
+      are kept (a server setting; today Docker's `json-file` without a size limit). Blocks
+      ASVS V16.1.1, V16.4.2, V16.4.3 (G4). Default: they stay on the host as now.
+- [x] **Spec 055, structured logs and sign-in events** (G5 but OpenTelemetry, G7). Done
+      19 Dec 2026.
+      - The request id reaches the worker in the job's `queueing_lock`
+        (`req:<id>:<random>`), not in its arguments: the release deploys the api before the
+        worker, and an old worker fails a job that has an argument it does not declare. The
+        column was unused (NULL in all three defer statements); the random part is needed
+        because Procrastinate allows one waiting job per queueing lock.
+      - The 500 of an unhandled error is JSON (`detail`, `request_id`), no longer plain text.
+      - `auth.refused` is limited per user, route template, method and minute by a row of
+        `rate_limits`, counted in the transaction that writes the event (review of #167): a
+        write that fails takes its count back and answers 500, so the next refusal of the
+        window is recorded. Every refusal is still a log line.
+      - Events without an org (a failed sign-in, a user who is no member yet) are recorded in
+        the default org: `audit_events.org_id` is NOT NULL under RLS, one install has one org.
+      - Not recorded as events: a 403 of the CSRF guard or without a session, the `no_access`
+        of `/api/auth/me`, an invalid back-channel logout token (log lines only).
+        `auth.sign_in_failed` has no limit of its own beyond the callback's 20 per minute.
+      - Libraries log from `warning`, only uvicorn, Procrastinate and Alembic's migrations
+        from `info`: httpx at `info` would log every URL it calls, a webhook's included.
+      - The web shows the request id with 5xx errors only: many places compare a 4xx
+        message with a code, so appending to it would break them.
+      - Five existing tests assert more than before (audit rows now include the sign-in and
+        the refusal; the 500 body has the request id); none asserts less.
+      - Not verified: the image, any deployed install, the old-worker window that motivated
+        the queueing lock, sign-in events against a real Keycloak in a browser, the web in a
+        browser, the cost of the access line under load.
+- [ ] Run the `cosign verify` of `deploy/README.md` ("Verifying an image") by hand against a
+      released image, from a machine with cosign: so far only the release workflow's own
+      verification is shown (spec 051, "After the merge").
+- [ ] **Rest of the observability pass**: OpenTelemetry traces (G5); export and retention of
+      logs and of the audit log (G4, with the Owner line above); host clock sync (G14).
 - [ ] **Second factor for all users per org** (G2); **retention per workspace** (G3);
       **per-tenant limits on uploads, runs, exports** (G6); **back-channel logout hardening**
       (G11: `typ`, `exp`, `jti`); **key strength** (G20: realm key, OPC UA client keys, scrypt
@@ -698,8 +732,32 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Web: a navigation that ended after jsdom was gone; the test setup waits for
         rendered routers to come to rest. Not reproduced locally, fixed from the stack.
 
-## Sprint 14 — metering pack and RepairFlows (started 19 Dec 2026)
+## Sprint 14 — metering pack and RepairFlows (started 19 Dec 2026; S13-5 and S13-7 still open)
 
+- [x] **Spec 056, VEE rule presets** (S14-1): `GET /api/suites/presets` and `POST /api/suites`
+      with `preset` start a suite from the published thresholds of UBP, AEMO, Elexon (weekly
+      and daily) and MHHS; the new-suite form has a **Rule preset** select that fills the
+      check inputs and shows every value with its citation.
+      - The five presets are one table in `api/src/tabayyun/services/presets.py` (values,
+        citations, order); the web holds no copy of the values and reads them from the API.
+      - A preset is a template, not a link: no column, no migration. The stored suite's checks
+        are its own, and a suite created with `checks` or through YAML can express every value
+        a preset writes.
+      - `preset` with `checks` together and an unknown `preset` are 422 at `preset`; `PATCH`
+        and the YAML routes have no preset field.
+      - Choosing a preset (or None) on `/suites/new` starts the checks from the defaults, so no
+        value of the previous preset stays; a value the user edits afterwards is stored as an
+        override like any typed value.
+      - Elexon has two presets because App. 4.1.5 differs in period and percentage (0.7 %
+        weekly, 5 % daily); `multipliers` 0 switches the multiplier term off where the
+        tolerance is a percentage, as the catalogue's table reads the rule.
+      - Values are the catalogue's tables' (spec 042): UBP `multipliers` 2, `pct` 0.25 with
+        `recent` 30d, `reactive_pulses` 4; AEMO `zeros_quantile` 0.99, `tolerance_pct` 5.0
+        (percent of the pair's median magnitude);
+        Elexon `pct` 0.007 / `period` 7d and 0.05 / 1d; MHHS `pct` 0.001.
+      - Not built (follow-ups below): the time-of-use registers and local-time days that spec
+        042's out-of-scope list gave to S14-1, and published rules that no check parameter
+        can express yet.
 - [x] **Spec 057, estimation methods and substitution codes** (S14-2):
       `docs/specs/057-estimation-methods-and-substitution-codes.md`. Three repair operations
       (`impute.zero`, `impute.previous_year`, the composite `impute.precedence`) and the
@@ -722,8 +780,9 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         they are allocated (a window far before the first sample is refused at `MAX_ADDED` at
         once), and a window that ends before the frame's first sample is filled to its own
         bounds on the first sample's rhythm; the preset test's always-true assertion and the
-        `bool` in `to_dict`'s `_ns` conversion are fixed. Open should-fix: `previous_year`'s
-        jump-ahead can step past 29 February and skip fillable timestamps.
+        `bool` in `to_dict`'s `_ns` conversion are fixed. Fixed since: `previous_year` now
+        reaches 29 February through a sample before the search window (`leap_reach`), and
+        `MAX_ADDED` counts only added timestamps (`Patch.added`).
 - [ ] **Estimation in the corrections form** (from spec 057): the form offers the preset
       select with its steps and codes, the two new methods (`impute.zero`,
       `impute.previous_year`) with their fields, and shows `substitution` on the correction
@@ -731,6 +790,16 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 - [ ] **Elexon/MHHS estimation precedence** (from spec 057): its published order starts with
       methods that do not exist yet (copy from the check meter, register-advance
       apportionment, profile-class defaults); add a preset once they do.
+- [ ] **Time-of-use registers and local-time days** (from S14-1, spec 042 out of scope):
+      several registers per meter and days in a local time zone change the `metering` group
+      kind, check 25 and the day boundaries of check 26; needs a spec.
+- [ ] **Published VEE rules no check can express yet** (from spec 056): UBP's spike ratio (1.8
+      against the third highest), AEMO's main-meter denominator for the check-meter tolerance
+      (5 % of the main meter; `tolerance_pct` is a share of the members' median magnitude),
+      Elexon's 1.5 × class accuracy for main/check meters (an absolute tolerance per meter
+      class), the outstation time tolerances (UBP 3 min, Elexon 15 min), the maximum-kWh
+      table and the estimated-share guideline (UBP p.105, ≤10 % a month; check 6 counts
+      quality flags, not estimation). Each needs a parameter or a check.
 
 ## Later sprints
 
