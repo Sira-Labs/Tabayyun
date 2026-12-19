@@ -355,6 +355,10 @@ are in `deploy/README.md`, "Logs"; the same holds here.
   A driver's own options go with `--log-opt`. Neither command was run on a CapRover host
   for this page; they are from Docker's reference.
 
+  `docker service logs` and CapRover's *App Logs* read the lines only with the `json-file`
+  and `journald` drivers (and `local`): with any other driver, search for a request id in
+  the collector instead of with the command above.
+
   The per-app override:
 
   ```yaml

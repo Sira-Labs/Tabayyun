@@ -342,8 +342,10 @@ services:
     logging: *tabayyun-logs
 ```
 
-Docker's default (`json-file` without `max-size`) keeps everything on the host's disk until
-the container is removed, so set a limit or a shipping driver before a pilot. How long to
+With a driver other than `json-file`, `local` or `journald`, `docker logs` and
+`docker compose logs` no longer show the lines (or only a recent local copy, depending on
+the Docker version): read them in the collector. Docker's default (`json-file` without
+`max-size`) keeps everything on the host's disk until the container is removed, so set a limit or a shipping driver before a pilot. How long to
 keep logs is your decision, with your data-protection officer: long enough to investigate
 an incident, no longer than the purpose allows. Who signed in, who signed out, whose session
 was ended, which sign-ins failed and which requests of a signed-in user were refused are
