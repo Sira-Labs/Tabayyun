@@ -201,6 +201,9 @@ pub(crate) struct Patch {
     pub values: Vec<f64>,
     pub quality: Vec<Quality>,
     pub unrepaired: usize,
+    /// Samples the operation adds (timestamps the frame did not have); rows it keeps or
+    /// changes are not counted against [`MAX_ADDED`].
+    pub added: usize,
 }
 
 impl Patch {

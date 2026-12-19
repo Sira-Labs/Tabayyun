@@ -375,6 +375,39 @@ fn impute_previous_year_holds_a_leap_day_with_the_days_around_it() {
 }
 
 #[test]
+fn impute_previous_year_reaches_a_leap_day_through_a_sample_before_the_search() {
+    // Noon on 28 February 2023, 28 February 2024 and 1 March 2024, hourly; the window starts
+    // at 13:00 on 28 February 2024. The reference for noon on 29 February 2024 is noon on
+    // 28 February 2023: it lies half an interval before the time the search looks at from
+    // the window's start, and must still be kept — the gap is not walked past it.
+    let noon = |y, m, d| crate::time::days_from_civil(y, m, d) * NS_PER_DAY + 12 * NS_PER_HOUR;
+    let ts = vec![noon(2023, 2, 28), noon(2024, 2, 28), noon(2024, 3, 1)];
+    let mut meta = SeriesMeta::new("s");
+    meta.expected_interval_ns = Some(NS_PER_HOUR);
+    let raw = SeriesFrame::with_default_quality(meta, ts, vec![7.0, 9.0, 11.0]).unwrap();
+    let window = Window::new(noon(2024, 2, 28) + NS_PER_HOUR, noon(2024, 3, 1));
+    let out = repair(&raw, window, &Op::ImputePreviousYear { years: 1 }).unwrap();
+    assert_eq!(out.lineage.ts, vec![noon(2024, 2, 29)]);
+    assert_eq!(out.lineage.after, vec![7.0]);
+    assert_eq!(out.lineage.quality_after, vec![Some(E)]);
+}
+
+#[test]
+fn impute_zero_counts_only_the_timestamps_it_adds() {
+    // One sample in the window, preceded by exactly MAX_ADDED missing timestamps: that is
+    // the limit, and the sample the frame already had does not count against it.
+    let second = 1_000_000_000i64;
+    let at = MAX_ADDED as i64 * second;
+    let mut meta = SeriesMeta::new("s");
+    meta.expected_interval_ns = Some(second);
+    let raw = SeriesFrame::with_default_quality(meta, vec![at], vec![1.0]).unwrap();
+    let window = Window::new(0, at + second);
+    let out = repair(&raw, window, &Op::ImputeZero {}).unwrap();
+    assert_eq!((out.lineage.count(Action::Added), out.frame.len()), (MAX_ADDED, MAX_ADDED + 1));
+    assert_eq!(out.frame.ts[0], 0);
+}
+
+#[test]
 fn impute_precedence_applies_the_steps_in_order() {
     // Hourly on 1–5 March 2024: hour 1 of 2 March is a hole (a short gap, linear's), hours
     // 5 to 8 of 2 March are missing (too long for linear, like-day's).

@@ -15,6 +15,7 @@ it has no preset here; `TASKS.md` keeps the follow-up.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -148,17 +149,32 @@ def to_dict(found: Preset) -> dict[str, Any]:
     }
 
 
-def codes_used(found: Preset, steps_out: Any) -> list[str]:
+def step_codes(found: Preset) -> list[str]:
+    """The codes of the preset's steps, in the preset's order.
+
+    A correction stores them at proposal, beside its expanded steps: editing the table later
+    then changes no stored correction's codes (spec 057)."""
+    return [step.code for step in found.steps]
+
+
+def codes_for(step_codes: Sequence[str], steps_out: Any) -> list[str]:
     """The codes of the steps that wrote samples, in precedence order, each once.
 
-    `steps_out` is the core's `steps` list of a repair (`{"method", "filled"}` per step, in
-    the order of the operation's steps); a step that filled nothing contributes no code.
-    """
+    `step_codes` are the codes of the operation's steps in order (stored with the correction;
+    a preset's steps for a preview); `steps_out` is the core's `steps` list of a repair
+    (`{"method", "filled"}` per step, in the same order). A step that filled nothing
+    contributes no code."""
     codes: list[str] = []
     if not isinstance(steps_out, list):
         return codes
-    for step, written in zip(found.steps, steps_out, strict=False):
+    for code, written in zip(step_codes, steps_out, strict=False):
         filled = written.get("filled", 0) if isinstance(written, dict) else 0
-        if isinstance(filled, int) and filled > 0 and step.code not in codes:
-            codes.append(step.code)
+        if isinstance(filled, int) and filled > 0 and code not in codes:
+            codes.append(code)
     return codes
+
+
+def codes_used(found: Preset, steps_out: Any) -> list[str]:
+    """The codes of the preset's steps that wrote samples (a preview, or a correction stored
+    before its codes were kept at proposal)."""
+    return codes_for([step.code for step in found.steps], steps_out)

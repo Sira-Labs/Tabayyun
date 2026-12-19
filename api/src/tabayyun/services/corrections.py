@@ -215,7 +215,9 @@ def context_margin_ns(method: str, params: Mapping[str, Any], interval_ns: int |
         step = 7 * DAY_NS if params.get("same_weekday") else DAY_NS
         return int(LIKE_DAY_DEFAULT_DAYS if days is None else days) * step + (interval_ns or 0)
     if method == "impute.zero":
-        return DAY_NS
+        # One day, or two sampling intervals when the series is sparser (a weekly series): a
+        # window inside a gap then still sees a sample to anchor its rhythm.
+        return max(DAY_NS, 2 * (interval_ns or 0))
     if method == "impute.previous_year":
         years = params.get("years")
         return int(PREVIOUS_YEAR_DEFAULT_YEARS if years is None else years) * YEAR_NS + (interval_ns or 0)
@@ -523,6 +525,24 @@ async def read_layer(
 # Propose
 
 
+def _proposed_substitution(preset: str) -> dict[str, Any]:
+    """What a correction proposed with `preset` stores at first (spec 057): the preset, no
+    code used yet, and the codes of its steps as they stand now. They travel with the
+    correction so that editing the preset table later changes no stored correction's codes."""
+    found = estimation.preset(preset)
+    codes = [] if found is None else estimation.step_codes(found)
+    return {"preset": preset, "codes": [], "step_codes": codes}
+
+
+def substitution_out(stored: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The API's form of a stored substitution: the preset and the codes it used (spec 057).
+    The step codes stored beside them are internal and not part of the answer."""
+    if not isinstance(stored, Mapping):
+        return None
+    codes = stored.get("codes")
+    return {"preset": stored.get("preset"), "codes": list(codes) if isinstance(codes, list) else []}
+
+
 async def _finding_exists(session: AsyncSession, series_id: uuid.UUID, finding_id: uuid.UUID) -> bool:
     stmt = select(Finding.id).where(Finding.id == finding_id, Finding.series_id == series_id).limit(1)
     return (await session.execute(stmt)).first() is not None
@@ -554,7 +574,7 @@ async def propose(
         status="proposed",
         method=proposal.method,
         params=proposal.params,
-        substitution=None if proposal.preset is None else {"preset": proposal.preset, "codes": []},
+        substitution=None if proposal.preset is None else _proposed_substitution(proposal.preset),
         window_start_ns=proposal.start_ns,
         window_end_ns=proposal.end_ns,
         reason=proposal.reason,
@@ -590,8 +610,11 @@ class _Inputs:
     read_end_ns: int
     base_version: int | None
     layers: list[Layered]
-    # The estimation preset the correction was proposed with, if any (spec 057).
+    # The estimation preset the correction was proposed with, if any (spec 057), and the
+    # codes of its steps as they stood at proposal (stored with it; None for a correction
+    # stored before they were kept, which falls back to the table).
     preset: str | None = None
+    step_codes: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -633,6 +656,7 @@ async def _plan(
     end_ns: int,
     max_rows: int,
     preset: str | None = None,
+    step_codes: Sequence[str] | None = None,
 ) -> _Inputs | str:
     """What computing the operation on the series' corrected layer reads: the window with the
     operation's margin, on the highest approved version. A line when that is too much."""
@@ -662,6 +686,7 @@ async def _plan(
         base_version=base_version,
         layers=layers,
         preset=preset,
+        step_codes=None if step_codes is None else tuple(step_codes),
     )
 
 
@@ -670,6 +695,15 @@ def _preset_of(correction: Correction) -> str | None:
     stored = correction.substitution
     value = stored.get("preset") if isinstance(stored, dict) else None
     return value if isinstance(value, str) else None
+
+
+def _step_codes_of(correction: Correction) -> tuple[str, ...] | None:
+    """The codes of the preset's steps as stored at proposal, in their order."""
+    stored = correction.substitution
+    value = stored.get("step_codes") if isinstance(stored, dict) else None
+    if isinstance(value, list) and all(isinstance(c, str) for c in value):
+        return tuple(value)
+    return None
 
 
 async def _inputs(session: AsyncSession, correction_id: uuid.UUID, max_rows: int) -> _Inputs | str | None:
@@ -690,6 +724,7 @@ async def _inputs(session: AsyncSession, correction_id: uuid.UUID, max_rows: int
         end_ns=correction.window_end_ns,
         max_rows=max_rows,
         preset=_preset_of(correction),
+        step_codes=_step_codes_of(correction),
     )
     session.expunge(series)
     return planned
@@ -736,13 +771,18 @@ async def _repaired(inputs: _Inputs, base: pa.RecordBatch | None, max_rows: int)
     return out
 
 
-def _result(out: Mapping[str, Any], preset: str | None = None) -> _Result:
+def _result(
+    out: Mapping[str, Any], preset: str | None = None, step_codes: Sequence[str] | None = None
+) -> _Result:
     stats = {name: int(out[name]) for name in ("rows", "changed", "added", "removed", "unrepaired")}
     codes: list[str] = []
     if preset is not None:
-        found = estimation.preset(preset)
-        if found is not None:
-            codes = estimation.codes_used(found, out.get("steps"))
+        if step_codes is None:
+            found = estimation.preset(preset)
+            if found is not None:
+                codes = estimation.codes_used(found, out.get("steps"))
+        else:
+            codes = estimation.codes_for(step_codes, out.get("steps"))
     return _Result(
         stats=stats,
         ranges=[{k: int(v) for k, v in r.items()} for r in out["ranges"]],
@@ -768,7 +808,7 @@ async def _run(cache: RunCache, inputs: _Inputs, max_rows: int) -> _Result:
             series_id=str(inputs.series.id),
             batch=window,
         )
-    return _result(out, inputs.preset)
+    return _result(out, inputs.preset, inputs.step_codes)
 
 
 async def _store(
@@ -797,7 +837,9 @@ async def _store(
         correction.base_version = inputs.base_version
         correction.error = None
         if inputs.preset is not None:
-            correction.substitution = {"preset": inputs.preset, "codes": list(result.codes)}
+            stored = dict(correction.substitution or {})
+            stored.update(preset=inputs.preset, codes=list(result.codes))
+            correction.substitution = stored
         correction.computed_at = await _db_now(session)
         for r in result.ranges:
             session.add(
@@ -1044,7 +1086,7 @@ def to_dict(
         "status": correction.status,
         "method": correction.method,
         "params": params_out(correction.params),
-        "substitution": correction.substitution,
+        "substitution": substitution_out(correction.substitution),
         "window": {"from": str(correction.window_start_ns), "to": str(correction.window_end_ns)},
         "reason": correction.reason,
         "finding_id": None if correction.finding_id is None else str(correction.finding_id),
