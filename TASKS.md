@@ -718,7 +718,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         weekly, 5 % daily); `multipliers` 0 switches the multiplier term off where the
         tolerance is a percentage, as the catalogue's table reads the rule.
       - Values are the catalogue's tables' (spec 042): UBP `multipliers` 2, `pct` 0.25 with
-        `recent` 30d, `reactive_pulses` 4; AEMO `zeros_quantile` 0.99, `tolerance_pct` 0.05;
+        `recent` 30d, `reactive_pulses` 4; AEMO `zeros_quantile` 0.99, `tolerance_pct` 5.0
+        (percent of the pair's median magnitude);
         Elexon `pct` 0.007 / `period` 7d and 0.05 / 1d; MHHS `pct` 0.001.
       - Not built (follow-ups below): the time-of-use registers and local-time days that spec
         042's out-of-scope list gave to S14-1, and published rules that no check parameter

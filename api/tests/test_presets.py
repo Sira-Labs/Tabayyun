@@ -96,7 +96,8 @@ def test_the_published_numbers_are_those_of_the_standards():
         (REACTIVE, "reactive_pulses"): 4,
     }
     assert _values("aemo") == {
-        (REDUNDANT, "tolerance_pct"): 0.05,
+        # `tolerance_pct` is a percentage in check 23 (pct / 100 × the median magnitude).
+        (REDUNDANT, "tolerance_pct"): 5.0,
         (PLAUSIBILITY, "zeros_quantile"): 0.99,
     }
     assert _values("elexon-weekly") == {
@@ -176,3 +177,40 @@ def test_an_unknown_preset_names_the_known_ones():
     assert caught.value.field == "preset"
     for preset_id in presets.known_ids():
         assert preset_id in caught.value.message
+
+
+def test_the_aemo_check_meter_tolerance_is_five_percent_of_the_median_magnitude():
+    """The AEMO check meter is 5 % of the pair's median magnitude, and check 23 reads
+    `tolerance_pct` as a percentage (pct / 100 × the median magnitude): a pair reading 1000
+    with a 60-unit offset (6 %) disagrees, a 40-unit offset (4 %) does not. A fraction (0.05)
+    would flag both, which is the unit error the preset must not carry."""
+    import pyarrow as pa
+    import tabayyun_core as tc
+
+    aemo = presets.get("aemo")
+    assert aemo is not None
+    params = aemo.params()[REDUNDANT]
+    assert params == {"tolerance_pct": 5.0}
+    configs = [{"id": REDUNDANT, "enabled": True, "params": params}]
+    start = 1_767_225_600_000_000_000  # 2026-01-01T00:00:00Z
+    n = 180
+    ts = pa.array([start + i * 60_000_000_000 for i in range(n)], type=pa.int64())
+    metas = {"a": {"id": "a"}, "b": {"id": "b"}}
+    groups = [
+        {
+            "id": "g",
+            "name": "main-check",
+            "kind": "redundant",
+            "members": [{"series_id": "a"}, {"series_id": "b"}],
+        }
+    ]
+
+    def findings(offset: float) -> list[dict[str, Any]]:
+        main = pa.table({"ts": ts, "value": pa.array([1000.0] * n, type=pa.float64())})
+        check = pa.table({"ts": ts, "value": pa.array([1000.0 + offset] * n, type=pa.float64())})
+        report = tc.run_checks_multi({"a": main, "b": check}, metas, groups, configs, compute_profile=False)
+        return [f for f in report["reports"]["a"]["findings"] if f["check_id"] == REDUNDANT]
+
+    found = findings(60.0)
+    assert found and found[0]["severity"] == "high"
+    assert findings(40.0) == []

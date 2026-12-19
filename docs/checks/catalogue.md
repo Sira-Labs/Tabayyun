@@ -365,8 +365,8 @@ Profiles are versioned and stored; findings link to the profile they used.
   member; a lone deviating member is the bin's suspect. Runs shorter than `min_duration` are
   dropped, runs closer than `min_duration` merge; one finding per episode, on the member that
   was the suspect in ≥ 80 % of its bins, else on the first member with `suspect` null.
-  Tolerance: `tolerance`, else `tolerance_pct` of the members' median magnitude, else
-  k × 1.4826 × MAD of the differences (pair) or of the deviations from the bin median without
+  Tolerance: `tolerance`, else `tolerance_pct` (a percentage: 5 % is 5.0) of the members' median
+  magnitude, else k × 1.4826 × MAD of the differences (pair) or of the deviations from the bin median without
   the median member's own 0 (three or more), floored at 2 × the coarsest resolution. Metric
   `max_abs_diff:<group>` per member and day. Class-accuracy presets (meters: 1.5 × class
   accuracy at full load) are not a suite preset (spec 056): that tolerance is an absolute
@@ -491,7 +491,7 @@ the preset.
 | Preset | Standard | Values |
 |---|---|---|
 | `ubp` | NAESB UBP (Unbundled Metering) §1.4–1.5 | 25 `multipliers` 2 (§1.4.3); 26 `pct` 0.25, `recent` `30d` (§1.5.1); 26b `reactive_pulses` 4 (§1.4.5) |
-| `aemo` | AEMO Metrology Procedure Part B §10.2–10.3 | 26 `zeros_quantile` 0.99 (§10.2(c)); 23 `tolerance_pct` 0.05 (§10.3, check meter 5 %) |
+| `aemo` | AEMO Metrology Procedure Part B §10.2–10.3 | 26 `zeros_quantile` 0.99 (§10.2(c)); 23 `tolerance_pct` 5.0 (§10.3, check meter 5 %) |
 | `elexon-weekly` | Elexon BSCP502 App. 4.1.5 (mini-MAR, weekly) | 25 `pct` 0.007, `period` `7d`, `multipliers` 0 |
 | `elexon-daily` | Elexon BSCP502 App. 4.1.5 (mini-MAR, daily) | 25 `pct` 0.05, `period` `1d`, `multipliers` 0 |
 | `mhhs` | MHHS METH002 §2.16 (Meter Advance Reconciliation) | 25 `pct` 0.001, `multipliers` 0 |

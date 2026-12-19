@@ -93,7 +93,7 @@ PRESETS: tuple[Preset, ...] = (
             PresetValue(
                 REDUNDANT,
                 "tolerance_pct",
-                0.05,
+                5.0,  # a percentage: the core multiplies by the members' median magnitude / 100
                 "AEMO §10.3 (check meter 5 %; applied to the pair's median magnitude)",
             ),
         ),

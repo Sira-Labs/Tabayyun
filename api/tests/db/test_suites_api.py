@@ -340,7 +340,7 @@ PRESET_PARAMS = {
     },
     "aemo": {
         PLAUSIBILITY: {"zeros_quantile": 0.99},
-        REDUNDANT: {"tolerance_pct": 0.05},
+        REDUNDANT: {"tolerance_pct": 5.0},
     },
     "elexon-weekly": {RECONCILE: {"pct": 0.007, "period": "7d", "multipliers": 0}},
     "elexon-daily": {RECONCILE: {"pct": 0.05, "period": "1d", "multipliers": 0}},

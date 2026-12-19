@@ -33,7 +33,7 @@ section it comes from. The values are the ones the catalogue's tables give (spec
 | | | | `energy.metering.register_reconciliation` | `multipliers` 2 (UBP §1.4.3) |
 | | | | `energy.metering.reactive_without_active` | `reactive_pulses` 4 (UBP §1.4.5) |
 | `aemo` | AEMO | AEMO Metrology Procedure Part B §10.2–10.3 | `energy.metering.usage_plausibility` | `zeros_quantile` 0.99 (§10.2(c)) |
-| | | | `tby.redundant_disagreement` | `tolerance_pct` 0.05 (§10.3, check meter 5 %) |
+| | | | `tby.redundant_disagreement` | `tolerance_pct` 5.0 (§10.3, check meter 5 %; a percentage as check 23 reads it) |
 | `elexon-weekly` | Elexon weekly | Elexon BSCP502 App. 4.1.5 (mini-MAR, weekly) | `energy.metering.register_reconciliation` | `pct` 0.007, `period` `7d`, `multipliers` 0 |
 | `elexon-daily` | Elexon daily | Elexon BSCP502 App. 4.1.5 (mini-MAR, daily) | `energy.metering.register_reconciliation` | `pct` 0.05, `period` `1d`, `multipliers` 0 |
 | `mhhs` | MHHS | MHHS METH002 §2.16 (Meter Advance Reconciliation) | `energy.metering.register_reconciliation` | `pct` 0.001, `multipliers` 0 |
@@ -53,7 +53,10 @@ not the check numbers' order: `energy.metering.usage_plausibility` comes before
 - AEMO's check-meter rule is 5 % of the main meter; check 23 applies `tolerance_pct` to the
   members' median magnitude, which is not the same denominator. The preset's summary and the
   citation of the value say "median magnitude" and do not claim the main-meter denominator;
-  the exact rule is a follow-up in `TASKS.md`.
+  the exact rule is a follow-up in `TASKS.md`. Check 23's `tolerance_pct` is a **percentage**
+  (the core computes `pct / 100 ×` the median magnitude, spec 010): the AEMO value is `5.0`,
+  not `0.05`. A test runs the preset's params through the core to pin that unit
+  (`test_the_aemo_check_meter_tolerance_is_five_percent_of_the_median_magnitude`).
 - A preset holds values only, not enabled switches and not severities; a check a preset does
   not name keeps its defaults and stays enabled like every other built-in check.
 
@@ -155,9 +158,12 @@ API unit (`api/tests/test_presets.py`, no database):
 - `every_preset_is_a_valid_suite` — `suites.checks_for_preset` passes `validate_checks` for
   each preset and returns every built-in check enabled.
 - `the_published_numbers_are_those_of_the_standards` — UBP: multipliers 2, pct 0.25, recent
-  30d, reactive_pulses 4; AEMO: zeros_quantile 0.99, tolerance_pct 0.05; Elexon weekly:
+  30d, reactive_pulses 4; AEMO: zeros_quantile 0.99, tolerance_pct 5.0 (a percentage); Elexon weekly:
   pct 0.007, period 7d, multipliers 0; Elexon daily: pct 0.05, period 1d, multipliers 0;
   MHHS: pct 0.001, multipliers 0.
+- `the_aemo_check_meter_tolerance_is_five_percent_of_the_median_magnitude` — the preset's
+  AEMO params through the core's check 23: at a median magnitude of 1000 a 60-unit offset
+  disagrees and a 40-unit offset does not (percent, not a fraction).
 - `the_summary_and_standard_are_not_empty` — those of every preset.
 - `the_api_shape_groups_the_values_by_check` — `presets.listed()` (`items` with `checks`,
   `params`, `sources`).
