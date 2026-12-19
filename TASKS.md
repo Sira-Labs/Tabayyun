@@ -794,6 +794,7 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       existing workspace rows.
 - [ ] **Estimated share in the browser** (from spec 058): a meter page or the report shows
       the monthly share of the API route `GET /api/series-groups/{id}/estimated-share`.
+- [ ] **Spec 061, `impute.seasonal` and `impute.kalman`** (S14-5). In progress.
 - [ ] **Time-of-use registers and local-time days** (from S14-1, spec 042 out of scope):
       several registers per meter and days in a local time zone change the `metering` group
       kind, check 25 and the day boundaries of check 26; needs a spec.
