@@ -140,8 +140,17 @@ def with_workspace_timezone(checks: list[dict[str, Any]], timezone: str) -> list
 
     Only the creation of a suite fills it: a stored suite is its own, so a later change of the
     workspace's zone touches no suite. UTC is left out because it is the core's default.
+
+    A zone the core refuses is left out too: `clean_timezone` accepts what Python's `zoneinfo`
+    can open, which includes names chrono-tz does not know (`Factory`, `posixrules` on Debian).
+    Storing one would be a suite that can never run, and the person did not choose that value.
     """
     if timezone == "UTC":
+        return checks
+    try:
+        core.validate_configs([{"id": SAMPLING_REGULARITY, "params": {"timezone": timezone}}])
+    except ValueError:
+        log.warning("workspace timezone refused by the core; check 5 keeps its default", timezone=timezone)
         return checks
     out: list[dict[str, Any]] = []
     for check in checks:
@@ -385,7 +394,12 @@ async def create_suite(
     name = validate_name(name)
     schedule = validate_schedule(schedule)
     timezone = await _workspace_timezone(session, scope)
-    stored = with_workspace_timezone(checks_for(checks, preset, plugins), timezone)
+    base = checks_for(checks, preset, plugins)
+    stored = with_workspace_timezone(base, timezone)
+    if stored is not base:
+        # Validated again so the filled zone is held to the same rules as one the request
+        # sent: accepted by the core and within the YAML size limit (spec 060).
+        stored = validate_checks(stored, plugins)
     await _dataset_or_error(session, scope, dataset_id)
     if await _name_taken(session, scope, name):
         raise SuiteNameTakenError

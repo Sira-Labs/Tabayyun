@@ -496,6 +496,12 @@ async def test_a_new_suite_takes_the_workspace_timezone_for_check_5(admin_env, d
             assert {c["id"]: c["params"] for c in riyadh["checks"] if c["params"]} == {
                 SAMPLING: {"timezone": "Asia/Riyadh"}
             }
+
+            # A zone Python's zoneinfo accepts but the core refuses (`Factory`) is left out:
+            # check 5 keeps its UTC default and the suite is still created (spec 060).
+            _set_timezone(db_url, "Factory")
+            factory = await _suite(alice, dataset, name="factory")
+            assert all(c["params"] == {} for c in factory["checks"])
         finally:
             _set_timezone(db_url, "UTC")
 

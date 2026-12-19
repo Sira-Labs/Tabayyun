@@ -29,7 +29,14 @@ no fill (it creates nothing). The suite's `thresholds` show `timezone` with sour
 ## Behaviour
 
 - `with_workspace_timezone(checks, timezone)` in `api/src/tabayyun/services/suites.py`; the
-  workspace row is read in the caller's transaction (`_workspace_timezone`).
+  workspace row is read in the caller's transaction (`_workspace_timezone`). The zone is
+  checked against the core (`core.validate_configs`) before it is stored: `clean_timezone`
+  accepts what Python's `zoneinfo` opens, which includes names chrono-tz does not know
+  (`Factory`, `posixrules` on Debian). A zone the core refuses is left out — the fill is
+  skipped, check 5 keeps its UTC default and the suite is still created, because the person
+  did not choose that value.
+- The filled check list passes `validate_checks` again, so the zone is held to the same rules
+  as one the request sent: accepted by the core and within the YAML size limit.
 - Every other check and every other parameter of check 5 is stored as before.
 - A workspace whose zone is `UTC` (the column's default) produces exactly the checks it did
   before this spec.
@@ -45,12 +52,19 @@ no fill (it creates nothing). The suite's `thresholds` show `timezone` with sour
 - [x] After the workspace's zone changes to `Asia/Riyadh`, an existing suite keeps its zone and
       a new suite gets `Asia/Riyadh`.
 - [x] A workspace with `UTC` stores no timezone override at all (existing tests unchanged).
+- [x] A workspace zone the core refuses (`Factory`) stores no zone: the suite is created with
+      check 5 on `UTC`.
+- [x] The YAML import takes the workspace's zone through `create_suite`; the export carries it
+      and reads back unchanged; a document naming its own zone keeps it.
 - [x] `TASKS.md` and `CHANGELOG.md` are updated.
 
 ## Test cases
 
-`api/tests/db/test_suites_api.py::test_a_new_suite_takes_the_workspace_timezone_for_check_5`;
-the existing suites, YAML and preset tests run unchanged on the default `UTC` workspace.
+`api/tests/db/test_suites_api.py::test_a_new_suite_takes_the_workspace_timezone_for_check_5`,
+`api/tests/db/test_suite_yaml_api.py::test_a_yaml_suite_takes_the_workspace_timezone_for_check_5`,
+`api/tests/test_workspace_timezone.py` (no database: the fill, `UTC`, a zone the core refuses,
+a zone the suite sets itself); the existing suites, YAML and preset tests run unchanged on the
+default `UTC` workspace.
 
 ## Out of scope
 

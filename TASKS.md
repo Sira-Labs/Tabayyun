@@ -787,6 +787,11 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       in a preset or in a YAML document (`create_suite` fills it, `PATCH` creates nothing). The
       stored zone is the suite's own: a later change of the workspace's zone touches no suite.
       `docs/specs/060-workspace-timezone-check-5.md`; a `UTC` workspace stores no override.
+- [ ] **`clean_timezone` and the core's zone set** (from the spec 060 review): the admin API
+      accepts what Python's `zoneinfo` opens (`Factory`, `posixrules` on Debian) and the core's
+      chrono-tz refuses them, so the spec 060 fill skips such a workspace zone and check 5
+      stays on `UTC`. Tightening `clean_timezone` to the core's set needs a decision about
+      existing workspace rows.
 - [ ] **Estimated share in the browser** (from spec 058): a meter page or the report shows
       the monthly share of the API route `GET /api/series-groups/{id}/estimated-share`.
 - [ ] **Time-of-use registers and local-time days** (from S14-1, spec 042 out of scope):
