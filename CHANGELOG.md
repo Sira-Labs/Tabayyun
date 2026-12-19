@@ -46,7 +46,12 @@ All notable changes to this project are documented here. The format follows
   day count is a finding; an unknown zone is refused when the check is built.
   `GET /api/series-groups/{id}/estimated-share?year=…` returns, for a metering group's
   interval series, the intervals, estimated samples and their share per local calendar month
-  of the workspace's timezone, from the raw layer or a corrected layer.
+  of the workspace's timezone, from the raw layer or a corrected layer. Part (c) is on by
+  default (`timezone` UTC) for every suite that has check 5: from the next run, a day with a
+  missing sample also raises a check 5 finding and lowers the integrity score beside the
+  completeness finding. A day holds no sample only if none of its grid positions does (a
+  sample belongs to the nearest grid position), and `min_regularity` 0 still switches part
+  (a) off as before.
 - **Security pass 2 (spec 051):** an OWASP ASVS 5.0 Level 2 self-assessment with a verdict
   and evidence per requirement (`docs/security/asvs-l2-self-assessment.md`: of the 204 that
   apply, 136 met, 62 partly, 6 not met), a threat model (`docs/architecture/threat-model.md`)

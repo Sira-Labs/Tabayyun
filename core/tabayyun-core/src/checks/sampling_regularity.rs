@@ -97,8 +97,8 @@ impl SamplingRegularity {
         if !(self.jitter_tol.is_finite() && self.jitter_tol >= 0.0) {
             return Err(invalid("jitter_tol must be a number of 0 or more"));
         }
-        if !(self.min_regularity > 0.0 && self.min_regularity <= 1.0) {
-            return Err(invalid("min_regularity must be above 0 and at most 1"));
+        if !(self.min_regularity >= 0.0 && self.min_regularity <= 1.0) {
+            return Err(invalid("min_regularity must be between 0 and 1"));
         }
         if !(self.change_tol.is_finite() && self.change_tol >= 0.0) {
             return Err(invalid("change_tol must be a number of 0 or more"));
@@ -119,11 +119,14 @@ impl SamplingRegularity {
             return;
         }
         // The local days that hold a sample (the normalized frame is strictly increasing): a
-        // day without any sample is the completeness check's finding, not judged here.
+        // day without any sample is the completeness check's finding, not judged here. A
+        // sample belongs to the grid position nearest to it — the bucket `[start - interval/2,
+        // end - interval/2)` — so its day is the local date of `ts + interval/2`; a midnight
+        // sample that jitters backwards must not make the empty day before it a candidate.
         let mut days: Vec<NaiveDate> = Vec::new();
         let mut last: Option<NaiveDate> = None;
         for &ts in &f.ts {
-            let date = local_date(tz, ts);
+            let date = local_date(tz, ts.saturating_add(interval / 2));
             if last != Some(date) {
                 days.push(date);
                 last = Some(date);
@@ -472,6 +475,65 @@ mod tests {
         let counts: Vec<f64> =
             out.metrics.iter().filter(|m| m.name == "day_intervals").map(|m| m.value).collect();
         assert_eq!(counts, vec![96.0, 96.0, 96.0]);
+    }
+
+    #[test]
+    fn a_gap_day_beside_a_jittered_midnight_is_not_judged() {
+        // 1–4 January 2026 UTC, quarter-hours. 2 January has no samples at all (the completeness
+        // check's finding), and the 00:00 sample of 3 January jitters 2 s back to 2 January
+        // 23:59:58. The raw local date would make 2 January a candidate day and judge it with
+        // 0 intervals; the nearest-grid bucket puts the sample in 3 January.
+        let mut f = series(midnight("UTC", 2026, 1, 1), midnight("UTC", 2026, 1, 4), 15 * NS_PER_MIN);
+        f.ts.drain(96..192);
+        f.values.drain(96..192);
+        f.quality.drain(96..192);
+        f.ts[96] -= 2 * NS_PER_SEC;
+        let out = SamplingRegularity::default().run(&f, &ctx(&f)).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        let counts: Vec<f64> =
+            out.metrics.iter().filter(|m| m.name == "day_intervals").map(|m| m.value).collect();
+        assert_eq!(counts, vec![96.0, 96.0]);
+    }
+
+    #[test]
+    fn half_hour_dst_spring_forward_day_passes() {
+        // 28–30 March 2026 in Europe/Berlin at half-hours: 48, 46, 48.
+        let f = series(
+            midnight("Europe/Berlin", 2026, 3, 28),
+            midnight("Europe/Berlin", 2026, 3, 31),
+            30 * NS_PER_MIN,
+        );
+        assert_eq!(f.len(), 48 + 46 + 48);
+        let out = berlin().run(&f, &ctx(&f)).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        let counts: Vec<f64> =
+            out.metrics.iter().filter(|m| m.name == "day_intervals").map(|m| m.value).collect();
+        assert_eq!(counts, vec![48.0, 46.0, 48.0]);
+    }
+
+    #[test]
+    fn skipped_local_midnight_day_passes() {
+        // Africa/Cairo skips 00:00 on 24 April 2026 (clocks go to 01:00): 23, 24, 25 April
+        // are 24 h, 23 h, 24 h → 96, 92, 96 quarter-hours.
+        let f = series(
+            midnight("Africa/Cairo", 2026, 4, 23),
+            midnight("Africa/Cairo", 2026, 4, 26),
+            15 * NS_PER_MIN,
+        );
+        assert_eq!(f.len(), 96 + 92 + 96);
+        let c = SamplingRegularity { timezone: "Africa/Cairo".into(), ..Default::default() };
+        let out = c.run(&f, &ctx(&f)).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        let counts: Vec<f64> =
+            out.metrics.iter().filter(|m| m.name == "day_intervals").map(|m| m.value).collect();
+        assert_eq!(counts, vec![96.0, 92.0, 96.0]);
+    }
+
+    #[test]
+    fn zero_min_regularity_switches_part_a_off() {
+        let c = SamplingRegularity { min_regularity: 0.0, ..Default::default() };
+        assert!(c.validate().is_ok());
+        assert!(SamplingRegularity { min_regularity: 1.01, ..Default::default() }.validate().is_err());
     }
 
     #[test]
