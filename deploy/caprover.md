@@ -112,6 +112,7 @@ Rules:
     | `TABAYYUN_RUN_FETCH_BUDGET_S` | optional, default `120`: how long a dataset run may spend fetching what the cache lacks; `0` turns it off |
     | `TABAYYUN_CHART_MAX_ROWS` | optional, default `10000000`: raw rows one chart or profile request may read; a larger window gets a "zoom in" answer |
     | `TABAYYUN_CORRECTION_MAX_ROWS` | optional, default `5000000`: rows one correction may read; a larger window fails with "window too large" |
+    | `TABAYYUN_LOG_FORMAT`, `TABAYYUN_LOG_LEVEL` | optional; with `TABAYYUN_ENV=prod` the log is JSON, one event per line, at `info` (spec 055; "Logs" below). `console` and `debug` are for reading it by hand |
 
     With `TABAYYUN_ENV=prod` the api refuses to start without the four sign-in settings
     (spec 013); staging runs `prod` too, so set up the realm (section 4a) first.
@@ -298,12 +299,64 @@ sequenceDiagram
    last 12 hours; with Google or GitHub the panel asks for one. **Admin** → Audit log shows
    each step. An invitation whose email failed shows `email failed` with the server's reply;
    the API log has `mail.failed`.
+9. **Keycloak's events (spec 055).** The realm file switches them on: user events (sign-ins
+   and their failures, sign-outs, passkey registrations) and admin events (changes made in
+   the admin console, without the changed representation, which can hold a secret), both
+   kept for 90 days. A realm imported from an earlier file has them off: Realm settings →
+   Events → *User events settings*: Save events on, Expiration 90 days; *Admin events
+   settings*: Save events on, Include representation off, Expiration 90 days. Read them
+   under Events in the realm's menu. Tabayyun records its own side in the audit log; the two
+   join on the time and, for a sign-in, the user's email.
 
 **Recovering an admin who lost every passkey** (operator step, spec 013): confirm the
 person's identity out of band (a call on a known number, not the email that asked). Then in
 Keycloak → Users → the user → Credentials, delete the passkey (WebAuthn passwordless)
 credentials. They sign in with Google or GitHub and set up a new passkey. Note the reason and
 date in the operations log.
+
+## 4b. Logs (spec 055)
+
+The api and the worker write JSON to standard output, one event per line, with a UTC time
+stamp, the level, the event, `service` (`api` or `worker`) and the id of the request or job
+the line belongs to. The fields, what never appears in a line and how to follow one request
+are in `deploy/README.md`, "Logs"; the same holds here.
+
+- **Reading them.** CapRover → Apps → `tabayyun-api` (or `-worker`) → Deployment → *App
+  Logs*, or on the server `docker service logs srv-captain--tabayyun-api --since 1h`.
+  To follow the request a user reports ("… (request 1f3a…)" under an error):
+
+  ```bash
+  for app in tabayyun-api tabayyun-worker; do
+    docker service logs --raw --since 24h "srv-captain--$app" 2>&1 | grep -F '"request_id": "1f3a'
+  done
+  ```
+
+  The api's lines of the request and the worker's lines of every job it queued come back,
+  the worker's with `job_id` and `task`.
+- **Shipping them.** Tabayyun ships nothing itself. CapRover runs the apps as Docker
+  services with Docker's default log driver (`json-file`): to send the lines to a collector,
+  set a log driver for the whole host in `/etc/docker/daemon.json` (`journald`, `syslog`,
+  `fluentd`, `gelf`, `loki`) and restart Docker, or per app in App Configs → *Service Update
+  Override*:
+
+  ```yaml
+  TaskTemplate:
+    LogDriver:
+      Name: json-file
+      Options: {max-size: "50m", max-file: "5"}
+  ```
+
+  Without a limit, Docker keeps every line on the server's disk until the container is
+  replaced. In the collector, index `timestamp`, `level`, `event`, `service`, `request_id`,
+  `job_id`, `user_id`, `status`, `path` and `task`.
+- **Keeping them.** How long is the operator's decision (the lines hold user ids and client
+  addresses, so it is a data-protection one too); nothing in Tabayyun deletes or rotates
+  them. Not yet decided for staging or production: see `docs/security/asvs-l2-self-assessment.md`, G4.
+- **CapRover's nginx** in front of the web app keeps its own access log, in its own format
+  and with the paths as requested, a share link's token included (`deploy/README.md`,
+  "Shares"). It does not set `X-Request-ID`; the id starts at the api.
+- **Who signed in** is in the audit log (**Admin** → Audit log → "Sign-ins and refusals"),
+  and in Keycloak once the realm's events are on (section 4a, step 9).
 
 ## 5. Continuous deployment: staging, then promotion to production
 
