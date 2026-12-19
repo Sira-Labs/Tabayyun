@@ -716,6 +716,7 @@ fn operations_read_from_json_and_name_their_method() {
     let ops: Vec<Op> = serde_json::from_str(
         r#"[{"method": "mask"}, {"method": "clamp", "max": 5}, {"method": "dedupe"},
             {"method": "impute.linear"}, {"method": "impute.like_day"},
+            {"method": "impute.seasonal"}, {"method": "impute.kalman"},
             {"method": "impute.zero"}, {"method": "impute.previous_year"},
             {"method": "impute.precedence", "steps": [{"method": "impute.zero"}]},
             {"method": "align.resample", "grid_ns": 60}, {"method": "transform.affine", "offset": 2}]"#,
@@ -725,11 +726,12 @@ fn operations_read_from_json_and_name_their_method() {
     assert_eq!(ops[1], Op::Clamp { min: None, max: Some(5.0) });
     assert_eq!(ops[2], Op::Dedupe { keep: Keep::First });
     assert_eq!(ops[4], Op::ImputeLikeDay { days: 4, same_weekday: false });
-    assert_eq!(ops[6], Op::ImputePreviousYear { years: 1 });
-    assert_eq!(ops[7], Op::ImputePrecedence { steps: vec![Op::ImputeZero {}] });
-    assert_eq!(ops[9], Op::TransformAffine { scale: 1.0, offset: 2.0 });
+    assert_eq!(METHODS.len(), 12);
+    assert_eq!(ops[8], Op::ImputePreviousYear { years: 1 });
+    assert_eq!(ops[9], Op::ImputePrecedence { steps: vec![Op::ImputeZero {}] });
+    assert_eq!(ops[11], Op::TransformAffine { scale: 1.0, offset: 2.0 });
     assert_eq!(serde_json::to_string(&ops[3]).unwrap(), r#"{"method":"impute.linear","max_gap_ns":null}"#);
-    assert!(serde_json::from_str::<Op>(r#"{"method": "impute.kalman"}"#).is_err());
+    assert!(serde_json::from_str::<Op>(r#"{"method": "impute.arima"}"#).is_err());
     assert!(serde_json::from_str::<Op>(r#"{"method": "align.resample"}"#).is_err());
     assert!(serde_json::from_str::<Op>(r#"{"method": "impute.zero", "max_gap_ns": 5}"#).is_err());
 }
@@ -921,12 +923,30 @@ fn any_op() -> impl Strategy<Value = Op> {
                 if like_day { Op::ImputeLikeDay { days: 2, same_weekday: false } } else { Op::ImputeZero {} },
             ]
         }),
+        (any_period(), 1..4usize).prop_map(|(period_ns, periods)| Op::ImputeSeasonal { period_ns, periods }),
+        (proptest::option::of(any_period()), 1..4usize, proptest::option::of(1..2000i64)).prop_map(
+            |(period_ns, periods, gap)| Op::ImputeKalman {
+                period_ns,
+                periods,
+                max_gap_ns: gap.map(|m| m * MIN)
+            }
+        ),
         (1..10i64).prop_map(|m| Op::AlignResample { grid_ns: m * MIN }),
         (-3.0..3.0f64, -10.0..10.0f64).prop_map(|(scale, offset)| Op::TransformAffine {
             scale: if scale == 0.0 { 1.0 } else { scale },
             offset
         }),
     ]
+}
+
+/// A period for the seasonal operations on a one-minute rhythm: a day, or a few minutes.
+fn any_period() -> impl Strategy<Value = i64> {
+    prop_oneof![2 => Just(NS_PER_DAY), 1 => (2..8i64).prop_map(|m| m * MIN)]
+}
+
+/// An imputing operation.
+fn any_imputer() -> impl Strategy<Value = Op> {
+    any_op().prop_filter("an imputer", |op| op.method().starts_with("impute."))
 }
 
 /// A sorted frame on a one-minute rhythm with repeated timestamps, gaps, NaN and every quality.
@@ -1106,6 +1126,23 @@ proptest! {
             prop_assert!(out.lineage.quality_before[i].is_none_or(|q| !usable(out.lineage.before[i], q)));
         }
     }
+
+    /// What an imputer writes is finite and estimated, it never removes a sample or touches
+    /// a usable one, and a second run leaves what the first wrote.
+    #[test]
+    fn any_imputer_only_estimates_and_a_second_run_keeps_it(raw in any_frame(), op in any_imputer(), start in -5..400i64, length in 1..3000i64) {
+        let out = repair(&raw, w(start, start + length), &op).unwrap();
+        let again = repair(&out.frame, w(start, start + length), &op).unwrap();
+        for lineage in [&out.lineage, &again.lineage] {
+            prop_assert_eq!(lineage.count(Action::Removed), 0);
+            for i in 0..lineage.len() {
+                prop_assert!(lineage.after[i].is_finite());
+                prop_assert_eq!(lineage.quality_after[i], Some(E));
+                prop_assert!(lineage.quality_before[i].is_none_or(|q| !usable(lineage.before[i], q)));
+            }
+        }
+        prop_assert!(again.unrepaired <= out.unrepaired);
+    }
 }
 
 #[test]
@@ -1166,3 +1203,5 @@ fn ranges_join_down_to_the_limit() {
     }
     assert_eq!(out.lineage.ranges(&out.frame.ts, 0).len(), 1);
 }
+
+mod seasonal_kalman;
