@@ -183,6 +183,19 @@ async def _seed_org(app: Any, prefix: str, org_id: uuid.UUID, grantee: uuid.UUID
         assert report.status_code == 201, report.text
         issue = await c.post(f"/api/reports/{report.json()['id']}/issues", json={"send": False})
         assert issue.status_code == 201, issue.text
+        # Spec 059: a repair flow and one run of it.
+        flow = await c.post(
+            "/api/repair-flows",
+            json={
+                "name": f"{prefix}-flow",
+                "dataset_id": dataset.json()["id"],
+                "steps": [{"op": "mask"}],
+                "approval_policy": "editor",
+            },
+        )
+        assert flow.status_code == 201, flow.text
+        flow_run = await c.post(f"/api/repair-flows/{flow.json()['id']}/run")
+        assert flow_run.status_code == 202, flow_run.text
     return {
         "source": source.json()["id"],
         "run": run["id"],
@@ -199,6 +212,8 @@ async def _seed_org(app: Any, prefix: str, org_id: uuid.UUID, grantee: uuid.UUID
         "share": share.json()["id"],
         "report": report.json()["id"],
         "report_issue": issue.json()["id"],
+        "flow": flow.json()["id"],
+        "flow_run": flow_run.json()["id"],
     }
 
 
@@ -597,6 +612,13 @@ ROUTES = [
     ("GET", "/api/reports/{report_id}/issues/{issue_id}", "report", None),
     ("GET", "/api/reports/{report_id}/issues/{issue_id}/series.csv", "report", None),
     ("GET", "/api/reports/{report_id}/issues/{issue_id}/report.pdf", "report", None),
+    # Spec 059: repair flows and their runs.
+    ("GET", "/api/repair-flows/{flow_id}", "flow", None),
+    ("PATCH", "/api/repair-flows/{flow_id}", "flow", {"enabled": False}),
+    ("DELETE", "/api/repair-flows/{flow_id}", "flow", None),
+    ("POST", "/api/repair-flows/{flow_id}/run", "flow", None),
+    ("GET", "/api/repair-flows/{flow_id}/runs", "flow", None),
+    ("GET", "/api/repair-flows/{flow_id}/runs/{run_id}", "flow", None),
 ]
 READ_BACK = {
     "run": "/api/runs/{}",
@@ -613,6 +635,7 @@ READ_BACK = {
     "threshold_suggestion": "/api/series/{series}/threshold-suggestions",
     "share": "/api/shares/{}",
     "report": "/api/reports/{}",
+    "flow": "/api/repair-flows/{}",
 }
 # Scoped to the signed-in user, not to a tenant: `test_auth_flow.py` checks that another user's
 # session gives 404 (spec 013).
@@ -690,6 +713,7 @@ LISTS = [
     "/api/publish-targets",
     "/api/shares",
     "/api/reports",
+    "/api/repair-flows",
 ]
 
 
@@ -781,6 +805,7 @@ async def test_other_org_gets_404_for_every_admin_route(seed, app_for, method, t
                 "('org.renamed', 'source.created', 'suite.created', 'series.baseline_refresh_requested', "
                 "'alert_rule.created', 'alert_rule.tested', 'correction.proposed', "
                 "'correction.approved', 'correction.rejected', 'publish_target.create', "
+                "'repair_flow.created', 'repair_flow.run', "
                 "'share.created', 'share.viewed', 'report.created', 'report.issue_created')"
             )
             assert (

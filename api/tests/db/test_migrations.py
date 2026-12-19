@@ -70,6 +70,9 @@ EXPECTED_TABLES = {
     # Spec 048.
     "reports",
     "report_issues",
+    # Spec 059.
+    "repair_flows",
+    "repair_flow_runs",
 }
 HYPERTABLES = {"findings", "metrics", "scores"}
 # Spec 042: every member role after migration 0025.

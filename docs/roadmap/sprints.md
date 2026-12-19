@@ -288,7 +288,7 @@ Goal: a pilot site can install and trust it.
 | S14-1 | VEE rule presets (UBP, AEMO, Elexon/MHHS) as suite templates with published thresholds | M | preset selectable per dataset |
 | S14-2 | Estimation methods with substitution types: linear ≤2 h, like-day, average like-day, previous-year like-day, zero; precedence order per preset | M | corrections carry the substitution code |
 | S14-3 | DST interval-count rule (92/96/100), estimated-share reporting per meter per month | S | spring-forward and fall-back days pass; monthly estimated share per meter in the API |
-| S14-4 | RepairFlows: scheduled block pipelines (filter → impute → align → publish) with approval policies, run after suite | M | a flow repairs gaps nightly |
+| S14-4 | RepairFlows: scheduled block pipelines (filter → impute → align → publish) with approval policies, run after suite | M | a flow repairs gaps nightly ✅ spec 059 |
 | S14-5 | `impute.seasonal`, `impute.kalman` in the Rust repair module | S | unit tests recover an injected gap within 5 % RMSE on a daily-cycle series |
 
 ## Sprint 15 — PV and wind packs

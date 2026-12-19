@@ -40,8 +40,10 @@ from tabayyun.jobs.names import (
     REQUEUE_STUCK_ALERTS_TASK,
     RESCORE_CORRECTED_TASK,
     RUN_CHECKS_TASK,
+    RUN_DUE_REPAIR_FLOWS_TASK,
     RUN_DUE_REPORTS_TASK,
     RUN_DUE_SUITES_TASK,
+    RUN_REPAIR_FLOW_TASK,
     RUNS_QUEUE,
     SEND_INVITATION_TASK,
     SEND_REPORT_TASK,
@@ -56,6 +58,7 @@ from tabayyun.services import (
     ingest,
     publishing,
     rate_limits,
+    repair_flows,
     reports,
     rescoring,
     shares,
@@ -372,6 +375,28 @@ async def generate_report(report_id: str, org_id: str) -> None:
     a job that runs twice stores nothing the second time."""
     await reports.generate_scheduled(
         for_org(runtime.session_factory(), uuid.UUID(org_id)), uuid.UUID(report_id), runs_service.utc_now()
+    )
+
+
+@app.periodic(cron="* * * * *")
+@app.task(queue=MAINTENANCE_QUEUE, name=RUN_DUE_REPAIR_FLOWS_TASK, retry=False)
+async def run_due_repair_flows(timestamp: int) -> None:
+    """Every minute: a run for each repair flow whose schedule is due (spec 059)."""
+    queued = await repair_flows.fire_due_flows(runtime.session_factory(), runs_service.utc_now())
+    if queued:
+        log.info("repair_flows.fired", count=len(queued), tick=timestamp)
+
+
+@app.task(queue=RUNS_QUEUE, name=RUN_REPAIR_FLOW_TASK, retry=False)
+async def run_repair_flow(run_id: str, org_id: str) -> None:
+    """Run one flow from its run row to a terminal status (spec 059). Not retried: a run
+    that fails is recorded as `failed` and the next firing makes the next run."""
+    await repair_flows.execute_run(
+        for_org(runtime.session_factory(), uuid.UUID(org_id)),
+        uuid.UUID(run_id),
+        runtime.run_cache(),
+        runtime.publish_deps(),
+        get_settings().correction_max_rows,
     )
 
 
