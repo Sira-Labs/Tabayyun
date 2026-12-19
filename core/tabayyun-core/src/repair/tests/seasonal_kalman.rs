@@ -196,18 +196,14 @@ fn seasonal_fills_a_gap_at_the_end_from_one_edge() {
     // the days before, at the level of the one sample before the gap.
     let mut raw = hourly(6, 10.0);
     let n = raw.len();
-    for i in n - 5..n {
-        raw.values[i] = NAN;
-    }
+    raw.values[n - 5..].fill(NAN);
     let out = repair(&raw, day(5), &seasonal(2)).unwrap();
     assert_eq!((out.unrepaired, out.lineage.count(Action::Changed)), (0, 5));
     assert_eq!(out.lineage.after, vec![29.0, 30.0, 31.0, 32.0, 33.0]);
     assert!(out.lineage.quality_after.iter().all(|q| *q == Some(E)));
     // The same at the start, from the one sample after the gap.
     let mut raw = hourly(6, 0.0);
-    for i in 0..3 {
-        raw.values[i] = NAN;
-    }
+    raw.values[..3].fill(NAN);
     raw.values[3] = 7.0;
     let out = repair(&raw, day(0), &seasonal(2)).unwrap();
     assert_eq!(out.lineage.after, vec![4.0, 5.0, 6.0]);
@@ -219,9 +215,7 @@ fn seasonal_fills_a_gap_at_the_end_from_one_edge() {
     assert_eq!(out.lineage.after, vec![5.0 + 7.5, 6.0 + 5.0, 7.0 + 2.5]);
     // Kalman builds on both sides or not at all.
     let mut raw = hourly(6, 10.0);
-    for i in n - 5..n {
-        raw.values[i] = NAN;
-    }
+    raw.values[n - 5..].fill(NAN);
     let out = repair(&raw, day(5), &kalman(Some(NS_PER_DAY), None)).unwrap();
     assert_eq!((out.unrepaired, out.lineage.len()), (5, 0));
 }
@@ -454,8 +448,8 @@ fn as_a_step_they_do_not_build_on_what_an_earlier_step_wrote() {
     // line. With one period each way the references of day 2's hour 12 are that estimate
     // and day 3's 312: only the measurement counts, so the profile is 312, not their mean 212.
     let mut full = hourly(5, 0.0);
-    for i in 0..full.len() {
-        full.values[i] += 100.0 * (i / 24) as f64;
+    for (i, value) in full.values.iter_mut().enumerate() {
+        *value += 100.0 * (i / 24) as f64;
     }
     let mut raw = missing(&full, &[59, 60, 61]);
     raw.values[36] = NAN;
