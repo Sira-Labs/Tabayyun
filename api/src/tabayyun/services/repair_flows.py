@@ -813,41 +813,47 @@ async def _run_series(
         entry = _series_entry(series_id, external_id)
     log_ = log.bind(series_id=str(series_id), flow_id=str(plan.flow_id))
     last_approved: uuid.UUID | None = None
-    for step in plan.steps:
-        made = await _propose_step(factory, plan, step, series_id)
-        if isinstance(made, str):
-            entry["error"] = made
-            break
-        correction_id, version, method = made
-        record: dict[str, Any] = {
-            "id": str(correction_id),
-            "version": version,
-            "method": method,
-            "status": "proposed",
-        }
-        entry["corrections"].append(record)
-        await corrections.compute(factory, correction_id, cache, max_rows)
-        status, error = await _outcome(factory, correction_id)
-        record["status"] = status
-        if error:
-            record["error"] = error
-        if status == "failed":
-            entry["error"] = error or "the correction failed"
-            log_.info("repair_flow.step_failed", correction_id=str(correction_id), error=entry["error"])
-            break
-        if status != "computed":
-            entry["error"] = f"the correction ended {status}"
-            break
-        if plan.policy != AUTO:
-            continue
-        refused = await _approve(factory, correction_id, plan.flow_name)
-        approved_status, approved_error = await _outcome(factory, correction_id)
-        record["status"] = approved_status
-        if approved_status != "approved":
-            entry["error"] = refused or approved_error or f"the correction is {approved_status}"
-            break
-        entry["approved"] += 1
-        last_approved = correction_id
+    try:
+        for step in plan.steps:
+            made = await _propose_step(factory, plan, step, series_id)
+            if isinstance(made, str):
+                entry["error"] = made
+                break
+            correction_id, version, method = made
+            record: dict[str, Any] = {
+                "id": str(correction_id),
+                "version": version,
+                "method": method,
+                "status": "proposed",
+            }
+            entry["corrections"].append(record)
+            await corrections.compute(factory, correction_id, cache, max_rows)
+            status, error = await _outcome(factory, correction_id)
+            record["status"] = status
+            if error:
+                record["error"] = error
+            if status == "failed":
+                entry["error"] = error or "the correction failed"
+                log_.info("repair_flow.step_failed", correction_id=str(correction_id), error=entry["error"])
+                break
+            if status != "computed":
+                entry["error"] = f"the correction ended {status}"
+                break
+            if plan.policy != AUTO:
+                continue
+            refused = await _approve(factory, correction_id, plan.flow_name)
+            approved_status, approved_error = await _outcome(factory, correction_id)
+            record["status"] = approved_status
+            if approved_status != "approved":
+                entry["error"] = refused or approved_error or f"the correction is {approved_status}"
+                break
+            entry["approved"] += 1
+            last_approved = correction_id
+    except Exception as exc:
+        # An unexpected error (an engine error escaping a step) stays on the entry; what the
+        # series approved before it is re-scored below and is never published.
+        log.exception("repair_flow.steps_raised")
+        entry["error"] = runs_service.error_line(exc)
     if entry["approved"]:
         if inline:
             try:
