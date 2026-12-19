@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Estimation methods and substitution codes (spec 057):** `impute.zero`,
+  `impute.previous_year` and `impute.precedence` in the core's repair module; the precedence
+  tries imputing operations in order, each filling what the earlier ones left and none
+  building on what an earlier one wrote. `GET /api/corrections/presets` lists the estimation
+  presets `ubp` and `aemo` (AEMO's substitution types 17, 14, 15, 51 and 19 in their
+  published order); a correction proposed with `preset` stores the precedence and carries
+  `substitution: {"preset": "aemo", "codes": [...]}` with the codes of the steps that wrote
+  samples. Migration 0030 adds `corrections.substitution`. The corrections form does not
+  offer presets or the new methods yet.
 - **Security pass 2 (spec 051):** an OWASP ASVS 5.0 Level 2 self-assessment with a verdict
   and evidence per requirement (`docs/security/asvs-l2-self-assessment.md`: of the 204 that
   apply, 136 met, 62 partly, 6 not met), a threat model (`docs/architecture/threat-model.md`)

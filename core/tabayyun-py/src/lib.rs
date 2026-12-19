@@ -7,7 +7,7 @@ use arrow::array::RecordBatch;
 use arrow::compute::concat_batches;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 use pyo3_arrow::{PyRecordBatch, PyRecordBatchReader};
 use std::collections::BTreeMap;
 use tabayyun_core::cache::{catch_panic, Cache, StoreConfig};
@@ -594,6 +594,14 @@ fn repair<'py>(
     out.set_item("removed", repaired.lineage.count(Action::Removed))?;
     out.set_item("rows", window.len())?;
     out.set_item("ranges", serde_json::to_string(&ranges).map_err(err)?)?;
+    let steps = PyList::empty(py);
+    for s in &repaired.steps {
+        let d = PyDict::new(py);
+        d.set_item("method", s.method)?;
+        d.set_item("filled", s.filled)?;
+        steps.append(d)?;
+    }
+    out.set_item("steps", steps)?;
     out.set_item("window", PyRecordBatch::new(window.to_record_batch().map_err(err)?).into_pyarrow(py)?)?;
     Ok(out)
 }

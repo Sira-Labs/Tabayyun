@@ -624,6 +624,34 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Web: a navigation that ended after jsdom was gone; the test setup waits for
         rendered routers to come to rest. Not reproduced locally, fixed from the stack.
 
+## Sprint 14 — metering pack and RepairFlows (started 19 Dec 2026)
+
+- [x] **Spec 057, estimation methods and substitution codes** (S14-2):
+      `docs/specs/057-estimation-methods-and-substitution-codes.md`. Three repair operations
+      (`impute.zero`, `impute.previous_year`, the composite `impute.precedence`) and the
+      estimation presets `ubp` and `aemo`; a correction proposed with a preset stores the
+      precedence and carries `substitution: {"preset": "aemo", "codes": ["17", "15"]}`.
+      - A precedence step builds only on the usable samples of the input frame, never on what
+        an earlier step wrote (UBP's "never estimate from estimates"); `Repaired.steps`
+        reports what each step filled, and only steps that filled something leave a code.
+      - AEMO's five substitution types in their published order (17 linear ≤ 2 h, 14 like-day,
+        15 average like-day, 51 previous-year, 19 zero); type 14's like-day table is
+        approximated by the same weekday and its `source` says so. UBP numbers no types: its
+        two steps carry `estimated`.
+      - `impute.previous_year` has no jump-ahead over a gap (a calendar year is not a fixed
+        shift); `time.rs` gained the civil-date helpers it needs (`years_before`).
+      - `GET /api/corrections/presets`; `preset` on the propose and preview bodies; migration
+        0030 adds `corrections.substitution` (jsonb, null).
+      - Open: the corrections form (spec 037) still offers its seven methods and shows no
+        preset or code (follow-up below); the DB test ran in CI only, as always.
+- [ ] **Estimation in the corrections form** (from spec 057): the form offers the preset
+      select with its steps and codes, the two new methods (`impute.zero`,
+      `impute.previous_year`) with their fields, and shows `substitution` on the correction
+      list and detail.
+- [ ] **Elexon/MHHS estimation precedence** (from spec 057): its published order starts with
+      methods that do not exist yet (copy from the check meter, register-advance
+      apportionment, profile-class defaults); add a preset once they do.
+
 ## Later sprints
 
 - [ ] **Scores that barely move** (26 Sep, owner: backlog for S10-6): on staging, `flow-a` had

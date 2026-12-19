@@ -227,12 +227,9 @@ pub fn format_duration(ns: i64) -> String {
     }
 }
 
-/// An instant as UTC text for a summary: `2024-01-03` at midnight, else `2024-01-03 06:30Z`
-/// (seconds are dropped).
-pub fn format_utc(ns: i64) -> String {
-    let days = ns.div_euclid(NS_PER_DAY);
-    let minutes = ns.rem_euclid(NS_PER_DAY) / NS_PER_MIN;
-    // Civil date from days since 1970-01-01 (proleptic Gregorian, 400-year eras from 0000-03-01).
+/// The civil date (year, month, day) of a count of days since 1970-01-01 (proleptic
+/// Gregorian, 400-year eras from 0000-03-01).
+pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -242,6 +239,45 @@ pub fn format_utc(ns: i64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month as u32, day as u32)
+}
+
+/// Days since 1970-01-01 of a civil date (the inverse of [`civil_from_days`]).
+pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Whether `year` has a 29 February.
+pub fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+/// The same time of day `years` calendar years before `ts` (UTC): the same date and time,
+/// where 29 February in a year without one becomes 28 February. None when the result lies
+/// outside the range of an `i64` count of nanoseconds.
+pub fn years_before(ts: i64, years: u32) -> Option<i64> {
+    let days = ts.div_euclid(NS_PER_DAY);
+    let time_of_day = ts.rem_euclid(NS_PER_DAY);
+    let (year, month, day) = civil_from_days(days);
+    let year = year.checked_sub(i64::from(years))?;
+    let day = if month == 2 && day == 29 && !is_leap_year(year) { 28 } else { day };
+    let earlier =
+        i128::from(days_from_civil(year, month, day)) * i128::from(NS_PER_DAY) + i128::from(time_of_day);
+    i64::try_from(earlier).ok()
+}
+
+/// An instant as UTC text for a summary: `2024-01-03` at midnight, else `2024-01-03 06:30Z`
+/// (seconds are dropped).
+pub fn format_utc(ns: i64) -> String {
+    let days = ns.div_euclid(NS_PER_DAY);
+    let minutes = ns.rem_euclid(NS_PER_DAY) / NS_PER_MIN;
+    let (year, month, day) = civil_from_days(days);
     if minutes == 0 {
         format!("{year:04}-{month:02}-{day:02}")
     } else {
@@ -260,6 +296,22 @@ mod tests {
         assert_eq!(format_utc(1_709_188_200 * NS_PER_SEC), "2024-02-29 06:30Z");
         assert_eq!(format_utc(1_735_689_599 * NS_PER_SEC), "2024-12-31 23:59Z");
         assert_eq!(format_utc(-NS_PER_DAY), "1969-12-31");
+    }
+
+    #[test]
+    fn civil_dates_round_trip_and_years_go_back_calendar_years() {
+        for days in [0i64, 1, 59, 365, 19_723, -1, -365, 2_932_896, -719_162] {
+            let (y, m, d) = civil_from_days(days);
+            assert_eq!(days_from_civil(y, m, d), days, "{days}");
+        }
+        assert_eq!(civil_from_days(19_723), (2024, 1, 1));
+        assert_eq!(civil_from_days(19_782), (2024, 2, 29));
+        let t = 1_709_188_200 * NS_PER_SEC; // 2024-02-29 06:30Z
+        assert_eq!(format_utc(years_before(t, 1).unwrap()), "2023-02-28 06:30Z");
+        assert_eq!(format_utc(years_before(t, 4).unwrap()), "2020-02-29 06:30Z");
+        let t = 1_704_067_200 * NS_PER_SEC; // 2024-01-01
+        assert_eq!(format_utc(years_before(t, 1).unwrap()), "2023-01-01");
+        assert!(is_leap_year(2024) && !is_leap_year(2100) && is_leap_year(2000));
     }
 
     #[test]

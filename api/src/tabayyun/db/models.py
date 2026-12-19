@@ -393,6 +393,9 @@ class Correction(TenantMixin, Base):
     method: Mapped[str] = mapped_column(Text, nullable=False)
     # The operation's parameters without `method`; `*_ns` values are integers.
     params: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    # `{"preset": <id>, "codes": [...]}` for a correction proposed with an estimation preset
+    # (spec 057): the preset and, once computed, the codes that wrote samples; null otherwise.
+    substitution: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     window_start_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
     window_end_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)

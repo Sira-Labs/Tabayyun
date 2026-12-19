@@ -6,16 +6,16 @@ use crate::error::Result;
 use crate::finding::Window;
 use crate::frame::SeriesFrame;
 use crate::quality::Quality;
-use crate::time::NS_PER_DAY;
+use crate::time::{years_before, NS_PER_DAY};
 
-/// The usable samples of the whole frame, in time order: what an estimate may build on.
-struct Usable {
+/// The usable samples of a frame, in time order: what an estimate may build on.
+pub(super) struct Usable {
     ts: Vec<i64>,
     values: Vec<f64>,
 }
 
 impl Usable {
-    fn of(raw: &SeriesFrame) -> Self {
+    pub(super) fn of(raw: &SeriesFrame) -> Self {
         let keep: Vec<usize> = (0..raw.len()).filter(|&i| usable(raw.values[i], raw.quality[i])).collect();
         Self {
             ts: keep.iter().map(|&i| raw.ts[i]).collect(),
@@ -136,17 +136,36 @@ fn fill(
     Ok(patch)
 }
 
+/// The mean of the references found, held between the smallest and the largest of them.
+///
+/// Shares are summed so that no partial sum leaves the numbers; only the last step can round
+/// past the largest value (three times a third of it), and a mean lies between its smallest
+/// and largest reference, so it is held there.
+fn mean_of(found: &[f64]) -> Option<f64> {
+    let n = found.len() as f64;
+    let least = found.iter().copied().fold(f64::INFINITY, f64::min);
+    let most = found.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    (!found.is_empty()).then(|| found.iter().map(|v| v / n).sum::<f64>().clamp(least, most))
+}
+
+/// The holes and missing timestamps the window has left, as `unrepaired`, changing nothing:
+/// every hole of the frame inside the window and every timestamp a grid implies between two
+/// samples that the frame does not have.
+pub(super) fn unrepaired_left(raw: &SeriesFrame, lo: usize, hi: usize, window: Window) -> Result<usize> {
+    Ok(fill(raw, lo, hi, window, interval(raw), |_| None, |_| None)?.unrepaired)
+}
+
 pub(super) fn linear(
     raw: &SeriesFrame,
     lo: usize,
     hi: usize,
     window: Window,
     max_gap_ns: Option<i64>,
+    known: &Usable,
 ) -> Result<Patch> {
     if max_gap_ns.is_some_and(|g| g <= 0) {
         return Err(invalid("impute.linear: max_gap_ns must be positive"));
     }
-    let known = Usable::of(raw);
     // The usable samples around `t`, when there are two and they are close enough.
     let around = |t: i64| {
         known
@@ -175,6 +194,7 @@ pub(super) fn like_day(
     window: Window,
     days: usize,
     same_weekday: bool,
+    known: &Usable,
 ) -> Result<Patch> {
     if !(1..=60).contains(&days) {
         return Err(invalid("impute.like_day: days must be 1 to 60"));
@@ -183,7 +203,6 @@ pub(super) fn like_day(
         return Err(invalid("impute.like_day needs the series' sampling interval"));
     };
     let step = if same_weekday { 7 * NS_PER_DAY } else { NS_PER_DAY };
-    let known = Usable::of(raw);
     let tolerance = i128::from(grid / 2);
     let range = i128::from(i64::MIN)..=i128::from(i64::MAX);
     // How far away, in time, the references of a timestamp lie.
@@ -193,13 +212,7 @@ pub(super) fn like_day(
             .filter_map(|shift| i64::try_from(i128::from(t) + shift).ok())
             .filter_map(|at| known.near(at, grid / 2))
             .collect();
-        // Shares are summed so that no partial sum leaves the numbers; only the last step
-        // can round past the largest value (three times a third of it), and a mean lies
-        // between its smallest and largest reference, so it is held there.
-        let n = found.len() as f64;
-        let least = found.iter().copied().fold(f64::INFINITY, f64::min);
-        let most = found.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        (!found.is_empty()).then(|| found.iter().map(|v| v / n).sum::<f64>().clamp(least, most))
+        mean_of(&found)
     };
     // A time can be estimated when a usable sample lies within half an interval of the same
     // time some days away, and that time is a timestamp. From `t` on, the first such time
@@ -218,4 +231,39 @@ pub(super) fn like_day(
             .and_then(|at| i64::try_from(at).ok())
     };
     fill(raw, lo, hi, window, Some(grid), estimate, hope)
+}
+
+/// The holes and missing timestamps of the window become zero. No interval: holes only.
+pub(super) fn zero(raw: &SeriesFrame, lo: usize, hi: usize, window: Window) -> Result<Patch> {
+    fill(raw, lo, hi, window, interval(raw), |_| Some(0.0), Some)
+}
+
+/// The holes and missing timestamps of the window get the usable sample at the same time of
+/// day on the same date one to `years` calendar years earlier (29 February becomes 28
+/// February in a year without one), or the mean of the years that have one.
+///
+/// There is no jump-ahead over a gap: a calendar year is not a fixed shift, so `hope`
+/// promises only the timestamp asked about and the gap is walked at the grid's pace.
+pub(super) fn previous_year(
+    raw: &SeriesFrame,
+    lo: usize,
+    hi: usize,
+    window: Window,
+    years: usize,
+    known: &Usable,
+) -> Result<Patch> {
+    if !(1..=super::MAX_YEARS).contains(&years) {
+        return Err(invalid(format!("impute.previous_year: years must be 1 to {}", super::MAX_YEARS)));
+    }
+    let Some(grid) = interval(raw) else {
+        return Err(invalid("impute.previous_year needs the series' sampling interval"));
+    };
+    let estimate = |t: i64| {
+        let found: Vec<f64> = (1..=years as u32)
+            .filter_map(|k| years_before(t, k))
+            .filter_map(|at| known.near(at, grid / 2))
+            .collect();
+        mean_of(&found)
+    };
+    fill(raw, lo, hi, window, Some(grid), estimate, Some)
 }
