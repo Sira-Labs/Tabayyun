@@ -596,3 +596,37 @@ async def test_a_preset_proposes_a_precedence_operation_and_records_its_codes(la
             json={"from": at(8), "to": at(16), "reason": "x"},
         )
         assert neither.status_code == 422 and "method is required" in neither.json()["detail"]
+
+
+async def test_impute_zero_fills_a_window_inside_a_long_outage(admin_env, tmp_path):
+    """A window whose read range holds no sample at all is still filled — to its own bounds
+    on the series' interval grid (spec 057) — and is not reported as nothing to repair."""
+    lab = Lab(admin_env, tmp_path)
+    rows = "ts,value\n" + "".join(
+        f"{(HOUR0 + timedelta(hours=h)).isoformat()},{float(h)}\n"
+        for h in list(range(0, 6)) + list(range(200, 206))
+    )
+    async with lab.client() as c:
+        r = await c.post(
+            "/api/runs",
+            files={"file": ("gap.csv", rows.encode(), "text/csv")},
+            data={"series_id": "gap"},
+        )
+        assert r.status_code == 202, r.text
+        run = (await c.get(f"/api/runs/{r.json()['id']}")).json()
+        assert run["status"] == "succeeded", run
+        lab.sid = run["series"][0]["id"]
+        patched = await c.patch(f"/api/series/{lab.sid}", json={"expected_interval_ns": HOUR})
+        assert patched.status_code == 200, patched.text
+
+        # Hours 100 to 124 lie inside the outage 6 to 200: the one-day read margin on each
+        # side holds no sample, so the core receives an empty frame.
+        made = await lab.propose(c, "impute.zero", 100, 124)
+        assert (made["status"], made["error"]) == ("computed", None)
+        assert made["stats"] == {"rows": 24, "changed": 0, "added": 24, "removed": 0, "unrepaired": 0}
+        one = (await c.get(f"/api/corrections/{made['id']}")).json()
+        assert one["ranges"] == [
+            {"from": at(100), "to": str(int(at(123)) + 1), "changed": 0, "added": 24, "removed": 0}
+        ]
+        approved = await c.post(f"/api/corrections/{made['id']}/approve", json={})
+        assert approved.status_code == 200, approved.text

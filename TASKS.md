@@ -770,8 +770,10 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         15 average like-day, 51 previous-year, 19 zero); type 14's like-day table is
         approximated by the same weekday and its `source` says so. UBP numbers no types: its
         two steps carry `estimated`.
-      - `impute.previous_year` has no jump-ahead over a gap (a calendar year is not a fixed
-        shift); `time.rs` gained the civil-date helpers it needs (`years_before`).
+      - `impute.previous_year` skips over a gap it has no reference for: `hope` jumps to the
+        first timestamp a reference year reaches, and `leap_reach` lets a sample of a
+        28 February reach the 29th of a leap year (a calendar year is not a fixed shift);
+        `time.rs` gained the civil-date helpers it needs (`years_before`, `years_after`).
       - `GET /api/corrections/presets`; `preset` on the propose and preview bodies; migration
         0030 adds `corrections.substitution` (jsonb, null).
       - Open: the corrections form (spec 037) still offers its seven methods and shows no
@@ -789,6 +791,12 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         depending on where the window starts; `previous_year_adds_every_timestamp_that_has_a_reference`
         holds the skip against the estimator over leap-day frames, and `imputers_only_estimate`
         now covers `impute.zero`, `impute.previous_year` and a precedence.
+      - Review of head 23bc663 (Fable 5.2, GLM-5.4): a window inside an outage wider than the
+        read margin left the core with an empty frame and `impute.zero` wrote nothing though
+        it reported success. An empty frame with an interval now anchors the grid on the
+        window's start and fills the window to its own bounds (`impute.zero`,
+        `impute_zero_fills_an_empty_frame_to_the_windows_bounds`; DB test
+        `test_impute_zero_fills_a_window_inside_a_long_outage`).
 - [ ] **Estimation in the corrections form** (from spec 057): the form offers the preset
       select with its steps and codes, the two new methods (`impute.zero`,
       `impute.previous_year`) with their fields, and shows `substitution` on the correction

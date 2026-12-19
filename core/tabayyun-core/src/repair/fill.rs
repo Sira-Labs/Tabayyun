@@ -241,8 +241,35 @@ pub(super) fn like_day(
 /// has and from its last sample to the window's end are zero too, on that sample's rhythm
 /// (no interval: holes only). A window that ends before the frame's first sample is filled to
 /// its own bounds: its timestamps continue the first sample's rhythm back from below it.
+///
+/// A frame with no sample at all — an outage wider than the read margin — has nothing to
+/// anchor the grid on: with an interval the window's own start anchors it and the window is
+/// filled to its own bounds, since zero needs no reference (spec 057).
 pub(super) fn zero(raw: &SeriesFrame, lo: usize, hi: usize, window: Window) -> Result<Patch> {
     let grid = interval(raw);
+    if raw.is_empty() {
+        let Some(grid) = grid else { return Ok(Patch::default()) };
+        let g = i128::from(grid);
+        let steps = (i128::from(window.end) - i128::from(window.start) + g - 1) / g;
+        let n = usize::try_from(steps).unwrap_or(usize::MAX);
+        if n > MAX_ADDED {
+            return Err(invalid(format!("the operation would add more than {MAX_ADDED} samples")));
+        }
+        let mut patch = Patch {
+            ts: Vec::with_capacity(n),
+            values: vec![0.0; n],
+            quality: vec![Quality::Estimated; n],
+            unrepaired: 0,
+            added: n,
+        };
+        let mut at = i128::from(window.start);
+        for _ in 0..n {
+            // `at` lies below `window.end` and both are i64, so it fits.
+            patch.ts.push(at as i64);
+            at += g;
+        }
+        return Ok(patch);
+    }
     let tail = grid.map(|g| window.end.saturating_add(g));
     let mut patch = fill(raw, lo, hi, window, grid, |_| Some(0.0), Some, tail)?;
     if let (Some(grid), Some(&first)) = (grid, raw.ts.first()) {

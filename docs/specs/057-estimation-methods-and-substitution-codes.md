@@ -41,7 +41,11 @@ Three operations join the seven of spec 034. In JSON the method is the tag, as t
   it finds and adds no missing timestamp. With one it also fills the missing timestamps from
   the window's start up to the first sample the frame has and from its last sample up to the
   window's end, on that sample's rhythm — so a window inside a gap wider than the read
-  margin is filled to its own bounds. It never writes outside the window.
+  margin is filled to its own bounds. A frame with no sample at all (an outage wider than the
+  read margin on both sides) has no sample to anchor the grid on: with an interval the
+  window's own start anchors it and the whole window's grid is filled; without one there is
+  nothing to tell which timestamps are missing and nothing is written. It never writes
+  outside the window.
   `impute.previous_year` needs the sampling interval, as `impute.like_day` does.
   29 February becomes 28 February in a year that has no 29th (2024-02-29 looks at
   2023-02-28 with `years` 1 and at 2020-02-29 with `years` 4).
@@ -202,6 +206,8 @@ too.
 
 Core (`core/tabayyun-core/src/repair/tests.rs`): `impute_zero_fills_holes_and_missing_timestamps_with_zero`,
 `impute_zero_fills_the_windows_end_without_a_following_sample`,
+`impute_zero_fills_a_window_that_ends_before_the_first_sample`,
+`impute_zero_fills_an_empty_frame_to_the_windows_bounds`,
 `impute_zero_counts_only_the_timestamps_it_adds`,
 `impute_previous_year_takes_the_same_date_a_year_earlier`,
 `impute_previous_year_holds_a_leap_day_with_the_days_around_it`,
@@ -231,7 +237,8 @@ API without a database (`api/tests/test_estimation_presets.py`):
 `test_the_codes_travel_with_the_correction_not_the_table`.
 
 API with the database (`api/tests/db/test_corrections_api.py`):
-`test_a_preset_proposes_a_precedence_operation_and_records_its_codes`.
+`test_a_preset_proposes_a_precedence_operation_and_records_its_codes`,
+`test_impute_zero_fills_a_window_inside_a_long_outage`.
 
 ## Implementation notes
 

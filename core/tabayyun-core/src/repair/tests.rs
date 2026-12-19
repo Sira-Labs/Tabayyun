@@ -263,6 +263,33 @@ fn impute_zero_fills_a_window_that_ends_before_the_first_sample() {
 }
 
 #[test]
+fn impute_zero_fills_an_empty_frame_to_the_windows_bounds() {
+    // An outage wider than the read margin leaves the frame with no sample at all: the
+    // window is still filled to its own bounds, on the interval's grid from its start
+    // (spec 057), and is not reported as nothing to repair.
+    let mut raw = at(&[], &[]);
+    raw.meta.expected_interval_ns = Some(MIN);
+    let out = repair(&raw, w(5, 9), &Op::ImputeZero {}).unwrap();
+    assert_eq!(out.frame.ts, (5..9).map(|t| t * MIN).collect::<Vec<_>>());
+    assert_eq!(out.frame.values, vec![0.0; 4]);
+    assert_eq!(out.frame.quality, vec![E; 4]);
+    assert_eq!((out.unrepaired, out.lineage.count(Action::Added)), (0, 4));
+    // A window that ends between two grid points keeps the ones before its end.
+    let out = repair(&raw, Window::new(5 * MIN, 6 * MIN + MIN / 2), &Op::ImputeZero {}).unwrap();
+    assert_eq!(out.frame.ts, vec![5 * MIN, 6 * MIN]);
+    // Without an interval there is nothing to tell which timestamps are missing.
+    let bare = at(&[], &[]);
+    let out = repair(&bare, w(5, 9), &Op::ImputeZero {}).unwrap();
+    assert!(out.frame.is_empty());
+    assert_eq!(out.unrepaired, 0);
+    // A window of more than MAX_ADDED grid points is refused at once, before allocating.
+    let mut huge = at(&[], &[]);
+    huge.meta.expected_interval_ns = Some(1_000_000_000);
+    let err = repair(&huge, Window::new(0, 6_000_001 * 1_000_000_000), &Op::ImputeZero {}).unwrap_err();
+    assert!(err.to_string().contains("more than"), "{err}");
+}
+
+#[test]
 fn impute_zero_refuses_a_lead_longer_than_the_limit_at_once() {
     // About 6 million one-second timestamps before the first sample: the count is known
     // before anything is allocated, so the call fails without walking them.
