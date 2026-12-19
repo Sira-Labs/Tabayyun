@@ -18,6 +18,13 @@ const AREAS = [
   { value: "publish_target.", label: "Publish targets" },
   { value: "threshold_suggestion.", label: "Suggestions" },
   { value: "share.", label: "Shares" },
+  // Spec 055: who signed in and out, whose session was ended, and who was refused.
+  { value: "auth.", label: "Sign-ins and refusals" },
+  { value: "auth.signed_in", label: "Sign-ins: signed in" },
+  { value: "auth.signed_out", label: "Sign-ins: signed out" },
+  { value: "auth.session_revoked", label: "Sign-ins: session ended" },
+  { value: "auth.sign_in_failed", label: "Sign-ins: failed" },
+  { value: "auth.refused", label: "Sign-ins: access refused" },
 ];
 
 /** `details` as short text: names first, then before → after. */
@@ -35,6 +42,16 @@ export function describeDetails(details: Record<string, unknown>): string {
   }
   if ("before" in details || "after" in details) parts.push(`${String(details.before ?? "none")} → ${String(details.after ?? "none")}`);
   return parts.join(" · ");
+}
+
+/** Who an event names as its actor. Without one it was the system, except for the sign-in
+ * events of spec 055: nobody was signed in when a sign-in failed, and the identity provider
+ * ends sessions through its back-channel logout. */
+export function actorText(event: Pick<AuditEvent, "actor" | "action" | "details">): string {
+  if (event.actor) return event.actor.email;
+  if (event.action === "auth.sign_in_failed") return "nobody";
+  if (event.action === "auth.session_revoked" && event.details.reason === "backchannel") return "identity provider";
+  return "system";
 }
 
 /** Audit log tab: newest first, by area and workspace, with "Load more". Workspace admins who
@@ -96,7 +113,7 @@ export function Audit({ isOrgAdmin }: { isOrgAdmin: boolean }) {
               {items.map((e: AuditEvent) => (
                 <tr key={e.id} className="border-t border-slate-200 align-top dark:border-slate-800">
                   <td className="whitespace-nowrap p-2">{formatLocalTime(e.created_at)}</td>
-                  <td className="p-2">{e.actor ? e.actor.email : "system"}</td>
+                  <td className="p-2">{actorText(e)}</td>
                   <td className="p-2">
                     <span className="font-mono">{e.action}</span>
                     <div className="text-xs text-slate-600 dark:text-slate-400">{describeDetails(e.details)}</div>

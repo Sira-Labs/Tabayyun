@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from tabayyun.auth import store
+from tabayyun.auth import events, store
 from tabayyun.auth.deps import (
     LOGIN_COOKIE,
     SESSION_COOKIE,
@@ -118,6 +118,20 @@ def _clear_cookie(response: Response, name: str) -> None:
     response.delete_cookie(name, path="/", secure=True, httponly=True, samesite="lax")
 
 
+async def _sign_in_failed(
+    request: Request,
+    reason: str,
+    *,
+    method: str | None = None,
+    user_id: uuid.UUID | None = None,
+    org_id: uuid.UUID | None = None,
+) -> None:
+    """The audit event of a sign-in that did not end in a session (spec 055)."""
+    await events.sign_in_failed(
+        factory_of(request), request, reason, method=method, user_id=user_id, org_id=org_id
+    )
+
+
 def _failure(status: int, code: str) -> HTMLResponse:
     """A failed callback: the browser is mid-navigation, so a short page with a way back."""
     safe = html.escape(code)
@@ -204,11 +218,14 @@ async def callback(
             taken = await store.take_flow(db, token_hash(secret, flow_token))
     if taken is None or not taken[1] or state is None or taken[0].state != state:
         log.info("auth.rejected", reason="login_expired")
+        await _sign_in_failed(request, "login_expired")
         return _failure(400, "login_expired")
     flow = taken[0]
     if error is not None or not code:
         log.info("auth.rejected", reason="idp_redirect_error", method=flow.method, error=(error or "")[:64])
-        return _failure(400, "login_cancelled" if error == "access_denied" else "idp_error")
+        outcome = "login_cancelled" if error == "access_denied" else "idp_error"
+        await _sign_in_failed(request, outcome, method=flow.method)
+        return _failure(400, outcome)
 
     try:
         tokens = await oidc.exchange_code(
@@ -217,23 +234,27 @@ async def callback(
         id_token = str(tokens["id_token"])
         claims = await oidc.validate_id_token(id_token, nonce=flow.nonce)
     except IdpUnavailableError:
+        await _sign_in_failed(request, "idp_unavailable", method=flow.method)
         return _failure(503, "idp_unavailable")
     except IdpError as exc:
         log.warning("auth.rejected", reason="idp_error", method=flow.method, idp_error=exc.code[:64])
+        await _sign_in_failed(request, "idp_error", method=flow.method)
         return _failure(502, "idp_error")
     except InvalidTokenError as exc:
         log.info("auth.rejected", reason="invalid_token", method=flow.method, detail=exc.reason)
+        await _sign_in_failed(request, "invalid_token", method=flow.method)
         return _failure(400, "invalid_token")
     if not method_proven(flow.method, claims):
         reason = "passkey_required" if flow.method == "passkey" else "invalid_token"
         log.info("auth.rejected", reason=reason, method=flow.method, detail="method_claim")
+        await _sign_in_failed(request, reason, method=flow.method)
         return _failure(400, reason)
 
     session_token = new_token()
     # The session this browser had before (spec 051): a new sign-in ends it instead of leaving
     # it usable until it idles out, whether it was this user's or another's on a shared device.
     previous = request.cookies.get(SESSION_COOKIE)
-    replaced: uuid.UUID | None = None
+    replaced: store.Revoked | None = None
     async with factory_of(request)() as db, db.begin():
         result = await store.login(
             db,
@@ -245,7 +266,8 @@ async def callback(
             admin_email=settings.admin_email,
         )
         if result.disabled:
-            await store.revoke_user_sessions(db, result.user_id)
+            ended = await store.revoke_user_sessions(db, result.user_id)
+            await events.sessions_revoked(db, request, None, ended, events.REASON_USER_DISABLED)
         else:
             await store.create_session(
                 db,
@@ -262,12 +284,29 @@ async def callback(
             )
             if previous:
                 replaced = await store.revoke_by_hash(db, token_hash(secret, previous))
+            # In the transaction that made the session, as every audit event is written with
+            # its change (spec 055): who signed in and how. Nothing of the session itself.
+            await events.write(
+                db,
+                events.who(request, result.user_id, result.org_id),
+                events.SIGNED_IN,
+                "user",
+                result.user_id,
+                {"method": flow.method},
+            )
+            if replaced is not None:
+                # The target is the user whose session ended, the actor the one signing in:
+                # on a shared browser the two differ.
+                await events.sessions_revoked(db, request, result.user_id, [replaced], events.REASON_REPLACED)
     if replaced is not None:
         # The user of the session that was ended, not the one signing in: on a shared browser
         # the two differ, and the log says whose session ended.
-        log.info("auth.session_revoked", user_id=str(replaced), reason="replaced")
+        log.info("auth.session_revoked", user_id=str(replaced.user_id), reason="replaced")
     if result.disabled:
         log.info("auth.rejected", reason="user_disabled", user_id=str(result.user_id), method=flow.method)
+        await _sign_in_failed(
+            request, "account_disabled", method=flow.method, user_id=result.user_id, org_id=result.org_id
+        )
         failed = _failure(403, "account_disabled")
         _clear_cookie(failed, SESSION_COOKIE)
         return failed
@@ -368,6 +407,15 @@ async def revoke_device(request: Request, session_id: uuid.UUID) -> Response:
     current = await require_session(request)
     async with factory_of(request)() as db, db.begin():
         revoked = await store.revoke(db, session_id, user_id=current.user_id)
+        if revoked:
+            await events.write(
+                db,
+                events.who(request, current.user_id, current.org_id),
+                events.SESSION_REVOKED,
+                "user",
+                current.user_id,
+                {"reason": events.REASON_DEVICE, "count": 1, "current": session_id == current.id},
+            )
     if not revoked:
         raise HTTPException(status_code=404, detail="not found")
     log.info(
@@ -387,8 +435,9 @@ async def revoke_other_devices(request: Request) -> Response:
     """Sign out every other browser of the user."""
     current = await require_session(request)
     async with factory_of(request)() as db, db.begin():
-        count = await store.revoke_user_sessions(db, current.user_id, keep=current.id)
-    log.info("auth.session_revoked", user_id=str(current.user_id), reason="others", count=count)
+        ended = await store.revoke_user_sessions(db, current.user_id, keep=current.id)
+        await events.sessions_revoked(db, request, current.user_id, ended, events.REASON_OTHERS)
+    log.info("auth.session_revoked", user_id=str(current.user_id), reason="others", count=len(ended))
     return Response(status_code=204)
 
 
@@ -399,7 +448,15 @@ async def logout(request: Request) -> Any:
     session = await current_session(request)
     if session is not None:
         async with factory_of(request)() as db, db.begin():
-            await store.revoke(db, session.id, user_id=session.user_id)
+            if await store.revoke(db, session.id, user_id=session.user_id):
+                await events.write(
+                    db,
+                    events.who(request, session.user_id, session.org_id),
+                    events.SIGNED_OUT,
+                    "user",
+                    session.user_id,
+                    {"method": session.sign_in_method},
+                )
         log.info("auth.logout", user_id=str(session.user_id), method=session.sign_in_method)
     logout_url = "/"
     if oidc is not None:
@@ -432,13 +489,15 @@ async def backchannel_logout(request: Request, logout_token: Annotated[str, Form
     except IdpUnavailableError:
         return JSONResponse(status_code=503, content={"detail": "idp_unavailable"}, headers=headers)
     async with factory_of(request)() as db, db.begin():
-        count = await store.revoke_by_idp(
+        ended = await store.revoke_by_idp(
             db,
             issuer=oidc.issuer,
             sid=str(claims["sid"]) if claims.get("sid") else None,
             subject=str(claims["sub"]) if claims.get("sub") else None,
         )
-    log.info("auth.session_revoked", reason="backchannel", count=count)
+        # No actor: the identity provider ended them. The address is the provider's.
+        await events.sessions_revoked(db, request, None, ended, events.REASON_BACKCHANNEL)
+    log.info("auth.session_revoked", reason="backchannel", count=len(ended))
     return Response(status_code=200, headers=headers)
 
 

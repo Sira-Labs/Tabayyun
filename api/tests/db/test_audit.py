@@ -32,7 +32,12 @@ async def test_refused_changes_and_no_ops_write_nothing(admin_env):
         assert (
             await adam.patch("/api/admin/workspaces/" + str(DEFAULT_WORKSPACE_ID), json={})
         ).status_code == 200
-    assert [e.action for e in admin_env.events()] == ["team.created"]
+    # No event of a change that was refused or changed nothing. The 403 itself is one since
+    # spec 055: who was refused on which route, not what they asked to change.
+    assert [e.action for e in admin_env.events()] == ["team.created", "auth.refused"]
+    refused = admin_env.events("auth.refused")[0]
+    assert refused.actor_user_id == ADAM and refused.target_id == "/api/admin/members/{user_id}"
+    assert str(ALICE) not in str(refused.details) and "member" not in refused.details.values()
 
 
 async def test_filters_and_paging(admin_env):

@@ -91,8 +91,13 @@ async def test_a_fresh_passkey_owner_passes(env):
         r = await owner.get("/api/admin/org")
         assert (r.status_code, r.json()["role"]) == (200, "owner")
         assert (await owner.post("/api/admin/teams", json={"name": "ops"})).status_code == 201
-    [(actor,)] = sql(env, "SELECT u.email FROM audit_events e JOIN users u ON u.id = e.actor_user_id")
-    assert actor == ADMIN
+    # The sign-in is an event since spec 055, before the change the passkey allowed.
+    events = sql(
+        env,
+        "SELECT e.action, u.email FROM audit_events e JOIN users u ON u.id = e.actor_user_id "
+        "ORDER BY e.created_at, e.id",
+    )
+    assert events == [("auth.signed_in", ADMIN), ("team.created", ADMIN)]
 
 
 @pytest.mark.parametrize("method", ["POST", "PATCH", "DELETE"])

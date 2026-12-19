@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, allPages, api, apiGet, apiSend, errorMessage, setUnauthorizedHandler } from "../api";
+import { ApiError, allPages, api, apiGet, apiSend, errorMessage, requestIdOf, setUnauthorizedHandler, shownMessage } from "../api";
 import { PASSWORD_HEADER, doorOf, grantDoor, linkDoor } from "../shares";
 import { WORKSPACE_HEADER, setWorkspaceId } from "../workspace";
 import { json, stubFetch } from "./helpers";
@@ -21,6 +21,49 @@ describe("errorMessage", () => {
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).status).toBe(502);
     expect((err as ApiError).message).toBe("proxy refused");
+  });
+});
+
+describe("the request id of a failed request (spec 055)", () => {
+  const ID = "1f3a9c2e-7b1d-4c8e-9f00-aa11bb22cc33";
+  const failed = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+    new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers });
+
+  it("ends a server error's text with the id, so that a user can pass it on", async () => {
+    stubFetch(() => failed(500, { detail: "Internal Server Error", request_id: ID }, { "X-Request-ID": ID }));
+    const err = (await api.getRun("r").catch((e: unknown) => e)) as ApiError;
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.message).toBe(`Internal Server Error (request ${ID})`);
+    expect(err.requestId).toBe(ID);
+    expect(err.body).toEqual({ detail: "Internal Server Error", request_id: ID });
+
+    stubFetch(() => failed(503, { detail: "cache_unavailable" }, { "X-Request-ID": "abcd1234" }));
+    const unavailable = (await apiGet("/api/series/s/chart").catch((e: unknown) => e)) as ApiError;
+    expect(unavailable.message).toBe("cache_unavailable (request abcd1234)");
+  });
+
+  it("keeps the text of other answers as the api's code and carries the id beside it", async () => {
+    for (const [status, detail] of [[409, "no_data"], [422, "window_too_large"], [403, "not allowed to write"], [429, "rate_limited"]] as const) {
+      stubFetch(() => failed(status, { detail }, { "X-Request-ID": ID }));
+      const err = (await apiSend("POST", "/api/x", {}).catch((e: unknown) => e)) as ApiError;
+      expect([err.status, err.message, err.requestId]).toEqual([status, detail, ID]);
+    }
+  });
+
+  it("shows no id for an answer that has none or a malformed one", async () => {
+    stubFetch(() => failed(502, "proxy refused"));
+    const noHeader = (await apiGet("/api/x").catch((e: unknown) => e)) as ApiError;
+    expect([noHeader.message, noHeader.requestId]).toEqual(["proxy refused", null]);
+    for (const bad of ["short", "has space in it", "<b>bold-and-long</b>", "x".repeat(65)]) {
+      const res = failed(500, { detail: "Internal Server Error" }, { "X-Request-ID": bad });
+      expect(requestIdOf(res)).toBeNull();
+      stubFetch(() => res);
+      const err = (await apiGet("/api/x").catch((e: unknown) => e)) as ApiError;
+      expect([err.message, err.requestId]).toEqual(["Internal Server Error", null]);
+    }
+    expect(shownMessage(500, "Internal Server Error", null)).toBe("Internal Server Error");
+    expect(shownMessage(404, "not found", ID)).toBe("not found");
+    expect(shownMessage(500, "Internal Server Error", ID)).toBe(`Internal Server Error (request ${ID})`);
   });
 });
 

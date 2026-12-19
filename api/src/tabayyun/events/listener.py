@@ -4,6 +4,7 @@ and hands every event to the broker, and connects again when it is lost."""
 from __future__ import annotations
 
 import asyncio
+import contextvars
 
 import psycopg
 import structlog
@@ -33,7 +34,11 @@ class Listener:
     def ensure_started(self) -> None:
         """Start listening unless it already does."""
         if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self._run(), name="tabayyun-events-listener")
+            # An empty context: the task outlives the request that starts it, and would
+            # otherwise carry that request's id on its log lines for good (spec 055).
+            self._task = asyncio.create_task(
+                self._run(), name="tabayyun-events-listener", context=contextvars.Context()
+            )
 
     async def listening(self, timeout_s: float) -> bool:
         """Wait until the channel is being listened on; False after `timeout_s`."""

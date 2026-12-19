@@ -6,16 +6,35 @@ import { WORKSPACE_HEADER, currentWorkspaceId, type Workspace } from "./workspac
 const HEADERS = { Accept: "application/json", "X-Tabayyun-Request": "1" };
 
 /** A non-2xx answer; `message` is the server's detail when it sent one, `body` its parsed JSON,
- * `retryAfter` the seconds of its `Retry-After` header (a 429) or null. */
+ * `retryAfter` the seconds of its `Retry-After` header (a 429) or null, `requestId` the id the
+ * api gave the request (spec 055) or null when the answer came from something in front of it. */
 export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
     public readonly body: unknown = null,
     public readonly retryAfter: number | null = null,
+    public readonly requestId: string | null = null,
   ) {
     super(message);
   }
+}
+
+// What the api accepts and makes as a request id; anything else in the header is not shown.
+const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
+
+/** The id of the request a response answers, from its `X-Request-ID` header, or null. */
+export function requestIdOf(res: Response): string | null {
+  const id = res.headers.get("X-Request-ID");
+  return id !== null && REQUEST_ID.test(id) ? id : null;
+}
+
+/** An error's text as it is shown: a server error (5xx) ends with the id of its request, which
+ * is what the user can pass on and the operator can search the logs for. Other answers keep
+ * the server's text as it is: pages compare it with the api's codes (`no_data`, `folder_taken`),
+ * and what a 4xx says is for the user to act on, not for the logs. */
+export function shownMessage(status: number, text: string, requestId: string | null): string {
+  return status >= 500 && requestId ? `${text} (request ${requestId})` : text;
 }
 
 /** What a single request may change (spec 041): more headers, and `anonymous` for a request
@@ -87,7 +106,9 @@ async function send(path: string, init: RequestInit = {}, options: RequestOption
   if (!res.ok) {
     const body = await res.text();
     if (res.status === 401 && !options.anonymous) onUnauthorized?.();
-    throw new ApiError(res.status, errorMessage(body, `${res.status} ${res.statusText}`.trim()), parseJson(body), retryAfterOf(res));
+    const requestId = requestIdOf(res);
+    const text = errorMessage(body, `${res.status} ${res.statusText}`.trim());
+    throw new ApiError(res.status, shownMessage(res.status, text, requestId), parseJson(body), retryAfterOf(res), requestId);
   }
   return res;
 }
