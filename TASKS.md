@@ -770,8 +770,10 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         15 average like-day, 51 previous-year, 19 zero); type 14's like-day table is
         approximated by the same weekday and its `source` says so. UBP numbers no types: its
         two steps carry `estimated`.
-      - `impute.previous_year` has no jump-ahead over a gap (a calendar year is not a fixed
-        shift); `time.rs` gained the civil-date helpers it needs (`years_before`).
+      - `impute.previous_year` skips over a gap it has no reference for: `hope` jumps to the
+        first timestamp a reference year reaches, and `leap_reach` lets a sample of a
+        28 February reach the 29th of a leap year (a calendar year is not a fixed shift);
+        `time.rs` gained the civil-date helpers it needs (`years_before`, `years_after`).
       - `GET /api/corrections/presets`; `preset` on the propose and preview bodies; migration
         0030 adds `corrections.substitution` (jsonb, null).
       - Open: the corrections form (spec 037) still offers its seven methods and shows no
@@ -782,7 +784,19 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         bounds on the first sample's rhythm; the preset test's always-true assertion and the
         `bool` in `to_dict`'s `_ns` conversion are fixed. Fixed since: `previous_year` now
         reaches 29 February through a sample before the search window (`leap_reach`), and
-        `MAX_ADDED` counts only added timestamps (`Patch.added`).
+        `MAX_ADDED` counts only added timestamps (`Patch.added`). Review of head 9faf0ca
+        (Fable 5.2): a sample within half an interval before 28 February 00:00 reaches
+        29 February 00:00 (`leap_reach` looks from half an interval before 28 February on),
+        so early-stamped or jittered series no longer skip the midnight of the 29th
+        depending on where the window starts; `previous_year_adds_every_timestamp_that_has_a_reference`
+        holds the skip against the estimator over leap-day frames, and `imputers_only_estimate`
+        now covers `impute.zero`, `impute.previous_year` and a precedence.
+      - Review of head 23bc663 (Fable 5.2, GLM-5.4): a window inside an outage wider than the
+        read margin left the core with an empty frame and `impute.zero` wrote nothing though
+        it reported success. An empty frame with an interval now anchors the grid on the
+        window's start and fills the window to its own bounds (`impute.zero`,
+        `impute_zero_fills_an_empty_frame_to_the_windows_bounds`; DB test
+        `test_impute_zero_fills_a_window_inside_a_long_outage`).
 - [ ] **Estimation in the corrections form** (from spec 057): the form offers the preset
       select with its steps and codes, the two new methods (`impute.zero`,
       `impute.previous_year`) with their fields, and shows `substitution` on the correction
@@ -813,49 +827,11 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         = window start at local midnight) can read one short when the midnight sample jitters
         back out of the frame; and `_first_instant_ns` can name a later boundary in a zone
         whose fall-back crosses local midnight (America/Goose_Bay, 2009-11-01).
-- [x] **Spec 060, the workspace's timezone as the default of check 5** (from spec 058): a
-      suite created in a workspace whose zone is not `UTC` stores that zone as `timezone` on
-      check 5 (`tby.sampling_regularity`) when the suite's checks leave it out — in `checks`,
-      in a preset or in a YAML document (`create_suite` fills it, `PATCH` creates nothing). The
-      stored zone is the suite's own: a later change of the workspace's zone touches no suite.
-      `docs/specs/060-workspace-timezone-check-5.md`; a `UTC` workspace stores no override.
-- [ ] **`clean_timezone` and the core's zone set** (from the spec 060 review): the admin API
-      accepts what Python's `zoneinfo` opens (`Factory`, `posixrules` on Debian) and the core's
-      chrono-tz refuses them, so the spec 060 fill skips such a workspace zone and check 5
-      stays on `UTC`. Tightening `clean_timezone` to the core's set needs a decision about
-      existing workspace rows.
+- [ ] **Workspace timezone as the default of check 5** (from spec 058): a suite created
+      without a `timezone` override leaves check 5 on `UTC`; fill it from
+      `workspaces.timezone` when a suite is created.
 - [ ] **Estimated share in the browser** (from spec 058): a meter page or the report shows
       the monthly share of the API route `GET /api/series-groups/{id}/estimated-share`.
-- [x] **Spec 059, repair flows** (S14-4): `docs/specs/059-repair-flows.md`. A workspace defines
-      a flow of 1 to 8 steps over a dataset — the core's repair operations in order (`mask`,
-      `clamp`, `dedupe`, `transform.*` as the filter stage; `impute.*`; `align.resample`) and
-      an optional last `publish` step naming publish targets — with a cron schedule, an
-      optional suite whose successful runs trigger it, and an approval policy `auto` or
-      `editor`. Migration 0031 adds `repair_flows`, `repair_flow_runs` and
-      `tabayyun_claim_due_repair_flows`.
-      - A run resolves the dataset's window at its time and, per series in external id
-        order, proposes and computes one correction per repair step (the next versions of the
-        series, reason `RepairFlow <name>`); `auto` approves each in order, re-scores once
-        and, when no step failed, publishes to the publish step's targets (every enabled
-        target when it names none). `editor` leaves the corrections computed for an editor —
-        one repair step per `editor` flow, since a step is computed on the latest approved
-        layer and only chains under `auto`.
-      - Steps are validated by the core against a series-less metadata, so a `clamp` step
-        names its bounds; one series' failed step is recorded in the run's summary and does
-        not stop the others, and a run is `failed` only when it could not start or every
-        series failed.
-      - API: `/api/repair-flows` CRUD, `POST .../run`, run history; admin writes, viewer reads.
-        Jobs: the minute tick `tabayyun.run_due_repair_flows`, the run task
-        `tabayyun.run_repair_flow`; `enqueue_after_suite` in `dataset_runs._persist`;
-        `publishing.request` takes the `correction_id` a flow's publication was caused by.
-      - Not built: a web page, dual approval, a run reaper, a filter step of its own (the
-        filter stage is `mask`/`clamp`/`dedupe`). Open points are in the spec.
-      - Review follow-ups (CodeRabbit, head ac5aa20): `execute_run` catches an unexpected
-        error of a series (an engine error escaping a step) on its summary entry — the
-        corrections done before it stay, the other series still run and the run finishes
-        `done` (or `failed` when every series ended in an error); a flow whose queueing fails
-        in `fire_due_flows` is logged and skipped while the other due flows of the tick are
-        still queued (its claim's lease makes it due again). Both have DB tests.
 - [ ] **Time-of-use registers and local-time days** (from S14-1, spec 042 out of scope):
       several registers per meter and days in a local time zone change the `metering` group
       kind, check 25 and the day boundaries of check 26; needs a spec.

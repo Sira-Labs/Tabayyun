@@ -41,7 +41,11 @@ Three operations join the seven of spec 034. In JSON the method is the tag, as t
   it finds and adds no missing timestamp. With one it also fills the missing timestamps from
   the window's start up to the first sample the frame has and from its last sample up to the
   window's end, on that sample's rhythm — so a window inside a gap wider than the read
-  margin is filled to its own bounds. It never writes outside the window.
+  margin is filled to its own bounds. A frame with no sample at all (an outage wider than the
+  read margin on both sides) has no sample to anchor the grid on: with an interval the
+  window's own start anchors it and the whole window's grid is filled; without one there is
+  nothing to tell which timestamps are missing and nothing is written. It never writes
+  outside the window.
   `impute.previous_year` needs the sampling interval, as `impute.like_day` does.
   29 February becomes 28 February in a year that has no 29th (2024-02-29 looks at
   2023-02-28 with `years` 1 and at 2020-02-29 with `years` 4).
@@ -119,7 +123,10 @@ Both bodies take `preset: string | null` beside `method` and `params`.
 1. `preset` alone: the operation is `impute.precedence` with the preset's steps as `params`
    (`{"steps": [{"method": "impute.linear", "max_gap_ns": 7200000000000}, …]}`), validated by
    the core like any other operation. The correction is stored with that method and those
-   parameters, and `substitution` `{"preset": "aemo", "codes": []}`.
+   parameters, and `substitution` `{"preset": "aemo", "codes": [], "step_codes": [...]}`:
+   `codes` is empty until it is computed, and `step_codes` keeps the preset's step codes as
+   they stand at proposal time, so editing the preset table later changes no stored
+   correction's codes (`substitution` in the answer carries only `preset` and `codes`).
 2. `preset` with `method` or with non-empty `params`: 422, "give a preset or a method, not
    both". Unknown `preset`: 422, "unknown preset; known presets: ubp, aemo". Neither:
    422, "method is required".
@@ -199,15 +206,23 @@ too.
 
 Core (`core/tabayyun-core/src/repair/tests.rs`): `impute_zero_fills_holes_and_missing_timestamps_with_zero`,
 `impute_zero_fills_the_windows_end_without_a_following_sample`,
+`impute_zero_fills_a_window_that_ends_before_the_first_sample`,
+`impute_zero_fills_an_empty_frame_to_the_windows_bounds`,
 `impute_zero_counts_only_the_timestamps_it_adds`,
 `impute_previous_year_takes_the_same_date_a_year_earlier`,
 `impute_previous_year_holds_a_leap_day_with_the_days_around_it`,
 `impute_previous_year_reaches_a_leap_day_through_a_sample_before_the_search`,
+`impute_previous_year_fills_every_leap_day_hour_a_partial_reference_day_reaches`,
+`impute_previous_year_reaches_a_leap_day_through_a_sample_before_its_reference_day`,
 `impute_previous_year_skips_a_gap_without_references`,
 `impute_precedence_applies_the_steps_in_order`,
+`impute_precedence_counts_the_added_samples_across_its_steps`,
 `a_precedence_step_never_builds_on_what_an_earlier_step_wrote`,
 `invalid_precedence_steps_are_errors`; the property tests of spec 034 (`raw_never_changes`,
-`imputers_only_estimate`) run over the new operations too; `time.rs`:
+`imputers_only_estimate`) run over the new operations too, and
+`previous_year_adds_every_timestamp_that_has_a_reference` holds the skip against the estimator
+over hourly frames around the leap days of 2026 to 2028, with samples just inside, on and just
+outside half an interval; `time.rs`:
 `civil_dates_round_trip_and_years_go_back_calendar_years`.
 
 API without a database (`api/tests/test_estimation_presets.py`):
@@ -222,7 +237,8 @@ API without a database (`api/tests/test_estimation_presets.py`):
 `test_the_codes_travel_with_the_correction_not_the_table`.
 
 API with the database (`api/tests/db/test_corrections_api.py`):
-`test_a_preset_proposes_a_precedence_operation_and_records_its_codes`.
+`test_a_preset_proposes_a_precedence_operation_and_records_its_codes`,
+`test_impute_zero_fills_a_window_inside_a_long_outage`.
 
 ## Implementation notes
 
@@ -230,14 +246,20 @@ API with the database (`api/tests/db/test_corrections_api.py`):
   usable sample at or after the time the year earlier of `t` looks at, and answers with the
   same date that many years later than half an interval before it (`years_after`, the right
   inverse of `years_before`). A gap with no reference anywhere near it (the 6 000 001-second
-  gap of spec 034's test) is counted without being walked. A sample on 28 February is also
-  the reference of the 29 February `years` later when that year has one (its clamped date):
-  the skip looks at the sample just before its search too, so a leap day reachable only
-  through such a sample is filled, not skipped over (`leap_reach`).
+  gap of spec 034's test) is counted without being walked. A 29 February ahead of `t` looks
+  at 28 February `k` years earlier, and every usable sample of that 28 February reaches its
+  own hour of the 29th: the skip takes the first usable sample from half an interval before
+  28 February 00:00 on (`leap_reach`), whether or not a sample lies at or after the search
+  time. A sample within half an interval before 28 February 00:00 reaches 29 February 00:00,
+  because the reference of 29 February 00:00 is 28 February 00:00; without that, a series
+  with early-stamped or jittered samples skipped the midnight of the 29th depending on where
+  the window started. A leap day reachable through any sample at or within half an interval
+  before 28 February is therefore filled, not skipped over.
 - `MAX_ADDED` counts the samples an operation adds, not the rows of its patch: `Patch.added`
   sums the timestamps a fill adds (the interior and tail of `fill`, the lead of
   `impute.zero`), so a window of many existing samples is not refused for the one timestamp
-  missing before them.
+  missing before them. A precedence sums what its steps added and refuses once the total
+  passes `MAX_ADDED`, never per step alone.
 - `fill` takes a `tail`: the time after the frame's last sample a bridge may reach. Only
   `impute.zero` passes one (the window's end plus one interval), because it needs no sample
   after the window to know what is missing; the other imputers keep spec 034's "nothing
