@@ -651,6 +651,28 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 - [ ] **Elexon/MHHS estimation precedence** (from spec 057): its published order starts with
       methods that do not exist yet (copy from the check meter, register-advance
       apportionment, profile-class defaults); add a preset once they do.
+- [x] **Spec 059, repair flows** (S14-4): `docs/specs/059-repair-flows.md`. A workspace defines
+      a flow of 1 to 8 steps over a dataset — the core's repair operations in order (`mask`,
+      `clamp`, `dedupe`, `transform.*` as the filter stage; `impute.*`; `align.resample`) and
+      an optional last `publish` step naming publish targets — with a cron schedule, an
+      optional suite whose successful runs trigger it, and an approval policy `auto` or
+      `editor`. Migration 0031 adds `repair_flows`, `repair_flow_runs` and
+      `tabayyun_claim_due_repair_flows`.
+      - A run resolves the dataset's window at its time and, per series in external id
+        order, proposes and computes one correction per repair step (the next versions of the
+        series, reason `RepairFlow <name>`); `auto` approves each in order, re-scores once
+        and, when no step failed, publishes to the publish step's targets (every enabled
+        target when it names none). `editor` leaves the corrections computed for an editor.
+      - Steps are validated by the core against a series-less metadata, so a `clamp` step
+        names its bounds; one series' failed step is recorded in the run's summary and does
+        not stop the others, and a run is `failed` only when it could not start or every
+        series failed.
+      - API: `/api/repair-flows` CRUD, `POST .../run`, run history; admin writes, viewer reads.
+        Jobs: the minute tick `tabayyun.run_due_repair_flows`, the run task
+        `tabayyun.run_repair_flow`; `enqueue_after_suite` in `dataset_runs._persist`;
+        `publishing.request` takes the `correction_id` a flow's publication was caused by.
+      - Not built: a web page, dual approval, a run reaper, a filter step of its own (the
+        filter stage is `mask`/`clamp`/`dedupe`). Open points are in the spec.
 
 ## Later sprints
 

@@ -31,6 +31,8 @@ EXPIRE_SHARES_TASK = "tabayyun.expire_shares"
 RUN_DUE_REPORTS_TASK = "tabayyun.run_due_reports"
 GENERATE_REPORT_TASK = "tabayyun.generate_report"
 SEND_REPORT_TASK = "tabayyun.send_report_email"
+RUN_DUE_REPAIR_FLOWS_TASK = "tabayyun.run_due_repair_flows"
+RUN_REPAIR_FLOW_TASK = "tabayyun.run_repair_flow"
 # Postgres application_name prefix of the worker's connections; the suffix after "/" is the
 # commit it runs, which /api/version lists (see `worker_application_name`).
 WORKER_APPLICATION_NAME = "tabayyun-worker"
