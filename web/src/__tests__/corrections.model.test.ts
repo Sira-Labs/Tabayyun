@@ -37,7 +37,7 @@ const form = (patch: Partial<CorrectionForm> = {}): CorrectionForm => ({ ...with
 const apiError = (status: number, detail: unknown) => new ApiError(status, typeof detail === "string" ? detail : "invalid", { detail });
 
 describe("corrections.model: operations", () => {
-  it("offers the seven operations in plain words", () => {
+  it("offers the nine operations in plain words", () => {
     expect(OPERATIONS.map((o) => o.method)).toEqual([...METHODS]);
     expect(OPERATIONS.map((o) => o.label)).toEqual([
       "Mask (mark as bad)",
@@ -45,6 +45,8 @@ describe("corrections.model: operations", () => {
       "Remove duplicate timestamps",
       "Fill gaps on a straight line",
       "Fill gaps like the same time on other days",
+      "Fill gaps with the series' rhythm",
+      "Fill gaps with a smoothed level",
       "Resample to a grid",
       "Scale and shift",
     ]);
@@ -58,6 +60,8 @@ describe("corrections.model: operations", () => {
       dedupe: ["keep"],
       "impute.linear": ["maxGap"],
       "impute.like_day": ["days", "sameWeekday"],
+      "impute.seasonal": ["period", "periods"],
+      "impute.kalman": ["period", "periods", "maxGap"],
       "align.resample": ["grid"],
       "transform.affine": ["scale", "offset"],
     });
@@ -73,6 +77,12 @@ describe("corrections.model: operations", () => {
     expect(paramsOf(form({ method: "impute.linear" }))).toEqual({});
     expect(paramsOf(form({ method: "impute.linear", maxGap: "6h" }))).toEqual({ max_gap_ns: String(6 * H) });
     expect(paramsOf(form({ method: "impute.like_day", days: "7", sameWeekday: true }))).toEqual({ days: 7, same_weekday: true });
+    // Spec 061. Without a period the seasonal fill leaves the day to the API, and the smoother has no rhythm.
+    expect(paramsOf(form({ method: "impute.seasonal" }))).toEqual({ periods: 4 });
+    expect(paramsOf(form({ method: "impute.seasonal", period: "7d", periods: "2" }))).toEqual({ period_ns: String(7 * 24 * H), periods: 2 });
+    expect(paramsOf(form({ method: "impute.kalman" }))).toEqual({});
+    expect(paramsOf(form({ method: "impute.kalman", periods: "9", maxGap: "6h" }))).toEqual({ max_gap_ns: String(6 * H) });
+    expect(paramsOf(form({ method: "impute.kalman", period: "1d", maxGap: "6h" }))).toEqual({ period_ns: String(24 * H), periods: 4, max_gap_ns: String(6 * H) });
     expect(paramsOf(form({ method: "align.resample", grid: "15m" }))).toEqual({ grid_ns: "900000000000" });
     expect(paramsOf(form({ method: "transform.affine", scale: "0.001", offset: "-2" }))).toEqual({ scale: 0.001, offset: -2 });
   });
@@ -87,6 +97,13 @@ describe("corrections.model: operations", () => {
     expect(operationWords("impute.like_day", { days: 1, same_weekday: true })).toBe(
       "Fill gaps like the same time on other days (1 day before and after, same weekday)",
     );
+    expect(operationWords("impute.seasonal", {})).toBe("Fill gaps with the series' rhythm (period 1d, 4 periods before and after)");
+    expect(operationWords("impute.seasonal", { period_ns: String(7 * 24 * H), periods: 1 })).toBe("Fill gaps with the series' rhythm (period 7d, 1 period before and after)");
+    expect(operationWords("impute.kalman", {})).toBe("Fill gaps with a smoothed level");
+    expect(operationWords("impute.kalman", { period_ns: String(24 * H), periods: 2, max_gap_ns: String(6 * H) })).toBe(
+      "Fill gaps with a smoothed level (period 1d, 2 periods before and after, gaps up to 6h)",
+    );
+    expect(operationWords("impute.kalman", { periods: 4, max_gap_ns: String(6 * H) })).toBe("Fill gaps with a smoothed level (gaps up to 6h)");
     expect(operationWords("align.resample", { grid_ns: "900000000000" })).toBe("Resample to a grid (every 15m)");
     expect(operationWords("transform.affine", { scale: 2, offset: 0.5 })).toBe("Scale and shift (× 2, + 0.5)");
     expect(operationWords("smooth", {})).toBe("smooth");
@@ -153,6 +170,16 @@ describe("corrections.model: validation", () => {
     expect(Object.keys(operationErrors(form({ method: "impute.like_day", ...bad })))).toEqual(["days"]);
     for (const days of ["1.5", "61", "many", ""]) expect(operationErrors(form({ method: "impute.like_day", days })).days, days).toBeTruthy();
     expect(operationErrors(form({ method: "impute.like_day", days: "60" }))).toEqual({});
+    // Spec 061: the period is a duration or empty; the number of periods counts where a period is used.
+    const off = { ...bad, period: "daily", periods: "0" };
+    expect(operationErrors(form({ method: "impute.seasonal", ...off }))).toEqual({ period: "Type a duration such as 15m, 1h or 1d.", periods: "Enter a whole number from 1 to 60." });
+    expect(Object.keys(operationErrors(form({ method: "impute.kalman", ...off })))).toEqual(["period", "periods", "maxGap"]);
+    expect(Object.keys(operationErrors(form({ method: "impute.kalman", ...off, period: "" })))).toEqual(["maxGap"]);
+    expect(Object.keys(operationErrors(form({ method: "impute.seasonal", ...off, period: "" })))).toEqual(["periods"]);
+    for (const periods of ["1.5", "61", "many", ""]) expect(operationErrors(form({ method: "impute.seasonal", periods })).periods, periods).toBeTruthy();
+    expect(operationErrors(form({ method: "impute.seasonal", period: "1d", periods: "60" }))).toEqual({});
+    expect(operationErrors(form({ method: "impute.kalman", period: "1d", periods: "1", maxGap: "6h" }))).toEqual({});
+    expect(operationErrors(form({ method: "impute.kalman" }))).toEqual({});
     expect(operationErrors(form({ method: "align.resample", ...bad }))).toEqual({ grid: "Type a duration such as 15m, 1h or 1d." });
     expect(operationErrors(form({ method: "transform.affine", ...bad }))).toEqual({ scale: "The scale must not be zero.", offset: "Enter a number." });
   });
@@ -166,6 +193,21 @@ describe("corrections.model: validation", () => {
     expect(operationBody({ ...ok, reason: "" })).toEqual(op);
     expect(proposalBody({ ...ok, reason: "" })).toBeNull();
     expect(operationBody({ ...ok, maxGap: "soon" })).toBeNull();
+    const window = { from: String(T0), to: String(T0 + 3 * H) };
+    expect(operationBody(form({ method: "impute.seasonal", period: "1d", periods: "3" }))).toEqual({
+      method: "impute.seasonal",
+      params: { period_ns: String(24 * H), periods: 3 },
+      ...window,
+    });
+    expect(proposalBody(form({ method: "impute.kalman", period: "1d", maxGap: "6h" }))).toEqual({
+      method: "impute.kalman",
+      params: { period_ns: String(24 * H), periods: 4, max_gap_ns: String(6 * H) },
+      ...window,
+      reason: "modem down",
+      finding_id: null,
+    });
+    expect(operationBody(form({ method: "impute.seasonal", periods: "0" }))).toBeNull();
+    expect(operationBody(form({ method: "impute.kalman", period: "daily" }))).toBeNull();
     expect(proposalBody({ ...ok, to: "" })).toBeNull();
   });
 
@@ -204,6 +246,13 @@ describe("corrections.model: validation", () => {
     expect(bodyOfCorrection({ ...c, method: "smooth" })).toBeNull();
     const filled = formOfCorrection({ ...c, method: "impute.like_day", params: { days: 2, same_weekday: true } });
     expect(paramsOf(filled)).toEqual({ days: 2, same_weekday: true });
+    const rhythm = formOfCorrection({ ...c, method: "impute.seasonal", params: { period_ns: String(7 * 24 * H), periods: 2 } });
+    expect(rhythm).toMatchObject({ method: "impute.seasonal", period: "7d", periods: "2" });
+    expect(paramsOf(rhythm)).toEqual({ period_ns: String(7 * 24 * H), periods: 2 });
+    const smoothed = formOfCorrection({ ...c, method: "impute.kalman", params: { period_ns: String(24 * H), periods: 3, max_gap_ns: String(6 * H) } });
+    expect(paramsOf(smoothed)).toEqual({ period_ns: String(24 * H), periods: 3, max_gap_ns: String(6 * H) });
+    expect(paramsOf(formOfCorrection({ ...c, method: "impute.kalman", params: {} }))).toEqual({});
+    expect(paramsOf(formOfCorrection({ ...c, method: "impute.seasonal", params: {} }))).toEqual({ periods: 4 });
     const scaled = formOfCorrection({ ...c, method: "transform.affine", params: { scale: 0.5, offset: 3 } });
     expect(paramsOf(scaled)).toEqual({ scale: 0.5, offset: 3 });
     expect(paramsOf(formOfCorrection({ ...c, method: "clamp", params: { max: 9 } }))).toEqual({ max: 9 });
@@ -225,6 +274,11 @@ describe("corrections.model: words and errors", () => {
     expect(at("impute.linear: max_gap_ns must be positive")).toEqual({ maxGap: "impute.linear: max_gap_ns must be positive" });
     expect(at("align.resample: grid_ns must be positive")).toHaveProperty("grid");
     expect(at("impute.like_day: days must be 1 to 60")).toHaveProperty("days");
+    expect(at("impute.seasonal: periods must be 1 to 60")).toEqual({ periods: "impute.seasonal: periods must be 1 to 60" });
+    expect(at("impute.seasonal: period_ns must be at least two sampling intervals")).toHaveProperty("period");
+    expect(at("impute.kalman: period_ns must be positive")).toHaveProperty("period");
+    expect(at("impute.kalman: max_gap_ns must be positive")).toHaveProperty("maxGap");
+    expect(at("impute.kalman needs the series' sampling interval")).toHaveProperty("method");
     expect(at("clamp needs min or max, or a series with physical limits")).toHaveProperty("min");
     expect(at("clamp: min must not be above max")).toHaveProperty("max");
     expect(at("transform.affine: scale and offset must be finite and scale not zero")).toHaveProperty("scale");

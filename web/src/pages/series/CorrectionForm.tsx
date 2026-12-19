@@ -4,6 +4,7 @@ import { buttonClass } from "../../components/Brand";
 import {
   KEEP,
   LIKE_DAY_MAX_DAYS,
+  MAX_PERIODS,
   MAX_REASON,
   OPERATIONS,
   correctionErrors,
@@ -307,6 +308,39 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
                   </p>
                 )}
               </div>
+            )}
+            {has("period") && (
+              <Field
+                id="correction-period"
+                label="Period of the rhythm"
+                error={err("period")}
+                hint={form.method === "impute.kalman" ? "A duration such as 1d or 7d; empty fills from the level alone." : "A duration such as 1d or 7d; empty is one day."}
+              >
+                <input
+                  id="correction-period"
+                  className={`${inputClass} w-full min-w-0`}
+                  value={form.period}
+                  placeholder="1d"
+                  aria-invalid={err("period") ? true : undefined}
+                  aria-describedby={describedBy("correction-period", err("period"), true)}
+                  onChange={(e) => set({ period: e.target.value })}
+                  onBlur={() => touch("period")}
+                />
+              </Field>
+            )}
+            {has("periods") && (
+              <Field id="correction-periods" label="Periods before and after" error={err("periods")} hint={`1 to ${MAX_PERIODS}.`}>
+                <input
+                  id="correction-periods"
+                  inputMode="numeric"
+                  className={`${inputClass} w-full min-w-0`}
+                  value={form.periods}
+                  aria-invalid={err("periods") ? true : undefined}
+                  aria-describedby={describedBy("correction-periods", err("periods"), true)}
+                  onChange={(e) => set({ periods: e.target.value })}
+                  onBlur={() => touch("periods")}
+                />
+              </Field>
             )}
             {has("grid") && (
               <Field id="correction-grid" label="Grid step" error={err("grid")} hint="A duration such as 15m, 1h or 1d.">
