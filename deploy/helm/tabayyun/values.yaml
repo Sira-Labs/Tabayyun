@@ -1,0 +1,86 @@
+# Values of the Tabayyun chart (draft, spec 053).
+#
+# The chart creates no Secret: name an existing Secret that holds the environment of
+# deploy/.env.example (TABAYYUN_SESSION_SECRET, TABAYYUN_PUBLIC_URL, the OIDC and SMTP
+# settings, ...), at least POSTGRES_PASSWORD and TABAYYUN_APP_DB_PASSWORD. With
+# postgres.enabled=false it must also hold TABAYYUN_MIGRATION_DATABASE_URL and
+# TABAYYUN_DATABASE_URL.
+
+# Required: name of the Secret with the environment (helm template fails without it).
+existingSecret: ""
+
+api:
+  repository: ghcr.io/sira-labs/tabayyun-api
+  # Required: a tag, or a digest (sha256:...) as in the compose bundle (a digest wins over the
+  # tag); helm template fails without one. There is no appVersion default: the chart passes
+  # the database passwords as TABAYYUN_DATABASE_PASSWORD / TABAYYUN_MIGRATION_DATABASE_PASSWORD,
+  # which published images up to v0.6.13 do not read (spec 053) — name a release that does.
+  tag: ""
+  digest: ""
+  replicas: 1
+  resources: {}
+
+web:
+  repository: ghcr.io/sira-labs/tabayyun-web
+  # Required: tag or digest of the same release as the api image.
+  tag: ""
+  digest: ""
+  replicas: 1
+  # The domain Caddy serves with automatic TLS (needs a reachable host; the web Service
+  # publishes 80 and 443); empty behind an Ingress that ends TLS itself.
+  domain: ""
+  resources: {}
+
+worker:
+  replicas: 1
+  # Every queue but `plugins`: runs with a plugin check wait for the plugin worker.
+  queues: runs,maintenance,mail,fetch
+  resources: {}
+
+pluginWorker:
+  enabled: false
+  memory: 6Gi
+  cpus: 2
+  # PersistentVolumeClaim with one sub-folder per plugin, mounted read-only at /plugins.
+  pluginsClaim: ""
+  resources: {}
+
+postgres:
+  enabled: true
+  # The same pinned image as deploy/compose.yaml (a test keeps the two equal).
+  image: timescale/timescaledb:2.30.1-pg17@sha256:c79fa5891443d1cdf6de5258d4c2bdb8cde29052c45df2062b13d351e0202005
+  storage: 20Gi
+  storageClassName: ""
+  resources: {}
+
+cache:
+  # The Parquet cache is shared: the worker's ingest writes the series layers and the api
+  # reads them. Each pod's default emptyDir is private, so the api never sees the worker's
+  # layers (not even with one api replica; series pages stay empty). Give an existing
+  # ReadWriteMany claim (or set TABAYYUN_CACHE_URL=s3://... in the Secret) for that path.
+  existingClaim: ""
+  sizeLimit: 10Gi
+
+publish:
+  # Published Parquet files (spec 038): mount an existing PersistentVolumeClaim.
+  enabled: false
+  existingClaim: ""
+
+fileSources:
+  # The file-drop folder (spec 026), mounted read-only at /data/files. Empty: emptyDir.
+  existingClaim: ""
+
+config:
+  # Non-secret environment of the ConfigMap. Every other deployment setting (including
+  # TABAYYUN_PUBLIC_URL and TABAYYUN_TIMESCALE) comes from the Secret only: the api reads it
+  # through envFrom and the workers import the same keys by name, so one source per key.
+  # Set when a proxy in front of the web service names the client, e.g. the ingress
+  # controller's range (10.0.0.0/8). Empty: Caddy trusts the private ranges when Ingress is
+  # used; set it explicitly for any other proxy address.
+  TABAYYUN_TRUSTED_PROXIES: ""
+
+ingress:
+  enabled: false
+  className: ""
+  host: tabayyun.example.com
+  tlsSecret: ""

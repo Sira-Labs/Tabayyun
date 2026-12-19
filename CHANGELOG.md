@@ -24,6 +24,15 @@ All notable changes to this project are documented here. The format follows
   `substitution: {"preset": "aemo", "codes": [...]}` with the codes of the steps that wrote
   samples. Migration 0030 adds `corrections.substitution`. The corrections form does not
   offer presets or the new methods yet.
+- **Install paths (spec 053):** a draft Helm chart for Kubernetes (`deploy/helm/tabayyun/`: api,
+  worker, optional plugin worker, web, the pinned TimescaleDB image as a StatefulSet or an
+  external database, optional Ingress; reads an existing Secret and creates none), an air-gap
+  bundle (`deploy/airgap/bundle.sh` saves the three images with a manifest and checksums,
+  `install.sh` verifies, loads and waits for the API) and backup/restore scripts
+  (`deploy/backup/`: `pg_dump -Fc` plus the cache archive, restore onto an empty database or
+  with `--force` for a plain PostgreSQL dump; a TimescaleDB dump only into an empty database)
+  with the runbooks `docs/runbooks/backup-and-restore.md` and
+  `air-gapped-install.md`.
 - **Security pass 2 (spec 051):** an OWASP ASVS 5.0 Level 2 self-assessment with a verdict
   and evidence per requirement (`docs/security/asvs-l2-self-assessment.md`: of the 204 that
   apply, 136 met, 62 partly, 6 not met), a threat model (`docs/architecture/threat-model.md`)
