@@ -255,7 +255,9 @@ async def test_dataset_run_with_an_irradiance_group_and_a_location(client):
         ]
         return sorted(found, key=lambda f: f["check_id"], reverse=True)
 
-    by_check = {f["check_id"]: f for f in await findings(ghi_id)}
+    ghi_findings = await findings(ghi_id)
+    assert len(ghi_findings) == 3, [f["check_id"] for f in ghi_findings]
+    by_check = {f["check_id"]: f for f in ghi_findings}
     # Spec 064: the hour of 3000 W/m² is above the clear-sky model as well.
     assert set(by_check) == {
         "energy.pv.irradiance_limits",

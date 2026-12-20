@@ -110,10 +110,12 @@ change. A cut counts when the lower of the two levels lasts: the old ceiling is 
 reached, so the nearest-rank 90 % upper quantile (rank `ceil(0.9 × n)`) of the `2 × min_days`
 judged days on its own side of the cut — the days after the cut when the series dropped, the
 days before it when it rose — lies at or below the midpoint of the two levels (at most one of
-fourteen days may still reach above it), and that side holds the full `2 × min_days` judged
-days inside the segment. A cut whose lower side is clipped shorter is no step, so a cloudy
-week at the end of the record, or a changed plateau shorter than the fortnight at its start
-or end, gives no finding: a step appears once its new level has lasted the fortnight.
+fourteen days may still reach above it), and that lower side (the new plateau after a drop,
+the old one before a rise) holds the full `2 × min_days` judged days inside the segment:
+the other side needs only `min_days` judged days. A cut whose lower side is clipped shorter
+is no step, so a cloudy week at the end of the record, or a changed plateau shorter than the
+fortnight at its start or end, gives no finding: a drop appears once its new level has
+lasted the fortnight, a rise once the old level had lasted the fortnight before it.
 Scattered cloudy days pull single days down and leave the ceiling of the fortnight up, so
 ordinary cloudy weather in a steady plant is neither a step down nor one back up; a changed
 plateau of two `min_days` weeks or more counts between steady stretches of at least
@@ -200,8 +202,9 @@ Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `buil
       spell of four to twelve days inside a steady plant gives no finding, while a real step
       after such a spell still gives one; a changed plateau of two `min_days` weeks (14 days)
       between two long steady stretches (14 and 14 days) gives both steps — down and back up —
-      and the same plateau at the end of the record gives one, while a ten-day plateau gives
-      none; fewer than `2 × min_days` days give no
+      and the same plateau at the end of the record gives one, while a ten-day lower plateau
+      gives none (a ten-day raised plateau gives both, its lower side being the steady
+      stretch around it); fewer than `2 × min_days` days give no
       finding but `peak_share` metrics; a kW series and a series without `ac_capacity` are
       skipped or missing.
 - [x] A cloudy week at the end of the record gives no finding, and the mirror at its start

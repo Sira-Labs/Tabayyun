@@ -768,9 +768,11 @@ irradiance a W/m² series measures.
   (after it for a drop, before it for a rise) lies at or below the midpoint of the two
   levels, so at most one of fourteen days still reaches above it — scattered cloudy days
   pull single days down and leave the ceiling of the fortnight up, so they are no step. That
-  side must hold the full `2 × min_days` judged days inside the segment: a cloudy week at
-  the end of the record (or a short changed plateau at its start or end) is no step, the
-  step appears once the new level has lasted the fortnight. A cut
+  lower side (the new plateau after a drop, the old one before a rise) must hold the full
+  `2 × min_days` judged days inside the segment while the other side needs `min_days`: a
+  cloudy week at the end of the record (or a short changed plateau at its start or end) is
+  no step — a drop appears once its new level has lasted the fortnight, a rise once the old
+  level had lasted the fortnight before it. A cut
   whose absolute change is below `min_change` is no candidate. Among the candidate cuts
   whose absolute relative change is within 2 % of the largest, the one with the fewest judged
   days on the wrong side of the midpoint in its two `2 × min_days` neighbourhoods is the day
@@ -783,13 +785,15 @@ irradiance a W/m² series measures.
   `ac_capacity`, `capacity_before`, `capacity_after`, `day_of_change`, `days_before`,
   `days_after`, `from`, `to`.
 - **Metrics:** per day with data `peak_share`.
-- **Limits:** a changed plateau of fewer than about `2 × min_days` days is not told from a
-  cloudy spell (a ten-day plateau gives no step; fourteen days give both steps), and a
-  plateau shorter than the fortnight at the start or the end of the record gives no step at
-  all (a cloudy week at the record's edge is no lasting shift; the last step appears once
-  its new level has lasted fourteen days — thirteen days at the end report one a day early),
-  and a
-  second step within `min_days` of the first is not reported; a lasting drop from clouds of
+- **Limits:** a changed lower plateau of fewer than about `2 × min_days` days is not told
+  from a cloudy spell (a ten-day lower plateau gives no step; fourteen days give both steps;
+  a raised plateau of ten days gives both, since the lower side of each cut is the steady
+  stretch around it); the lower side of a cut must hold the full `2 × min_days` judged days
+  inside the segment (the higher side needs `min_days`), so a drop needs its new level to
+  have lasted the fortnight after the cut and a rise the old level to have lasted the
+  fortnight before it — a cloudy week at the end of the record is no step, and thirteen low
+  days at the end report a drop a day early; a second step within `min_days` of the first is
+  not reported; a lasting drop from clouds of
   several dull weeks can still look like a step; a heavy cloudy stretch right after a cut
   can leave the right segment with the level of its clouds and read a spurious rise (1 of
   500 series at 30 % cloudy days); at high latitudes the season alone moves the

@@ -10,10 +10,12 @@
 //! not lower the level of a lasting change. A cut counts when the lower of the two levels
 //! lasts: the old level is no longer reached, so the 90 % upper quantile of the `2 × min_days`
 //! judged days on its side of the cut stays at or below the midpoint of the two levels (at
-//! most one of fourteen days may still reach above it) — and that side must hold the full
-//! `2 × min_days` judged days inside the segment, so a cloudy week at the end of the record,
-//! or a short changed plateau at its start or end, is no lasting shift: a step is confirmed
-//! once its new level has lasted the fortnight. Scattered cloudy days pull single days
+//! most one of fourteen days may still reach above it) — and the lower side (the new
+//! plateau after a drop, the old one before a rise) must hold the full `2 × min_days` judged
+//! days inside the segment: so a cloudy week at the end of the record, or a short changed
+//! plateau at its start or end, is no lasting shift. A drop is confirmed once its new level
+//! has lasted the fortnight, a rise once the old level had lasted the fortnight before it.
+//! Scattered cloudy days pull single days
 //! down without lowering the ceiling of a steady plant, so ordinary weather gives no step
 //! down and back up. Among the cuts whose change is within `LOCALISE_TOLERANCE` of the
 //! largest, the one with the fewest days on the wrong side of the midpoint in its two
@@ -501,6 +503,13 @@ mod tests {
         let out = run(&plant(&thirteen));
         assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
         assert_eq!(out.findings[0].evidence["day_of_change"], day_start(29));
+        // A rise is judged on the old level before its cut, not on the new level after it:
+        // fourteen old days and seven new ones give a rise at day 14.
+        let mut rise_end = vec![0.6; 14];
+        rise_end.extend(vec![0.9; 7]);
+        let out = run(&plant(&rise_end));
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].evidence["day_of_change"], day_start(14));
     }
 
     #[test]
