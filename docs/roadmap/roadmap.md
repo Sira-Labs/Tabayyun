@@ -103,6 +103,11 @@ Progress log:
 - **2026-12-19** sprint 14: VEE rule presets (spec 056) — the UBP, AEMO, Elexon (weekly and
   daily) and MHHS thresholds as suite templates, each value with its section; a **Rule
   preset** select on `/suites/new` and `GET /api/suites/presets`.
+- **2026-12-20** sprint 14 follow-up: the monthly estimated share of a meter's interval
+  series in the browser (spec 062) — an **Estimated share** panel on the series page of the
+  `interval` member of a `metering` group, per local month, for the layer the page shows,
+  with previous/next year; the number comes from `GET /api/series-groups/{id}/estimated-share`
+  (spec 058) and no API changed.
 
 - Metering pack: VEE rule set (UBP/AEMO/Elexon presets), estimation methods with substitution
   types, DST interval-count rules, estimated-share reporting.
