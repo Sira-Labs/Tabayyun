@@ -148,6 +148,58 @@ describe("EstimatedSharePanel", () => {
     expect(within(panel).queryByRole("list")).toBeNull();
   });
 
+  it("keeps the year shown and its buttons when a year click fails, and retries it", async () => {
+    const fake = backend({ groups: [meteringGroup()] });
+    const { user } = await page();
+    const panel = await screen.findByRole("region", { name: "Estimated share" });
+    await within(panel).findByText("2026-01");
+
+    // A year the API refuses (window_too_large): the error line shows, the year shown and
+    // its control stay (spec 062, behaviour 6).
+    fake.onShare = () => json({ detail: "window_too_large" }, 422);
+    await user.click(within(panel).getByRole("button", { name: "Previous year" }));
+    await waitFor(() => expect(fake.shareRequests).toHaveLength(2));
+    expect(fake.shareRequests[1]!.params.get("year")).toBe("2025");
+    const alert = await within(panel).findByRole("alert");
+    expect(alert.textContent).toContain("window_too_large");
+    expect(within(panel).getByText(/2026 \(Europe\/Berlin\)/)).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Previous year" })).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Next year" })).toBeTruthy();
+
+    // The same button again retries the refused year; an answer brings that year in.
+    fake.onShare = () => estimatedShare({ year: 2025, months: [] });
+    await user.click(within(panel).getByRole("button", { name: "Previous year" }));
+    await waitFor(() => expect(fake.shareRequests).toHaveLength(3));
+    expect(fake.shareRequests[2]!.params.get("year")).toBe("2025");
+    expect(await within(panel).findByText("No data of this series in 2025.")).toBeTruthy();
+    expect(within(panel).queryByRole("alert")).toBeNull();
+  });
+
+  it("stops the year control at the years the API answers for", async () => {
+    const fake = backend({ groups: [meteringGroup()] });
+    fake.onShare = () => estimatedShare({ year: 2199, months: [] });
+    await page();
+    const panel = await screen.findByRole("region", { name: "Estimated share" });
+    await within(panel).findByText("No data of this series in 2199.");
+    expect((within(panel).getByRole("button", { name: "Next year" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(panel).getByRole("button", { name: "Previous year" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("reads every page of the series' groups", async () => {
+    const fake = backend({ groups: [meteringGroup()] });
+    const newer = meteringGroup({ id: "newer", name: "Newer group", members: [{ series_id: "other", external_id: "o", role: "interval" }] });
+    let call = 0;
+    fake.onGroups = () => {
+      call += 1;
+      // The metering group sits on the second page: the panel follows next_cursor.
+      return call === 1 ? { items: [newer], next_cursor: "c1" } : { items: [meteringGroup()], next_cursor: null };
+    };
+    await page();
+    const panel = await screen.findByRole("region", { name: "Estimated share" });
+    expect(within(panel).getByText("Feeder 12 meter")).toBeTruthy();
+    expect(call).toBe(2);
+  });
+
   it("shows nothing when the groups cannot be read", async () => {
     const fake = backend({ groups: [meteringGroup()] });
     fake.onGroups = () => json({ detail: "boom" }, 500);

@@ -38,7 +38,8 @@ A series that is not such a member renders nothing: no heading and no share requ
 
 ## Behaviour
 
-1. On the series page the panel asks for the series' groups. A failed read shows nothing (the
+1. On the series page the panel asks for the series' groups — every page of them (the
+   metering group may be older than the API's first 100). A failed read shows nothing (the
    panel is an aside to the page, like the threshold suggestions); no share is requested.
 2. When the series is the `interval` member of a `metering` group, the share is requested
    without `year` for the raw layer, or with `layer=corrected@latest` when the URL shows the
@@ -52,7 +53,11 @@ A series that is not such a member renders nothing: no heading and no share requ
    all, the panel says "No data of this series in {year}."
 6. While the first answer loads the panel says "Loading…"; a failed share request shows
    "Could not load the estimated share: …" (the API's message) and no list. A refusal by a
-   year out of range (`window_too_large`) is that error line too; the year stays what it was.
+   year out of range (`window_too_large`) is that error line too; the year stays what it was,
+   with its buttons: the last answer that arrived stays on screen while the next year loads
+   or fails, the same click again retries the refused year, and the control stops at 1971
+   and 2199, the years the API answers for. Approving or rejecting a correction reloads the
+   share.
 7. Opening another series starts on the current year again (the panel is keyed by the series
    id).
 8. A metering group whose `interval` member is another series does not show the panel on this
@@ -82,7 +87,9 @@ A series that is not such a member renders nothing: no heading and no share requ
 `/series/$id` with `stubFetch`): the panel on a metering group's interval series with the
 month lines and the request shapes; no panel for a non-metering group and for the register
 member of a metering group; the corrected layer; the year buttons; no months; a failed share
-request; a failed groups request. `estimatedShare` unit tests: `shareText` and
+request; a failed year click that keeps the year and its buttons and retries it (spec 062,
+behaviour 6); the year control stopping at 2199; the groups read over two pages; a failed
+groups request. `estimatedShare` unit tests: `shareText` and
 `meteringGroupOf`. The existing series page tests (`SeriesDetail.test.tsx`,
 `series.corrections.test.tsx`, `series.suggestions.test.tsx`, `compare.page.test.tsx`,
 `admin.shares.test.tsx`) answer the new groups request with an empty list and run unchanged.

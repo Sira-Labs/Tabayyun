@@ -7,6 +7,11 @@ import { ErrorLine, linkButtonClass, panelClass } from "../admin/ui";
 
 const mutedClass = "text-slate-600 dark:text-slate-400";
 
+/** The years the API answers for (`year` is 1971..2199, spec 058): the year control stops
+ * at both ends rather than asking for a year the API refuses. */
+export const SHARE_YEAR_MIN = 1971;
+export const SHARE_YEAR_MAX = 2199;
+
 /** Which layer the numbers come from, in words (as the chart's caption says it). */
 export function layerWords(share: Pick<EstimatedShare, "layer" | "layer_version">): string {
   if (share.layer !== "corrected@latest") return "Raw layer";
@@ -31,9 +36,19 @@ export function EstimatedSharePanel({ seriesId, layer }: { seriesId: string; lay
     queryFn: () => estimatedShareApi.share(group!.id, year, layer),
     enabled: group !== null,
   });
+  // The last answer that arrived stays on screen while the next year or layer loads and when
+  // it fails: the year shown and its buttons stay, and a refused year is only an error line
+  // (spec 062, behaviour 6).
+  const [shown, setShown] = useState<EstimatedShare | null>(null);
+  if (share.data && share.data !== shown) setShown(share.data);
   // A failed groups read shows nothing, like the threshold suggestions: the panel is an aside.
   if (!group) return null;
-  const data = share.data;
+  const data = shown;
+  // The same year again (a year that failed) is a new attempt, not a click that does nothing.
+  const goToYear = (target: number) => {
+    if (target === year) void share.refetch();
+    else setYear(target);
+  };
 
   return (
     <section aria-labelledby="estimated-share-heading" className={`${panelClass} space-y-2 text-sm`}>
@@ -49,11 +64,23 @@ export function EstimatedSharePanel({ seriesId, layer }: { seriesId: string; lay
           </p>
           <p className={`text-xs ${mutedClass}`}>{layerWords(data)}</p>
           <div role="group" aria-label="Year" className="flex flex-wrap items-baseline gap-x-3">
-            <button type="button" className={linkButtonClass} aria-label="Previous year" onClick={() => setYear(data.year - 1)}>
+            <button
+              type="button"
+              className={linkButtonClass}
+              aria-label="Previous year"
+              disabled={data.year <= SHARE_YEAR_MIN}
+              onClick={() => goToYear(data.year - 1)}
+            >
               ‹ {data.year - 1}
             </button>
             <span className="font-medium tabular-nums">{data.year}</span>
-            <button type="button" className={linkButtonClass} aria-label="Next year" onClick={() => setYear(data.year + 1)}>
+            <button
+              type="button"
+              className={linkButtonClass}
+              aria-label="Next year"
+              disabled={data.year >= SHARE_YEAR_MAX}
+              onClick={() => goToYear(data.year + 1)}
+            >
               {data.year + 1} ›
             </button>
           </div>

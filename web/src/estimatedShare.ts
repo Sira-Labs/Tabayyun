@@ -1,7 +1,7 @@
 // The monthly estimated share of a meter's interval series in the browser (spec 062,
 // follow-up of spec 058): the API's types and calls, the group that has a share, and the
 // text of a share.
-import { apiGet } from "./api";
+import { allPages, apiGet } from "./api";
 import { formatNumber } from "./format";
 import type { Layer } from "./seriesChart";
 
@@ -37,8 +37,10 @@ export type EstimatedShare = {
 const id = encodeURIComponent;
 
 export const estimatedShareApi = {
-  /** The groups a series belongs to. */
-  groupsOf: (seriesId: string) => apiGet<{ items: SeriesGroup[] }>(`/api/series-groups?series_id=${id(seriesId)}`),
+  /** The groups a series belongs to (every page: groups come newest first, and the metering
+   * group may be older than the first 100). */
+  groupsOf: (seriesId: string) =>
+    allPages<SeriesGroup>((cursor) => `/api/series-groups?series_id=${id(seriesId)}${cursor ? `&cursor=${id(cursor)}` : ""}`),
   /** The monthly share of a metering group's interval series. `year` null: the API's current
    * year of the workspace's timezone, which the answer names. */
   share: (groupId: string, year: number | null, layer: Layer) => {
