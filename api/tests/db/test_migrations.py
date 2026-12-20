@@ -1925,3 +1925,97 @@ def test_0032_takes_the_turbine_temperature_role(db_url, fresh_schema):
     finally:
         engine.dispose()
         fresh_schema("auto")
+
+
+def test_0033_takes_reference_groups(db_url, fresh_schema):
+    """Spec 067: 0033 lets `series_groups.kind` be `reference` and a member's role `plant` or
+    `reference`. Its downgrade refuses, naming what is in the way, while a reference group or
+    such a member exists, and restores the checks of 0032 without them; a downgrade that ends
+    below 0003 drops the tables anyway and is not refused."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
+    source, group_id = "00000000-0000-0000-0000-0000000033f1", "00000000-0000-0000-0000-0000000033f2"
+    series = [f"00000000-0000-0000-0000-00000033a{i:03d}" for i in range(2)]
+    group = text(
+        "INSERT INTO series_groups (id, org_id, workspace_id, name, kind) "
+        "VALUES (:id, :org, :ws, :name, :kind)"
+    )
+    member = text(
+        "INSERT INTO series_group_members (group_id, org_id, series_id, role, position) "
+        "VALUES (:group, :org, :series, :role, :position)"
+    )
+
+    def checks() -> dict[str, str]:
+        kinds = {c["name"]: c["sqltext"] for c in inspect(engine).get_check_constraints("series_groups")}
+        roles = {
+            c["name"]: c["sqltext"] for c in inspect(engine).get_check_constraints("series_group_members")
+        }
+        return {**kinds, **roles}
+
+    try:
+        old_kinds = ("related", "redundant", "balance", "metering", "irradiance", "turbine")
+        old_roles = (*ROLES_0025, *ROLES_0026, *ROLES_0027, "temperature")
+        assert _current_revision(db_url) == migrate.head_revision()
+        checks_now = checks()
+        assert all(word in checks_now["ck_series_groups_kind"] for word in (*old_kinds, "reference"))
+        assert all(word in checks_now["ck_series_group_members_role"] for word in (*old_roles, "plant"))
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO sources (id, org_id, workspace_id, type, name) "
+                    "VALUES (:id, :org, :ws, 'upload', 'references')"
+                ),
+                {"id": source, **tenant},
+            )
+            for i, sid in enumerate(series):
+                conn.execute(
+                    text(
+                        "INSERT INTO series (id, org_id, workspace_id, source_id, external_id, name) "
+                        "VALUES (:id, :org, :ws, :src, :name, :name)"
+                    ),
+                    {"id": sid, "src": source, "name": f"pv-ghi-{i}", **tenant},
+                )
+            conn.execute(group, {"id": group_id, "name": "Plant vs reference", "kind": "reference", **tenant})
+            for position, role in enumerate(("plant", "reference")):
+                conn.execute(
+                    member,
+                    {
+                        "group": group_id,
+                        "series": series[position],
+                        "role": role,
+                        "position": position,
+                        **tenant,
+                    },
+                )
+        # An unknown kind and an unknown role are still refused.
+        with pytest.raises(IntegrityError, match="ck_series_groups_kind"), engine.begin() as conn:
+            conn.execute(
+                group,
+                {"id": "00000000-0000-0000-0000-0000000033f9", "name": "X", "kind": "mirror", **tenant},
+            )
+        with pytest.raises(IntegrityError, match="ck_series_group_members_role"), engine.begin() as conn:
+            conn.execute(
+                member,
+                {"group": group_id, "series": series[0], "role": "mirror", "position": 2, **tenant},
+            )
+        in_the_way = r"1 reference group\(s\) and 2 member\(s\) with a reference role"
+        with pytest.raises(RuntimeError, match=in_the_way):
+            migrate.downgrade(db_url, "0032")
+        assert _current_revision(db_url) == "0033"
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM series_group_members WHERE group_id = :g"), {"g": group_id})
+            conn.execute(text("DELETE FROM series_groups WHERE id = :g"), {"g": group_id})
+        migrate.downgrade(db_url, "0032")
+        assert _current_revision(db_url) == "0032"
+        assert "reference" not in checks()["ck_series_groups_kind"]
+        assert "plant" not in checks()["ck_series_group_members_role"]
+        assert all(word in checks()["ck_series_groups_kind"] for word in old_kinds)
+        assert all(word in checks()["ck_series_group_members_role"] for word in old_roles)
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        assert "reference" in checks()["ck_series_groups_kind"]
+        migrate.check(db_url)
+    finally:
+        engine.dispose()
+        fresh_schema("auto")

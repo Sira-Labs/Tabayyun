@@ -27,6 +27,7 @@ pub mod quality_flags;
 pub mod rate_of_change;
 pub mod reactive_without_active;
 pub mod redundant_disagreement;
+pub mod reference_ratio;
 pub mod register_reconciliation;
 pub mod resolution_loss;
 pub mod sampling_regularity;

@@ -100,6 +100,10 @@ baseline items checked; one pilot installation running.
 ## R2 — Energy and oil-and-gas depth (sprints 14–18; forecast in `sprints.md`)
 
 Progress log:
+- **2026-12-21** sprint 15: the plant's irradiance sensor against a reference (`reference`
+  group: `plant` and `reference` in W/m²) and check 35 `energy.pv.reference_ratio` — soiling
+  loss with its cleaning, and pyranometer drift that never recovers (spec 067); the
+  performance ratio with its gap sensitivity follows in a third spec.
 - **2026-12-20** sprint 15: wind-speed limits (`energy.wind.speed_limits`, check 33) and the
   turbine icing signature (`energy.wind.icing`, check 34, over a `turbine` group with an
   optional `temperature` member in °C) — spec 065; IEC 61400-12-1 filter presets, event-log
@@ -108,8 +112,8 @@ Progress log:
   daily) and MHHS thresholds as suite templates, each value with its section; a **Rule
   preset** select on `/suites/new` and `GET /api/suites/presets`.
 - **2026-12-20** sprint 15: clear-sky and daily insolation limits for GHI and capacity data
-  shifts for PV power (spec 064) — checks 31 and 32; soiling, pyranometer drift vs a
-  reference and PR gap sensitivity follow in a second spec.
+  shifts for PV power (spec 064) — checks 31 and 32; soiling and pyranometer drift vs a
+  reference are check 35 (spec 067), PR gap sensitivity follows.
 - **2026-12-20** sprint 14 follow-up: the monthly estimated share of a meter's interval
   series in the browser (spec 062) — an **Estimated share** panel on the series page of the
   `interval` member of a `metering` group, per local month, for the layer the page shows,

@@ -212,6 +212,41 @@ async def test_turbine_group_create_read_and_patch(client, ids):
     assert (await client.post("/api/series-groups", json={**body, "kind": "windfarm"})).status_code == 422
 
 
+async def test_reference_group_create_read_and_patch(client, ids):
+    """Spec 067: the plant's irradiance sensor and a reference measurement of the same."""
+    body = {
+        "name": "Plant reference",
+        "kind": "reference",
+        "members": _members((ids["pt-a"], "plant"), (ids["pt-b"], "reference")),
+    }
+    r = await client.post("/api/series-groups", json=body)
+    assert r.status_code == 201, r.text
+    group = r.json()
+    assert group["kind"] == "reference" and group["params"] == {}
+    assert [(m["external_id"], m["role"]) for m in group["members"]] == [
+        ("pt-a", "plant"),
+        ("pt-b", "reference"),
+    ]
+    read = (await client.get(f"/api/series-groups/{group['id']}")).json()
+    assert (read["id"], read["kind"], read["params"]) == (group["id"], "reference", {})
+    assert read["members"] == group["members"]
+    listed = (await client.get("/api/series-groups", params={"series_id": ids["pt-b"]})).json()
+    assert [g["kind"] for g in listed["items"]] == ["reference"]
+    # The members of a stored reference follow the same rules: another reference series may
+    # take the place of the first, a second plant series may not.
+    other = _members((ids["pt-a"], "plant"), (ids["pt-c"], "reference"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": other})
+    assert r.status_code == 200, r.text
+    assert [(m["external_id"], m["role"]) for m in r.json()["members"]] == [
+        ("pt-a", "plant"),
+        ("pt-c", "reference"),
+    ]
+    twins = _members((ids["pt-a"], "plant"), (ids["pt-c"], "plant"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": twins})
+    assert r.status_code == 422
+    assert "exactly one plant and one reference series" in r.json()["detail"][0]["msg"]
+
+
 @pytest.mark.parametrize(
     ("kind", "roles", "field", "message"),
     [
@@ -262,6 +297,14 @@ async def test_turbine_group_create_read_and_patch(client, ids):
         ("balance", ["input", "wind_speed"], "members", "roles `input` and `output` only"),
         ("metering", ["interval", "power"], "members", "roles `interval`, `register` and `reactive` only"),
         ("irradiance", ["ghi", "wind_speed"], "members", "roles `ghi`, `dni` and `dhi` only"),
+        # Spec 067: a reference group has exactly one plant and one reference series.
+        ("reference", ["plant"], "members", "needs 2 to 32 members, has 1"),
+        ("reference", ["plant", "member"], "members", "roles `plant` and `reference` only"),
+        ("reference", ["plant", "plant"], "members", "exactly one plant and one reference series"),
+        ("reference", ["reference", "reference"], "members", "exactly one plant and one reference"),
+        ("related", ["member", "plant"], "members", "role `member` only"),
+        ("irradiance", ["ghi", "reference"], "members", "roles `ghi`, `dni` and `dhi` only"),
+        ("turbine", ["power", "plant"], "members", "roles `power`, `wind_speed` and `temperature` only"),
     ],
 )
 async def test_member_rules_422(client, ids, kind, roles, field, message):

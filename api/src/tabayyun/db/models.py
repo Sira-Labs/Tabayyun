@@ -53,7 +53,7 @@ SERIES_KINDS = ("measurement", "counter", "setpoint", "status")
 RUN_TRIGGERS = ("upload", "suite", "manual")
 RUN_STATUSES = ("queued", "running", "succeeded", "failed")
 FINDING_STATUSES = ("open", "acked", "muted", "resolved")
-GROUP_KINDS = ("related", "redundant", "balance", "metering", "irradiance", "turbine")
+GROUP_KINDS = ("related", "redundant", "balance", "metering", "irradiance", "turbine", "reference")
 BASELINE_TRIGGERS = ("schedule", "manual")
 FINDING_FEEDBACK = ("false_positive",)
 MEMBER_ROLES = (
@@ -69,6 +69,8 @@ MEMBER_ROLES = (
     "power",
     "wind_speed",
     "temperature",
+    "plant",
+    "reference",
 )
 ORG_ROLES = ("owner", "admin", "member")
 WORKSPACE_ROLES = ("admin", "editor", "viewer")
