@@ -252,6 +252,9 @@ function CorrectionDetail({ correction: c, canWrite, label, unit, width, onPropo
     // The series' key holds the series itself (its scores), the chart, the profile, the
     // findings and this list.
     void queryClient.invalidateQueries({ queryKey: ["series", c.series_id] });
+    // Approving an imputation or substitution changes the estimated share, which is keyed
+    // under series-groups (spec 062).
+    void queryClient.invalidateQueries({ queryKey: ["series-groups"] });
     void queryClient.invalidateQueries({ queryKey: correctionKeys.detail(c.id) });
   };
   const decide = useMutation({

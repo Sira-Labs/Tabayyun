@@ -106,6 +106,11 @@ Progress log:
 - **2026-12-20** sprint 15: clear-sky and daily insolation limits for GHI and capacity data
   shifts for PV power (spec 064) — checks 31 and 32; soiling, pyranometer drift vs a
   reference and PR gap sensitivity follow in a second spec.
+- **2026-12-20** sprint 14 follow-up: the monthly estimated share of a meter's interval
+  series in the browser (spec 062) — an **Estimated share** panel on the series page of the
+  `interval` member of a `metering` group, per local month, for the layer the page shows,
+  with previous/next year; the number comes from `GET /api/series-groups/{id}/estimated-share`
+  (spec 058) and no API changed.
 
 - Metering pack: VEE rule set (UBP/AEMO/Elexon presets), estimation methods with substitution
   types, DST interval-count rules, estimated-share reporting.
