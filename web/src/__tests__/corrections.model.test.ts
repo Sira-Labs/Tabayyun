@@ -39,7 +39,7 @@ const form = (patch: Partial<CorrectionForm> = {}): CorrectionForm => ({ ...with
 const apiError = (status: number, detail: unknown) => new ApiError(status, typeof detail === "string" ? detail : "invalid", { detail });
 
 describe("corrections.model: operations", () => {
-  it("offers the eleven operations in plain words", () => {
+  it("offers the thirteen operations in plain words", () => {
     expect(OPERATIONS.map((o) => o.method)).toEqual([...METHODS]);
     expect(OPERATIONS.map((o) => o.label)).toEqual([
       "Mask (mark as bad)",
@@ -49,6 +49,8 @@ describe("corrections.model: operations", () => {
       "Fill gaps like the same time on other days",
       "Fill gaps with the series' rhythm",
       "Fill gaps with a smoothed level",
+      "Fill gaps with the clear-sky curve (PV)",
+      "Fill gaps from the wind speed (turbine)",
       "Fill gaps with zero",
       "Fill gaps from the same date in earlier years",
       "Resample to a grid",
@@ -66,6 +68,8 @@ describe("corrections.model: operations", () => {
       "impute.like_day": ["days", "sameWeekday"],
       "impute.seasonal": ["period", "periods"],
       "impute.kalman": ["period", "periods", "maxGap"],
+      "impute.clear_sky": ["days"],
+      "impute.power_curve": ["binWidth", "minBin"],
       "impute.zero": [],
       "impute.previous_year": ["years"],
       "align.resample": ["grid"],
@@ -400,6 +404,84 @@ describe("corrections.model: estimation (spec 063)", () => {
     expect(at("unknown preset; known presets: ubp, aemo")).toEqual({ preset: "unknown preset; known presets: ubp, aemo" });
     expect(at("give a preset or a method, not both")).toEqual({ preset: "give a preset or a method, not both" });
     expect(at("impute.previous_year: years must be 1 to 4")).toEqual({ years: "impute.previous_year: years must be 1 to 4" });
+  });
+});
+
+describe("corrections.model: physics-aware imputation (spec 066)", () => {
+  const at = (detail: string) => correctionErrors(apiError(422, detail)).fields;
+  const WINDOW = { from: String(T0), to: String(T0 + 3 * H) };
+  const WIND = "5e7a1c2b-0000-4000-8000-0000000000aa";
+
+  it("checks and sends the days of the clear-sky fill", () => {
+    expect(METHODS).toHaveLength(13);
+    expect(METHODS.slice(6, 9)).toEqual(["impute.kalman", "impute.clear_sky", "impute.power_curve"]);
+    expect(operationErrors(form({ method: "impute.clear_sky" }))).toEqual({});
+    for (const days of ["0", "61", "1.5", "many", ""]) {
+      expect(operationErrors(form({ method: "impute.clear_sky", days })).days, days).toBe("Enter a whole number from 1 to 60.");
+    }
+    expect(operationErrors(form({ method: "impute.clear_sky", days: "60", binWidth: "wide", minBin: "0" }))).toEqual({});
+    expect(paramsOf(form({ method: "impute.clear_sky" }))).toEqual({ days: 4 });
+    expect(paramsOf(form({ method: "impute.clear_sky", days: " 9 ", sameWeekday: true }))).toEqual({ days: 9 });
+    expect(operationBody(form({ method: "impute.clear_sky", days: "2" }))).toEqual({ method: "impute.clear_sky", params: { days: 2 }, ...WINDOW });
+    expect(proposalBody(form({ method: "impute.clear_sky", days: "2" }))).toEqual({
+      method: "impute.clear_sky",
+      params: { days: 2 },
+      ...WINDOW,
+      reason: "modem down",
+      finding_id: null,
+    });
+    expect(operationBody(form({ method: "impute.clear_sky", days: "0" }))).toBeNull();
+  });
+
+  it("checks and sends the bins of the power curve", () => {
+    expect(operationErrors(form({ method: "impute.power_curve" }))).toEqual({});
+    for (const binWidth of ["0", "-0.5", "wide", ""]) {
+      expect(operationErrors(form({ method: "impute.power_curve", binWidth })).binWidth, binWidth).toBe("Enter a number above 0.");
+    }
+    for (const minBin of ["0", "-1", "2.5", "few", ""]) {
+      expect(operationErrors(form({ method: "impute.power_curve", minBin })).minBin, minBin).toBe("Enter a whole number, 1 or more.");
+    }
+    expect(operationErrors(form({ method: "impute.power_curve", days: "many" }))).toEqual({});
+    expect(paramsOf(form({ method: "impute.power_curve" }))).toEqual({ bin_width: 0.5, min_bin: 5 });
+    expect(paramsOf(form({ method: "impute.power_curve", binWidth: " 1 ", minBin: "20" }))).toEqual({ bin_width: 1, min_bin: 20 });
+    // The wind-speed series is the server's to find: the form sends none.
+    expect(operationBody(form({ method: "impute.power_curve", binWidth: "0.25", minBin: "3" }))).toEqual({
+      method: "impute.power_curve",
+      params: { bin_width: 0.25, min_bin: 3 },
+      ...WINDOW,
+    });
+    expect(operationBody(form({ method: "impute.power_curve", binWidth: "0" }))).toBeNull();
+  });
+
+  it("says a stored one in words, fills the form from it and previews it without the recorded series", () => {
+    expect(operationWords("impute.clear_sky", {})).toBe("Fill gaps with the clear-sky curve (PV) (4 days before and after)");
+    expect(operationWords("impute.clear_sky", { days: 1 })).toBe("Fill gaps with the clear-sky curve (PV) (1 day before and after)");
+    expect(operationWords("impute.power_curve", { wind_speed_series_id: WIND })).toBe("Fill gaps from the wind speed (turbine) (bins of 0.5 m/s with 5 pairs or more)");
+    expect(operationWords("impute.power_curve", { bin_width: 1, min_bin: 1, wind_speed_series_id: WIND })).toBe(
+      "Fill gaps from the wind speed (turbine) (bins of 1 m/s with 1 pair or more)",
+    );
+    const sky = { method: "impute.clear_sky", params: { days: 7 }, window: WINDOW, reason: "inverter offline", finding_id: null };
+    expect(formOfCorrection(sky)).toMatchObject({ method: "impute.clear_sky", days: "7", reason: "inverter offline" });
+    expect(bodyOfCorrection(sky)).toEqual({ method: "impute.clear_sky", params: { days: 7 }, ...WINDOW });
+    const curve = { method: "impute.power_curve", params: { bin_width: 1, min_bin: 20, wind_speed_series_id: WIND }, window: WINDOW, reason: "scada gap", finding_id: null };
+    const filled = formOfCorrection(curve);
+    expect(filled).toMatchObject({ method: "impute.power_curve", binWidth: "1", minBin: "20" });
+    // Proposed again, and previewed, it names no wind-speed series: the API refuses the key.
+    expect(proposalBody(filled)).toMatchObject({ method: "impute.power_curve", params: { bin_width: 1, min_bin: 20 } });
+    expect(bodyOfCorrection(curve)).toEqual({ method: "impute.power_curve", params: { bin_width: 1, min_bin: 20 }, ...WINDOW });
+    expect(curve.params.wind_speed_series_id).toBe(WIND);
+    // Defaults the API left out read as the form's.
+    expect(formOfCorrection({ ...curve, params: { wind_speed_series_id: WIND } })).toMatchObject({ binWidth: "0.5", minBin: "5" });
+  });
+
+  it("puts the API's refusals at the field they name, or at the repair", () => {
+    expect(at("impute.clear_sky: days must be 1 to 60")).toEqual({ days: "impute.clear_sky: days must be 1 to 60" });
+    expect(at("impute.power_curve: bin_width must be a number above 0")).toHaveProperty("binWidth");
+    expect(at("impute.power_curve: min_bin must be at least 1")).toHaveProperty("minBin");
+    expect(at("impute.clear_sky needs the series' location (latitude and longitude)")).toHaveProperty("method");
+    expect(at("the series is not the power member of a turbine group with a wind speed")).toEqual({
+      method: "the series is not the power member of a turbine group with a wind speed",
+    });
   });
 });
 

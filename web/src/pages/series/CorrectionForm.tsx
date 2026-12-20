@@ -398,6 +398,34 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
                 />
               </Field>
             )}
+            {has("binWidth") && (
+              <Field id="correction-bin-width" label="Wind-speed bin (m/s)" error={err("binWidth")} hint="The width of a bin of the power curve.">
+                <input
+                  id="correction-bin-width"
+                  inputMode="decimal"
+                  className={`${inputClass} w-full min-w-0`}
+                  value={form.binWidth}
+                  aria-invalid={err("binWidth") ? true : undefined}
+                  aria-describedby={describedBy("correction-bin-width", err("binWidth"), true)}
+                  onChange={(e) => set({ binWidth: e.target.value })}
+                  onBlur={() => touch("binWidth")}
+                />
+              </Field>
+            )}
+            {has("minBin") && (
+              <Field id="correction-min-bin" label="Pairs a bin needs" error={err("minBin")} hint="Samples of power and wind speed a bin must hold to count.">
+                <input
+                  id="correction-min-bin"
+                  inputMode="numeric"
+                  className={`${inputClass} w-full min-w-0`}
+                  value={form.minBin}
+                  aria-invalid={err("minBin") ? true : undefined}
+                  aria-describedby={describedBy("correction-min-bin", err("minBin"), true)}
+                  onChange={(e) => set({ minBin: e.target.value })}
+                  onBlur={() => touch("minBin")}
+                />
+              </Field>
+            )}
             {has("years") && (
               <Field id="correction-years" label="Years back" error={err("years")} hint={`1 to ${PREVIOUS_YEAR_MAX}.`}>
                 <input
