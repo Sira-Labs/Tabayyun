@@ -218,6 +218,7 @@ impl Registry {
             checks::irradiance_limits::ID,
             checks::time_shift::ID,
             checks::pv_clipping::ID,
+            checks::wind_speed_limits::ID,
         ]
     }
 
@@ -295,6 +296,9 @@ impl Registry {
             checks::pv_clipping::ID => {
                 checked(id, params, |c: &checks::pv_clipping::PvClipping| c.validate().map(drop))
             }
+            checks::wind_speed_limits::ID => {
+                checked(id, params, |c: &checks::wind_speed_limits::WindSpeedLimits| c.validate().map(drop))
+            }
             other => Err(Error::UnknownCheck(other.to_string())),
         }
     }
@@ -347,6 +351,8 @@ impl Registry {
             checks::time_shift::ID => d::<checks::time_shift::TimeShift>(),
             checks::pv_clipping::ID => d::<checks::pv_clipping::PvClipping>(),
             checks::power_curve_outlier::ID => d::<checks::power_curve_outlier::PowerCurveOutlier>(),
+            checks::wind_speed_limits::ID => d::<checks::wind_speed_limits::WindSpeedLimits>(),
+            checks::wind_icing::ID => d::<checks::wind_icing::WindIcing>(),
             _ => None,
         }
     }
@@ -417,6 +423,7 @@ impl Registry {
             checks::reactive_without_active::ID,
             checks::irradiance_consistency::ID,
             checks::power_curve_outlier::ID,
+            checks::wind_icing::ID,
         ]
     }
 
@@ -470,6 +477,10 @@ impl Registry {
             }
             checks::power_curve_outlier::ID => {
                 type T = checks::power_curve_outlier::PowerCurveOutlier;
+                checked(id, params, |c: &T| c.validate().map(drop))
+            }
+            checks::wind_icing::ID => {
+                type T = checks::wind_icing::WindIcing;
                 checked(id, params, |c: &T| c.validate().map(drop))
             }
             other => Err(Error::UnknownCheck(other.to_string())),
@@ -682,8 +693,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 32);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (25, 7));
+        assert_eq!(catalogue.len(), 34);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (26, 8));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);
@@ -1051,6 +1062,7 @@ mod tests {
         };
         // The power-curve check runs on the turbine group only, and finds the stop.
         let curve = checks::power_curve_outlier::ID;
+        let icing = checks::wind_icing::ID;
         let out = Registry::run_multi(&only(&[curve]), &frames, &none(), &groups, &ctx).unwrap();
         let found: Vec<(&str, &serde_json::Value, &serde_json::Value)> = out
             .per_series
@@ -1063,17 +1075,23 @@ mod tests {
         // Its metrics are filed under the power series.
         assert!(out.per_series["p"].metrics.iter().any(|m| m.name == "stopped_minutes" && m.value == 60.0));
         assert!(out.per_series["w"].metrics.is_empty());
-        // No other cross check takes the kind, and this one takes no other.
+        // No other cross check takes the kind, and these two take no other.
         let others: Vec<&str> =
-            Registry::cross_builtin_ids().iter().copied().filter(|id| *id != curve).collect();
+            Registry::cross_builtin_ids().iter().copied().filter(|id| *id != curve && *id != icing).collect();
         for id in Registry::cross_builtin_ids() {
             let check = Registry::build_cross(id, &serde_json::Value::Null).unwrap();
-            assert_eq!(check.kinds().contains(&GroupKind::Turbine), *id == curve, "{id}");
+            assert_eq!(check.kinds().contains(&GroupKind::Turbine), [curve, icing].contains(id), "{id}");
         }
         let check = Registry::build_cross(curve, &serde_json::Value::Null).unwrap();
         assert_eq!(check.kinds(), &[GroupKind::Turbine]);
         let out = Registry::run_multi(&only(&others), &frames, &none(), &groups[..1], &ctx).unwrap();
         assert!(out.per_series.values().all(|o| o.findings.is_empty() && o.skipped.is_empty()));
+        // The icing check needs the temperature member: a turbine group without one is skipped.
+        let out = Registry::run_multi(&only(&[icing]), &frames, &none(), &groups, &ctx).unwrap();
+        assert_eq!(
+            out.per_series["p"].skipped,
+            vec![(icing.to_string(), "no temperature series in the group".to_string())]
+        );
         // Both members are required: without the wind speed the group is skipped and reported.
         let out = Registry::run_multi(&only(&[curve]), &frames[..1], &none(), &groups[..1], &ctx).unwrap();
         assert_eq!(out.groups_skipped.len(), 1);
@@ -1119,6 +1137,25 @@ mod tests {
                 "k": 3.0, "bin_width": 0.5, "min_bin": 20, "zero_power": 0.01, "min_duration": "30m",
                 "severity": "medium",
             })
+        );
+        // Spec 065: the wind-speed limits and the icing signature.
+        assert_eq!(
+            Registry::defaults(checks::wind_speed_limits::ID).unwrap(),
+            serde_json::json!({"min": -0.5, "max": 60.0, "min_duration": "30m", "severity": "high"})
+        );
+        assert_eq!(
+            Registry::defaults(icing).unwrap(),
+            serde_json::json!({
+                "temp_max": 0.0, "zero_power": 0.01, "derate": 0.25, "bin_width": 0.5,
+                "min_bin": 20, "min_duration": "2h", "severity": "medium",
+            })
+        );
+        let limits = Registry::build(checks::wind_speed_limits::ID, &serde_json::Value::Null).unwrap();
+        assert_eq!((limits.dimension(), limits.default_severity()), (Dimension::Validity, Severity::High));
+        let icing_check = Registry::build_cross(icing, &serde_json::Value::Null).unwrap();
+        assert_eq!(
+            (icing_check.dimension(), icing_check.default_severity()),
+            (Dimension::Plausibility, Severity::Medium)
         );
     }
 

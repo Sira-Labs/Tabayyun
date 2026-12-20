@@ -171,6 +171,24 @@ pub fn case(id: &str) -> Option<Case> {
             }
             grouped(GroupKind::Turbine, vec![(power, Power), (wind, WindSpeed)])
         }
+        "energy.wind.speed_limits" => {
+            single(shaped("wind", 7, "m/s", |_, v| (v - 30.0).clamp(0.0, 25.0) / 2.0))
+        }
+        "energy.wind.icing" => {
+            // The same turbine with an ambient temperature that dips below freezing.
+            let wind = shaped("wind", 7, "m/s", |_, v| (v - 30.0).clamp(0.0, 25.0) / 2.0);
+            let mut power = wind.clone();
+            power.meta.id = "power".into();
+            power.meta.unit = Some("kW".into());
+            power.meta.ac_capacity = Some(2000.0);
+            for v in power.values.iter_mut() {
+                *v = (2000.0 * (*v / 12.0).powi(3)).min(2000.0);
+            }
+            let temp = shaped("temp", 8, "°C", |i, v| {
+                -1.0 + 0.05 * (v - 50.0) + 4.0 * (2.0 * std::f64::consts::PI * i as f64 / PER_DAY).sin()
+            });
+            grouped(GroupKind::Turbine, vec![(power, Power), (wind, WindSpeed), (temp, Temperature)])
+        }
         _ if Registry::builtin_ids().contains(&id) => single(series("bench", 42)),
         _ => None,
     }

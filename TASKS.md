@@ -893,6 +893,27 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       table and the estimated-share guideline (UBP p.105, ≤10 % a month; check 6 counts
       quality flags, not estimation). Each needs a parameter or a check.
 
+## Sprint 15 — PV and wind packs (started 20 Dec 2026)
+
+- [x] **Spec 065, wind-speed limits and the turbine icing signature** (S15-2, first part):
+      `docs/specs/065-wind-speed-limits-and-icing.md`. Check 33 `energy.wind.speed_limits`
+      (samples below −0.5 m/s or above 60 m/s on a wind-speed series, as episodes of 30
+      minutes) and check 34 `energy.wind.icing` (on a `turbine` group with an optional
+      `temperature` member in °C: `icing_stop` when a turbine gives no power in freezing air
+      with wind in `[cut_in, cut_out]`, `icing_derate` when its power sits at least 25 %
+      below its wind-speed bin's centre while cold; episodes of 2 h).
+      - Migration 0032 lets a `turbine` group's member role be `temperature` (at most one,
+        optional); a group without one still runs check 30, and check 34 is skipped with
+        "no temperature series in the group".
+      - Open: the rest of S15-2.
+- [ ] **IEC 61400-12-1 filter presets** (rest of S15-2): air-density normalisation of wind
+      speed (temperature and pressure together), sector exclusion (wind direction) and a
+      status filter need members a turbine group does not have yet.
+- [ ] **Event-log correlation** (rest of S15-2): matching an icing or stoppage episode
+      against a turbine's event or status log needs a status member in the group.
+- [ ] **Implausible min/max/std** (rest of S15-2): the statistics rule of check 30 needs a
+      signal's minimum, maximum and standard deviation as series of their own (ADR-0023).
+
 ## Later sprints
 
 - [ ] **Scores that barely move** (26 Sep, owner: backlog for S10-6): on staging, `flow-a` had

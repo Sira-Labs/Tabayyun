@@ -305,7 +305,7 @@ alignment of two series and the cache's encode and decode. A new single-series c
 benchmarked without a line there. A check that cannot run on a fixture must be listed with
 the reason in `NOT_BENCHMARKED` (`benches/support/fixture.rs`); the test
 `every_check_is_benchmarked_or_listed` fails when a check is neither benchmarked nor listed,
-or when it skips its fixture. The list is empty today: all 32 checks are benchmarked.
+or when it skips its fixture. The list is empty today: all 34 checks are benchmarked.
 
 Fixtures: one year at 15 minutes (35 040 samples) with the typical faults and the metadata
 the range and latency checks need; the energy and cross-series checks run on series shaped
