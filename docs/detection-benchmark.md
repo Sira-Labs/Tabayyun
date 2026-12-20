@@ -61,7 +61,7 @@ bench detect --format markdown`, 2.5 s):
 
 ## Not covered in this pass
 
-21 of the 32 built-in checks have a scenario. The rest need more than one series or domain
+21 of the 34 built-in checks have a scenario. The rest need more than one series or domain
 metadata, and are follow-ups in `TASKS.md`:
 
 - `energy.metering.usage_plausibility` — needs a metering series (energy unit, kind not
@@ -69,6 +69,8 @@ metadata, and are follow-ups in `TASKS.md`:
 - `energy.pv.irradiance_limits` — needs PV metadata (W/m², latitude and longitude)
 - `energy.pv.time_shift` — needs PV metadata (power or W/m², latitude and longitude)
 - `energy.pv.clipping` — needs PV metadata (ac_capacity, power series)
+- `energy.pv.clearsky` — needs PV metadata (W/m² GHI, latitude and longitude)
+- `energy.pv.capacity_shift` — needs PV metadata (ac_capacity, power series)
 - `tby.correlation_break`, `tby.redundant_disagreement`, `tby.balance_residual`,
   `energy.metering.register_reconciliation`, `energy.metering.reactive_without_active`,
   `energy.pv.irradiance_consistency`, `energy.wind.power_curve_outlier` — need a series

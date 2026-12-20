@@ -1,4 +1,4 @@
-# Check catalogue — the first 30
+# Check catalogue — the first 32
 
 The R1 catalogue. Selection criteria: frequency in real energy/historian data × downstream
 damage × implementability in Rust without ML infrastructure. 24 generic checks that run on
@@ -19,8 +19,8 @@ key set of one kind of finding stable.
 Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned. Checks 26 and 27
 have two rows and two ids each, one for a series and one for a group
 ([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md),
-[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 32 ids are
-built for numbers 1 to 30 (25 for a series, 7 for a group). Check 30 is built without its
+[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 34 ids are
+built for numbers 1 to 32 (27 for a series, 7 for a group). Check 30 is built without its
 statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md)).
 
 | # | id | Title | Dim | Needs | Sev | Status |
@@ -57,6 +57,8 @@ statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-
 | 28 | `energy.pv.time_shift` | Timezone/DST error via solar-noon offset | integrity | unit of power or W/m², latitude and longitude, interval ≤ 30 min | critical | ✅ |
 | 29 | `energy.pv.clipping` | Inverter clipping / curtailment not flagged | plausibility | unit of power, ac_capacity, interval ≤ 30 min; latitude and longitude (else UTC days) | low | ✅ |
 | 30 | `energy.wind.power_curve_outlier` | Power vs wind speed off the curve; stoppages | plausibility | series group (turbine): power and wind speed in m/s; rated_power, cut_in, cut_out optional | medium | ✅ (statistics rule not built) |
+| 31 | `energy.pv.clearsky` | Clear-sky exceedance and daily insolation limits | validity | unit W/m² (GHI only: no DNI, DHI or POA), latitude and longitude, interval 1 s–60 min | high | ✅ |
+| 32 | `energy.pv.capacity_shift` | Lasting step in the daily peak vs capacity | consistency | unit of power, ac_capacity; latitude and longitude (else UTC days) | medium | ✅ |
 
 ## Baseline profile
 
@@ -698,6 +700,66 @@ irradiance a W/m² series measures.
   as stopped in it.
 - **Sources:** OpenOA `bin_filter`, `cluster_mahalanobis_2d(3.0)`; CARE dataset filters; IEC 61400-12-1 method of bins.
 
+### 31. `energy.pv.clearsky` — Clear-sky exceedance and daily insolation limits
+- **Dim:** validity. **Sev:** high. **Needs:** unit W/m² (any spelling the irradiance limits
+  accept; others are skipped with "not an irradiance series"), global horizontal irradiance
+  (a series whose `irradiance_component` is `dni`, `dhi` or `poa` is skipped with "only
+  global horizontal irradiance is judged"), latitude and longitude, an expected interval of
+  1 second to 60 minutes (otherwise no output).
+- **Algorithm:** the clear-sky model is the Haurwitz GHI of `solar.rs` (the model of check
+  27's clear-sky index metric). (a) `clearsky_exceedance`: a usable sample at a zenith below
+  `zenith_max` whose measured GHI over the model exceeds `csi_max`; samples of the rule that
+  follow each other at the expected interval form an episode of at least `min_duration`, the
+  worst (largest) ratio is the finding's. (b) `insolation_low`, `insolation_high`: on the
+  solar days of the site (UTC days shifted by `longitude / 15` hours), the measured insolation
+  is the sum of usable samples with the sun above the horizon (zenith below 90°) times the
+  expected interval, in Wh/m²; the clear-sky insolation is the same sum of the model over the
+  expected interval grid of the day's daylight positions. Coverage is usable daylight samples
+  over expected daylight positions; a day is judged when coverage is at least `min_coverage`
+  and the clear-sky insolation is above 0. A judged day whose ratio is below `insolation_min`
+  or above `insolation_max` is flagged; consecutive flagged solar days of one rule give one
+  finding, with the worst day's numbers.
+- **Params:** `csi_max` 1.10, `zenith_max` 80, `min_duration` `30m`, `insolation_min` 0.4,
+  `insolation_max` 1.25, `min_coverage` 0.8, `severity` high.
+- **Evidence:** for `clearsky_exceedance`: `rule`, `samples`, `worst_value`,
+  `worst_clearsky`, `worst_ratio`, `limit`, `worst_ts`, `zenith_at_worst`, `latitude`,
+  `longitude`; for `insolation_low` / `insolation_high`: `rule`, `days`, `worst_ratio`,
+  `worst_day`, `worst_measured`, `worst_clearsky`, `limit`, `from`, `to`, `latitude`,
+  `longitude`.
+- **Metrics:** per solar day `daylight_coverage` (every day with expected daylight positions)
+  and `insolation_ratio` (judged days only).
+- **Limits:** the Haurwitz model needs the zenith only and has no turbidity term, so a hazy
+  day at high sun can read below the model; `insolation_min` 0.4 and `csi_max` 1.1 are the
+  pvanalytics defaults. Soiling, pyranometer drift vs a reference series and the sensitivity
+  of a performance ratio to gaps are follow-ups (spec 064, out of scope).
+- **Sources:** pvanalytics `clearsky_limits(csi_max=1.1)`, `daily_insolation_limits(0.4, 1.25)`;
+  Haurwitz (1945); research 02 §2.
+
+### 32. `energy.pv.capacity_shift` — Lasting step in the daily peak vs capacity
+- **Dim:** consistency. **Sev:** medium. **Needs:** unit of power (`W`, `kW`, `MW`, `GW`;
+  others are skipped with "not a power series"), `ac_capacity` in the series' metadata
+  (without it the check is skipped as missing metadata).
+- **Algorithm:** days are solar days of the site with a location, else UTC days. Each day
+  with at least one sample that is not of quality `bad` has its peak (largest such value)
+  over the capacity as `peak_share`; a day whose peak is not above 0 is not judged (an
+  outage is no capacity shift). Binary segmentation over the judged days: at each cut the
+  median of the `min_days` judged days before and of the `min_days` after are compared; the
+  cut with the largest relative change is kept when its absolute change is at least
+  `min_change`, the ties going to the window whose values sit closest to their medians; the
+  two halves are searched in turn. Each step is one finding whose window runs from the first
+  judged day after the cut to the end of the segment it was found in.
+- **Params:** `min_days` 7, `min_change` 0.10, `severity` medium.
+- **Evidence:** `rule` (`capacity_shift`), `before`, `after`, `change_pct`, `limit_pct`,
+  `ac_capacity`, `capacity_before`, `capacity_after`, `day_of_change`, `days_before`,
+  `days_after`, `from`, `to`.
+- **Metrics:** per day with data `peak_share`.
+- **Limits:** a second step within `min_days` of the first is not reported; a lasting drop
+  from clouds of several dull weeks can look like a step, and a plant whose capacity data
+  itself never changes still steps when its real capacity does. No repair is offered: triage
+  decides between accepting a new baseline and splitting the record.
+- **Sources:** pvanalytics `data_shifts.detect_data_shifts`; solar-data-tools capacity-change
+  detector; research 02 §2.
+
 ---
 
 ## Suggested repair per check
@@ -710,13 +772,13 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 | 1 completeness, 4 timestamp_integrity | `impute.linear` (gaps ≤ 2 h), `impute.like_day` (longer gaps, metering), `impute.seasonal` (strong seasonality), `impute.kalman`; duplicates: `dedupe.keep_first` / `dedupe.mean` |
 | 5 sampling_regularity, 28 pv.time_shift | `align.resample` to expected interval; `align.shift` by detected offset; `align.timezone` reassign |
 | 6 quality_flags | `mask.by_quality` (drop bad/uncertain), then imputation as above |
-| 7 value_type, 9 physical_range, 11 non_negative, 27 pv.irradiance_limits | `mask.window` (drop), `clamp` to limits, `impute.*` |
+| 7 value_type, 9 physical_range, 11 non_negative, 27 pv.irradiance_limits, 31 pv.clearsky | `mask.window` (drop), `clamp` to limits, `impute.*` |
 | 8 flatline, 17 interpolation_artifacts | `mask.window`, `impute.*` (never keep the flat run as real data) |
 | 12 scale_shift | `transform.scale` / `transform.affine` (undo ×1000, °F→°C) on the affected segment |
 | 13 spikes, 14 rate_of_change | `mask.points` then `impute.linear`; `filter.hampel` for automated flows |
 | 15 noise_level | `filter.median` / `filter.savgol` (produces a smoothed layer, raw kept) |
 | 18 level_drift, 23 redundant_disagreement | `transform.offset` (bias removal vs reference), `replace.with_reference` (use redundant sensor) |
-| 20 changepoint | no repair; triage decides "accept and re-baseline" or "mask segment" |
+| 20 changepoint, 32 pv.capacity_shift | no repair; triage decides "accept and re-baseline" or "mask segment" |
 | 24 balance_residual, 25 register_reconciliation | `reconcile.balance` (data reconciliation distributing the residual by measurement uncertainty), `replace.with_register_apportionment` |
 | 29 pv.clipping, 30 wind.power_curve_outlier | `mask.window` tagged as curtailment/clipping (excluded from performance KPIs, not treated as missing) |
 

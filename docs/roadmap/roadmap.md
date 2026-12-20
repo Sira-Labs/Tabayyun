@@ -103,6 +103,9 @@ Progress log:
 - **2026-12-19** sprint 14: VEE rule presets (spec 056) — the UBP, AEMO, Elexon (weekly and
   daily) and MHHS thresholds as suite templates, each value with its section; a **Rule
   preset** select on `/suites/new` and `GET /api/suites/presets`.
+- **2026-12-20** sprint 15: clear-sky and daily insolation limits for GHI and capacity data
+  shifts for PV power (spec 064) — checks 31 and 32; soiling, pyranometer drift vs a
+  reference and PR gap sensitivity follow in a second spec.
 
 - Metering pack: VEE rule set (UBP/AEMO/Elexon presets), estimation methods with substitution
   types, DST interval-count rules, estimated-share reporting.

@@ -1,0 +1,178 @@
+# Spec 064 — Checks 31 and 32: clear-sky and daily insolation limits, and capacity data shifts
+
+Sprint 15, story S15-1 (first part). Depends on: spec 043 (solar position, Haurwitz clear-sky
+GHI, location in series metadata, ADR-0022) and spec 044 (power units, `ac_capacity`,
+ADR-0023). Packages: `core/tabayyun-core` (`checks/clearsky.rs`, `checks/capacity_shift.rs`,
+`registry.rs`), `core/tabayyun-py`, `docs/`.
+
+## Goal
+
+A PV plant's global horizontal irradiance is judged against the sky: no sample may rise far
+above the Haurwitz clear-sky model and no solar day may receive much less or much more energy
+than the clear-sky day would give. A PV power series is watched for a lasting step in its
+daily peak, as a changed capacity data set, a re-rated inverter or a swapped sensor makes. Two
+new single-series checks, 31 and 32, make both findings.
+
+## User story
+
+As a PV performance engineer I see days whose irradiance cannot be right and the day a plant's
+power data shifted by a step, so that I do not compute performance ratios from a sensor that
+under-reads or compare two halves of a record that do not describe the same plant.
+
+## Interface
+
+### `energy.pv.clearsky` (check 31; single series; validity, high)
+
+| Param | Default | Meaning |
+|---|---|---|
+| `csi_max` | `1.10` | largest clear-sky index (measured GHI over the clear-sky GHI) a sample may have at zenith below `zenith_max` |
+| `zenith_max` | `80` | degrees; the clear-sky index is judged only below this zenith |
+| `min_duration` | `"30m"` | shortest episode of samples above `csi_max`; empty: one sample |
+| `insolation_min` | `0.4` | smallest daily measured over clear-sky insolation |
+| `insolation_max` | `1.25` | largest |
+| `min_coverage` | `0.8` | share of the solar day's expected daylight samples a judged day needs |
+| `severity` | `high` | |
+
+Runs on series in W/m² (any spelling the irradiance limits accept); others are skipped with
+"not an irradiance series". Only global horizontal irradiance is judged: a series whose
+`irradiance_component` metadata is `dni`, `dhi` or `poa` is skipped with "only global
+horizontal irradiance is judged". Without a location the check is skipped as missing metadata
+(`latitude`).
+
+The clear-sky model is the Haurwitz GHI of `solar.rs`, the one the clear-sky index metric of
+check 27 uses.
+
+Rules:
+
+- `clearsky_exceedance`: a usable sample with zenith below `zenith_max` whose measured GHI
+  over the clear-sky GHI exceeds `csi_max`. Samples of one rule that follow each other at the
+  expected interval form an episode of at least `min_duration`; each episode is one finding
+  with the worst (largest) ratio. Evidence: `rule`, `samples`, `worst_value`, `worst_clearsky`
+  (the model's GHI at the worst sample), `worst_ratio`, `limit`, `worst_ts`,
+  `zenith_at_worst`, `latitude`, `longitude`.
+- `insolation_low`, `insolation_high`: on the solar days of the site (UTC days shifted by
+  `longitude / 15` hours, as check 28 and 29), the measured insolation is the sum of usable
+  GHI samples with the sun above the horizon (zenith below 90°) times the expected interval,
+  in Wh/m²; the clear-sky insolation is the same sum of the Haurwitz model over the expected
+  interval grid of the day (positions of the expected interval from the start of the solar
+  day; those with the sun above the horizon). The coverage of the day is its usable daylight
+  samples over the expected daylight positions. A day is judged when its coverage is at least
+  `min_coverage` and its clear-sky insolation is above 0; a judged day whose ratio of measured
+  to clear-sky insolation is below `insolation_min` or above `insolation_max` is flagged.
+  Consecutive flagged solar days give one finding over those days: `rule` (`insolation_low`,
+  `insolation_high`), `days`, `worst_ratio` (the smallest ratio for low, the largest for
+  high), `worst_day` (start of the worst solar day), `worst_measured`, `worst_clearsky`
+  (Wh/m² of the worst day), `limit`, `from`, `to`, `latitude`, `longitude`.
+
+Metrics per solar day: `daylight_coverage` (for every day with expected daylight positions)
+and `insolation_ratio` (for every judged day).
+
+Without an expected interval in the range 1 second to 60 minutes the check gives no output.
+
+### `energy.pv.capacity_shift` (check 32; single series; consistency, medium)
+
+| Param | Default | Meaning |
+|---|---|---|
+| `min_days` | `7` | days in each window before and after a step |
+| `min_change` | `0.10` | smallest relative change of the daily peak share reported |
+| `severity` | `medium` | |
+
+Runs on series in a unit of power (`W`, `kW`, `MW`, `GW`); others are skipped with "not a
+power series". Without `ac_capacity` in the metadata it is skipped as missing metadata
+(`ac_capacity`).
+
+Days are solar days of the site with a location, else UTC days. For every day with at least
+one usable sample (quality good, uncertain or estimated; `bad` is left out) its peak is the
+largest such value and its peak share is the peak over `ac_capacity`. A day whose peak is not
+above 0 is not judged (an outage is no capacity shift).
+
+A step is searched by binary segmentation of the ordered judged days: at each cut the median
+peak share of the `min_days` judged days before and of the `min_days` judged days after are
+compared; the cut with the largest relative change is kept when its absolute change is at
+least `min_change` (of the median before), and the halves on both sides are searched in turn.
+Each step is one finding whose window runs from the start of the first judged day after the
+cut to the end of the segment the cut was found in. Evidence: `rule` (`capacity_shift`),
+`before`, `after` (median peak share), `change_pct` (relative change in percent, signed),
+`limit_pct`, `ac_capacity`, `capacity_before`, `capacity_after` (`before` and `after` times
+the capacity, in the series' unit), `day_of_change` (start of the first judged day after the
+cut), `days_before`, `days_after`, `from`, `to`.
+
+Metric per day with data: `peak_share` (at its solar-day start). Fewer than `2 × min_days`
+judged days give no findings; the metrics stay.
+
+Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `build` and
+`defaults`; the core catalogue has 34 ids (27 series, 7 group).
+
+## Behaviour
+
+1. Check 31: unit, component and location are checked in that order; an unknown component
+   word is refused when the suite is saved, as the other energy checks refuse their
+   parameters.
+2. A sample of the clear-sky exceedance rule counts when it is usable and its zenith is
+   below `zenith_max`; the model's GHI is positive there. Episodes follow the expected
+   interval and need `min_duration`; a sample that passes or is missing ends an episode.
+3. Daily insolation: samples of a solar day are those whose timestamp is on that day; the
+   measured sum only takes usable samples with the sun above the horizon. The expected grid
+   starts at the start of the solar day and steps by the expected interval; positions with the
+   sun above the horizon count as expected daylight.
+4. Metric values are written for every day that has the datum; a day not judged has no
+   `insolation_ratio`.
+5. Check 32: median of an even-length window is the mean of its two middle values. A cut
+   whose median before is 0 or below is not a step.
+6. Both checks put `ctx.window.overlap_fraction` into `score_impact` and use the normalized
+   frame (sorted, duplicates removed, NaN kept).
+
+## Acceptance criteria
+
+- [x] Clear-sky GHI at a synthetic site passes check 31 (no findings; `insolation_ratio`
+      near 1 and `daylight_coverage` 1 for clear days).
+- [x] GHI at 1.5 times the clear-sky model for an hour gives one `clearsky_exceedance` high
+      finding with the worst sample and `worst_ratio`; 1.05 times does not; 30 minutes by
+      default, 20 minutes not.
+- [x] A day whose irradiance is 25 % of the clear-sky day gives `insolation_low` over that
+      day, with `worst_ratio` near 0.25; a day at 1.4 times gives `insolation_high`;
+      three such days in a row are one finding with `days` 3.
+- [x] A day with fewer than 80 % of its expected daylight samples is not judged (no
+      `insolation_ratio`, no finding) but has its `daylight_coverage` metric.
+- [x] DNI, DHI and POA series are skipped with their reason; kW and no location are skipped
+      or reported as missing metadata; a site at longitude 150°E gives the same solar days as
+      one at 0° for the same local curves.
+- [x] A power series at 90 % of capacity every day passes check 32; a step from 90 % to 60 %
+      on one day gives one `capacity_shift` finding with `change_pct` near −33 and
+      `day_of_change` at that day; a step back later gives two findings.
+- [x] A single cloudy day does not trigger check 32; a day with zero peak does not; fewer
+      than `2 × min_days` days give no finding but `peak_share` metrics; a kW series and a
+      series without `ac_capacity` are skipped or missing.
+- [x] The registry lists both ids; the bindings' catalogue count is 34 (27 series, 7 group);
+      the API accepts both ids in a suite and refuses invalid parameters.
+- [x] Catalogue rows 31 and 32 are ✅ with params, evidence and metrics; TASKS.md, CHANGELOG
+      and `docs/roadmap/roadmap.md` name the spec.
+- [x] Measured on a public PV dataset or the reason it could not be fetched from the build
+      environment is recorded below.
+
+## Measurement
+
+No public dataset was fetched in the build environment: PVDAQ (OEDI data lake) is a
+multi-GB download and the environment of this session has no copy of it; all tests here are
+synthetic (a clear-sky site at 48.137°N, 11.575°E and a sine-curve plant of 100 kW). The
+defaults are the pvanalytics values (`clearsky_limits(csi_max=1.1)`, `daily_insolation_limits(0.4,
+1.25)`) and are not tuned against measured plant data. Measuring system 4 of PVDAQ, as specs
+043 and 044 did, remains an open task of S15-1.
+
+## Test cases
+
+Core: `checks::clearsky::tests`, `checks::capacity_shift::tests` (one test per criterion,
+`bad_params_are_invalid`, registry), `registry::tests` catalogue counts. Bindings:
+`test_check_catalogue_and_validate_configs` (counts) and a run of each check. API:
+`test_suites_api` refuses a bad parameter of each id.
+
+## Out of scope
+
+- Soiling and pyranometer drift against a reference irradiance series, and the sensitivity of
+  a performance ratio to gaps (the rest of S15-1): both need a reference series beside the
+  plant's own — an irradiance reference group kind — and belong in a second spec.
+- A turbidity-aware clear-sky model (Bird/Hoyt or an Ineichen–Perez fit on the site's own
+  best days): the Haurwitz model stays, as in check 27.
+- A repair for `capacity_shift`: triage decides (accept the new baseline or split the
+  record); no repair operation is offered.
+- Seed scenarios in `deploy/examples/seed.py` for both ids: follow-up in TASKS.md.

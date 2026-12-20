@@ -877,6 +877,34 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       table and the estimated-share guideline (UBP p.105, ≤10 % a month; check 6 counts
       quality flags, not estimation). Each needs a parameter or a check.
 
+## Sprint 15 — PV and wind packs (started 20 Dec 2026)
+
+- [x] **Spec 064, clear-sky and daily insolation limits, capacity data shifts** (S15-1, first
+      part): `docs/specs/064-pv-clearsky-and-capacity-shift.md`. Check 31
+      `energy.pv.clearsky` (GHI over the Haurwitz clear-sky model; daily measured over
+      clear-sky insolation on solar days, days need 80 % of their expected daylight
+      samples) and check 32 `energy.pv.capacity_shift` (a lasting step in a power series'
+      daily peak over `ac_capacity`, binary segmentation with medians of 7 days each side).
+      - The clear-sky exceedance rule uses the Haurwitz model of check 27's clear-sky index
+        metric; only GHI is judged, DNI/DHI/POA series are skipped with a reason.
+      - The daily insolation ratio sums usable daylight samples over the grid of the
+        expected interval (1 s to 60 min); a day without expected daylight positions (polar
+        night) has no metric, an edge day that is night only has `daylight_coverage` 0.
+      - Check 32 ignores days whose peak is 0 (an outage is no capacity shift), takes the
+        median of `min_days` days on each side of a cut, and among cuts with the same change
+        takes the one whose windows sit closest to their medians (a step at day 10 is not at
+        day 7 with a mixed window). A second step within `min_days` of the first is not
+        reported.
+      - Open: the rest of S15-1 (soiling and pyranometer drift vs a reference irradiance
+        series, PR sensitivity to gaps) needs a reference beside the plant's own and
+        becomes a second spec; seed scenarios in `deploy/examples/seed.py`; no PVDAQ
+        measurement from the build environment.
+- [ ] **Soiling and pyranometer drift vs reference, PR sensitivity to gaps** (rest of S15-1,
+      spec 064 out of scope): needs a reference irradiance series beside the plant's own
+      (a reference group kind) and a performance ratio whose gap bias is reported.
+- [ ] Seed scenarios in `deploy/examples/seed.py` for `energy.pv.clearsky` and
+      `energy.pv.capacity_shift`.
+
 ## Later sprints
 
 - [ ] **Scores that barely move** (26 Sep, owner: backlog for S10-6): on staging, `flow-a` had

@@ -295,7 +295,7 @@ Goal: a pilot site can install and trust it.
 
 | ID | Story | Prio | Done when |
 |---|---|---|---|
-| S15-1 | PV: clear-sky and daily insolation limits, capacity data shifts, soiling and pyranometer drift vs reference, PR sensitivity to gaps | M | PVDAQ-based tests |
+| S15-1 | PV: clear-sky and daily insolation limits, capacity data shifts, soiling and pyranometer drift vs reference, PR sensitivity to gaps | M | PVDAQ-based tests — ✅ spec 064: clear-sky/insolation (`energy.pv.clearsky`) and capacity shifts (`energy.pv.capacity_shift`); soiling, drift vs reference and PR gaps open |
 | S15-2 | Wind: IEC 61400-12-1 filtering presets, icing signature, implausible min/max/std, event-log correlation | M | Kelmarsh/Penmanshiel tests |
 | S15-3 | Physics-aware imputation for PV (clear-sky scaled) and wind (power-curve) | S | imputed day within 10 % of the withheld PVDAQ actual |
 

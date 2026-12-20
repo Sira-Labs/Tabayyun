@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Clear-sky and daily insolation limits, capacity data shifts (spec 064):** two PV checks.
+  `energy.pv.clearsky` (check 31) compares global horizontal irradiance with the Haurwitz
+  clear-sky model: samples above `csi_max` (1.1) for `min_duration`, and solar days whose
+  measured insolation is below 0.4 or above 1.25 of the clear-sky day's (`insolation_low`,
+  `insolation_high`; days need 80 % of their expected daylight samples). `energy.pv.capacity_shift`
+  (check 32) looks for a lasting step in a plant's daily peak over `ac_capacity` (binary
+  segmentation over the judged solar days, medians of `min_days` days each side, at least
+  10 % change). Both take `latitude`/`longitude` (else UTC days) and need no migration; the
+  catalogue has 34 ids.
+
 ## [0.7.0] - 2026-12-20
 
 ### Added
