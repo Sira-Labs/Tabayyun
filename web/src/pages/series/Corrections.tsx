@@ -12,9 +12,12 @@ import {
   decisionErrorText,
   isStale,
   operationWords,
+  presetNameOf,
+  substitutionWords,
   type Correction,
   type CorrectionForm as Model,
   type CorrectionStatus,
+  type EstimationPreset,
 } from "../../corrections";
 import { formatDuration, formatLocalTime } from "../../format";
 import type { AwaitedPublication } from "../../publishing";
@@ -41,6 +44,16 @@ export function CorrectionStatusBadge({ status }: { status: CorrectionStatus }) 
       {status}
     </span>
   );
+}
+
+/** The estimation presets of `GET /api/corrections/presets` (spec 057), read once and kept
+ * for five minutes; the form offers them (spec 063), the list names a substitution by them. */
+function useEstimationPresets() {
+  return useQuery({
+    queryKey: correctionKeys.presets(),
+    queryFn: correctionsApi.presets,
+    staleTime: 300_000,
+  });
 }
 
 /** The series' corrections, newest first; read every two seconds while one is being computed. */
@@ -87,6 +100,8 @@ type Props = {
 export function Corrections(props: Props) {
   const { seriesId, canWrite, formOpen, onFormOpen, focusKey } = props;
   const corrections = useCorrections(seriesId);
+  const presetsRead = useEstimationPresets();
+  const presets = presetsRead.data?.items ?? [];
   const [openId, setOpenId] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [awaited, setAwaited] = useState<AwaitedPublication | null>(null);
@@ -134,6 +149,8 @@ export function Corrections(props: Props) {
             visible={props.visible}
             width={props.width ?? 800}
             findingSummary={props.findingSummary}
+            presets={presets}
+            presetsError={presetsRead.error}
             onStored={(made) => setStatus(`Correction proposed as version ${made.version}.`)}
             onProposed={(made) => {
               setOpenId(made.id);
@@ -163,6 +180,7 @@ export function Corrections(props: Props) {
               label={props.label}
               unit={props.unit}
               width={props.width ?? 800}
+              presets={presets}
               onProposeAgain={props.onProposeAgain}
               onApproved={(approved) => {
                 // The approval's job publishes the series: look for its publications for a while.
@@ -191,9 +209,18 @@ type ItemProps = {
   label: string;
   unit: string | null;
   width: number;
+  /** The estimation presets, to name a correction's substitution (spec 063). */
+  presets: EstimationPreset[];
   onProposeAgain: (correction: Correction) => void;
   onApproved: (correction: Correction) => void;
 };
+
+/** A correction's repair in words: its preset and substitution codes for a preset correction
+ * (spec 063), else its operation with the parameters that were set. */
+function repairWords(c: Correction, presets: EstimationPreset[]): string {
+  if (c.substitution) return substitutionWords(c.substitution, presetNameOf(c.substitution.preset, presets));
+  return operationWords(c.method, c.params);
+}
 
 /** One correction: a line that opens its detail. */
 function CorrectionItem({ correction: c, open, onToggle, ...rest }: ItemProps) {
@@ -211,7 +238,7 @@ function CorrectionItem({ correction: c, open, onToggle, ...rest }: ItemProps) {
         <span className="flex flex-wrap items-center gap-2">
           <span className="font-medium">Version {c.version}</span>
           <CorrectionStatusBadge status={c.status} />
-          <span>{operationWords(c.method, c.params)}</span>
+          <span>{repairWords(c, rest.presets)}</span>
         </span>
         <span className={`text-xs ${mutedClass}`}>
           {formatLocalTime(window.from)} to {formatLocalTime(window.to)} ({formatDuration(window.to - window.from)}) · proposed by {who(c.proposed_by)},{" "}
@@ -231,7 +258,7 @@ function CorrectionItem({ correction: c, open, onToggle, ...rest }: ItemProps) {
 }
 
 /** Reason, ranges, decision and, while it is not decided, the preview and the decision buttons. */
-function CorrectionDetail({ correction: c, canWrite, label, unit, width, onProposeAgain, onApproved }: Omit<ItemProps, "open" | "onToggle">) {
+function CorrectionDetail({ correction: c, canWrite, label, unit, width, presets, onProposeAgain, onApproved }: Omit<ItemProps, "open" | "onToggle">) {
   const queryClient = useQueryClient();
   const [note, setNote] = useState("");
   // The list's row decides what is shown; the single read adds the ranges and follows the row.
@@ -275,6 +302,12 @@ function CorrectionDetail({ correction: c, canWrite, label, unit, width, onPropo
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
         <dt className={mutedClass}>Reason</dt>
         <dd className="whitespace-pre-wrap break-words">{c.reason}</dd>
+        {c.substitution && (
+          <>
+            <dt className={mutedClass}>Substitution</dt>
+            <dd>{substitutionWords(c.substitution, presetNameOf(c.substitution.preset, presets))}</dd>
+          </>
+        )}
         <dt className={mutedClass}>Proposed</dt>
         <dd>
           by {who(c.proposed_by)}, {formatLocalTime(c.created_at)}

@@ -7,6 +7,7 @@ import {
   MAX_PERIODS,
   MAX_REASON,
   OPERATIONS,
+  PREVIOUS_YEAR_MAX,
   correctionErrors,
   correctionKeys,
   correctionsApi,
@@ -15,10 +16,12 @@ import {
   operationBody,
   operationErrors,
   operationOf,
+  operationWords,
   proposalBody,
   withWindow,
   type Correction,
   type CorrectionForm as Model,
+  type EstimationPreset,
   type FormField,
   type Keep,
   type OperationBody,
@@ -26,7 +29,7 @@ import {
   type ProposalBody,
 } from "../../corrections";
 import type { Range } from "../../seriesChart";
-import { inputClass, linkButtonClass, selectClass } from "../admin/ui";
+import { ErrorLine, inputClass, linkButtonClass, selectClass } from "../admin/ui";
 import { CorrectionPreview } from "./CorrectionPreview";
 
 const mutedClass = "text-slate-600 dark:text-slate-400";
@@ -50,6 +53,11 @@ type Props = {
   width: number;
   /** The summary of the finding the window was taken from, when it is still known. */
   findingSummary: string | null;
+  /** The estimation presets (spec 057) the form offers (spec 063); empty while they load or
+   * when their read failed. */
+  presets: EstimationPreset[];
+  /** The failed presets read: said in the form, the repair stays usable. */
+  presetsError?: unknown;
   /** The proposal was stored. The form is reset and closed by the caller. Not called when
    * the form was changed while the request ran: that newer draft stays. */
   onProposed: (correction: Correction) => void;
@@ -84,7 +92,7 @@ const MISSING: Partial<Record<FormField, string>> = { window: "mark a window", r
 /** "Correct a window": the window (marked on the chart, typed, or the visible one), the
  * repair with its fields, the reason; a preview of what it would do, and the proposal
  * (spec 037). */
-export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting, onSelecting, visible, width, findingSummary, onProposed, onStored }: Props) {
+export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting, onSelecting, visible, width, findingSummary, presets, presetsError, onProposed, onStored }: Props) {
   const queryClient = useQueryClient();
   // Fields the user has left: their messages show from then on.
   const [touched, setTouched] = useState<ReadonlySet<FormField>>(new Set());
@@ -123,8 +131,10 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
   // An answer belongs to the form it was asked for: a change of the window, the repair or
   // its fields clears the preview, and the API's messages with it.
   const previewShown = preview.data && preview.variables?.key === opKey ? preview.data : null;
-  const previewError = preview.error && preview.variables?.key === opKey ? correctionErrors(preview.error) : null;
-  const proposeError = propose.error && propose.variables?.key === bodyKey ? correctionErrors(propose.error) : null;
+  // With a preset chosen the repair fields are hidden; its step errors land at the preset select.
+  const errorOpts = { preset: form.preset !== "" };
+  const previewError = preview.error && preview.variables?.key === opKey ? correctionErrors(preview.error, errorOpts) : null;
+  const proposeError = propose.error && propose.variables?.key === bodyKey ? correctionErrors(propose.error, errorOpts) : null;
   const err = (field: FormField) => (touched.has(field) ? local[field] : undefined) ?? proposeError?.fields[field] ?? previewError?.fields[field];
   const other = proposeError?.other ?? previewError?.other ?? null;
 
@@ -138,6 +148,7 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
 
   const operation = operationOf(form.method);
   const has = (field: OperationField) => operation.fields.includes(field);
+  const chosenPreset = presets.find((p) => p.id === form.preset) ?? null;
   const missing = Object.keys(local)
     .map((k) => MISSING[k as FormField] ?? "check the repair's fields")
     .filter((v, i, all) => all.indexOf(v) === i);
@@ -206,6 +217,51 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
       </fieldset>
 
       <div className="space-y-2">
+        <ErrorLine error={presetsError} prefix="Could not load the estimation presets" />
+        {(presets.length > 0 || form.preset !== "") && (
+          <div className="space-y-1">
+            <Field
+              id="correction-preset"
+              label="Estimation preset"
+              error={err("preset")}
+              hint="A standard's estimation methods in their published order; the codes name what the correction used."
+            >
+              <select
+                id="correction-preset"
+                className={`${selectClass} min-h-11 w-full min-w-0 sm:max-w-md`}
+                value={form.preset}
+                aria-invalid={err("preset") ? true : undefined}
+                aria-describedby={describedBy("correction-preset", err("preset"), true)}
+                onChange={(e) => set({ preset: e.target.value })}
+              >
+                <option value="">None — choose a repair</option>
+                {presets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} — {p.standard}
+                  </option>
+                ))}
+                {/* A stored preset correction keeps its preset visible, by its id, when the
+                    presets could not be loaded; None clears it. */}
+                {form.preset !== "" && !chosenPreset && <option value={form.preset}>{form.preset}</option>}
+              </select>
+            </Field>
+            {chosenPreset && (
+              <div className={`space-y-1 text-xs ${mutedClass}`}>
+                <p>{chosenPreset.summary}</p>
+                <ul aria-label="Preset steps" className="list-disc space-y-0.5 pl-5">
+                  {chosenPreset.steps.map((step, i) => (
+                    <li key={`${step.method}-${i}`}>
+                      {operationWords(step.method, step.params)} — code <span className="font-mono">{step.code}</span>
+                      {step.source && ` — ${step.source}`}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+        {!form.preset && (
+          <>
         <Field id="correction-method" label="Repair" error={err("method")} hint={operation.help}>
           <select
             id="correction-method"
@@ -342,6 +398,20 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
                 />
               </Field>
             )}
+            {has("years") && (
+              <Field id="correction-years" label="Years back" error={err("years")} hint={`1 to ${PREVIOUS_YEAR_MAX}.`}>
+                <input
+                  id="correction-years"
+                  inputMode="numeric"
+                  className={`${inputClass} w-full min-w-0`}
+                  value={form.years}
+                  aria-invalid={err("years") ? true : undefined}
+                  aria-describedby={describedBy("correction-years", err("years"), true)}
+                  onChange={(e) => set({ years: e.target.value })}
+                  onBlur={() => touch("years")}
+                />
+              </Field>
+            )}
             {has("grid") && (
               <Field id="correction-grid" label="Grid step" error={err("grid")} hint="A duration such as 15m, 1h or 1d.">
                 <input
@@ -385,6 +455,8 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
               </Field>
             )}
           </div>
+        )}
+          </>
         )}
       </div>
 

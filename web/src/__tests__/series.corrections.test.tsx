@@ -191,7 +191,7 @@ describe("series.corrections", () => {
     const { user, section } = await page(fake);
     const form = await openForm(user, section);
     const repair = within(form).getByLabelText("Repair");
-    expect(within(repair).getAllByRole("option")).toHaveLength(9);
+    expect(within(repair).getAllByRole("option")).toHaveLength(11);
     await user.selectOptions(repair, "Clamp to limits");
     expect(within(form).getByLabelText("Minimum (kW)")).toBeTruthy();
     expect(within(form).getByLabelText("Maximum (kW)")).toBeTruthy();

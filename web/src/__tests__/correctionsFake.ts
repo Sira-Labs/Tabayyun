@@ -1,7 +1,7 @@
 // A fake backend of the series page with corrections (spec 037), publications and downloads
 // (spec 038), threshold suggestions (spec 039) and the estimated share (spec 062), shared by
 // its tests.
-import type { Correction, PreviewResponse } from "../corrections";
+import type { Correction, EstimationPreset, PreviewResponse } from "../corrections";
 import type { EstimatedShare, SeriesGroup } from "../estimatedShare";
 import type { Publication, PublishTarget } from "../publishing";
 import type { ChartResponse, ProfileResponse } from "../seriesChart";
@@ -90,6 +90,7 @@ export function correction(overrides: Partial<Correction> = {}): Correction {
     status: "computed",
     method: "impute.linear",
     params: { max_gap_ns: String(6 * H) },
+    substitution: null,
     window: { from: String(T0 + 30 * H), to: String(T0 + 33 * H) },
     reason: "modem down, see ticket 4711",
     finding_id: null,
@@ -120,6 +121,63 @@ export function preview(body: { from: string; to: string }): PreviewResponse {
     after: { ts: [String(from - pad), String(from), String(to)], values: [1, 2, 4], n_raw: 3 },
   };
 }
+
+/** The estimation presets of `GET /api/corrections/presets` (spec 057), as the API sends them. */
+export const ESTIMATION_PRESETS: EstimationPreset[] = [
+  {
+    id: "ubp",
+    name: "UBP",
+    standard: "NAESB UBP (Unbundled Metering) guideline, estimation",
+    summary: "Gaps of up to 2 hours linearly interpolated; what is left from the same weekday of the 52 weeks around it.",
+    steps: [
+      {
+        method: "impute.linear",
+        params: { max_gap_ns: String(2 * H) },
+        code: "estimated",
+        source: "UBP estimation guideline: gaps ≤ 2 h linearly interpolated",
+      },
+      {
+        method: "impute.like_day",
+        params: { days: 52, same_weekday: true },
+        code: "estimated",
+        source: "UBP estimation guideline: longer gaps from same weekdays, up to a year of history",
+      },
+    ],
+  },
+  {
+    id: "aemo",
+    name: "AEMO",
+    standard: "AEMO Metrology Procedure Part B §10.4 (substitution types)",
+    summary: "Type 17 linear interpolation up to 2 hours, 14 like-day, 15 average like-day, 51 previous-year like day, 19 zero.",
+    steps: [
+      {
+        method: "impute.linear",
+        params: { max_gap_ns: String(2 * H) },
+        code: "17",
+        source: "AEMO Metrology Part B: substitution type 17, linear interpolation ≤ 2 h",
+      },
+      {
+        method: "impute.like_day",
+        params: { days: 4, same_weekday: true },
+        code: "14",
+        source: "AEMO: substitution type 14, like-day (the same weekday, as the built-in equivalent)",
+      },
+      {
+        method: "impute.like_day",
+        params: { days: 4 },
+        code: "15",
+        source: "AEMO: substitution type 15, average like-day",
+      },
+      {
+        method: "impute.previous_year",
+        params: { years: 1 },
+        code: "51",
+        source: "AEMO: substitution type 51, previous-year like day",
+      },
+      { method: "impute.zero", params: {}, code: "19", source: "AEMO: substitution type 19, zero" },
+    ],
+  },
+];
 
 export const TARGET_ID = "70000000-0000-4000-8000-000000000001";
 
@@ -247,6 +305,8 @@ export type Fake = {
   onDecide?: (id: string, action: string) => unknown;
   onPublish?: (body: Body) => unknown;
   onExport?: (q: URLSearchParams) => unknown;
+  /** The answer of `GET /api/corrections/presets` (spec 063); the fixed list when unset. */
+  onPresets?: () => unknown;
 };
 
 /** The series page's backend; `role` is the caller's role in the workspace. */
@@ -334,6 +394,10 @@ export function backend({
     if (path === `/api/series/${SID}/corrections`) {
       fake.lists += 1;
       return { items: fake.corrections, next_cursor: null };
+    }
+    if (path === "/api/corrections/presets") {
+      if (fake.onPresets) return fake.onPresets();
+      return { items: ESTIMATION_PRESETS };
     }
     if (path === "/api/publish-targets") return { items: fake.targets };
     if (path === `/api/series/${SID}/publications`) {

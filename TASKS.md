@@ -797,10 +797,18 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         window's start and fills the window to its own bounds (`impute.zero`,
         `impute_zero_fills_an_empty_frame_to_the_windows_bounds`; DB test
         `test_impute_zero_fills_a_window_inside_a_long_outage`).
-- [ ] **Estimation in the corrections form** (from spec 057): the form offers the preset
-      select with its steps and codes, the two new methods (`impute.zero`,
-      `impute.previous_year`) with their fields, and shows `substitution` on the correction
-      list and detail.
+- [x] **Spec 063, estimation in the corrections form** (from spec 057):
+      `docs/specs/063-estimation-presets-in-the-corrections-form.md`. The form has an
+      **Estimation preset** select (None, UBP, AEMO) from `GET /api/corrections/presets`:
+      choosing one shows its summary and the **Preset steps** list (each step's words,
+      code and citation) and hides the repair select and its fields; preview and proposal
+      send `{preset, from, to}` and no method. The repair select offers **Fill gaps with
+      zero** (`impute.zero`) and **Fill gaps from the same date in earlier years**
+      (`impute.previous_year`, field "Years back" 1 to 4). The list line and the detail's
+      **Substitution** row show "AEMO preset, codes 17, 15" (just "AEMO preset" while no
+      code is known; the id when the presets could not be loaded). A stored preset
+      correction previews with its preset and "Propose again" fills the preset; a 422 that
+      names the preset shows at the select. No API change.
 - [ ] **Elexon/MHHS estimation precedence** (from spec 057): its published order starts with
       methods that do not exist yet (copy from the check meter, register-advance
       apportionment, profile-class defaults); add a preset once they do.
