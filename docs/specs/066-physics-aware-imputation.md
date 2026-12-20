@@ -99,7 +99,10 @@ Both need the series' sampling interval. "Usable", "hole" and "missing timestamp
 10. Estimates are of estimated quality; a value that is not finite is not written.
 11. Errors (`InvalidParams`): no sampling interval; no location (clear_sky); `days` outside
     1 to 60; `bin_width` not above 0 or not finite; `min_bin` below 1; no wind speed
-    (power_curve); a wind-speed frame that is not sorted.
+    (power_curve); a wind-speed frame that is not sorted; a sampling interval above half a
+    day (clear_sky). *Edited during implementation: the last one was added. With fewer than
+    two samples a day the reference "the same time a day away" is the timestamp's own
+    neighbour, the case `impute.seasonal` refuses for its period (spec 061).*
 12. The work for a gap is bounded as in spec 034 (`hope`), and `MAX_ADDED` holds.
 13. **API margin** (`context_margin_ns`): clear_sky `days` days plus one day (the gap's own
     solar day) plus one interval; power_curve `POWER_CURVE_HISTORY` (30 days) before and
@@ -111,7 +114,13 @@ Both need the series' sampling interval. "Usable", "hole" and "missing timestamp
     existing rule for group members), under the caller's tenant scope. The stored
     correction records the wind-speed series' id in its parameters as resolved
     (`wind_speed_series_id`), so that a later reader sees what the estimate came from; a
-    client may not send that key.
+    client may not send that key. *Edited during implementation: what the text left open.
+    In an `impute.precedence` the id is recorded on each `impute.power_curve` step. A client
+    that sends the key gets 422 "wind_speed_series_id is set by the server and may not be
+    sent", on any method and on any step. The computation looks the wind speed up again
+    and fails the correction when the group has none any more (the 422's sentence) or
+    another one than was recorded ("the wind speed of the turbine group changed since this
+    was proposed; propose it again"), so that the recorded series is always the one read.*
 15. A preview and an applied correction give the same values for the same window.
 
 ## Decisions
@@ -178,3 +187,66 @@ Web: validation and request body for both; a stored correction of each renders.
 - A tilted-plane or transposition model; an irradiance reference for the PV estimate.
 - Air-density normalisation, sector exclusion, a manufacturer's curve (rest of S15-2).
 - Estimation presets that use the two methods.
+
+## Implementation notes
+
+What was built:
+
+- `core/tabayyun-core/src/repair/clear_sky.rs` and `power_curve.rs`, registered in
+  `repair/mod.rs` with `Context`, `repair_with` and the two `Op` variants; `METHODS` has
+  fourteen names. `MIN_CLEAR_SKY`, `MIN_DAY_SHARE` and `MAX_LEVEL` are public constants of
+  `repair`. Tests in `repair/tests/physics.rs`.
+- **The ratio** `r(t)` is the seasonal profile of spec 061 (`reference.rs`) over the usable
+  samples at which the sun is up, each as `value / C`, with a period of one day: one sample
+  per reference day, the nearest within half an interval.
+- **The day's sampling grid** (behaviour 4) starts at the solar day's start and steps by the
+  series' interval. `Σ S` over it is taken at the grid points that have a shape, which are
+  found from the neighbouring days' samples and not by walking the grid, so that a day costs
+  what its neighbours hold. The day's own samples enter with `S` at their own timestamps.
+  The level of a day is computed once per call and kept. All three sums are taken as shares
+  of their largest term, so the level does not depend on the unit of the values.
+- **The bounded work** (behaviour 12): with the sun up and no neighbour, `hope` answers with
+  the earlier of the next neighbour that comes into reach and the next night. The next night
+  is found by halving between a time with the sun up and the next time the sun is lowest
+  (half a day after solar noon), at most 400 days ahead. Where the sun only grazes
+  `MIN_CLEAR_SKY` around its lowest point (the edge of the polar day), a night of a few
+  minutes can be missed: its timestamps are then counted as unrepaired, nothing wrong is
+  written. Every night timestamp of a gap is an estimate (zero), so a gap of years on a fine
+  rhythm reaches `MAX_ADDED` and is refused, as for `impute.linear`.
+- **The curve** (behaviour 8) reads "the two bins whose middles enclose the speed" as the
+  speed's own bin and its direct neighbour on the speed's side of the bin's middle. A speed
+  whose own bin has no centre gets no estimate, also between two bins that have one. A bin's
+  centre is the median as check 30 takes it (the middle element of the sorted powers, the
+  upper one of two). Bins are numbered `floor(speed / bin_width)`; a speed beyond 2^52 bins
+  has none.
+- **Binding**: `tabayyun_core.repair(..., wind_speed=<table>, wind_speed_meta=<dict>)`; the
+  native function takes `wind_speed_meta_json`. `validate_repair` runs the operation with a
+  wind speed at each of its samples, so that it answers for the operation and its
+  parameters; whether a series has a wind speed is the API's question.
+- **API**: `services/turbine_wind.py` holds the lookup and the handling of the recorded key;
+  `services/corrections.py` calls it in `params_in` (the refusal of the key), `propose` (the
+  lookup and the record), `_plan` (the lookup for a preview and for the worker) and
+  `_repair` (the key is taken out before the core sees the parameters). The wind speed is
+  read from the raw layer over the span the operation reads, as a dataset run reads the
+  members of a group, and is held to `TABAYYUN_CORRECTION_MAX_ROWS` like the series itself.
+  The lookup filters the group, the power series and the wind-speed series on the scope's
+  org and workspace, inside the org's row-level security.
+- **Web**: the form offers both (thirteen operations: a precedence is not offered by the
+  form), a stored power-curve correction links to the wind-speed series it was made from,
+  and its preview and "propose again" leave the recorded key out.
+
+Measured on the synthetic series of the acceptance tests (two seeds each, error of the
+day's energy): clear_sky on three hours around noon of an overcast day 0.6 % and 0.3 %,
+like_day on the same gap 28.8 % and 36.2 %; clear_sky on a whole day among days of like
+weather 3.2 % and 1.0 %; power_curve on a withheld day 1.8 % and 0.4 %.
+
+What was not verified:
+
+- No real data: PVDAQ and Kelmarsh are not in the repository (see Out of scope). The 10 %
+  of the roadmap is shown on synthetic series only.
+- A repair flow (spec 059) validates its steps with a metadata that has no location, so it
+  refuses a step `impute.clear_sky` when the flow is saved; a step `impute.power_curve`
+  passes that validation, and the wind speed is looked up per series when the flow runs. No
+  test runs either method through a flow.
+- Estimation presets do not use the two methods (Out of scope), so no substitution code is
+  tied to them.
