@@ -10,8 +10,8 @@ use crate::time::{civil_from_days, days_from_civil, is_leap_year, years_after, y
 
 /// The usable samples of a frame, in time order: what an estimate may build on.
 pub(super) struct Usable {
-    ts: Vec<i64>,
-    values: Vec<f64>,
+    pub(super) ts: Vec<i64>,
+    pub(super) values: Vec<f64>,
 }
 
 impl Usable {
@@ -24,7 +24,7 @@ impl Usable {
     }
 
     /// The last usable sample before `t` and the first after it.
-    fn around(&self, t: i64) -> Option<((i64, f64), (i64, f64))> {
+    pub(super) fn around(&self, t: i64) -> Option<((i64, f64), (i64, f64))> {
         let right = self.ts.partition_point(|&u| u <= t);
         let left = self.ts.partition_point(|&u| u < t).checked_sub(1)?;
         (right < self.ts.len())
@@ -32,7 +32,7 @@ impl Usable {
     }
 
     /// The value of the usable sample nearest to `t`, when it is within `tolerance`.
-    fn near(&self, t: i64, tolerance: i64) -> Option<f64> {
+    pub(super) fn near(&self, t: i64, tolerance: i64) -> Option<f64> {
         let at = self.ts.partition_point(|&u| u < t);
         [at.checked_sub(1), (at < self.ts.len()).then_some(at)]
             .into_iter()
@@ -45,7 +45,7 @@ impl Usable {
 }
 
 /// The series' sampling interval, when it has one.
-fn interval(raw: &SeriesFrame) -> Option<i64> {
+pub(super) fn interval(raw: &SeriesFrame) -> Option<i64> {
     raw.expected_interval_ns().filter(|g| *g > 0)
 }
 
@@ -63,7 +63,7 @@ fn interval(raw: &SeriesFrame) -> Option<i64> {
 /// missing timestamps before that time are counted as unrepaired without being visited, so
 /// a gap of years costs only what can be filled in it.
 #[allow(clippy::too_many_arguments)]
-fn fill(
+pub(super) fn fill(
     raw: &SeriesFrame,
     lo: usize,
     hi: usize,

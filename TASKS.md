@@ -840,6 +840,32 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       existing workspace rows.
 - [ ] **Estimated share in the browser** (from spec 058): a meter page or the report shows
       the monthly share of the API route `GET /api/series-groups/{id}/estimated-share`.
+- [x] **Spec 061, `impute.seasonal` and `impute.kalman`** (S14-5, the sprint's last story:
+      `[minor]`, 0.7.0). Done 20 Dec 2026.
+      - The period is a parameter (a day by default for seasonal, none for kalman), not
+        detected: the corrections API hands the core a window and a margin, and a period
+        detected on that cut would change with the window.
+      - Kalman is a local level without a slope; the variance ratio comes from a fixed grid
+        of seven values by likelihood, so the result is the same on every machine.
+      - Kalman never extrapolates; seasonal does, from the one edge it has.
+      - Both take the usable samples from the caller (spec 057's `step`), so as a step of
+        `impute.precedence` they do not build on what an earlier step wrote.
+      - Kalman's read margin on a series without a stored interval is one day (the spec said
+        289 intervals, which is zero there and would hand the smoother nothing).
+      - "A second run changes nothing more" does not hold for imputers with references
+        (`impute.like_day` included); the property test asserts that a second run never
+        touches a usable sample and leaves no more unrepaired. Main's
+        `imputers_only_estimate` is kept as it was, the new property stands beside it.
+      - The like-day comparison in the acceptance test depends on the test series: its level
+        swings over days; a straight drift cancels in like-day's symmetric mean.
+      - Not verified: real series, the form in a browser, a precedence with these steps
+        through the API (core, binding and margin tests cover it), the margin with a stored
+        interval in a database test.
+- [ ] **Follow-ups of spec 061**: fold `impute.like_day` onto `repair/reference.rs` (two
+      reference lookups now); let the form propose the period the profile detected
+      (spec 012); the web form does not offer spec 057's three methods yet (its own
+      follow-up); `period_ns` below two intervals on a series without a stored interval is
+      only refused when the correction is computed, not when it is proposed.
 - [ ] **Time-of-use registers and local-time days** (from S14-1, spec 042 out of scope):
       several registers per meter and days in a local time zone change the `metering` group
       kind, check 25 and the day boundaries of check 26; needs a spec.

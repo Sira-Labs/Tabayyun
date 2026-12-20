@@ -720,6 +720,14 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 | 24 balance_residual, 25 register_reconciliation | `reconcile.balance` (data reconciliation distributing the residual by measurement uncertainty), `replace.with_register_apportionment` |
 | 29 pv.clipping, 30 wind.power_curve_outlier | `mask.window` tagged as curtailment/clipping (excluded from performance KPIs, not treated as missing) |
 
+Implemented in `core::repair` so far: `mask`, `clamp`, `dedupe`, `impute.linear`,
+`impute.like_day` (spec 034), `impute.seasonal` and `impute.kalman` (spec 061),
+`impute.zero`, `impute.previous_year` and `impute.precedence` (spec 057), `align.resample` and
+`transform.affine`. `impute.seasonal` takes the period as a parameter (a
+day by default) and shifts the rhythm to the level at the edges of the gap; `impute.kalman`
+smooths a local level between the samples around the gap, with the rhythm added when a period
+is given, and does not extrapolate. The other names in the table are planned.
+
 ## Implementation order (R1)
 
 | Sprint | Checks | Why first |

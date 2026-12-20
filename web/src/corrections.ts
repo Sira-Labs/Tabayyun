@@ -1,5 +1,5 @@
-// Corrections on the series page (spec 037): the API's types and calls, the seven repair
-// operations in plain words with their fields, and the form's model. Pure functions, so the
+// Corrections on the series page (spec 037): the API's types and calls, the nine repair
+// operations the form offers (spec 061 added two; spec 057's are not offered yet) in plain words with their fields, and the form's model. Pure functions, so the
 // page and its tests share them.
 import { ApiError, apiGet, apiSend } from "./api";
 import type { Range } from "./seriesChart";
@@ -13,6 +13,8 @@ export const METHODS = [
   "dedupe",
   "impute.linear",
   "impute.like_day",
+  "impute.seasonal",
+  "impute.kalman",
   "align.resample",
   "transform.affine",
 ] as const;
@@ -173,7 +175,7 @@ export function durationText(ns: number | string): string {
 // ---- the operations ----
 
 /** The form's fields besides the window and the reason. */
-export type OperationField = "min" | "max" | "keep" | "maxGap" | "days" | "sameWeekday" | "grid" | "scale" | "offset";
+export type OperationField = "min" | "max" | "keep" | "maxGap" | "days" | "sameWeekday" | "period" | "periods" | "grid" | "scale" | "offset";
 
 export type Operation = {
   method: Method;
@@ -210,6 +212,18 @@ export const OPERATIONS: readonly Operation[] = [
     help: "Missing samples are estimated from the same time of day on the days before and after.",
     fields: ["days", "sameWeekday"],
   },
+  {
+    method: "impute.seasonal",
+    label: "Fill gaps with the series' rhythm",
+    help: "Missing samples are estimated from the same point of the periods before and after, at the level the series has at the edges of the gap.",
+    fields: ["period", "periods"],
+  },
+  {
+    method: "impute.kalman",
+    label: "Fill gaps with a smoothed level",
+    help: "Missing samples between two measurements are estimated from a level smoothed over the samples around the gap. With a period, the series' rhythm is added.",
+    fields: ["period", "periods", "maxGap"],
+  },
   { method: "align.resample", label: "Resample to a grid", help: "The window gets one sample per step of the grid.", fields: ["grid"] },
   {
     method: "transform.affine",
@@ -233,6 +247,9 @@ export const KEEP = ["first", "last", "mean"] as const;
 export type Keep = (typeof KEEP)[number];
 export const LIKE_DAY_DEFAULT_DAYS = 4;
 export const LIKE_DAY_MAX_DAYS = 60;
+/** `periods` of `impute.seasonal` and `impute.kalman` (spec 061). */
+export const DEFAULT_PERIODS = 4;
+export const MAX_PERIODS = 60;
 export const MAX_REASON = 2000;
 
 // ---- the form ----
@@ -254,6 +271,10 @@ export type CorrectionForm = {
   maxGap: string;
   days: string;
   sameWeekday: boolean;
+  /** The rhythm's length as a duration. Empty is one day for `impute.seasonal` and no
+   * rhythm for `impute.kalman`. */
+  period: string;
+  periods: string;
   grid: string;
   scale: string;
   offset: string;
@@ -273,6 +294,8 @@ export function emptyForm(): CorrectionForm {
     maxGap: "",
     days: String(LIKE_DAY_DEFAULT_DAYS),
     sameWeekday: false,
+    period: "",
+    periods: String(DEFAULT_PERIODS),
     grid: "",
     scale: "1",
     offset: "0",
@@ -316,6 +339,24 @@ const number = (text: string): number | null => {
 
 const DURATION_HINT = "Type a duration such as 15m, 1h or 1d.";
 
+/** What is wrong with the period and the number of periods. `impute.kalman` without a
+ * period does not use the number, so it is not checked then. */
+function periodErrors(form: CorrectionForm, out: FormErrors): void {
+  const typed = form.period.trim() !== "";
+  if (typed && parseDurationNs(form.period) === null) out.period = DURATION_HINT;
+  if (form.method === "impute.kalman" && !typed) return;
+  const periods = number(form.periods);
+  if (periods === null || !Number.isInteger(periods) || periods < 1 || periods > MAX_PERIODS) out.periods = `Enter a whole number from 1 to ${MAX_PERIODS}.`;
+}
+
+/** `period_ns` and `periods` as the API takes them; without a period `impute.seasonal`
+ * leaves the day to the API and `impute.kalman` sends neither. */
+function periodParams(form: CorrectionForm): Params {
+  const period = parseDurationNs(form.period);
+  if (period !== null) return { period_ns: period, periods: Number(form.periods) };
+  return form.method === "impute.seasonal" ? { periods: Number(form.periods) } : {};
+}
+
 /** What is wrong with the operation's fields and the window; empty when a preview can be asked. */
 export function operationErrors(form: CorrectionForm): FormErrors {
   const out: FormErrors = {};
@@ -338,6 +379,13 @@ export function operationErrors(form: CorrectionForm): FormErrors {
       if (days === null || !Number.isInteger(days) || days < 1 || days > LIKE_DAY_MAX_DAYS) out.days = `Enter a whole number from 1 to ${LIKE_DAY_MAX_DAYS}.`;
       break;
     }
+    case "impute.seasonal":
+      periodErrors(form, out);
+      break;
+    case "impute.kalman":
+      periodErrors(form, out);
+      if (form.maxGap.trim() && parseDurationNs(form.maxGap) === null) out.maxGap = DURATION_HINT;
+      break;
     case "align.resample":
       if (parseDurationNs(form.grid) === null) out.grid = DURATION_HINT;
       break;
@@ -382,6 +430,12 @@ export function paramsOf(form: CorrectionForm): Params {
     }
     case "impute.like_day":
       return { days: Number(form.days), same_weekday: form.sameWeekday };
+    case "impute.seasonal":
+      return periodParams(form);
+    case "impute.kalman": {
+      const gap = parseDurationNs(form.maxGap);
+      return gap === null ? periodParams(form) : { ...periodParams(form), max_gap_ns: gap };
+    }
     case "align.resample":
       return { grid_ns: parseDurationNs(form.grid) ?? "0" };
     case "transform.affine":
@@ -423,6 +477,8 @@ export function formOfCorrection(c: Pick<Correction, "method" | "params" | "wind
     maxGap: duration(p.max_gap_ns),
     days: text(p.days, base.days),
     sameWeekday: p.same_weekday === true,
+    period: duration(p.period_ns),
+    periods: text(p.periods, base.periods),
     grid: duration(p.grid_ns),
     scale: text(p.scale, base.scale),
     offset: text(p.offset, base.offset),
@@ -467,6 +523,15 @@ export function operationWords(method: string, params: Params): string {
     case "impute.like_day": {
       const days = typeof params.days === "number" ? params.days : LIKE_DAY_DEFAULT_DAYS;
       notes.push(`${plural(days, "day")} before and after${params.same_weekday === true ? ", same weekday" : ""}`);
+      break;
+    }
+    case "impute.seasonal":
+    case "impute.kalman": {
+      const periods = typeof params.periods === "number" ? params.periods : DEFAULT_PERIODS;
+      const around = `${plural(periods, "period")} before and after`;
+      if (has("period_ns")) notes.push(`period ${durationText(String(params.period_ns)) || `${String(params.period_ns)} ns`}, ${around}`);
+      else if (method === "impute.seasonal") notes.push(`period 1d, ${around}`);
+      if (has("max_gap_ns")) notes.push(`gaps up to ${durationText(String(params.max_gap_ns)) || `${String(params.max_gap_ns)} ns`}`);
       break;
     }
     case "align.resample":
@@ -521,6 +586,8 @@ const FIELD_HINTS: readonly [RegExp, FormField][] = [
   [/\bmax_gap_ns\b/, "maxGap"],
   [/\bgrid_ns\b/, "grid"],
   [/\bsame_weekday\b/, "sameWeekday"],
+  [/\bperiod_ns\b/, "period"],
+  [/\bperiods\b/, "periods"],
   [/\bdays\b/, "days"],
   [/\bkeep\b|unknown variant .*`first`/, "keep"],
   [/\bscale\b/, "scale"],

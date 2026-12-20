@@ -6,7 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-20
+
 ### Added
+- **`impute.seasonal` and `impute.kalman` (spec 061):** two more repair operations.
+  `impute.seasonal` fills holes and missing timestamps with the series' rhythm (the mean of
+  the samples a whole number of periods away) at the level the series has at the edges of
+  the gap; `impute.kalman` takes the level from a local-level Kalman smoother over the
+  samples around the window, with the rhythm taken out when a period is given, and never
+  extrapolates. On a synthetic daily cycle whose level drifts, both fill gaps of 6 and 24
+  hours within 2.1 % of the series' range (like-day: 9 to 22 %). Both are corrections in the
+  API and the web form and can be steps of `impute.precedence`.
 - **Repair flows (spec 059, ADR-0010):** a workspace defines a scheduled pipeline of 1 to 8
   repair steps over a dataset — the core's operations in order (filter: `mask`, `clamp`,
   `dedupe`, `transform.affine`; impute: `impute.*` including precedence; align:
@@ -616,7 +626,8 @@ Sprint 8: sign-in, tenants and the first security baseline pass.
 - A dataset window lying wholly outside 1677–2262, fixed or resolved at a run's `now`, is a
   422 instead of a run that fails in the worker.
 
-[Unreleased]: https://github.com/Sira-Labs/Tabayyun/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Sira-Labs/Tabayyun/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.3.0...v0.4.0

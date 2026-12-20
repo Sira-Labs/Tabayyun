@@ -21,6 +21,7 @@ HOUR0 = datetime(2026, 1, 1, tzinfo=UTC)
 H0 = datetime_to_ns(HOUR0)
 HOUR = 3600 * 10**9
 HOURS = 48
+DAY = 24 * HOUR
 MISSING = (10, 11, 12)
 GOOD, BAD, ESTIMATED = 0, 2, 3
 RAW = [(h, float(h), GOOD) for h in range(HOURS) if h not in MISSING]
@@ -164,6 +165,114 @@ async def test_propose_compute_approve(lab):
         assert (done["status"], done["base_version"]) == ("computed", 1)
         assert done["stats"] == {"rows": 2, "changed": 2, "added": 0, "removed": 0, "unrepaired": 0}
         assert len(done["ranges"]) == 1
+
+
+async def test_seasonal_and_kalman_are_computed_and_approved(lab):
+    """Spec 061: both operations are proposed with their parameters, computed on the window
+    plus their margin, and an approved one makes the corrected layer."""
+    day = DAY
+    async with lab.client() as c:
+        made = {}
+        for name, method, params in (
+            ("seasonal", "impute.seasonal", {"period_ns": str(day), "periods": 1}),
+            ("seasonal by default", "impute.seasonal", {}),
+            ("kalman", "impute.kalman", {"period_ns": str(day), "periods": 1, "max_gap_ns": str(6 * HOUR)}),
+            ("kalman alone", "impute.kalman", {}),
+        ):
+            made[name] = await lab.propose(c, method, 8, 16, **params)
+            assert (made[name]["method"], made[name]["params"]) == (method, params), name
+            # None is approved yet, so each is computed on raw.
+            assert made[name]["base_version"] is None
+            assert made[name]["stats"] == {"rows": 8, "changed": 0, "added": 3, "removed": 0, "unrepaired": 0}
+            one = (await c.get(f"/api/corrections/{made[name]['id']}")).json()
+            assert one["ranges"] == [
+                {"from": at(10), "to": str(H0 + 12 * HOUR + 1), "changed": 0, "added": 3, "removed": 0}
+            ]
+        assert (
+            lab.env.scalar("SELECT jsonb_typeof(params->'period_ns') FROM corrections WHERE version = 1")
+            == "number"
+        )
+        # A gap above the limit stays, and is counted.
+        short = await lab.propose(c, "impute.kalman", 8, 16, max_gap_ns=str(3 * HOUR))
+        assert (short["stats"]["added"], short["stats"]["unrepaired"]) == (0, 3)
+        # A window that marks the gap alone: the margin brings the samples around it.
+        exact = await lab.propose(c, "impute.kalman", 10, 13)
+        assert (exact["stats"]["added"], exact["stats"]["unrepaired"]) == (3, 0)
+        # The series stores no interval, so a period below two of the data's intervals is
+        # only refused by the core when it sees the rows: the correction fails with its reason.
+        refused = await lab.propose(c, "impute.seasonal", 8, 16, expect="failed", period_ns=str(HOUR))
+        assert refused["error"].endswith("impute.seasonal: period_ns must be at least two sampling intervals")
+        again = await c.post(
+            f"/api/series/{lab.sid}/corrections/preview",
+            json={
+                "method": "impute.seasonal",
+                "params": {"period_ns": str(HOUR)},
+                "from": at(8),
+                "to": at(16),
+            },
+        )
+        assert (again.status_code, again.json()) == (422, {"detail": refused["error"]})
+
+        # The day after is the reference: its values, at the level the first day has at the
+        # edges of the gap, are the hours themselves.
+        approved = await c.post(f"/api/corrections/{made['seasonal']['id']}/approve")
+        assert approved.status_code == 200, approved.text
+        expected = sorted(RAW + [(h, float(h), ESTIMATED) for h in MISSING])
+        assert await lab.layer(1) == expected and await lab.layer("latest") == expected
+        assert await lab.layer(None) == RAW
+        # The others were computed before that approval and overlap it.
+        late = await c.post(f"/api/corrections/{made['kalman']['id']}/approve")
+        assert (late.status_code, late.json()) == (409, {"detail": "stale"})
+
+
+async def test_kalman_layer(lab):
+    """An approved `impute.kalman` writes its estimates into the corrected layer."""
+    async with lab.client() as c:
+        made = await lab.propose(c, "impute.kalman", 8, 16, period_ns=str(24 * HOUR), periods=1)
+        assert (await c.post(f"/api/corrections/{made['id']}/approve")).status_code == 200
+        layer = await lab.layer("latest")
+    filled = {h: (v, q) for h, v, q in layer if h in MISSING}
+    assert sorted(filled) == list(MISSING)
+    for h, (value, quality) in filled.items():
+        assert quality == ESTIMATED and value == pytest.approx(float(h), abs=1.0)
+    assert [row for row in layer if row[0] not in MISSING] == RAW
+
+
+async def test_seasonal_and_kalman_preview(lab):
+    """Spec 061: both operations are previewed with the counts the computed correction gets,
+    and the gap of the first day comes back at its own level."""
+
+    async def preview(c, method: str, start: int, end: int, **params) -> dict:
+        body = {"method": method, "params": params, "from": at(start), "to": at(end)}
+        r = await c.post(f"/api/series/{lab.sid}/corrections/preview", json=body)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def curve(points: dict) -> dict[float, float | None]:
+        return {(int(t) - H0) / HOUR: v for t, v in zip(points["ts"], points["values"], strict=True)}
+
+    async with lab.client() as c:
+        for method, params in (
+            ("impute.seasonal", {}),
+            ("impute.seasonal", {"period_ns": str(DAY), "periods": 2}),
+            ("impute.kalman", {"period_ns": str(DAY)}),
+            ("impute.kalman", {"max_gap_ns": str(4 * HOUR)}),
+        ):
+            seen = await preview(c, method, 8, 16, **params)
+            assert seen["stats"] == {"rows": 8, "changed": 0, "added": 3, "removed": 0, "unrepaired": 0}
+            after = curve(seen["after"])
+            for h in (10, 11, 12):
+                assert abs(after[h] - h) <= 1.0, (method, params, h, after[h])
+            assert all(curve(seen["before"]).get(h) is None for h in (10, 11, 12))
+            made = await lab.propose(c, method, 8, 16, **params)
+            one = (await c.get(f"/api/corrections/{made['id']}")).json()
+            assert (one["stats"], one["ranges"]) == (seen["stats"], seen["ranges"])
+        # The margin of behaviour 8 is read: two hours of period reach the samples around the
+        # gap, and a smoother without usable samples in its reach leaves the gap.
+        near = await preview(c, "impute.seasonal", 8, 16, period_ns=str(4 * HOUR), periods=1)
+        assert near["stats"]["added"] == 3
+        short = await preview(c, "impute.kalman", 8, 16, max_gap_ns=str(3 * HOUR))
+        assert (short["stats"]["added"], short["stats"]["unrepaired"]) == (0, 3)
 
 
 async def test_raw_is_untouched(lab):
@@ -310,6 +419,14 @@ async def test_validation(lab):
         assert "days" in await refused(method="impute.like_day", params={"days": 0})
         assert await refused(method="dedupe", params={"keep": "middle"})
         assert "max_gap_ns" in await refused(method="impute.linear", params={"max_gap_ns": "1h"})
+        assert "periods" in await refused(method="impute.seasonal", params={"periods": 0})
+        assert "period_ns" in await refused(method="impute.seasonal", params={"period_ns": "0"})
+        assert "period_ns" in await refused(method="impute.seasonal", params={"period_ns": 10**9})
+        assert "period_ns" in await refused(method="impute.seasonal", params={"period_ns": "1d"})
+        daily = {"period_ns": str(DAY), "periods": 61}
+        assert "periods" in await refused(method="impute.kalman", params=daily)
+        assert "max_gap_ns" in await refused(method="impute.kalman", params={"max_gap_ns": 0})
+        assert "unknown field" in await refused(method="impute.kalman", params={"days": 2})
         assert "method" in await refused(params={"method": "clamp"})
         assert "unknown field" in await refused(params={"unexpected": 1})
         assert "later than from" in await refused(**{"from": at(2), "to": at(2)})

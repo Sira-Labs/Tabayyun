@@ -154,9 +154,10 @@ Property (same file, 600 cases each): `raw_never_changes`, `imputers_only_estima
 
 ## Out of scope
 
-- The other operations of ADR-0010 (`impute.seasonal`, `impute.kalman`, `align.shift`,
-  `align.timezone`, `transform.offset`, `replace.with_reference`, `reconcile.balance`): later
-  sprints; `transform.offset` is `transform.affine` with a scale of 1.
+- The other operations of ADR-0010 (`align.shift`, `align.timezone`, `transform.offset`,
+  `replace.with_reference`, `reconcile.balance`): later sprints; `transform.offset` is
+  `transform.affine` with a scale of 1. `impute.seasonal` and `impute.kalman` were on this
+  list and exist since spec 061.
 - Python binding, `Correction` and `CorrectedRange` tables, corrected layers in the cache:
   S11-2. Re-scoring: S11-3. Web: S11-4.
 - Chaining operations (RepairFlows): R2.

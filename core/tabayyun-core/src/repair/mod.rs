@@ -7,15 +7,20 @@
 //! mark what they fill as estimated.
 
 mod fill;
+mod kalman;
 mod lineage;
 mod ops;
+mod reference;
+mod seasonal;
 
+pub use kalman::CONTEXT_STEPS;
 pub use lineage::{Action, Lineage, LineageRange};
 
 use crate::error::{Error, Result};
 use crate::finding::Window;
 use crate::frame::SeriesFrame;
 use crate::quality::Quality;
+use crate::time::NS_PER_DAY;
 use serde::{Deserialize, Serialize};
 
 /// Most samples one operation may add. A stray far timestamp would otherwise ask an imputer
@@ -49,6 +54,14 @@ pub const MAX_YEARS: usize = 4;
 
 /// Most steps one `impute.precedence` may have.
 pub const MAX_STEPS: usize = 8;
+
+fn default_periods() -> usize {
+    4
+}
+
+fn default_period() -> i64 {
+    NS_PER_DAY
+}
 
 /// A repair operation with its parameters. In JSON the method is the tag:
 /// `{"method": "clamp", "min": 0.0}`.
@@ -90,6 +103,29 @@ pub enum Op {
         days: usize,
         #[serde(default)]
         same_weekday: bool,
+    },
+    /// Holes and missing timestamps get the series' rhythm: the mean of the usable samples a
+    /// whole number of `period_ns` away, up to `periods` before and after, shifted to the
+    /// level the series has at the edges of the gap.
+    #[serde(rename = "impute.seasonal")]
+    ImputeSeasonal {
+        #[serde(default = "default_period")]
+        period_ns: i64,
+        #[serde(default = "default_periods")]
+        periods: usize,
+    },
+    /// Holes and missing timestamps between two usable samples get the level a Kalman
+    /// smoother estimates from the samples around the window. With `period_ns` the rhythm is
+    /// taken out first and added back (`periods` as for `impute.seasonal`); with `max_gap_ns`
+    /// only between samples at most that far apart.
+    #[serde(rename = "impute.kalman")]
+    ImputeKalman {
+        #[serde(default)]
+        period_ns: Option<i64>,
+        #[serde(default = "default_periods")]
+        periods: usize,
+        #[serde(default)]
+        max_gap_ns: Option<i64>,
     },
     /// Holes and missing timestamps become zero.
     #[serde(rename = "impute.zero")]
@@ -133,6 +169,8 @@ impl Op {
             Op::Dedupe { .. } => "dedupe",
             Op::ImputeLinear { .. } => "impute.linear",
             Op::ImputeLikeDay { .. } => "impute.like_day",
+            Op::ImputeSeasonal { .. } => "impute.seasonal",
+            Op::ImputeKalman { .. } => "impute.kalman",
             Op::ImputeZero {} => "impute.zero",
             Op::ImputePreviousYear { .. } => "impute.previous_year",
             Op::ImputePrecedence { .. } => "impute.precedence",
@@ -148,6 +186,8 @@ impl Op {
             self,
             Op::ImputeLinear { .. }
                 | Op::ImputeLikeDay { .. }
+                | Op::ImputeSeasonal { .. }
+                | Op::ImputeKalman { .. }
                 | Op::ImputeZero {}
                 | Op::ImputePreviousYear { .. }
         )
@@ -155,12 +195,14 @@ impl Op {
 }
 
 /// The names of all methods, in the order of ADR-0010.
-pub const METHODS: [&str; 10] = [
+pub const METHODS: [&str; 12] = [
     "mask",
     "clamp",
     "dedupe",
     "impute.linear",
     "impute.like_day",
+    "impute.seasonal",
+    "impute.kalman",
     "impute.zero",
     "impute.previous_year",
     "impute.precedence",
@@ -187,7 +229,7 @@ pub struct Repaired {
     /// Every sample that differs from the raw frame.
     pub lineage: Lineage,
     /// Holes and missing timestamps an imputing operation had to leave as they were: no
-    /// usable neighbour, a gap above `max_gap_ns`, or no reference day.
+    /// usable neighbour, a gap above `max_gap_ns`, or no reference day or period.
     pub unrepaired: usize,
     /// For `impute.precedence`, what each step wrote, in the order of its steps; empty for
     /// every other operation.
@@ -268,6 +310,13 @@ fn step(
         Op::ImputeLinear { max_gap_ns } => fill::linear(raw, lo, hi, window, *max_gap_ns, known),
         Op::ImputeLikeDay { days, same_weekday } => {
             fill::like_day(raw, lo, hi, window, *days, *same_weekday, known)
+        }
+        Op::ImputeSeasonal { period_ns, periods } => {
+            seasonal::seasonal(raw, lo, hi, window, *period_ns, *periods, known)
+        }
+        Op::ImputeKalman { period_ns, periods, max_gap_ns } => {
+            let params = kalman::Params { period_ns: *period_ns, periods: *periods, max_gap_ns: *max_gap_ns };
+            kalman::kalman(raw, lo, hi, window, params, known)
         }
         Op::ImputeZero {} => fill::zero(raw, lo, hi, window),
         Op::ImputePreviousYear { years } => fill::previous_year(raw, lo, hi, window, *years, known),

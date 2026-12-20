@@ -191,7 +191,7 @@ describe("series.corrections", () => {
     const { user, section } = await page(fake);
     const form = await openForm(user, section);
     const repair = within(form).getByLabelText("Repair");
-    expect(within(repair).getAllByRole("option")).toHaveLength(7);
+    expect(within(repair).getAllByRole("option")).toHaveLength(9);
     await user.selectOptions(repair, "Clamp to limits");
     expect(within(form).getByLabelText("Minimum (kW)")).toBeTruthy();
     expect(within(form).getByLabelText("Maximum (kW)")).toBeTruthy();
@@ -236,6 +236,54 @@ describe("series.corrections", () => {
     await user.click(within(form).getByRole("button", { name: "Propose" }));
     await waitFor(() => expect(within(section).queryByRole("form")).toBeNull());
     expect(within(section).getByText(/Resample to a grid \(every 15m\)/)).toBeTruthy();
+  });
+
+  it("proposes a fill with the rhythm and one with a smoothed level, and lists both", async () => {
+    const fake = backend();
+    const { user, section } = await page(fake);
+    let form = await openForm(user, section);
+    await user.selectOptions(within(form).getByLabelText("Repair"), "Fill gaps with the series' rhythm");
+    expect(within(form).getByText(/empty is one day/)).toBeTruthy();
+    expect((within(form).getByLabelText("Periods before and after") as HTMLInputElement).value).toBe("4");
+    expect(within(form).queryByLabelText("Largest gap to fill")).toBeNull();
+    setWindow(form, T0, T0 + 4 * H);
+    await user.type(within(form).getByLabelText("Reason"), "meter offline");
+    // A period that is no duration keeps the form from being proposed.
+    const period = within(form).getByLabelText("Period of the rhythm");
+    await user.type(period, "daily");
+    fireEvent.blur(period);
+    expect(within(form).getByRole("alert").textContent).toBe("Type a duration such as 15m, 1h or 1d.");
+    expect(within(form).getByRole("button", { name: "Propose" })).toHaveProperty("disabled", true);
+    await user.clear(period);
+    await user.type(period, "7d");
+    const periods = within(form).getByLabelText("Periods before and after");
+    await user.clear(periods);
+    await user.type(periods, "2");
+    // The core's refusal of the period is shown at the period.
+    fake.onPropose = () => json({ detail: "impute.seasonal: period_ns must be at least two sampling intervals" }, 422);
+    await user.click(within(form).getByRole("button", { name: "Propose" }));
+    expect((await within(form).findByRole("alert")).id).toBe("correction-period-error");
+    fake.onPropose = undefined;
+    await user.type(within(form).getByLabelText("Reason"), "!");
+    await user.click(within(form).getByRole("button", { name: "Propose" }));
+    await waitFor(() => expect(within(section).queryByRole("form")).toBeNull());
+    expect(fake.proposals[1]).toMatchObject({ method: "impute.seasonal", params: { period_ns: String(7 * 24 * H), periods: 2 }, from: String(T0), to: String(T0 + 4 * H) });
+    expect(within(section).getByText("Fill gaps with the series' rhythm (period 7d, 2 periods before and after)")).toBeTruthy();
+
+    form = await openForm(user, section);
+    await user.selectOptions(within(form).getByLabelText("Repair"), "Fill gaps with a smoothed level");
+    expect(within(form).getByText(/empty fills from the level alone/)).toBeTruthy();
+    setWindow(form, T0, T0 + 4 * H);
+    await user.type(within(form).getByLabelText("Reason"), "meter offline");
+    await user.type(within(form).getByLabelText("Largest gap to fill"), "6h");
+    await user.click(within(form).getByRole("button", { name: "Preview" }));
+    await within(form).findByTestId("correction-preview");
+    expect(fake.previews.at(-1)).toMatchObject({ method: "impute.kalman", params: { max_gap_ns: String(6 * H) } });
+    await user.type(within(form).getByLabelText("Period of the rhythm"), "1d");
+    await user.click(within(form).getByRole("button", { name: "Propose" }));
+    await waitFor(() => expect(within(section).queryByRole("form")).toBeNull());
+    expect(fake.proposals[2]).toMatchObject({ method: "impute.kalman", params: { period_ns: String(24 * H), periods: 4, max_gap_ns: String(6 * H) } });
+    expect(within(section).getByText("Fill gaps with a smoothed level (period 1d, 4 periods before and after, gaps up to 6h)")).toBeTruthy();
   });
 
   it("keeps a form that was changed while its proposal was on the way", async () => {

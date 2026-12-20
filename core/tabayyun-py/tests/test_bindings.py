@@ -788,6 +788,40 @@ def test_repair_window_and_ranges():
     assert again["window"].equals(window) and again["ranges"] == out["ranges"]
 
 
+def test_repair_seasonal_and_kalman_from_json():
+    """Spec 061: both operations run from JSON, with their defaults and with parameters."""
+    hour = 3600 * 10**9
+    day = 24 * hour
+    # Five days every hour: the hour of the day, 10 higher on day 2. Hours 5 to 7 of day 2 are missing.
+    gap = [2 * 24 + h for h in (5, 6, 7)]
+    hours = [h for h in range(5 * 24) if h not in gap]
+    values = [float(h % 24) + (10.0 if h // 24 == 2 else 0.0) for h in hours]
+    table = pa.table({"ts": pa.array([h * hour for h in hours], pa.timestamp("ns", tz="UTC")), "value": values})
+    meta = {"id": "s", "expected_interval_ns": hour}
+    for op in (
+        {"method": "impute.seasonal"},
+        {"method": "impute.seasonal", "period_ns": day, "periods": 2},
+        {"method": "impute.kalman", "period_ns": day},
+        {"method": "impute.kalman", "period_ns": day, "periods": 2, "max_gap_ns": 4 * hour},
+    ):
+        out = tc.repair(table, meta, 2 * day, 3 * day, op)
+        assert (out["method"], out["added"], out["changed"], out["unrepaired"]) == (op["method"], 3, 0, 0)
+        window = out["window"]
+        at = window.column("ts").cast(pa.int64()).to_pylist()
+        filled = [window.column("value")[at.index(h * hour)].as_py() for h in gap]
+        # The rhythm of the other days at the level of day 2.
+        assert filled == pytest.approx([15.0, 16.0, 17.0], abs=1.0), op
+        assert out["ranges"] == [
+            {"start_ns": gap[0] * hour, "end_ns": gap[-1] * hour + 1, "changed": 0, "added": 3, "removed": 0}
+        ]
+    # Without a period the smoother draws the level between the samples around the gap.
+    plain = tc.repair(table, meta, 2 * day, 3 * day, {"method": "impute.kalman"})
+    assert (plain["method"], plain["added"], plain["unrepaired"]) == ("impute.kalman", 3, 0)
+    # A gap above the limit stays.
+    short = tc.repair(table, meta, 2 * day, 3 * day, {"method": "impute.kalman", "max_gap_ns": 3 * hour})
+    assert (short["added"], short["unrepaired"]) == (0, 3)
+
+
 def test_repair_refuses_a_bad_operation():
     minute = 60 * 10**9
     table = pa.table({"ts": pa.array([0, minute], pa.timestamp("ns", tz="UTC")), "value": [1.0, 2.0]})
@@ -801,6 +835,10 @@ def test_repair_refuses_a_bad_operation():
         ({"method": "impute.previous_year", "years": 5}, "years"),
         ({"method": "impute.precedence", "steps": []}, "at least one step"),
         ({"method": "impute.precedence", "steps": [{"method": "mask"}]}, "not an imputing operation"),
+        ({"method": "impute.seasonal", "periods": 61}, "periods"),
+        ({"method": "impute.seasonal", "period_ns": minute}, "period_ns"),
+        ({"method": "impute.kalman", "max_gap_ns": 0}, "max_gap_ns"),
+        ({"method": "impute.kalman", "period_ns": -1}, "period_ns"),
         ({"method": "align.resample"}, "grid_ns"),
     ]:
         with pytest.raises(ValueError, match=message):
@@ -818,6 +856,11 @@ def test_repair_refuses_a_bad_operation():
         {"method": "impute.zero"},
         {"method": "impute.previous_year", "years": 2},
         {"method": "impute.precedence", "steps": [{"method": "impute.zero"}]},
+        {"method": "impute.precedence", "steps": [{"method": "impute.seasonal"}, {"method": "impute.kalman"}]},
+        {"method": "impute.seasonal"},
+        {"method": "impute.seasonal", "period_ns": 2 * minute, "periods": 60},
+        {"method": "impute.kalman"},
+        {"method": "impute.kalman", "period_ns": 1440 * minute, "periods": 2, "max_gap_ns": 5 * minute},
         {"method": "align.resample", "grid_ns": 15 * minute},
         {"method": "transform.affine", "scale": 2.0, "offset": 1.0},
     ]:

@@ -63,7 +63,7 @@ argument is `ValueError` with the core's message.
 | `series_id` | uuid | → `series.id`, cascade |
 | `version` | integer | ≥ 1; unique with `series_id`; allocated when proposed |
 | `status` | text | `proposed`, `computed`, `failed`, `approved`, `rejected` |
-| `method` | text | one of spec 034's seven |
+| `method` | text | one of spec 034's seven, spec 057's three or spec 061's two |
 | `params` | jsonb | the operation's parameters without `method` |
 | `window_start_ns`, `window_end_ns` | bigint | half-open, ns since the epoch |
 | `reason` | text | 1 to 2000 characters |
