@@ -6,6 +6,8 @@ import {
   STALE_TEXT,
   bodyOfCorrection,
   correctionErrors,
+  presetNameOf,
+  substitutionWords,
   countsSentence,
   decisionErrorText,
   durationText,
@@ -37,7 +39,7 @@ const form = (patch: Partial<CorrectionForm> = {}): CorrectionForm => ({ ...with
 const apiError = (status: number, detail: unknown) => new ApiError(status, typeof detail === "string" ? detail : "invalid", { detail });
 
 describe("corrections.model: operations", () => {
-  it("offers the nine operations in plain words", () => {
+  it("offers the eleven operations in plain words", () => {
     expect(OPERATIONS.map((o) => o.method)).toEqual([...METHODS]);
     expect(OPERATIONS.map((o) => o.label)).toEqual([
       "Mask (mark as bad)",
@@ -47,6 +49,8 @@ describe("corrections.model: operations", () => {
       "Fill gaps like the same time on other days",
       "Fill gaps with the series' rhythm",
       "Fill gaps with a smoothed level",
+      "Fill gaps with zero",
+      "Fill gaps from the same date in earlier years",
       "Resample to a grid",
       "Scale and shift",
     ]);
@@ -62,6 +66,8 @@ describe("corrections.model: operations", () => {
       "impute.like_day": ["days", "sameWeekday"],
       "impute.seasonal": ["period", "periods"],
       "impute.kalman": ["period", "periods", "maxGap"],
+      "impute.zero": [],
+      "impute.previous_year": ["years"],
       "align.resample": ["grid"],
       "transform.affine": ["scale", "offset"],
     });
@@ -292,6 +298,18 @@ describe("corrections.model: words and errors", () => {
     expect(correctionErrors(apiError(422, [{ loc: ["body", "surprise"], msg: "Extra inputs" }]))).toEqual({ fields: {}, other: "surprise: Extra inputs" });
   });
 
+  it("puts a preset's step error at the preset select, not on the hidden repair", () => {
+    const at = (detail: unknown) => correctionErrors(apiError(422, detail), { preset: true }).fields;
+    expect(at("impute.like_day needs the series' sampling interval")).toEqual({
+      preset: "impute.like_day needs the series' sampling interval",
+    });
+    expect(at("impute.like_day: days must be 1 to 60")).toHaveProperty("preset");
+    expect(at("reason must have 1 to 2000 characters")).toHaveProperty("reason");
+    expect(at("to must be later than from")).toHaveProperty("window");
+    expect(at([{ loc: ["body", "params"], msg: "Field required" }])).toHaveProperty("preset");
+    expect(at([{ loc: ["body", "preset"], msg: "Unknown preset" }])).toEqual({ preset: "Unknown preset" });
+  });
+
   it("says what other refusals mean", () => {
     expect(correctionErrors(null)).toEqual({ fields: {}, other: null });
     expect(correctionErrors(apiError(422, "finding_not_found")).other).toMatch(/no longer exists/);
@@ -320,6 +338,68 @@ describe("corrections.model: words and errors", () => {
       [1, null, null, null, 5, undefined, 7],
       [1, undefined, 3, 4, 5, 6, undefined],
     ]);
+  });
+});
+
+describe("corrections.model: estimation (spec 063)", () => {
+  const at = (detail: string) => correctionErrors(apiError(422, detail)).fields;
+  const WINDOW = { from: String(T0), to: String(T0 + 3 * H) };
+
+  it("sends impute.zero and impute.previous_year and says them in words", () => {
+    expect(paramsOf(form({ method: "impute.zero" }))).toEqual({});
+    expect(paramsOf(form({ method: "impute.previous_year" }))).toEqual({ years: 1 });
+    expect(paramsOf(form({ method: "impute.previous_year", years: " 3 " }))).toEqual({ years: 3 });
+    expect(operationWords("impute.zero", {})).toBe("Fill gaps with zero");
+    expect(operationWords("impute.previous_year", {})).toBe("Fill gaps from the same date in earlier years (1 year back)");
+    expect(operationWords("impute.previous_year", { years: 2 })).toBe("Fill gaps from the same date in earlier years (2 years back)");
+    for (const years of ["0", "5", "1.5", "many", ""]) {
+      expect(operationErrors(form({ method: "impute.previous_year", years })).years, years).toBe("Enter a whole number from 1 to 4.");
+    }
+    expect(operationErrors(form({ method: "impute.previous_year", years: "4" }))).toEqual({});
+    expect(operationErrors(form({ method: "impute.zero", years: "many" }))).toEqual({});
+  });
+
+  it("sends a preset instead of a method and checks only the window then", () => {
+    const preset = form({ preset: "aemo", method: "clamp", min: "low" });
+    expect(operationErrors(preset)).toEqual({});
+    expect(operationBody(preset)).toEqual({ preset: "aemo", ...WINDOW });
+    expect(proposalBody(preset)).toEqual({ preset: "aemo", ...WINDOW, reason: "modem down", finding_id: null });
+    expect(operationBody({ ...preset, to: "" })).toBeNull();
+    expect(operationBody({ ...preset, preset: "", method: "clamp", min: "low" })).toBeNull();
+    expect(operationBody(form({ method: "impute.linear" }))).toEqual({ method: "impute.linear", params: {}, ...WINDOW });
+  });
+
+  it("fills the form from a preset correction and previews it with its preset", () => {
+    const c = {
+      method: "impute.precedence",
+      params: { steps: [{ method: "impute.linear", max_gap_ns: String(2 * H) }] },
+      substitution: { preset: "aemo", codes: ["17"] },
+      window: { from: String(T0), to: String(T0 + H) },
+      reason: "AEMO substitution",
+      finding_id: "f1",
+    };
+    const again = formOfCorrection(c);
+    expect(again).toMatchObject({ preset: "aemo", reason: "AEMO substitution", findingId: "f1" });
+    expect(proposalBody(again)).toEqual({ preset: "aemo", from: c.window.from, to: c.window.to, reason: "AEMO substitution", finding_id: "f1" });
+    expect(bodyOfCorrection(c)).toEqual({ preset: "aemo", from: c.window.from, to: c.window.to });
+    // A precedence without a preset (a correction proposed by hand) is no form operation.
+    expect(bodyOfCorrection({ ...c, substitution: null })).toBeNull();
+    expect(formOfCorrection({ ...c, substitution: null })).toMatchObject({ preset: "" });
+  });
+
+  it("says a substitution and names its preset", () => {
+    const presets = [{ id: "aemo", name: "AEMO" }, { id: "ubp", name: "UBP" }];
+    expect(substitutionWords({ preset: "aemo", codes: ["17", "15"] }, presetNameOf("aemo", presets))).toBe("AEMO preset, codes 17, 15");
+    expect(substitutionWords({ preset: "aemo", codes: [] }, presetNameOf("aemo", presets))).toBe("AEMO preset");
+    expect(substitutionWords({ preset: "gone", codes: ["17"] }, presetNameOf("gone", presets))).toBe("gone preset, codes 17");
+    expect(substitutionWords({ preset: "aemo", codes: ["17"] })).toBe("aemo preset, codes 17");
+    expect(presetNameOf("aemo", [])).toBe("aemo");
+  });
+
+  it("puts a 422 that names the preset or the years at its field", () => {
+    expect(at("unknown preset; known presets: ubp, aemo")).toEqual({ preset: "unknown preset; known presets: ubp, aemo" });
+    expect(at("give a preset or a method, not both")).toEqual({ preset: "give a preset or a method, not both" });
+    expect(at("impute.previous_year: years must be 1 to 4")).toEqual({ years: "impute.previous_year: years must be 1 to 4" });
   });
 });
 
