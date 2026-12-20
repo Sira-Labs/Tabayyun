@@ -76,10 +76,12 @@ Algorithm, on the aligned grid of the three members (spec 008):
   wind-speed bin. The centre is the median power of the turbine's own data in the bin (as
   check 30 builds the curve); a bin with fewer than `min_bin` points has none and its points
   are not judged for the derate.
-- A point whose power sample the source marked `uncertain` or `estimated` counts as flagged
-  (ADR-0023): it gives no finding under either rule and ends a run (`cross::runs`), and it
-  stays in the bin centres and in the day's metrics. A point of the other rule, a warm point
-  and a gap (a bin without all three values) end a run as well.
+- A point whose power sample the source marked `estimated` counts as flagged (ADR-0023): it
+  is usable, so it stays on the grid, in the bin centres and in the day's metrics, but it
+  gives no finding under either rule and ends a run (`cross::runs`). A power sample of quality
+  `uncertain` or `bad` is not usable: alignment leaves its bin empty, so it is not on the
+  grid, not in a centre and not in the metrics, and is not judged at all. A point of the other
+  rule, a warm point and a gap (a bin without all three values) end a run as well.
 - Points of one rule that follow each other on the grid for at least `min_duration` give one
   finding on the power series. `icing_stop` takes the coldest point as its worst;
   `icing_derate` the one with the largest shortfall below its bin's centre.
@@ -141,9 +143,9 @@ and `defaults`. The core catalogue has 34 ids (26 series, 8 group).
 ## Out of scope (rest of S15-2, follow-ups in TASKS.md)
 
 - **IEC 61400-12-1 filter presets**: air-density normalisation of wind speed needs air
-  temperature and pressure together, sector exclusion needs a wind direction series, and a
-  status filter needs a status series in the group; none of those exist in a turbine group
-  yet.
+  pressure beside the temperature this spec adds, sector exclusion needs a wind direction
+  series, and a status filter needs a status series in the group; a turbine group has none of
+  those members yet.
 - **Event-log correlation**: matching an icing or stoppage episode against a turbine's event
   or status log needs a status member in the group.
 - **Implausible min/max/std**: the statistics rule of catalogue check 30 needs a signal's

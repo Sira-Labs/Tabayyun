@@ -13,10 +13,12 @@
 //!    wind-speed bin (the median power of the turbine's own data in that bin, as check 30
 //!    builds it) — ice on the blades before a stop, or a cold, degraded curve.
 //! 4. Points of one rule that follow each other on the grid for at least `min_duration`
-//!    (default 2h) give one finding on the power series. A point whose power sample the
-//!    source marked `uncertain` or `estimated` counts as flagged (ADR-0023): it gives no
-//!    finding and ends a run, and it stays in the bin centres and in the day's metrics.
-//!    A point of the other rule, a warm point and a bin without both values end a run.
+//!    (default 2h) give one finding on the power series. A point whose power sample is
+//!    `estimated` counts as flagged (ADR-0023): it stays on the grid, in the bin centres and
+//!    in the day's metrics, but gives no finding and ends a run. A power sample of quality
+//!    `uncertain` or `bad` is not usable: alignment leaves its bin empty and it is not
+//!    judged. A point of the other rule, a warm point and a bin without all three values end
+//!    a run.
 //!
 //! Power must be in a unit of power, wind speed in m/s and temperature in °C (nothing is
 //! converted); otherwise the check is skipped for the group, naming the member and its

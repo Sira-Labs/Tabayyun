@@ -728,12 +728,13 @@ irradiance a W/m² series measures.
   × rated power — wind to produce and a turbine standing still in freezing air. (b)
   `icing_derate`: a cold point whose power is at least `derate` below the centre of its
   wind-speed bin (the median power of the turbine's own data, as check 30 builds it); a bin
-  with fewer than `min_bin` points has no centre. A point whose power sample is not of
-  quality `good` counts as flagged (ADR-0023): it gives no finding and ends a run, and stays
-  in the centres and the day's metrics; so does a point of the other rule, a warm point or a
-  gap. Points of one rule that follow each other for at least `min_duration` (default 2h)
-  give one finding on the power series, with the coldest (`icing_stop`) or the most derated
-  point as its worst.
+  with fewer than `min_bin` points has no centre. A point whose power sample is marked
+  `estimated` counts as flagged (ADR-0023): it is on the grid and in the centres and the
+  day's metrics, but gives no finding and ends a run; a bin whose power is `uncertain` or
+  `bad` only has no usable value on the grid and is not judged at all. A point of the other
+  rule, a warm point and a gap end a run as well. Points of one rule that follow each other
+  for at least `min_duration` (default 2h) give one finding on the power series, with the
+  coldest (`icing_stop`) or the most derated point as its worst.
 - **Params:** `temp_max` 0, `zero_power` 0.01, `derate` 0.25, `bin_width` 0.5, `min_bin` 20,
   `min_duration` `2h`, `severity` medium; group params `rated_power`, `cut_in` (3), `cut_out`
   (25) as check 30.
