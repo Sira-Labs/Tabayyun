@@ -96,7 +96,9 @@ fn median(xs: &[f64]) -> f64 {
 /// the `min_days` days on each side, keep it when it reaches `min_change`, and search both
 /// halves.
 fn find_steps(days: &[DayPeak], lo: usize, hi: usize, min_days: usize, min_change: f64, out: &mut Vec<Step>) {
-    if hi < lo + 2 * min_days {
+    // Compared this way round, a huge `min_days` (up to `usize::MAX`) cannot overflow.
+    let n = hi.saturating_sub(lo);
+    if min_days == 0 || n < 2 || min_days > n / 2 {
         return;
     }
     let shares: Vec<f64> = days.iter().map(|d| d.share).collect();
@@ -380,6 +382,15 @@ mod tests {
             assert!(matches!(err, Error::InvalidParams { .. }) && err.to_string().contains(message), "{err}");
         }
         assert!(crate::Registry::build(ID, &serde_json::json!({"min_change": 2})).is_err());
+    }
+
+    #[test]
+    fn a_huge_min_days_gives_no_finding_and_no_overflow() {
+        let f = plant(&[0.9; 10]);
+        let out = run_with(serde_json::json!({"min_days": 9_223_372_036_854_775_808u64}), &f);
+        assert!(out.findings.is_empty());
+        let out = run_with(serde_json::json!({"min_days": 5}), &f);
+        assert!(out.findings.is_empty(), "2 × min_days days are not there");
     }
 
     #[test]

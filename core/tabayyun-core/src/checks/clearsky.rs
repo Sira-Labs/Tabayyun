@@ -282,8 +282,29 @@ impl Check for ClearSky {
             days.insert(day, (s, e));
             s = e;
         }
+        // A sample counts with the time to the next usable sample, at most the expected
+        // interval: a series finer than its declared cadence is not counted twice.
+        let mut next_usable: Vec<Option<i64>> = vec![None; f.len()];
+        let mut next: Option<i64> = None;
+        for i in (0..f.len()).rev() {
+            next_usable[i] = next;
+            if usable(i) {
+                next = Some(f.ts[i]);
+            }
+        }
+        // Every solar day between the first and the last with daylight positions has its
+        // coverage, also a day without a sample at all — unless the span is absurd (a frame
+        // of extreme timestamps), where only the days with data are visited.
+        let mut day_list: Vec<i64> = Vec::new();
+        if let (Some(&first), Some(&last)) = (days.keys().next(), days.keys().next_back()) {
+            if i128::from(last) - i128::from(first) <= 10_000 {
+                day_list.extend(first..=last);
+            } else {
+                day_list.extend(days.keys().copied());
+            }
+        }
         let mut flagged: Vec<DayFlag> = Vec::new();
-        for (&day, &(from, to)) in &days {
+        for day in day_list {
             let start = solar::solar_day_start(day, lon);
             let end = solar::solar_day_start(day.saturating_add(1), lon);
             // Expected daylight positions and the clear-sky insolation of the day.
@@ -302,6 +323,10 @@ impl Check for ClearSky {
             if expected == 0 {
                 continue;
             }
+            let Some(&(from, to)) = days.get(&day) else {
+                out.metrics.push(metric(ID, &f, "daylight_coverage", start, 0.0));
+                continue;
+            };
             let mut usable_daylight = 0usize;
             let mut measured_wh = 0.0f64;
             for k in from..to {
@@ -313,7 +338,8 @@ impl Check for ClearSky {
                     continue;
                 }
                 usable_daylight += 1;
-                measured_wh += f.values[k] * interval as f64 / NS_PER_HOUR as f64;
+                let spacing = next_usable[k].map_or(interval, |t| t.saturating_sub(f.ts[k]).max(0));
+                measured_wh += f.values[k] * spacing.min(interval) as f64 / NS_PER_HOUR as f64;
             }
             let coverage = (usable_daylight as f64 / expected as f64).min(1.0);
             out.metrics.push(metric(ID, &f, "daylight_coverage", start, coverage));
@@ -608,6 +634,46 @@ mod tests {
         assert!(out.findings.is_empty() && out.metrics.is_empty());
         let empty = SeriesFrame::with_default_quality(f.meta.clone(), vec![], vec![]).unwrap();
         assert_eq!(ClearSky::default().run(&empty, &ctx).unwrap(), CheckOutput::default());
+    }
+
+    #[test]
+    fn a_solar_day_without_samples_has_zero_coverage_and_is_not_judged() {
+        let f = site();
+        let target = solar::solar_day(T0 + PER_DAY as i64 * STEP, LON);
+        let keep: Vec<usize> = (0..N).filter(|&k| solar::solar_day(f.ts[k], LON) != target).collect();
+        let ts: Vec<i64> = keep.iter().map(|&k| f.ts[k]).collect();
+        let values: Vec<f64> = keep.iter().map(|&k| f.values[k]).collect();
+        let gapped = SeriesFrame::with_default_quality(f.meta.clone(), ts, values).unwrap();
+        let out = run(&gapped);
+        let start = solar::solar_day_start(target, LON);
+        let m = out
+            .metrics
+            .iter()
+            .find(|m| m.name == "daylight_coverage" && m.ts == start)
+            .expect("coverage of the missing day");
+        assert_eq!(m.value, 0.0);
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert_eq!(metric_values(&out, "insolation_ratio").len(), 2);
+    }
+
+    #[test]
+    fn samples_finer_than_the_declared_interval_are_not_counted_twice() {
+        // Thirty-minute samples under a declared hourly interval: each counts with its own
+        // spacing, so the daily ratio stays at 1 instead of doubling.
+        const HALF: i64 = 30 * NS_PER_MIN;
+        let n = 3 * 48;
+        let ts: Vec<i64> = (0..n as i64).map(|i| T0 + i * HALF).collect();
+        let values: Vec<f64> = ts.iter().map(|&t| sky(t, LAT, LON, 0.15).0).collect();
+        let mut meta = SeriesMeta::new("ghi");
+        meta.unit = Some("W/m2".into());
+        (meta.latitude, meta.longitude) = (Some(LAT), Some(LON));
+        meta.expected_interval_ns = Some(NS_PER_HOUR);
+        let f = SeriesFrame::with_default_quality(meta, ts, values).unwrap();
+        let out = run(&f);
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        let ratios = metric_values(&out, "insolation_ratio");
+        assert_eq!(ratios.len(), 3, "{ratios:?}");
+        assert!(ratios.iter().all(|r| (r - 1.0).abs() < 0.05), "{ratios:?}");
     }
 
     #[test]

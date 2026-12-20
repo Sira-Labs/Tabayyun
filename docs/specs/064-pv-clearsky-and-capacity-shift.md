@@ -52,20 +52,21 @@ Rules:
   `zenith_at_worst`, `latitude`, `longitude`.
 - `insolation_low`, `insolation_high`: on the solar days of the site (UTC days shifted by
   `longitude / 15` hours, as check 28 and 29), the measured insolation is the sum of usable
-  GHI samples with the sun above the horizon (zenith below 90°) times the expected interval,
-  in Wh/m²; the clear-sky insolation is the same sum of the Haurwitz model over the expected
-  interval grid of the day (positions of the expected interval from the start of the solar
-  day; those with the sun above the horizon). The coverage of the day is its usable daylight
-  samples over the expected daylight positions. A day is judged when its coverage is at least
-  `min_coverage` and its clear-sky insolation is above 0; a judged day whose ratio of measured
-  to clear-sky insolation is below `insolation_min` or above `insolation_max` is flagged.
+  GHI samples with the sun above the horizon (zenith below 90°) times their spacing — the
+  time to the next usable sample, at most the expected interval — in Wh/m²; the clear-sky
+  insolation is the same sum of the Haurwitz model over the expected interval grid of the
+  day (positions of the expected interval from the start of the solar day; those with the
+  sun above the horizon). The coverage of the day is its usable daylight samples over the
+  expected daylight positions. A day is judged when its coverage is at least `min_coverage`
+  and its clear-sky insolation is above 0; a judged day whose ratio of measured to
+  clear-sky insolation is below `insolation_min` or above `insolation_max` is flagged.
   Consecutive flagged solar days give one finding over those days: `rule` (`insolation_low`,
   `insolation_high`), `days`, `worst_ratio` (the smallest ratio for low, the largest for
   high), `worst_day` (start of the worst solar day), `worst_measured`, `worst_clearsky`
   (Wh/m² of the worst day), `limit`, `from`, `to`, `latitude`, `longitude`.
 
-Metrics per solar day: `daylight_coverage` (for every day with expected daylight positions)
-and `insolation_ratio` (for every judged day).
+Metrics per solar day: `daylight_coverage` (for every day with expected daylight positions,
+0 for a solar day without a sample) and `insolation_ratio` (for every judged day).
 
 Without an expected interval in the range 1 second to 60 minutes the check gives no output.
 

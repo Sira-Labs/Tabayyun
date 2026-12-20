@@ -712,13 +712,14 @@ irradiance a W/m² series measures.
   follow each other at the expected interval form an episode of at least `min_duration`, the
   worst (largest) ratio is the finding's. (b) `insolation_low`, `insolation_high`: on the
   solar days of the site (UTC days shifted by `longitude / 15` hours), the measured insolation
-  is the sum of usable samples with the sun above the horizon (zenith below 90°) times the
-  expected interval, in Wh/m²; the clear-sky insolation is the same sum of the model over the
-  expected interval grid of the day's daylight positions. Coverage is usable daylight samples
-  over expected daylight positions; a day is judged when coverage is at least `min_coverage`
-  and the clear-sky insolation is above 0. A judged day whose ratio is below `insolation_min`
-  or above `insolation_max` is flagged; consecutive flagged solar days of one rule give one
-  finding, with the worst day's numbers.
+  is the sum of usable samples with the sun above the horizon (zenith below 90°) times their
+  spacing — the time to the next usable sample, at most the expected interval — in Wh/m²; the
+  clear-sky insolation is the same sum of the model over the expected interval grid of the
+  day's daylight positions. Coverage is usable daylight samples over expected daylight
+  positions; a day is judged when coverage is at least `min_coverage` and the clear-sky
+  insolation is above 0. A judged day whose ratio is below `insolation_min` or above
+  `insolation_max` is flagged; consecutive flagged solar days of one rule give one finding,
+  with the worst day's numbers.
 - **Params:** `csi_max` 1.10, `zenith_max` 80, `min_duration` `30m`, `insolation_min` 0.4,
   `insolation_max` 1.25, `min_coverage` 0.8, `severity` high.
 - **Evidence:** for `clearsky_exceedance`: `rule`, `samples`, `worst_value`,
@@ -726,8 +727,8 @@ irradiance a W/m² series measures.
   `longitude`; for `insolation_low` / `insolation_high`: `rule`, `days`, `worst_ratio`,
   `worst_day`, `worst_measured`, `worst_clearsky`, `limit`, `from`, `to`, `latitude`,
   `longitude`.
-- **Metrics:** per solar day `daylight_coverage` (every day with expected daylight positions)
-  and `insolation_ratio` (judged days only).
+- **Metrics:** per solar day `daylight_coverage` (every day with expected daylight positions,
+  0 for a day without a sample) and `insolation_ratio` (judged days only).
 - **Limits:** the Haurwitz model needs the zenith only and has no turbidity term, so a hazy
   day at high sun can read below the model; `insolation_min` 0.4 and `csi_max` 1.1 are the
   pvanalytics defaults. Soiling, pyranometer drift vs a reference series and the sensitivity
