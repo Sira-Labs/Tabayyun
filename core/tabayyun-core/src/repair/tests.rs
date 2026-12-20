@@ -717,6 +717,7 @@ fn operations_read_from_json_and_name_their_method() {
         r#"[{"method": "mask"}, {"method": "clamp", "max": 5}, {"method": "dedupe"},
             {"method": "impute.linear"}, {"method": "impute.like_day"},
             {"method": "impute.seasonal"}, {"method": "impute.kalman"},
+            {"method": "impute.clear_sky"}, {"method": "impute.power_curve"},
             {"method": "impute.zero"}, {"method": "impute.previous_year"},
             {"method": "impute.precedence", "steps": [{"method": "impute.zero"}]},
             {"method": "align.resample", "grid_ns": 60}, {"method": "transform.affine", "offset": 2}]"#,
@@ -726,10 +727,10 @@ fn operations_read_from_json_and_name_their_method() {
     assert_eq!(ops[1], Op::Clamp { min: None, max: Some(5.0) });
     assert_eq!(ops[2], Op::Dedupe { keep: Keep::First });
     assert_eq!(ops[4], Op::ImputeLikeDay { days: 4, same_weekday: false });
-    assert_eq!(METHODS.len(), 12);
-    assert_eq!(ops[8], Op::ImputePreviousYear { years: 1 });
-    assert_eq!(ops[9], Op::ImputePrecedence { steps: vec![Op::ImputeZero {}] });
-    assert_eq!(ops[11], Op::TransformAffine { scale: 1.0, offset: 2.0 });
+    assert_eq!(METHODS.len(), 14);
+    assert_eq!(ops[10], Op::ImputePreviousYear { years: 1 });
+    assert_eq!(ops[11], Op::ImputePrecedence { steps: vec![Op::ImputeZero {}] });
+    assert_eq!(ops[13], Op::TransformAffine { scale: 1.0, offset: 2.0 });
     assert_eq!(serde_json::to_string(&ops[3]).unwrap(), r#"{"method":"impute.linear","max_gap_ns":null}"#);
     assert!(serde_json::from_str::<Op>(r#"{"method": "impute.arima"}"#).is_err());
     assert!(serde_json::from_str::<Op>(r#"{"method": "align.resample"}"#).is_err());
@@ -1204,4 +1205,5 @@ fn ranges_join_down_to_the_limit() {
     assert_eq!(out.lineage.ranges(&out.frame.ts, 0).len(), 1);
 }
 
+mod physics;
 mod seasonal_kalman;

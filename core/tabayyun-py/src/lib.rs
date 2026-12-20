@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use tabayyun_core::cache::{catch_panic, Cache, StoreConfig};
 use tabayyun_core::downsample::{gap_breaks, m4, m4_window, quality_runs, window_stats};
 use tabayyun_core::frame::modal_interval;
-use tabayyun_core::repair::{repair as apply_repair, Action, Op};
+use tabayyun_core::repair::{repair_with, Action, Context, Op};
 use tabayyun_core::residual::{residual as group_residual, residual_chart};
 use tabayyun_core::scatter::scatter as pair_scatter;
 use tabayyun_core::synth::{generate, inject, Rng, SynthSpec};
@@ -554,8 +554,12 @@ fn synth<'py>(
 /// with `method`, `unrepaired`, the counts `changed`, `added`, `removed`, `rows` (of the
 /// window after the repair), `ranges` (JSON: the touched timestamps as at most `max_ranges`
 /// runs) and `window`, the repaired rows inside the window as a `pyarrow.RecordBatch`.
+///
+/// `wind_speed` is the wind speed at the turbine for `impute.power_curve` (spec 066): a
+/// table with the columns of `data`, its metadata in `wind_speed_meta_json`. Its rows are
+/// sorted by time as well.
 #[pyfunction]
-#[pyo3(signature = (data, meta_json, start_ns, end_ns, op_json, ts_col="ts", value_col="value", quality_col=None, max_ranges=1000))]
+#[pyo3(signature = (data, meta_json, start_ns, end_ns, op_json, ts_col="ts", value_col="value", quality_col=None, max_ranges=1000, wind_speed=None, wind_speed_meta_json=None))]
 #[allow(clippy::too_many_arguments)]
 fn repair<'py>(
     py: Python<'py>,
@@ -568,12 +572,22 @@ fn repair<'py>(
     value_col: &str,
     quality_col: Option<&str>,
     max_ranges: usize,
+    wind_speed: Option<&Bound<'_, PyAny>>,
+    wind_speed_meta_json: Option<&str>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let op: Op = serde_json::from_str(op_json).map_err(err)?;
     let frame = frame_from_py(data, meta_json, ts_col, value_col, quality_col, None)?;
+    let wind_speed = wind_speed
+        .map(|table| {
+            let meta = wind_speed_meta_json.unwrap_or(r#"{"id": "wind_speed"}"#);
+            frame_from_py(table, meta, ts_col, value_col, quality_col, None)
+        })
+        .transpose()?;
     let (repaired, window, ranges) = py.detach(move || {
         let frame = sorted_by_time(frame)?;
-        let repaired = apply_repair(&frame, Window::new(start_ns, end_ns), &op).map_err(err)?;
+        let wind_speed = wind_speed.map(sorted_by_time).transpose()?;
+        let context = Context { wind_speed: wind_speed.as_ref() };
+        let repaired = repair_with(&frame, Window::new(start_ns, end_ns), &op, &context).map_err(err)?;
         let ts = &repaired.frame.ts;
         let (lo, hi) = (ts.partition_point(|&t| t < start_ns), ts.partition_point(|&t| t < end_ns));
         let window = SeriesFrame::new(
@@ -607,7 +621,8 @@ fn repair<'py>(
 }
 
 /// Raise `ValueError` when an operation is unknown or refuses its parameters for a series
-/// with this metadata (spec 035). The operation runs on three samples one interval apart.
+/// with this metadata (spec 035). The operation runs on three samples one interval apart,
+/// with a wind speed at each of them: whether a series has one is not what is asked here.
 #[pyfunction]
 fn validate_repair(meta_json: &str, op_json: &str) -> PyResult<()> {
     let op: Op = serde_json::from_str(op_json).map_err(err)?;
@@ -617,8 +632,12 @@ fn validate_repair(meta_json: &str, op_json: &str) -> PyResult<()> {
     // for an interval so long that the window's end would not be a timestamp any more.
     let n = (86_400_000_000_000 / step).clamp(3, 1440).min(i64::MAX / step);
     let ts: Vec<i64> = (0..n).map(|i| i * step).collect();
+    let wind_speed =
+        SeriesFrame::with_default_quality(SeriesMeta::new("wind_speed"), ts.clone(), vec![0.0; n as usize])
+            .map_err(err)?;
     let frame = SeriesFrame::with_default_quality(meta, ts, vec![0.0; n as usize]).map_err(err)?;
-    apply_repair(&frame, Window::new(0, n * step), &op).map(|_| ()).map_err(err)
+    let context = Context { wind_speed: Some(&wind_speed) };
+    repair_with(&frame, Window::new(0, n * step), &op, &context).map(|_| ()).map_err(err)
 }
 
 /// Parquet cache on local disk or S3 (spec 006). One instance per process is enough; it owns
