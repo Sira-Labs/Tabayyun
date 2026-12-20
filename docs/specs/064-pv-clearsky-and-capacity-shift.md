@@ -96,15 +96,19 @@ above 0 is not judged (an outage is no capacity shift).
 A step is searched by binary segmentation of the ordered judged days: at each cut the level
 of the `min_days` judged days before and of the `min_days` judged days after are compared.
 The level of a window is its nearest-rank 80 % upper quantile (rank `ceil(0.8 × n)`): clear
-days set a plant's ceiling and cloudy days only pull days below it. The cut with the largest
-relative change is kept when its absolute change is at least `min_change` (of the level
-before), the lower of the two levels holds on more than `min_days` of the `2 × min_days`
-judged days on its own side of the cut — the days after the cut when the series dropped,
-the days before it when it rose, clipped to the record (a cloudy spell of up to `min_days`
-days in a steady plant fills no more than `min_days` of them, so it is neither a step down
-nor one back up; a changed plateau longer than `min_days` days counts wherever it lies in
-the record), and ties go to the windows whose values sit closest to their levels; the
-halves on both sides are searched in turn.
+days set a plant's ceiling and cloudy days only pull days below it. A cut counts when the
+lower of the two levels holds on more than `min_days` of the `2 × min_days` judged days on
+its own side of the cut — the days after the cut when the series dropped, the days before it
+when it rose, clipped to the record (a cloudy spell of up to `min_days` days in a steady
+plant fills no more than `min_days` of them, so it is neither a step down nor one back up; a
+changed plateau longer than `min_days` days counts wherever it lies in the record). Among
+the cuts whose absolute relative change is within 10 % of the largest, the day of the step is
+the one with the fewest judged days on the wrong side of the midpoint of the two levels (for
+a drop: a left day at or below the midpoint, a right day above it; the opposite for a rise) —
+noise moves the quantile of a window, not the day the plateau changes. Equal cuts go to the
+windows whose values sit closest to their levels, then to the larger change; the cut is kept
+when its absolute change is at least `min_change` (of the level before) and the halves on
+both sides are searched in turn.
 Each step is one finding whose window runs from the start of the first judged day after the
 cut to the end of the segment the cut was found in. Evidence: `rule` (`capacity_shift`),
 `before`, `after` (level peak share), `change_pct` (relative change in percent, signed),

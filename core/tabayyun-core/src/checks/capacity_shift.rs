@@ -5,11 +5,13 @@
 //! of a power series by a factor that stays. On the solar days of the site (UTC days without
 //! a location) each day's peak over `ac_capacity` is its peak share. Cuts between the judged
 //! days are tried with `min_days` days on each side; the level of a window is its 80 % upper
-//! quantile (clear days set the ceiling, clouds only pull days below it), the cut whose
-//! levels differ most is kept when the relative change is at least `min_change` and the
-//! lower of the two levels holds on more than `min_days` of the `2 × min_days` judged days on
-//! its side of the cut (a cloudy spell of a few days in a steady plant is no step down and
-//! back up); the two halves are searched in turn (binary segmentation).
+//! quantile (clear days set the ceiling, clouds only pull days below it). A cut counts when
+//! the lower of the two levels holds on more than `min_days` of the `2 × min_days` judged days
+//! on its side of the cut (a cloudy spell of a few days in a steady plant is no step down and
+//! back up). Among the cuts whose change is within `LOCALISE_TOLERANCE` of the largest, the
+//! one with the fewest days on the wrong side of the midpoint is the day of the step (noise
+//! moves the quantile of a window, not the day the plateau changes); the two halves are
+//! searched in turn (binary segmentation).
 
 use super::pv_clipping::{is_power_unit, NOT_POWER};
 use super::{metric, Check, CheckContext, CheckOutput};
@@ -109,9 +111,30 @@ fn lower_level_holds(shares: &[f64], cut: usize, mid: f64, dropping: bool, min_d
     days.iter().filter(|&&x| x <= mid).count() > min_days
 }
 
+/// Days of the two windows on the wrong side of the midpoint: for a drop, a left day at or
+/// below the midpoint and a right day above it; the opposite for a rise. A cut on the true day
+/// of a step puts no judged day on the wrong side, while a cut shifted into the plateau puts
+/// days there — which localises the step on noisy plateaus where the quantiles of several cuts
+/// differ only by noise.
+fn wrong_side(left: &[f64], right: &[f64], mid: f64, dropping: bool) -> usize {
+    if dropping {
+        left.iter().filter(|&&x| x <= mid).count() + right.iter().filter(|&&x| x > mid).count()
+    } else {
+        left.iter().filter(|&&x| x > mid).count() + right.iter().filter(|&&x| x <= mid).count()
+    }
+}
+
+/// Relative width below the largest change within which a cut is still a candidate for the day
+/// of the step: noise moves the 80 % quantile of a `min_days` window by a few percent of the
+/// change, while a cut half a plateau away is a different change.
+const LOCALISE_TOLERANCE: f64 = 0.10;
+
 /// Binary segmentation: find the cut with the largest relative change between the levels
 /// (`level`) of the `min_days` days on each side, keep it when it reaches `min_change` and
-/// the lower level holds (`lower_level_holds`), and search both halves.
+/// the lower level holds (`lower_level_holds`), and search both halves. Among the cuts whose
+/// change is within `LOCALISE_TOLERANCE` of the largest, the one with the fewest days on the
+/// wrong side of the midpoint is the day of the step; equal cuts are decided by the cost of
+/// their windows and then by the change itself.
 fn find_steps(shares: &[f64], lo: usize, hi: usize, min_days: usize, min_change: f64, out: &mut Vec<Step>) {
     // Compared this way round, a huge `min_days` (up to `usize::MAX`) cannot overflow.
     let n = hi.saturating_sub(lo);
@@ -119,7 +142,8 @@ fn find_steps(shares: &[f64], lo: usize, hi: usize, min_days: usize, min_change:
         return;
     }
     let deviation = |slice: &[f64], m: f64| slice.iter().map(|x| (x - m).abs()).sum::<f64>();
-    let mut best: Option<(usize, f64, f64, f64, f64)> = None;
+    // (cut, before, after, change, wrong-side days, cost)
+    let mut candidates: Vec<(usize, f64, f64, f64, usize, f64)> = Vec::new();
     for k in (lo + min_days)..=(hi - min_days) {
         let (left, right) = (&shares[k - min_days..k], &shares[k..k + min_days]);
         let before = level(left);
@@ -137,22 +161,18 @@ fn find_steps(shares: &[f64], lo: usize, hi: usize, min_days: usize, min_change:
         // Among cuts with the same change the one whose windows sit closest to their levels
         // is the day of the step: a step at day 10 is not at day 7 with a mixed window.
         let cost = deviation(left, before) + deviation(right, after);
-        let better = match best {
-            None => true,
-            Some((_, _, _, bchange, bcost)) => {
-                let bmag = bchange.abs();
-                if (change.abs() - bmag).abs() > 1e-9 {
-                    change.abs() > bmag
-                } else {
-                    cost < bcost - 1e-12
-                }
-            }
-        };
-        if better {
-            best = Some((k, before, after, change, cost));
-        }
+        let wrong = wrong_side(left, right, mid, change < 0.0);
+        candidates.push((k, before, after, change, wrong, cost));
     }
-    let Some((k, before, after, change, _)) = best else { return };
+    if candidates.is_empty() {
+        return;
+    }
+    let largest = candidates.iter().map(|c| c.3.abs()).fold(0.0_f64, f64::max);
+    let floor = largest * (1.0 - LOCALISE_TOLERANCE) - 1e-12;
+    let best = candidates.into_iter().filter(|c| c.3.abs() >= floor).min_by(|a, b| {
+        a.4.cmp(&b.4).then_with(|| a.5.total_cmp(&b.5)).then_with(|| b.3.abs().total_cmp(&a.3.abs()))
+    });
+    let Some((k, before, after, change, _, _)) = best else { return };
     if change.abs() + 1e-12 < min_change {
         return;
     }
@@ -373,6 +393,33 @@ mod tests {
         let out = run(&plant(&end));
         assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
         assert_eq!(out.findings[0].evidence["day_of_change"], day_start(14));
+    }
+
+    #[test]
+    fn noisy_plateaus_find_the_exact_day_of_change_both_ways() {
+        // 0.1 % noise on every day: the 80 % quantile varies from cut to cut, so the cut whose
+        // change is largest is not the day of the step; the cut with the fewest days on the
+        // wrong side of the midpoint is.
+        let mut state = 0x2f6e_2b1du64;
+        let mut noise = || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let u = ((state >> 33) as f64) / ((1u64 << 31) as f64);
+            (u - 0.5) * 0.002 // +-0.001
+        };
+        for &(before, after) in &[(0.9, 0.6), (0.6, 0.9)] {
+            for _ in 0..200 {
+                let mut shares: Vec<f64> = Vec::with_capacity(40);
+                for _ in 0..20 {
+                    shares.push(before + noise());
+                }
+                for _ in 0..20 {
+                    shares.push(after + noise());
+                }
+                let out = run(&plant(&shares));
+                assert_eq!(out.findings.len(), 1, "{shares:?}: {:?}", out.findings);
+                assert_eq!(out.findings[0].evidence["day_of_change"], day_start(20), "{shares:?}");
+            }
+        }
     }
 
     #[test]

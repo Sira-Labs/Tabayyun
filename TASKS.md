@@ -916,10 +916,22 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         expected interval (1 s to 60 min); a day without expected daylight positions (polar
         night) has no metric, an edge day that is night only has `daylight_coverage` 0.
       - Check 32 ignores days whose peak is 0 (an outage is no capacity shift), takes the
-        median of `min_days` days on each side of a cut, and among cuts with the same change
-        takes the one whose windows sit closest to their medians (a step at day 10 is not at
-        day 7 with a mixed window). A second step within `min_days` of the first is not
-        reported.
+        nearest-rank 80 % upper quantile of `min_days` days on each side of a cut, and among
+        the cuts whose change is within 10 % of the largest takes the one with the fewest
+        judged days on the wrong side of the midpoint (for a drop: left a day at or below the
+        midpoint, right one above; the opposite for a rise), then the windows closest to their
+        levels (a step at day 10 is not at day 7 with a mixed window). A second step within
+        `min_days` of the first is not reported.
+      - Review of #176 round 2 (Hermes: Fable 1 blocking, GLM 0): on a noisy plateau (±0.1 %
+        a day) the cut with the largest quantile change landed on the wrong day in 198 of 400
+        series because noise moves the 80 % quantile of a window; the day of the step is now
+        the cut with the fewest days on the wrong side of the midpoint among those within
+        10 % of the largest change (`noisy_plateaus_find_the_exact_day_of_change_both_ways`,
+        400 of 400 exact). Open should-fix: the persistence rule counts days below the
+        midpoint rather than clear days, so a steady plant with ordinary weather can give
+        false steps (the PVDAQ measurement is still open); the clear-sky check still
+        integrates the full day grid for a day with a single sample; the window of an earlier
+        step runs to the end of its segment.
       - Open: the rest of S15-1 (soiling and pyranometer drift vs a reference irradiance
         series, PR sensitivity to gaps) needs a reference beside the plant's own and
         becomes a second spec; seed scenarios in `deploy/examples/seed.py`; no PVDAQ

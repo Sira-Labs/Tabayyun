@@ -17,7 +17,9 @@ All notable changes to this project are documented here. The format follows
   segmentation over the judged solar days, the 80 % upper quantile of `min_days` days each
   side, a step whose lower level holds on more than `min_days` of the `2 × min_days` days on
   its side of the cut, so a cloudy spell of a few days is no step while a longer plateau
-  counts wherever it lies, at least 10 % change); its days are solar
+  counts wherever it lies, at least 10 % change; among the cuts within 10 % of the largest
+  change the day of the step is the one with the fewest judged days on the wrong side of
+  the midpoint, so noise on the plateaus does not move it); its days are solar
   days with a location and UTC days without one. Neither needs a migration; the catalogue
   has 34 ids.
 - **Estimation presets and substitution codes in the corrections form (spec 063):** the
