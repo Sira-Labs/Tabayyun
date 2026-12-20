@@ -10,7 +10,10 @@
 //! not lower the level of a lasting change. A cut counts when the lower of the two levels
 //! lasts: the old level is no longer reached, so the 90 % upper quantile of the `2 × min_days`
 //! judged days on its side of the cut stays at or below the midpoint of the two levels (at
-//! most one of fourteen days may still reach above it). Scattered cloudy days pull single days
+//! most one of fourteen days may still reach above it) — and that side must hold the full
+//! `2 × min_days` judged days inside the segment, so a cloudy week at the end of the record,
+//! or a short changed plateau at its start or end, is no lasting shift: a step is confirmed
+//! once its new level has lasted the fortnight. Scattered cloudy days pull single days
 //! down without lowering the ceiling of a steady plant, so ordinary weather gives no step
 //! down and back up. Among the cuts whose change is within `LOCALISE_TOLERANCE` of the
 //! largest, the one with the fewest days on the wrong side of the midpoint in its two
@@ -111,12 +114,14 @@ const LEVEL_QUANTILE: f64 = 0.8;
 const HOLD_QUANTILE: f64 = 0.9;
 
 /// Whether the lower of two levels lasts: the `2 × min_days` judged days on its own side of
-/// the cut — the days after the cut when the series dropped, the days before it when it rose,
-/// clipped to the segment — must no longer reach above the midpoint, their 90 % upper
-/// quantile at or below it. A capacity ceiling that moved is not reached any more: clear days
-/// would sit above the midpoint, so scattered cloudy days alone, which pull single days down
-/// and leave the ceiling of the neighbourhood up, are no step. A changed plateau of about
-/// `2 × min_days` days or more counts wherever it lies in the record.
+/// the cut — the days after the cut when the series dropped, the days before it when it rose
+/// — must no longer reach above the midpoint, their 90 % upper quantile at or below it, and
+/// that side must hold its full `2 × min_days` judged days inside the segment. A short
+/// clipped side (a cloudy week at the end of the record, a changed plateau shorter than the
+/// fortnight at its start or end) is no lasting shift: the quantile of seven days is their
+/// maximum, which a cloudy week meets trivially. A capacity ceiling that moved is not reached
+/// any more: clear days would sit above the midpoint, so scattered cloudy days alone, which
+/// pull single days down and leave the ceiling of the neighbourhood up, are no step.
 fn lower_level_holds(
     shares: &[f64],
     lo: usize,
@@ -128,11 +133,19 @@ fn lower_level_holds(
 ) -> bool {
     let span = min_days.saturating_mul(2);
     let days = if dropping {
-        &shares[cut..hi.min(cut.saturating_add(span))]
+        let end = hi.min(cut.saturating_add(span));
+        if end.saturating_sub(cut) < span {
+            return false;
+        }
+        &shares[cut..end]
     } else {
-        &shares[lo.max(cut.saturating_sub(span))..cut]
+        let start = lo.max(cut.saturating_sub(span));
+        if cut.saturating_sub(start) < span {
+            return false;
+        }
+        &shares[start..cut]
     };
-    !days.is_empty() && quantile(days, HOLD_QUANTILE) <= mid
+    quantile(days, HOLD_QUANTILE) <= mid
 }
 
 /// Days on the wrong side of the midpoint in the two `2 × min_days` neighbourhoods of the
@@ -379,7 +392,7 @@ mod tests {
     #[test]
     fn a_step_down_gives_one_finding_at_that_day() {
         let mut shares = vec![0.9; 10];
-        shares.extend(vec![0.6; 11]);
+        shares.extend(vec![0.6; 14]);
         let out = run(&plant(&shares));
         assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
         let x = &out.findings[0];
@@ -394,8 +407,8 @@ mod tests {
         assert!((ev["capacity_before"].as_f64().unwrap() - 90.0).abs() < 1e-9);
         assert!((ev["capacity_after"].as_f64().unwrap() - 60.0).abs() < 1e-9);
         assert_eq!(ev["day_of_change"], day_start(10));
-        assert_eq!((x.window.start, x.window.end), (day_start(10), day_start(21)));
-        assert_eq!((ev["from"].as_i64(), ev["to"].as_i64()), (Some(day_start(10)), Some(day_start(21))));
+        assert_eq!((x.window.start, x.window.end), (day_start(10), day_start(24)));
+        assert_eq!((ev["from"].as_i64(), ev["to"].as_i64()), (Some(day_start(10)), Some(day_start(24))));
         assert_eq!((ev["days_before"].as_u64(), ev["days_after"].as_u64()), (Some(7), Some(7)));
         assert!(
             x.summary.contains("fell from 90 % to 60 %") && x.summary.contains("100 kW"),
@@ -421,13 +434,13 @@ mod tests {
         assert!(b.summary.contains("rose from 60 % to 90 %"), "{}", b.summary);
         // A small change is not reported.
         let mut small = vec![0.9; 10];
-        small.extend(vec![0.85; 10]);
+        small.extend(vec![0.85; 14]);
         assert!(run(&plant(&small)).findings.is_empty());
         assert!(run_with(serde_json::json!({"min_change": 0.02}), &plant(&small)).findings.len() == 1);
     }
 
     #[test]
-    fn a_plateau_of_two_min_days_gives_both_steps_wherever_it_lies() {
+    fn a_plateau_of_two_min_days_gives_both_steps_between_steady_stretches() {
         // Long steady stretches on both sides of a changed plateau of two weeks: the
         // persistence is judged in a bounded neighbourhood of the cut, not over the whole
         // remaining record.
@@ -453,6 +466,41 @@ mod tests {
         short.extend(vec![0.6; 10]);
         short.extend(vec![0.9; 14]);
         assert!(run(&plant(&short)).findings.is_empty());
+    }
+
+    #[test]
+    fn a_cloudy_week_at_the_edge_of_the_record_and_a_short_plateau_there_are_no_step() {
+        // The lower side must hold the full `2 × min_days` judged days inside the segment:
+        // the quantile of a clipped seven-day side is its maximum, which one overcast week
+        // meets trivially.
+        let mut end_spell = vec![0.9; 30];
+        end_spell.extend(vec![0.45; 7]);
+        assert!(run(&plant(&end_spell)).findings.is_empty());
+        // The mirror at the start of the record: the old level lasted eight days only.
+        let mut start_spell = vec![0.45; 8];
+        start_spell.extend(vec![0.9; 30]);
+        assert!(run(&plant(&start_spell)).findings.is_empty());
+        // A changed plateau shorter than the fortnight at the end gives no step; a level
+        // lasting the fortnight gives one at its first day.
+        for n in [8usize, 10, 12] {
+            let mut short = vec![0.9; 30];
+            short.extend(vec![0.6; n]);
+            let out = run(&plant(&short));
+            assert!(out.findings.is_empty(), "days={n}: {:?}", out.findings);
+        }
+        let mut lasting = vec![0.9; 30];
+        lasting.extend(vec![0.6; 14]);
+        let out = run(&plant(&lasting));
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].evidence["day_of_change"], day_start(30));
+        assert!((out.findings[0].evidence["change_pct"].as_f64().unwrap() + 100.0 / 3.0).abs() < 1e-6);
+        // Thirteen low days at the end: the fortnight after cut 29 holds the one day above the
+        // midpoint that the 90 % quantile tolerates, so the step is reported one day early.
+        let mut thirteen = vec![0.9; 30];
+        thirteen.extend(vec![0.6; 13]);
+        let out = run(&plant(&thirteen));
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].evidence["day_of_change"], day_start(29));
     }
 
     #[test]
@@ -753,11 +801,13 @@ mod tests {
         let mut one_clear = six_low;
         one_clear[6] = 0.9;
         assert!(!lower_level_holds(&one_clear, 0, 12, 4, 0.675, true, 3));
-        // The side is clipped to the segment and to the record: a drop near the end counts
-        // its remaining days.
+        // The side is clipped to the segment, so it must hold the full `2 × min_days` judged
+        // days there: a cloudy week at the end of the record is no lasting shift.
         let end = [0.9, 0.9, 0.9, 0.6, 0.6, 0.6, 0.6];
-        assert!(lower_level_holds(&end, 0, 7, 3, 0.75, true, 3));
-        assert!(lower_level_holds(&end, 0, 6, 3, 0.75, true, 3));
+        assert!(!lower_level_holds(&end, 0, 7, 3, 0.75, true, 3));
+        assert!(!lower_level_holds(&end, 0, 6, 3, 0.75, true, 3));
+        let full = [0.9, 0.9, 0.9, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6];
+        assert!(lower_level_holds(&full, 0, 9, 3, 0.75, true, 3));
         // Fourteen days tolerate one day that still reaches above the midpoint (at most one
         // of fourteen, `ceil(0.9 × 14) = 13`); two are too many.
         let mut fortnight = vec![0.45; 20];

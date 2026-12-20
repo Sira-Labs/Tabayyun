@@ -11,9 +11,10 @@
 //!   is an interval average — labelled at its start or at its end, as SCADA and NSRDB records
 //!   are — is not above the model for the sun's movement within the interval.
 //! - `insolation_low` / `insolation_high`: on a solar day of the site the measured
-//!   insolation (sum of usable daylight samples times the expected interval) over the
-//!   clear-sky insolation (sum of the model over the expected interval grid positions that
-//!   hold a usable daylight sample) lies outside [`insolation_min`, `insolation_max`]
+//!   insolation (sum of usable daylight samples, each weighted by the time to the next usable
+//!   sample capped at the expected interval) over the clear-sky insolation (sum of the model
+//!   over the expected interval grid positions that hold a usable daylight sample) lies
+//!   outside [`insolation_min`, `insolation_max`]
 //!   (pvanalytics' `daily_insolation_limits`). A day is judged only when at least
 //!   `min_coverage` of its expected daylight samples are there.
 

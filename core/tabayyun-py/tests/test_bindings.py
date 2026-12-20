@@ -950,7 +950,7 @@ def test_spec_064_clearsky_and_capacity_shift_runs():
     assert coverage == [1.0, 1.0] and all(abs(r - 1.0) < 0.05 for r in ratios), (coverage, ratios)
 
     ts, power = _daily_curve(t0, 10, 840, 90.0)
-    ts2, power2 = _daily_curve(t0 + 10 * day, 11, 840, 60.0)
+    ts2, power2 = _daily_curve(t0 + 10 * day, 14, 840, 60.0)
     table = _ns_table([*ts, *ts2], [*power, *power2])
     meta = {"id": "pv", "unit": "kW", "ac_capacity": 100.0}
     report = tc.run_checks(table, meta, configs=[{"id": "energy.pv.capacity_shift"}])
@@ -961,7 +961,7 @@ def test_spec_064_clearsky_and_capacity_shift_runs():
     assert ev["before"] == pytest.approx(0.9) and ev["after"] == pytest.approx(0.6)
     assert ev["change_pct"] == pytest.approx(-100.0 / 3.0)
     assert ev["day_of_change"] == t0 + 10 * day
-    assert (finding["window"]["start"], finding["window"]["end"]) == (t0 + 10 * day, t0 + 21 * day)
+    assert (finding["window"]["start"], finding["window"]["end"]) == (t0 + 10 * day, t0 + 24 * day)
     assert "fell from 90 % to 60 %" in finding["summary"]
 
     with pytest.raises(ValueError, match="invalid parameters for energy.pv.capacity_shift"):

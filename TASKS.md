@@ -981,6 +981,17 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         stretch right after a cut can leave the right segment with the level of its clouds
         and read a spurious rise (1 of 500 series at 30 % cloudy days); the day of a rise
         whose new plateau starts with a cloudy week lands at the end of that week.
+      - Review of #176 round 5 (Hermes: DeepSeek 1 blocking, GLM 0): a cloudy week at the end of
+        a record was reported as a lasting capacity shift — the lower side of the cut was
+        clipped to as few as `min_days` days there and the 90 % quantile of seven days is their
+        maximum (`[0.9; 30] ++ [0.45; 7]` gave one finding of −50 %). The lower side must now
+        hold the full `2 × min_days` judged days inside the segment: a cloudy week at the
+        record's edge, an eight-day low stretch at its start and a changed plateau of eight,
+        ten or twelve days at its end give no finding; fourteen days give one at the first day
+        and thirteen one a day early (the one day above the midpoint the quantile tolerates)
+        (`a_cloudy_week_at_the_edge_of_the_record_and_a_short_plateau_there_are_no_step`).
+        `tabayyun detect` now names the two new checks' reasons as `docs/detection-benchmark.md`
+        does, and the clear-sky module doc describes the measured insolation as the code sums it.
       - Open: the rest of S15-1 (soiling and pyranometer drift vs a reference irradiance
         series, PR sensitivity to gaps) needs a reference beside the plant's own and
         becomes a second spec; seed scenarios in `deploy/examples/seed.py`; no PVDAQ

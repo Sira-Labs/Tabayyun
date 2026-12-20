@@ -109,12 +109,16 @@ cloudy day that happens to sit above the new level — does not lower the level 
 change. A cut counts when the lower of the two levels lasts: the old ceiling is no longer
 reached, so the nearest-rank 90 % upper quantile (rank `ceil(0.9 × n)`) of the `2 × min_days`
 judged days on its own side of the cut — the days after the cut when the series dropped, the
-days before it when it rose, clipped to the segment — lies at or below the midpoint of the
-two levels (at most one of fourteen days may still reach above it). Scattered cloudy days
-pull single days down and leave the ceiling of the fortnight up, so ordinary cloudy weather
-in a steady plant is neither a step down nor one back up; a changed plateau of two `min_days`
-weeks or more counts wherever it lies in the record. A cut whose absolute change is below
-`min_change` is no candidate (as the level before, `before`). Among
+days before it when it rose — lies at or below the midpoint of the two levels (at most one of
+fourteen days may still reach above it), and that side holds the full `2 × min_days` judged
+days inside the segment. A cut whose lower side is clipped shorter is no step, so a cloudy
+week at the end of the record, or a changed plateau shorter than the fortnight at its start
+or end, gives no finding: a step appears once its new level has lasted the fortnight.
+Scattered cloudy days pull single days down and leave the ceiling of the fortnight up, so
+ordinary cloudy weather in a steady plant is neither a step down nor one back up; a changed
+plateau of two `min_days` weeks or more counts between steady stretches of at least
+`2 × min_days` days. A cut whose absolute change is below `min_change` is no candidate (as
+the level before, `before`). Among
 the cuts whose absolute relative change is within 2 % of the largest, the day of the step is
 the one with the fewest judged days on the wrong side of the midpoint counted in its two
 `2 × min_days` neighbourhoods (for a drop: a left day at or below the midpoint, a right day
@@ -161,9 +165,10 @@ Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `buil
    segment). A cut whose level before is 0 or below is not a step, and a cut whose absolute
    change is below `min_change` is no candidate; the lower level lasts when the nearest-rank
    90 % upper quantile (rank `ceil(0.9 × n)`) of the `2 × min_days` judged days on its side
-   of the cut (after it for a drop, before it for a rise, clipped to the segment) lies at or
-   below the midpoint of the two levels — at most one of fourteen days may still reach above
-   it. Among the candidates within 2 % of the largest change the one with the fewest days on
+   of the cut (after it for a drop, before it for a rise) lies at or below the midpoint of
+   the two levels — at most one of fourteen days may still reach above it — and that side
+   holds the full `2 × min_days` judged days inside the segment (a clipped lower side is no
+   step). Among the candidates within 2 % of the largest change the one with the fewest days on
    the wrong side of the midpoint is the step.
 6. Both checks put `ctx.window.overlap_fraction` into `score_impact` and use the normalized
    frame (sorted, duplicates removed, NaN kept).
@@ -199,6 +204,11 @@ Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `buil
       none; fewer than `2 × min_days` days give no
       finding but `peak_share` metrics; a kW series and a series without `ac_capacity` are
       skipped or missing.
+- [x] A cloudy week at the end of the record gives no finding, and the mirror at its start
+      (eight low days before a steady stretch) none either; a plateau of eight, ten or twelve
+      days at the end gives no finding while fourteen days give one, and thirteen give one a
+      day early (the fortnight after the day before its first low day holds the one day above
+      the midpoint the 90 % quantile tolerates).
 - [x] Scattered cloudy days: a steady plant at 90 % of capacity over 90 days gives no step in
       50 seeded series each at 20 % and 30 % cloudy days (the old counting rule took 54 of
       500 series at 30 %); a 0.9 → 0.6 step at day 30 of 60 with 20 % cloudy days gives one

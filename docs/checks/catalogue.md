@@ -767,7 +767,10 @@ irradiance a W/m² series measures.
   nearest-rank 90 % upper quantile of the `2 × min_days` judged days on its side of the cut
   (after it for a drop, before it for a rise) lies at or below the midpoint of the two
   levels, so at most one of fourteen days still reaches above it — scattered cloudy days
-  pull single days down and leave the ceiling of the fortnight up, so they are no step. A cut
+  pull single days down and leave the ceiling of the fortnight up, so they are no step. That
+  side must hold the full `2 × min_days` judged days inside the segment: a cloudy week at
+  the end of the record (or a short changed plateau at its start or end) is no step, the
+  step appears once the new level has lasted the fortnight. A cut
   whose absolute change is below `min_change` is no candidate. Among the candidate cuts
   whose absolute relative change is within 2 % of the largest, the one with the fewest judged
   days on the wrong side of the midpoint in its two `2 × min_days` neighbourhoods is the day
@@ -782,6 +785,10 @@ irradiance a W/m² series measures.
 - **Metrics:** per day with data `peak_share`.
 - **Limits:** a changed plateau of fewer than about `2 × min_days` days is not told from a
   cloudy spell (a ten-day plateau gives no step; fourteen days give both steps), and a
+  plateau shorter than the fortnight at the start or the end of the record gives no step at
+  all (a cloudy week at the record's edge is no lasting shift; the last step appears once
+  its new level has lasted fourteen days — thirteen days at the end report one a day early),
+  and a
   second step within `min_days` of the first is not reported; a lasting drop from clouds of
   several dull weeks can still look like a step; a heavy cloudy stretch right after a cut
   can leave the right segment with the level of its clouds and read a spurious rise (1 of
