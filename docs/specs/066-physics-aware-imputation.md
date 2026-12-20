@@ -140,27 +140,27 @@ Both need the series' sampling interval. "Usable", "hole" and "missing timestamp
 
 ## Acceptance criteria
 
-- [ ] On a synthetic PV plant (15 minutes, 30 days, a tilted-looking daily shape, a cloud
+- [x] On a synthetic PV plant (15 minutes, 30 days, a tilted-looking daily shape, a cloud
       factor per day, noise), `impute.clear_sky` fills a withheld three hours around noon on
       a cloudy day so that the day's energy is within 10 % of the truth, and
       `impute.like_day` on the same gap is worse (the test asserts the order).
-- [ ] A whole withheld day in a stretch of days of like weather comes back within 10 % of
+- [x] A whole withheld day in a stretch of days of like weather comes back within 10 % of
       its energy; night samples are 0; nothing is above the capacity.
-- [ ] On a synthetic turbine (10 minutes, 60 days, a cubic curve to rated power, cut-in and
+- [x] On a synthetic turbine (10 minutes, 60 days, a cubic curve to rated power, cut-in and
       cut-out, noise, some stopped hours), `impute.power_curve` fills a withheld day within
       10 % of its energy; a timestamp without wind speed stays unrepaired and is counted.
-- [ ] Both keep the property tests of the imputers (spec 034, 061), with a wind-speed frame
+- [x] Both keep the property tests of the imputers (spec 034, 061), with a wind-speed frame
       in the generator's context for power_curve.
-- [ ] Every error of behaviour 11 is refused with a reason that names what is missing.
-- [ ] `METHODS` lists fourteen; both are steps of a precedence; the binding runs both from
+- [x] Every error of behaviour 11 is refused with a reason that names what is missing.
+- [x] `METHODS` lists fourteen; both are steps of a precedence; the binding runs both from
       JSON, power_curve with a wind-speed table.
-- [ ] The corrections API previews and applies both; a series outside a turbine group gets
+- [x] The corrections API previews and applies both; a series outside a turbine group gets
       the 422 of behaviour 14; the stored parameters name the wind-speed series; another
       tenant's or workspace's group is never used (a test).
-- [ ] The web form creates both and shows a stored one.
-- [ ] `docs/checks/catalogue.md` (repair table), `CHANGELOG.md` and spec 034's out-of-scope
+- [x] The web form creates both and shows a stored one.
+- [x] `docs/checks/catalogue.md` (repair table), `CHANGELOG.md` and spec 034's out-of-scope
       list say that the two exist.
-- [ ] `make lint` and `make test` pass.
+- [x] `make lint` and `make test` pass.
 
 ## Test cases
 
