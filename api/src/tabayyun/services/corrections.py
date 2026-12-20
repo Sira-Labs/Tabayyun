@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import CORRECTION_STATUSES, CorrectedRange, Correction, Finding, Series, User
 from tabayyun.jobs.names import APPLY_REPAIR_TASK, RUNS_QUEUE
-from tabayyun.services import estimation, series_chart
+from tabayyun.services import estimation, series_chart, turbine_wind
 from tabayyun.services import series as series_service
 from tabayyun.services.cache import LAYER_COLUMNS, RAW_LAYER, CacheError, RunCache, corrected_layer
 from tabayyun.services.runs import DEFER_JOB_SQL
@@ -53,6 +53,10 @@ PRECEDENCE = "impute.precedence"
 # `CONTEXT_STEPS`) plus the one the window's end is open by.
 SEASONAL_DEFAULT_PERIODS = 4
 KALMAN_CONTEXT_INTERVALS = 289
+# `impute.clear_sky` and `impute.power_curve` (spec 066): the default `days`, and how far
+# before and after the window the turbine's power curve is made from.
+CLEAR_SKY_DEFAULT_DAYS = 4
+POWER_CURVE_HISTORY_NS = 30 * DAY_NS
 MAX_REASON = 2000
 MAX_METHOD = 64
 MAX_RANGES = 1000
@@ -180,10 +184,13 @@ def params_in(params: Mapping[str, Any]) -> dict[str, Any]:
     """Parameters as stored and as the core takes them: `*_ns` values become integers.
 
     Raises:
-        InvalidCorrectionError: `method` among the parameters, or a `*_ns` value that is not ns.
+        InvalidCorrectionError: `method` among the parameters, a `*_ns` value that is not ns,
+            or `wind_speed_series_id`, which the server resolves (spec 066).
     """
     if "method" in params:
         raise InvalidCorrectionError("params must not name the method")
+    if turbine_wind.names_wind_speed(params):
+        raise InvalidCorrectionError(turbine_wind.KEY_NOT_ALLOWED)
     return cast("dict[str, Any]", _params_in(params))
 
 
@@ -214,6 +221,9 @@ def context_margin_ns(method: str, params: Mapping[str, Any], interval_ns: int |
     smoother's context for kalman, which has no periods without `period_ns`. A series without
     a stored interval gives kalman a day of context, as `impute.linear` reads without a
     limit: with none the smoother would see no sample around a window that marks the gap.
+    `impute.clear_sky` (spec 066, behaviour 13): `days` reference days, one more for the
+    gap's own solar day, plus one interval. `impute.power_curve`: `POWER_CURVE_HISTORY_NS`,
+    from which the curve is made; the wind speed is read over the same span.
     `impute.precedence`: the widest of its steps. The others: nothing.
     """
     if method == "impute.linear":
@@ -232,6 +242,11 @@ def context_margin_ns(method: str, params: Mapping[str, Any], interval_ns: int |
         if method == "impute.seasonal":
             return around + (interval_ns or 0)
         return around + (KALMAN_CONTEXT_INTERVALS * interval_ns if interval_ns else DAY_NS)
+    if method == "impute.clear_sky":
+        days = params.get("days")
+        return (int(CLEAR_SKY_DEFAULT_DAYS if days is None else days) + 1) * DAY_NS + (interval_ns or 0)
+    if method == turbine_wind.POWER_CURVE:
+        return POWER_CURVE_HISTORY_NS
     if method == "impute.zero":
         # One day, or two sampling intervals when the series is sparser (a weekly series): a
         # window inside a gap then still sees a sample to anchor its rhythm.
@@ -561,6 +576,12 @@ def substitution_out(stored: Mapping[str, Any] | None) -> dict[str, Any] | None:
     return {"preset": stored.get("preset"), "codes": list(codes) if isinstance(codes, list) else []}
 
 
+def _scope_of(series: Series) -> Scope:
+    """The org and workspace of a series the caller read under its own scope: what the
+    lookup of the turbine's wind speed is confined to."""
+    return Scope(org_id=series.org_id, workspace_id=series.workspace_id)
+
+
 async def _finding_exists(session: AsyncSession, series_id: uuid.UUID, finding_id: uuid.UUID) -> bool:
     stmt = select(Finding.id).where(Finding.id == finding_id, Finding.series_id == series_id).limit(1)
     return (await session.execute(stmt)).first() is not None
@@ -573,12 +594,22 @@ async def propose(
     in the caller's transaction.
 
     The series row is locked while the version is allocated, so two proposals never share one.
+    For `impute.power_curve` the turbine's wind-speed series is looked up and its id stored
+    with the parameters (spec 066).
 
     Raises:
         FindingNotFoundError: `finding_id` is not a finding about this series.
+        InvalidCorrectionError: `impute.power_curve` on a series that is not the power member
+            of a turbine group with a wind speed.
     """
     if proposal.finding_id is not None and not await _finding_exists(session, series.id, proposal.finding_id):
         raise FindingNotFoundError
+    params = proposal.params
+    if turbine_wind.needs_wind_speed(proposal.method, params):
+        wind_speed = await turbine_wind.wind_speed_of(session, _scope_of(series), series.id)
+        if wind_speed is None:
+            raise InvalidCorrectionError(turbine_wind.NOT_A_TURBINE)
+        params = turbine_wind.recorded(proposal.method, params, wind_speed.id)
     await session.execute(select(Series.id).where(Series.id == series.id).with_for_update())
     highest = await session.scalar(
         select(func.max(Correction.version)).where(Correction.series_id == series.id)
@@ -591,7 +622,7 @@ async def propose(
         version=int(highest or 0) + 1,
         status="proposed",
         method=proposal.method,
-        params=proposal.params,
+        params=params,
         substitution=None if proposal.preset is None else _proposed_substitution(proposal.preset),
         window_start_ns=proposal.start_ns,
         window_end_ns=proposal.end_ns,
@@ -633,6 +664,8 @@ class _Inputs:
     # stored before they were kept, which falls back to the table).
     preset: str | None = None
     step_codes: tuple[str, ...] | None = None
+    # The turbine's wind-speed series for `impute.power_curve` (spec 066), else None.
+    wind_speed: Series | None = None
 
 
 @dataclass(frozen=True)
@@ -677,7 +710,16 @@ async def _plan(
     step_codes: Sequence[str] | None = None,
 ) -> _Inputs | str:
     """What computing the operation on the series' corrected layer reads: the window with the
-    operation's margin, on the highest approved version. A line when that is too much."""
+    operation's margin, on the highest approved version, and for `impute.power_curve` the
+    turbine's wind-speed series. A line when the window is too much, when the series has no
+    such wind speed, or when it is another one than the parameters recorded at proposal."""
+    wind_speed: Series | None = None
+    if turbine_wind.needs_wind_speed(method, params):
+        wind_speed = await turbine_wind.wind_speed_of(session, _scope_of(series), series.id)
+        if wind_speed is None:
+            return turbine_wind.NOT_A_TURBINE
+        if turbine_wind.recorded_id(method, params) not in (None, str(wind_speed.id)):
+            return turbine_wind.GROUP_CHANGED
     margin = context_margin_ns(method, params, series.expected_interval_ns)
     read_start = to_core_ns(start_ns - margin)
     read_end = to_core_ns(end_ns + margin)
@@ -705,6 +747,7 @@ async def _plan(
         layers=layers,
         preset=preset,
         step_codes=None if step_codes is None else tuple(step_codes),
+        wind_speed=wind_speed,
     )
 
 
@@ -745,22 +788,49 @@ async def _inputs(session: AsyncSession, correction_id: uuid.UUID, max_rows: int
         step_codes=_step_codes_of(correction),
     )
     session.expunge(series)
+    if isinstance(planned, _Inputs) and planned.wind_speed is not None:
+        session.expunge(planned.wind_speed)
     return planned
 
 
-def _repair(inputs: _Inputs, base: pa.RecordBatch | None) -> dict[str, Any]:
-    """The core's `repair` on the base rows; blocking."""
+def _repair(inputs: _Inputs, base: pa.RecordBatch | None, wind: pa.RecordBatch | None) -> dict[str, Any]:
+    """The core's `repair` on the base rows, with the wind-speed rows when the operation has
+    a wind-speed series; blocking."""
     table = base if base is not None else _empty_batch()
+    context: dict[str, Any] = {}
+    if inputs.wind_speed is not None:
+        context = {
+            "wind_speed": wind if wind is not None else _empty_batch(),
+            "wind_speed_meta": series_meta(inputs.wind_speed),
+        }
     out: dict[str, Any] = tabayyun_core.repair(
         table,
         series_meta(inputs.series),
         inputs.start_ns,
         inputs.end_ns,
-        operation(inputs.method, inputs.params),
+        operation(inputs.method, turbine_wind.for_core(inputs.params)),
         quality_col="quality",
         max_ranges=MAX_RANGES,
+        **context,
     )
     return out
+
+
+async def _read_wind(cache: RunCache, inputs: _Inputs, max_rows: int) -> pa.RecordBatch | None:
+    """The rows of the turbine's wind speed over the span the computation reads, from the raw
+    layer, as a dataset run reads the members of a group. None without a wind-speed series
+    and without rows.
+
+    Raises:
+        CacheError: the store cannot be opened or read.
+        _FailedError: more rows than a correction may read.
+    """
+    if inputs.wind_speed is None:
+        return None
+    wind = await _read(cache, inputs.wind_speed, RAW_LAYER, inputs.read_start_ns, inputs.read_end_ns)
+    if wind is not None and wind.num_rows > max_rows:
+        raise _FailedError(WINDOW_TOO_LARGE)
+    return wind
 
 
 def _empty_batch() -> pa.RecordBatch:
@@ -771,8 +841,11 @@ def _empty_batch() -> pa.RecordBatch:
     return pa.RecordBatch.from_pylist([], schema=schema)
 
 
-async def _repaired(inputs: _Inputs, base: pa.RecordBatch | None, max_rows: int) -> dict[str, Any]:
-    """The core's answer for the base rows of `[read_start_ns, read_end_ns)`.
+async def _repaired(
+    inputs: _Inputs, base: pa.RecordBatch | None, wind: pa.RecordBatch | None, max_rows: int
+) -> dict[str, Any]:
+    """The core's answer for the base rows of `[read_start_ns, read_end_ns)`, with the
+    wind-speed rows of the same span.
 
     Raises:
         _FailedError: the base holds too many rows, or the core refused.
@@ -781,7 +854,7 @@ async def _repaired(inputs: _Inputs, base: pa.RecordBatch | None, max_rows: int)
     if base is not None and base.num_rows > max_rows:
         raise _FailedError(WINDOW_TOO_LARGE)
     try:
-        out: dict[str, Any] = await asyncio.to_thread(_repair, inputs, base)
+        out: dict[str, Any] = await asyncio.to_thread(_repair, inputs, base, wind)
     # The core refuses with ValueError; any other ordinary error of it (a panic surfacing as
     # RuntimeError) must fail this correction, not the worker's job.
     except Exception as exc:  # noqa: BLE001
@@ -816,7 +889,7 @@ async def _run(cache: RunCache, inputs: _Inputs, max_rows: int) -> _Result:
         _FailedError: the base holds too many rows, or the core refused.
     """
     base = await read_composed(cache, inputs.series, inputs.layers, inputs.read_start_ns, inputs.read_end_ns)
-    out = await _repaired(inputs, base, max_rows)
+    out = await _repaired(inputs, base, await _read_wind(cache, inputs, max_rows), max_rows)
     window: pa.RecordBatch = out["window"]
     if window.num_rows > 0:
         await asyncio.to_thread(
@@ -950,7 +1023,8 @@ async def preview(
 
     Raises:
         WindowTooLargeError: the computation would read more than `max_rows` rows.
-        InvalidCorrectionError: the core refused the operation on these rows.
+        InvalidCorrectionError: the core refused the operation on these rows, or
+            `impute.power_curve` on a series without a turbine's wind speed.
         CacheError: the store cannot be opened or read.
     """
     inputs = await _plan(
@@ -965,7 +1039,9 @@ async def preview(
         preset=proposal.preset,
     )
     if isinstance(inputs, str):
-        raise WindowTooLargeError
+        if inputs == WINDOW_TOO_LARGE:
+            raise WindowTooLargeError
+        raise InvalidCorrectionError(inputs)
     pad = (proposal.end_ns - proposal.start_ns) // 4
     shown_start, shown_end = to_core_ns(proposal.start_ns - pad), to_core_ns(proposal.end_ns + pad)
     narrow = (inputs.read_start_ns, inputs.read_end_ns)
@@ -984,7 +1060,8 @@ async def preview(
         wide = narrow
     shown_start, shown_end = max(shown_start, wide[0]), min(shown_end, wide[1])
     try:
-        out = await _repaired(inputs, _between(read, *narrow), max_rows)
+        wind = await _read_wind(cache, inputs, max_rows)
+        out = await _repaired(inputs, _between(read, *narrow), wind, max_rows)
     except _FailedError as exc:
         if str(exc) == WINDOW_TOO_LARGE:
             raise WindowTooLargeError from exc

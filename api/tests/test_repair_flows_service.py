@@ -175,3 +175,17 @@ def test_editor_policy_takes_one_repair_step() -> None:
         "mask",
         "impute.linear",
     ]
+
+
+def test_the_physics_aware_steps_are_valid_and_their_parameters_are_judged() -> None:
+    """`impute.clear_sky` needs a location and `impute.power_curve` a wind speed, which only
+    a member series has: a flow with them is saved, a wrong parameter is still refused, and
+    the wind-speed series is never a client's to name (spec 066)."""
+    steps = [
+        {"op": "impute.clear_sky", "params": {"days": 2}},
+        {"op": "impute.power_curve", "params": {}},
+    ]
+    assert repair_flows.validate(data(steps=steps)).steps == steps
+    assert errors_of(steps=[{"op": "impute.clear_sky", "params": {"days": 0}}])
+    sent = errors_of(steps=[{"op": "impute.power_curve", "params": {"wind_speed_series_id": "x"}}])
+    assert "may not be sent" in sent[0]["message"]

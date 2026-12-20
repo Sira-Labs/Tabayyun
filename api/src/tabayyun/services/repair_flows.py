@@ -68,6 +68,13 @@ CLAIM_DUE_SQL = text("SELECT flow_id, org_id FROM tabayyun_claim_due_repair_flow
 MISSING_DATASET = "dataset_missing"
 
 
+# The series a flow's steps are checked against when the flow is saved: no series is known
+# yet, so it has what an operation may ask of one (a location for `impute.clear_sky`, spec
+# 066) and only the step's own parameters are judged. What a member series lacks at run time
+# is that step's error then.
+FLOW_STEP_META: dict[str, Any] = {"id": "repair-flow", "latitude": 0.0, "longitude": 0.0}
+
+
 class FlowError(ValueError):
     """The request's fields are refused; `errors` is the list of `{field, message}`."""
 
@@ -192,7 +199,7 @@ def _validated_steps(steps: object, problem: Callable[[str, str], None]) -> list
             problem(f"{where}.params", str(exc))
             continue
         try:
-            tabayyun_core.validate_repair({"id": "repair-flow"}, corrections.operation(op, stored))
+            tabayyun_core.validate_repair(FLOW_STEP_META, corrections.operation(op, stored))
         except (ValueError, TypeError) as exc:
             problem(where, corrections.first_line(exc))
             continue
@@ -760,9 +767,10 @@ async def _propose_step(
                 to=str(plan.end_ns),
                 reason=f"RepairFlow {plan.flow_name}"[: corrections.MAX_REASON],
             )
+            # The proposal can be refused too: a power curve needs the turbine's wind speed.
+            correction = await corrections.propose(session, series, proposal, user_id=None, defer=False)
         except corrections.InvalidCorrectionError as exc:
             return corrections.first_line(exc)
-        correction = await corrections.propose(session, series, proposal, user_id=None, defer=False)
         return correction.id, correction.version, correction.method
 
 
