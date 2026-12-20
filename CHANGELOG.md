@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Estimation presets and substitution codes in the corrections form (spec 063):** the
+  "Correct a window" form offers the estimation presets of `GET /api/corrections/presets`
+  (UBP, AEMO) in an **Estimation preset** select; choosing one shows the standard's summary
+  and its steps with their substitution codes and citations, and previews and proposes with
+  `{preset, from, to}`. The repair select gains `impute.zero` and `impute.previous_year`
+  ("Years back", 1 to 4), and a correction's `substitution` shows in the list and the detail
+  ("AEMO preset, codes 17, 15"). Web only; no API change.
+
 ## [0.7.0] - 2026-12-20
 
 ### Added

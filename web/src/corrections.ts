@@ -1,6 +1,7 @@
-// Corrections on the series page (spec 037): the API's types and calls, the nine repair
-// operations the form offers (spec 061 added two; spec 057's are not offered yet) in plain words with their fields, and the form's model. Pure functions, so the
-// page and its tests share them.
+// Corrections on the series page (spec 037): the API's types and calls, the eleven repair
+// operations the form offers in plain words with their fields, the estimation presets of
+// spec 057 with their substitution codes (spec 063), and the form's model. Pure functions,
+// so the page and its tests share them.
 import { ApiError, apiGet, apiSend } from "./api";
 import type { Range } from "./seriesChart";
 import type { Page } from "./types";
@@ -15,6 +16,8 @@ export const METHODS = [
   "impute.like_day",
   "impute.seasonal",
   "impute.kalman",
+  "impute.zero",
+  "impute.previous_year",
   "align.resample",
   "transform.affine",
 ] as const;
@@ -24,7 +27,19 @@ export type CorrectionStats = { rows: number; changed: number; added: number; re
 /** A run of touched samples; `from` and `to` are ns strings, half-open. */
 export type CorrectionRange = { from: string; to: string; changed: number; added: number; removed: number };
 export type Person = { id: string; name: string | null };
-export type Params = Record<string, string | number | boolean | null>;
+/** A stored correction's parameters; a precedence holds its `steps` list as nested values. */
+export type Params = Record<string, unknown>;
+
+/** The substitution of a correction proposed with an estimation preset (spec 057): the
+ * preset and the codes of its steps that wrote samples, in precedence order. */
+export type Substitution = { preset: string; codes: string[] };
+
+/** One step of an estimation preset (spec 057): its method, parameters, code and citation. */
+export type EstimationStep = { method: string; params: Params; code: string; source: string };
+
+/** An estimation preset (`GET /api/corrections/presets`, spec 057): the order in which a
+ * standard's methods are tried over a correction's window. */
+export type EstimationPreset = { id: string; name: string; standard: string; summary: string; steps: EstimationStep[] };
 
 /** A correction as the API returns it; `ranges` only from the single-correction route. */
 export type Correction = {
@@ -34,6 +49,7 @@ export type Correction = {
   status: CorrectionStatus;
   method: string;
   params: Params;
+  substitution: Substitution | null;
   window: { from: string; to: string };
   reason: string;
   finding_id: string | null;
@@ -58,13 +74,18 @@ export type PreviewResponse = {
   shown: { from: string; to: string };
   base_version: number | null;
   stats: CorrectionStats;
+  /** The preset and the codes it used, for a preview of a preset (spec 057). */
+  substitution?: Substitution | null;
   ranges: CorrectionRange[];
   before: Curve;
   after: Curve;
 };
 
-/** What a preview and a proposal share. */
-export type OperationBody = { method: Method; params: Params; from: string; to: string };
+/** What a preview and a proposal share: a repair with its parameters, or an estimation
+ * preset whose steps are tried in order (spec 057) — not both. */
+export type OperationBody =
+  | { method: Method; params: Params; from: string; to: string }
+  | { preset: string; from: string; to: string };
 export type ProposalBody = OperationBody & { reason: string; finding_id: string | null };
 
 const id = encodeURIComponent;
@@ -76,6 +97,8 @@ export const correctionsApi = {
   preview: (seriesId: string, body: OperationBody, width: number) =>
     apiSend<PreviewResponse>("POST", `/api/series/${id(seriesId)}/corrections/preview`, { ...body, width }),
   propose: (seriesId: string, body: ProposalBody) => apiSend<Correction>("POST", `/api/series/${id(seriesId)}/corrections`, body),
+  /** The estimation presets with the substitution codes of their steps (spec 057). */
+  presets: () => apiGet<{ items: EstimationPreset[] }>("/api/corrections/presets"),
   approve: (correctionId: string, note: string | null) =>
     apiSend<Correction>("POST", `/api/corrections/${id(correctionId)}/approve`, { note }),
   reject: (correctionId: string, note: string | null) =>
@@ -87,6 +110,7 @@ export const correctionKeys = {
   list: (seriesId: string) => ["series", seriesId, "corrections"] as const,
   detail: (correctionId: string) => ["corrections", correctionId] as const,
   preview: (correctionId: string, width: number) => ["corrections", correctionId, "preview", width] as const,
+  presets: () => ["corrections", "presets"] as const,
 };
 
 /** How often the list is read while a correction is being computed; tests shorten it. */
@@ -175,7 +199,7 @@ export function durationText(ns: number | string): string {
 // ---- the operations ----
 
 /** The form's fields besides the window and the reason. */
-export type OperationField = "min" | "max" | "keep" | "maxGap" | "days" | "sameWeekday" | "period" | "periods" | "grid" | "scale" | "offset";
+export type OperationField = "min" | "max" | "keep" | "maxGap" | "days" | "sameWeekday" | "period" | "periods" | "years" | "grid" | "scale" | "offset";
 
 export type Operation = {
   method: Method;
@@ -224,6 +248,18 @@ export const OPERATIONS: readonly Operation[] = [
     help: "Missing samples between two measurements are estimated from a level smoothed over the samples around the gap. With a period, the series' rhythm is added.",
     fields: ["period", "periods", "maxGap"],
   },
+  {
+    method: "impute.zero",
+    label: "Fill gaps with zero",
+    help: "Missing samples and holes are set to zero.",
+    fields: [],
+  },
+  {
+    method: "impute.previous_year",
+    label: "Fill gaps from the same date in earlier years",
+    help: "Missing samples are estimated from the same time of day and date one to four years earlier.",
+    fields: ["years"],
+  },
   { method: "align.resample", label: "Resample to a grid", help: "The window gets one sample per step of the grid.", fields: ["grid"] },
   {
     method: "transform.affine",
@@ -250,6 +286,9 @@ export const LIKE_DAY_MAX_DAYS = 60;
 /** `periods` of `impute.seasonal` and `impute.kalman` (spec 061). */
 export const DEFAULT_PERIODS = 4;
 export const MAX_PERIODS = 60;
+/** `years` of `impute.previous_year` (spec 057). */
+export const PREVIOUS_YEAR_DEFAULT = 1;
+export const PREVIOUS_YEAR_MAX = 4;
 export const MAX_REASON = 2000;
 
 // ---- the form ----
@@ -257,6 +296,9 @@ export const MAX_REASON = 2000;
 /** What the form edits: text fields stay text until they are sent. */
 export type CorrectionForm = {
   method: Method;
+  /** The estimation preset whose steps are used instead of the repair (spec 057); "" for a
+   * repair of the form's own. */
+  preset: string;
   /** The window as datetime-local text (local time, seconds). */
   from: string;
   to: string;
@@ -275,6 +317,7 @@ export type CorrectionForm = {
    * rhythm for `impute.kalman`. */
   period: string;
   periods: string;
+  years: string;
   grid: string;
   scale: string;
   offset: string;
@@ -283,6 +326,7 @@ export type CorrectionForm = {
 export function emptyForm(): CorrectionForm {
   return {
     method: "impute.linear",
+    preset: "",
     from: "",
     to: "",
     exact: null,
@@ -296,6 +340,7 @@ export function emptyForm(): CorrectionForm {
     sameWeekday: false,
     period: "",
     periods: String(DEFAULT_PERIODS),
+    years: String(PREVIOUS_YEAR_DEFAULT),
     grid: "",
     scale: "1",
     offset: "0",
@@ -327,7 +372,7 @@ export function windowOf(form: Pick<CorrectionForm, "from" | "to" | "exact">): R
 }
 
 /** Where the form shows a message. */
-export type FormField = "window" | "reason" | "method" | OperationField;
+export type FormField = "window" | "reason" | "preset" | "method" | OperationField;
 export type FormErrors = Partial<Record<FormField, string>>;
 
 const number = (text: string): number | null => {
@@ -357,11 +402,13 @@ function periodParams(form: CorrectionForm): Params {
   return form.method === "impute.seasonal" ? { periods: Number(form.periods) } : {};
 }
 
-/** What is wrong with the operation's fields and the window; empty when a preview can be asked. */
+/** What is wrong with the operation's fields and the window; empty when a preview can be
+ * asked. A preset names the operation, so only the window is checked then. */
 export function operationErrors(form: CorrectionForm): FormErrors {
   const out: FormErrors = {};
   if (!form.from || !form.to) out.window = "Mark a window on the chart or enter From and To.";
   else if (!windowOf(form)) out.window = "To must be later than From.";
+  if (form.preset) return out;
   switch (form.method) {
     case "clamp": {
       const min = number(form.min);
@@ -386,6 +433,11 @@ export function operationErrors(form: CorrectionForm): FormErrors {
       periodErrors(form, out);
       if (form.maxGap.trim() && parseDurationNs(form.maxGap) === null) out.maxGap = DURATION_HINT;
       break;
+    case "impute.previous_year": {
+      const years = number(form.years);
+      if (years === null || !Number.isInteger(years) || years < 1 || years > PREVIOUS_YEAR_MAX) out.years = `Enter a whole number from 1 to ${PREVIOUS_YEAR_MAX}.`;
+      break;
+    }
     case "align.resample":
       if (parseDurationNs(form.grid) === null) out.grid = DURATION_HINT;
       break;
@@ -436,6 +488,10 @@ export function paramsOf(form: CorrectionForm): Params {
       const gap = parseDurationNs(form.maxGap);
       return gap === null ? periodParams(form) : { ...periodParams(form), max_gap_ns: gap };
     }
+    case "impute.zero":
+      return {};
+    case "impute.previous_year":
+      return { years: Number(form.years) };
     case "align.resample":
       return { grid_ns: parseDurationNs(form.grid) ?? "0" };
     case "transform.affine":
@@ -445,11 +501,14 @@ export function paramsOf(form: CorrectionForm): Params {
   }
 }
 
-/** The preview's body of a form without operation errors, else null. */
+/** The preview's body of a form without operation errors, else null. A preset names the
+ * operation instead of a method and its parameters. */
 export function operationBody(form: CorrectionForm): OperationBody | null {
   const window = windowOf(form);
   if (!window || Object.keys(operationErrors(form)).length > 0) return null;
-  return { method: form.method, params: paramsOf(form), from: String(window.from), to: String(window.to) };
+  const { from, to } = { from: String(window.from), to: String(window.to) };
+  if (form.preset) return { preset: form.preset, from, to };
+  return { method: form.method, params: paramsOf(form), from, to };
 }
 
 /** The proposal of a valid form, else null. */
@@ -459,8 +518,11 @@ export function proposalBody(form: CorrectionForm): ProposalBody | null {
   return { ...body, reason: form.reason.trim(), finding_id: form.findingId };
 }
 
-/** The form filled from a correction, to propose it again. */
-export function formOfCorrection(c: Pick<Correction, "method" | "params" | "window" | "reason" | "finding_id">): CorrectionForm {
+/** The form filled from a correction, to propose it again. A preset correction fills the
+ * preset select (spec 063). */
+export function formOfCorrection(
+  c: Pick<Correction, "method" | "params" | "window" | "reason" | "finding_id"> & { substitution?: Substitution | null },
+): CorrectionForm {
   const p = c.params;
   const text = (v: unknown, fallback: string) => (typeof v === "number" || typeof v === "string" ? String(v) : fallback);
   // The stored digits as they are: a number would round a duration beyond 2^53 ns.
@@ -469,6 +531,7 @@ export function formOfCorrection(c: Pick<Correction, "method" | "params" | "wind
   const form: CorrectionForm = {
     ...base,
     method: isMethod(c.method) ? c.method : base.method,
+    preset: c.substitution?.preset ?? "",
     reason: c.reason,
     findingId: c.finding_id,
     min: text(p.min, ""),
@@ -479,6 +542,7 @@ export function formOfCorrection(c: Pick<Correction, "method" | "params" | "wind
     sameWeekday: p.same_weekday === true,
     period: duration(p.period_ns),
     periods: text(p.periods, base.periods),
+    years: text(p.years, base.years),
     grid: duration(p.grid_ns),
     scale: text(p.scale, base.scale),
     offset: text(p.offset, base.offset),
@@ -486,8 +550,12 @@ export function formOfCorrection(c: Pick<Correction, "method" | "params" | "wind
   return withWindow(form, { from: Number(c.window.from), to: Number(c.window.to) });
 }
 
-/** The preview's body of a stored correction, or null for a method this page does not know. */
-export function bodyOfCorrection(c: Pick<Correction, "method" | "params" | "window">): OperationBody | null {
+/** The preview's body of a stored correction, or null for a method this page does not know.
+ * A correction proposed with a preset previews with that preset (spec 063). */
+export function bodyOfCorrection(
+  c: Pick<Correction, "method" | "params" | "window"> & { substitution?: Substitution | null },
+): OperationBody | null {
+  if (c.substitution?.preset) return { preset: c.substitution.preset, from: c.window.from, to: c.window.to };
   return isMethod(c.method) ? { method: c.method, params: c.params, from: c.window.from, to: c.window.to } : null;
 }
 
@@ -534,6 +602,11 @@ export function operationWords(method: string, params: Params): string {
       if (has("max_gap_ns")) notes.push(`gaps up to ${durationText(String(params.max_gap_ns)) || `${String(params.max_gap_ns)} ns`}`);
       break;
     }
+    case "impute.previous_year": {
+      const years = typeof params.years === "number" ? params.years : PREVIOUS_YEAR_DEFAULT;
+      notes.push(`${plural(years, "year")} back`);
+      break;
+    }
     case "align.resample":
       if (has("grid_ns")) notes.push(`every ${durationText(String(params.grid_ns)) || `${String(params.grid_ns)} ns`}`);
       break;
@@ -544,6 +617,20 @@ export function operationWords(method: string, params: Params): string {
       break;
   }
   return notes.length ? `${label} (${notes.join(", ")})` : label;
+}
+
+/** The name of a preset from the loaded list, else its id: a preset the list does not hold
+ * (or a failed read) is still named. */
+export function presetNameOf(id: string, presets: readonly Pick<EstimationPreset, "id" | "name">[]): string {
+  return presets.find((p) => p.id === id)?.name ?? id;
+}
+
+/** A correction's substitution in words (spec 063): "AEMO preset, codes 17, 15", or "AEMO
+ * preset" while no code is known (a correction still being computed); the id when the
+ * preset's name is not known. */
+export function substitutionWords(sub: Pick<Substitution, "preset" | "codes">, name?: string | null): string {
+  const preset = name || sub.preset;
+  return sub.codes.length ? `${preset} preset, codes ${sub.codes.join(", ")}` : `${preset} preset`;
 }
 
 export const STATUS_WORDS: Record<CorrectionStatus, string> = {
@@ -582,12 +669,14 @@ export type CorrectionErrors = { fields: FormErrors; other: string | null };
 
 // Which field a 422 line of the API is about, by the name it mentions; the first match wins.
 const FIELD_HINTS: readonly [RegExp, FormField][] = [
+  [/\bpreset\b/, "preset"],
   [/\breason\b/, "reason"],
   [/\bmax_gap_ns\b/, "maxGap"],
   [/\bgrid_ns\b/, "grid"],
   [/\bsame_weekday\b/, "sameWeekday"],
   [/\bperiod_ns\b/, "period"],
   [/\bperiods\b/, "periods"],
+  [/\byears\b/, "years"],
   [/\bdays\b/, "days"],
   [/\bkeep\b|unknown variant .*`first`/, "keep"],
   [/\bscale\b/, "scale"],
@@ -597,7 +686,7 @@ const FIELD_HINTS: readonly [RegExp, FormField][] = [
   [/^(from|to)\b|\bto must be later than from\b|\bwindow\b/, "window"],
 ];
 
-const BODY_FIELDS: Record<string, FormField> = { from: "window", to: "window", reason: "reason", method: "method", params: "method" };
+const BODY_FIELDS: Record<string, FormField> = { from: "window", to: "window", reason: "reason", preset: "preset", method: "method", params: "method" };
 
 type Item = { loc?: (string | number)[]; msg?: string; field?: string; message?: string };
 
