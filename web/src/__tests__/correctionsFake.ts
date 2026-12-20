@@ -1,6 +1,8 @@
 // A fake backend of the series page with corrections (spec 037), publications and downloads
-// (spec 038) and threshold suggestions (spec 039), shared by its tests.
+// (spec 038), threshold suggestions (spec 039) and the estimated share (spec 062), shared by
+// its tests.
 import type { Correction, PreviewResponse } from "../corrections";
+import type { EstimatedShare, SeriesGroup } from "../estimatedShare";
 import type { Publication, PublishTarget } from "../publishing";
 import type { ChartResponse, ProfileResponse } from "../seriesChart";
 import type { ThresholdSuggestion } from "../suggestions";
@@ -172,6 +174,41 @@ export function suggestion(overrides: Partial<ThresholdSuggestion> = {}): Thresh
   };
 }
 
+export const METER_ID = "90000000-0000-4000-8000-000000000001";
+export const REGISTER_ID = "5e7a1c2b-0000-4000-8000-000000000002";
+
+/** A metering group whose `interval` member is the page's series and whose `register` is another. */
+export function meteringGroup(overrides: Partial<SeriesGroup> = {}): SeriesGroup {
+  return {
+    id: METER_ID,
+    name: "Feeder 12 meter",
+    kind: "metering",
+    members: [
+      { series_id: SID, external_id: "feeder-12", role: "interval" },
+      { series_id: REGISTER_ID, external_id: "feeder-12-reg", role: "register" },
+    ],
+    ...overrides,
+  };
+}
+
+export function estimatedShare(overrides: Partial<EstimatedShare> = {}): EstimatedShare {
+  return {
+    group_id: METER_ID,
+    group_name: "Feeder 12 meter",
+    series_id: SID,
+    external_id: "feeder-12",
+    year: 2026,
+    timezone: "Europe/Berlin",
+    layer: "raw",
+    layer_version: null,
+    months: [
+      { month: "2026-01", intervals: 2976, estimated: 12, share: 12 / 2976 },
+      { month: "2026-02", intervals: 2688, estimated: 0, share: 0 },
+    ],
+    ...overrides,
+  };
+}
+
 type Body = Record<string, unknown>;
 
 export type Fake = {
@@ -195,9 +232,16 @@ export type Fake = {
   suggestions: ThresholdSuggestion[];
   suggestionReads: number;
   dismissals: { id: string; body: Body }[];
+  /** The series' groups (spec 062): only a metering group whose interval member is the series
+   * shows the estimated share. The share requests made, in order. */
+  groups: SeriesGroup[];
+  groupReads: number;
+  shareRequests: { group: string; params: URLSearchParams }[];
   onDismiss?: (id: string) => unknown;
   /** Answers that replace the default ones, each used for every request while set. */
   onChart?: (q: URLSearchParams) => unknown;
+  onGroups?: () => unknown;
+  onShare?: (groupId: string, q: URLSearchParams) => unknown;
   onPreview?: (body: Body) => unknown;
   onPropose?: (body: Body) => unknown;
   onDecide?: (id: string, action: string) => unknown;
@@ -212,12 +256,14 @@ export function backend({
   targets = [],
   publications = [],
   suggestions = [],
+  groups = [],
 }: {
   role?: "viewer" | "editor" | "admin";
   corrections?: Correction[];
   targets?: PublishTarget[];
   publications?: Publication[];
   suggestions?: ThresholdSuggestion[];
+  groups?: SeriesGroup[];
 } = {}): Fake {
   const fake: Fake = {
     corrections,
@@ -237,6 +283,9 @@ export function backend({
     suggestions,
     suggestionReads: 0,
     dismissals: [],
+    groups,
+    groupReads: 0,
+    shareRequests: [],
   };
   const bodyOf = (init?: RequestInit) => JSON.parse(String(init?.body ?? "{}")) as Body;
   stubFetch((url, init) => {
@@ -319,6 +368,30 @@ export function backend({
     if (path === `/api/series/${SID}/threshold-suggestions`) {
       fake.suggestionReads += 1;
       return { items: fake.suggestions };
+    }
+    if (path === "/api/series-groups") {
+      fake.groupReads += 1;
+      if (fake.onGroups) return fake.onGroups();
+      const sid = q.get("series_id");
+      // Like the API: the groups one series belongs to, or all of them.
+      const items = sid ? fake.groups.filter((g) => g.members.some((m) => m.series_id === sid)) : fake.groups;
+      return { items, next_cursor: null };
+    }
+    const shareUrl = /^\/api\/series-groups\/([^/]+)\/estimated-share$/.exec(path);
+    if (shareUrl) {
+      const [, groupId = ""] = shareUrl;
+      fake.shareRequests.push({ group: groupId, params: q });
+      if (fake.onShare) return fake.onShare(groupId, q);
+      const group = fake.groups.find((g) => g.id === groupId);
+      if (!group) return json({ detail: "series group not found" }, 404);
+      const layer = q.get("layer") === "corrected@latest" ? "corrected@latest" : "raw";
+      return estimatedShare({
+        group_id: group.id,
+        group_name: group.name,
+        year: Number(q.get("year") ?? 2026),
+        layer,
+        layer_version: layer === "raw" ? null : 3,
+      });
     }
     const dismissed = /^\/api\/threshold-suggestions\/([^/]+)\/dismiss$/.exec(path);
     if (dismissed && method === "POST") {
