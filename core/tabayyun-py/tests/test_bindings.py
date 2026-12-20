@@ -658,9 +658,9 @@ def test_run_checks_multi_with_a_capacity_and_a_turbine_group():
 
 def test_check_catalogue_and_validate_configs():
     catalogue = tc.check_catalogue()
-    assert [c["id"] for c in catalogue][:26] == tc.builtin_checks()
-    assert len(catalogue) == 34 and {c["scope"] for c in catalogue[26:]} == {"group"}
-    assert {c["scope"] for c in catalogue[:26]} == {"series"}
+    assert [c["id"] for c in catalogue][:28] == tc.builtin_checks()
+    assert len(catalogue) == 36 and {c["scope"] for c in catalogue[28:]} == {"group"}
+    assert {c["scope"] for c in catalogue[:28]} == {"series"}
     by_id = {c["id"]: c for c in catalogue}
     spikes = by_id["tby.spikes"]
     assert spikes["scope"] == "series" and spikes["defaults"]["min_scale"] is None
@@ -749,6 +749,21 @@ def test_check_catalogue_and_validate_configs():
     }
     assert catalogue[24]["id"] == "energy.pv.clipping"
     assert catalogue[-1]["id"] == "energy.wind.icing"
+    # Spec 064: clear-sky and daily insolation limits for GHI, and capacity data shifts.
+    clearsky = by_id["energy.pv.clearsky"]
+    assert clearsky["scope"] == "series" and clearsky["auto"] == {}
+    assert clearsky["defaults"] == {
+        "csi_max": 1.1,
+        "zenith_max": 80.0,
+        "min_duration": "30m",
+        "insolation_min": 0.4,
+        "insolation_max": 1.25,
+        "min_coverage": 0.8,
+        "severity": "high",
+    }
+    capacity = by_id["energy.pv.capacity_shift"]
+    assert capacity["scope"] == "series" and capacity["auto"] == {}
+    assert capacity["defaults"] == {"min_days": 7, "min_change": 0.1, "severity": "medium"}
     # Spec 065: the wind-speed limits and the turbine icing signature.
     limits = by_id["energy.wind.speed_limits"]
     assert limits["scope"] == "series" and limits["auto"] == {}
@@ -758,7 +773,11 @@ def test_check_catalogue_and_validate_configs():
         "min_duration": "30m",
         "severity": "high",
     }
-    assert catalogue[25]["id"] == "energy.wind.speed_limits"
+    assert [c["id"] for c in catalogue][25:28] == [
+        "energy.pv.clearsky",
+        "energy.pv.capacity_shift",
+        "energy.wind.speed_limits",
+    ]
     icing = by_id["energy.wind.icing"]
     assert icing["scope"] == "group" and icing["auto"] == {}
     assert icing["defaults"] == {
@@ -990,3 +1009,46 @@ def test_repair_precedence_reports_what_each_step_filled():
     assert out["steps"] == [{"method": "impute.linear", "filled": 1}, {"method": "impute.zero", "filled": 0}]
     assert (out["changed"], out["added"], out["unrepaired"]) == (1, 0, 0)
     assert out["window"].column("value").to_pylist() == [1.0, 2.0, 3.0, 4.0]
+
+
+def test_spec_064_clearsky_and_capacity_shift_runs():
+    """Spec 064 through the bindings: a clear June GHI day gives its daily coverage and
+    insolation ratio and no exceeding sample; a step in the daily peak over `ac_capacity`
+    from 0.9 to 0.6 gives one `capacity_shift` finding; a bad parameter of each id is
+    refused."""
+    t0 = 1_717_200_000 * 10**9  # 2024-06-01T00:00Z
+    day = 86400 * 10**9
+    # A clear June day at 48°N, 0°E: a half sine of 900 W/m² around solar noon (12:00 UTC).
+    ts, ghi = _daily_curve(t0, 2, 720, 900.0)
+    report = tc.run_checks(
+        _ns_table(ts, ghi),
+        {"id": "ghi", "unit": "W/m2", "latitude": 48.0, "longitude": 0.0},
+        configs=[{"id": "energy.pv.clearsky"}],
+    )
+    assert report["skipped"] == []
+    assert report["findings"] == []
+    metric_names = [m["name"] for m in report["metrics"]]
+    assert metric_names.count("daylight_coverage") == 2 and metric_names.count("insolation_ratio") == 2
+    coverage = [m["value"] for m in report["metrics"] if m["name"] == "daylight_coverage"]
+    ratios = [m["value"] for m in report["metrics"] if m["name"] == "insolation_ratio"]
+    assert coverage == [1.0, 1.0] and all(abs(r - 1.0) < 0.05 for r in ratios), (coverage, ratios)
+
+    ts, power = _daily_curve(t0, 10, 840, 90.0)
+    ts2, power2 = _daily_curve(t0 + 10 * day, 14, 840, 60.0)
+    table = _ns_table([*ts, *ts2], [*power, *power2])
+    meta = {"id": "pv", "unit": "kW", "ac_capacity": 100.0}
+    report = tc.run_checks(table, meta, configs=[{"id": "energy.pv.capacity_shift"}])
+    [finding] = report["findings"]
+    assert finding["check_id"] == "energy.pv.capacity_shift"
+    assert (finding["dimension"], finding["severity"]) == ("consistency", "medium")
+    ev = finding["evidence"]
+    assert ev["before"] == pytest.approx(0.9) and ev["after"] == pytest.approx(0.6)
+    assert ev["change_pct"] == pytest.approx(-100.0 / 3.0)
+    assert ev["day_of_change"] == t0 + 10 * day
+    assert (finding["window"]["start"], finding["window"]["end"]) == (t0 + 10 * day, t0 + 24 * day)
+    assert "fell from 90 % to 60 %" in finding["summary"]
+
+    with pytest.raises(ValueError, match="invalid parameters for energy.pv.capacity_shift"):
+        tc.run_checks(table, meta, configs=[{"id": "energy.pv.capacity_shift", "params": {"min_change": 2}}])
+    with pytest.raises(ValueError, match="invalid parameters for energy.pv.clearsky"):
+        tc.run_checks(table, meta, configs=[{"id": "energy.pv.clearsky", "params": {"csi_max": -1}}])

@@ -7,6 +7,28 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Clear-sky and daily insolation limits, capacity data shifts (spec 064):** two PV checks.
+  `energy.pv.clearsky` (check 31) compares global horizontal irradiance with the Haurwitz
+  clear-sky model, averaged over the sample's interval (so 15-minute or hourly interval means
+  are not above the model for the sun's movement within the interval): samples above
+  `csi_max` (1.1) for `min_duration`, and solar days whose
+  measured insolation is below 0.4 or above 1.25 of the clear-sky day of the positions that
+  hold a sample (`insolation_low`,
+  `insolation_high`; days need 80 % of their expected daylight samples). It needs
+  `latitude`/`longitude` (without them it is skipped as missing metadata). `energy.pv.capacity_shift`
+  (check 32) looks for a lasting step in a plant's daily peak over `ac_capacity` (binary
+  segmentation over the judged solar days, the 80 % upper quantile of the `2 × min_days` days
+  on each side of a cut, so a cloudy week at the cut does not lower a lasting level, a step
+  whose lower level lasts — the 90 % upper quantile of the `2 × min_days` days on
+  its side of the cut stays at or below the midpoint, at most one of fourteen days above it,
+  and that side is not clipped shorter than the fortnight — so scattered cloudy days are no
+  step while a plateau of two weeks between steady stretches counts,
+  at least 10 % change; among the cuts within 2 % of the largest
+  change the day of the step is the one with the fewest judged days on the wrong side of
+  the midpoint in its two `2 × min_days` neighbourhoods, so noise on the plateaus does not
+  move it); its days are solar
+  days with a location and UTC days without one. Neither needs a migration; the catalogue
+  has 36 ids.
 - **Wind-speed limits and the turbine icing signature (spec 065):** two wind checks.
   `energy.wind.speed_limits` (check 33) flags a wind-speed series in m/s below `min` (−0.5)
   or above `max` (60 m/s) in episodes of 30 minutes (`below_min`, `above_max`).
@@ -14,7 +36,7 @@ All notable changes to this project are documented here. The format follows
   member in °C (new role `temperature`, migration 0032): `icing_stop` when a turbine gives no
   power for 2 h with wind inside `[cut_in, cut_out]` at or below `temp_max` (0 °C), and
   `icing_derate` when its power sits at least 25 % below its wind-speed bin's centre while
-  cold. The catalogue has 34 ids.
+  cold. The catalogue has 36 ids.
 - **Estimation presets and substitution codes in the corrections form (spec 063):** the
   "Correct a window" form offers the estimation presets of `GET /api/corrections/presets`
   (UBP, AEMO) in an **Estimation preset** select; choosing one shows the standard's summary

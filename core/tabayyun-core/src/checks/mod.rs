@@ -5,7 +5,9 @@
 //! report a skip instead of a false pass.
 
 pub mod balance_residual;
+pub mod capacity_shift;
 pub mod changepoint;
+pub mod clearsky;
 pub mod completeness;
 pub mod correlation_break;
 pub mod distribution_drift;

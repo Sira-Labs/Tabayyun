@@ -895,6 +895,112 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 
 ## Sprint 15 — PV and wind packs (started 20 Dec 2026)
 
+- [x] **Spec 064, clear-sky and daily insolation limits, capacity data shifts** (S15-1, first
+      part): `docs/specs/064-pv-clearsky-and-capacity-shift.md`. Check 31
+      `energy.pv.clearsky` (GHI over the Haurwitz clear-sky model; daily measured over
+      clear-sky insolation on solar days, days need 80 % of their expected daylight
+      samples) and check 32 `energy.pv.capacity_shift` (a lasting step in a power series'
+      daily peak over `ac_capacity`, binary segmentation with the 80 % upper quantile of 7
+      days each side).
+      - Review of #176 (CodeRabbit on 2db4ff9): the capacity shift judges the persistence of
+        the lower level in a bounded neighbourhood (`2 × min_days` judged days on its side of
+        the cut) instead of the medians of the whole remaining stretches, so a ten-day plateau
+        between two long steady stretches gives both steps; the clear-sky check counts the
+        expected positions that hold a usable sample for `daylight_coverage` (finer sampling
+        fills a position once), and a day without samples is tested for daylight at the grid
+        point nearest its middle instead of integrating its grid, so a 28-year record keeps
+        its zero-coverage days and two 1-second bursts 2,000 days apart are computed at once.
+      - The clear-sky exceedance rule uses the Haurwitz model of check 27's clear-sky index
+        metric; only GHI is judged, DNI/DHI/POA series are skipped with a reason.
+      - The daily insolation ratio sums usable daylight samples over the grid of the
+        expected interval (1 s to 60 min); a day without expected daylight positions (polar
+        night) has no metric, an edge day that is night only has `daylight_coverage` 0.
+      - Check 32 ignores days whose peak is 0 (an outage is no capacity shift), takes the
+        nearest-rank 80 % upper quantile of `min_days` days on each side of a cut, and among
+        the cuts whose change is within 10 % of the largest takes the one with the fewest
+        judged days on the wrong side of the midpoint (for a drop: left a day at or below the
+        midpoint, right one above; the opposite for a rise), then the windows closest to their
+        levels (a step at day 10 is not at day 7 with a mixed window). A second step within
+        `min_days` of the first is not reported.
+      - Review of #176 round 2 (Hermes: Fable 1 blocking, GLM 0): on a noisy plateau (±0.1 %
+        a day) the cut with the largest quantile change landed on the wrong day in 198 of 400
+        series because noise moves the 80 % quantile of a window; the day of the step is now
+        the cut with the fewest days on the wrong side of the midpoint among those within
+        10 % of the largest change (`noisy_plateaus_find_the_exact_day_of_change_both_ways`,
+        400 of 400 exact).
+      - Review of #176 round 3 (Hermes: Fable 1 blocking, GLM 1 blocking): the capacity-shift
+        persistence rule now asks that the old ceiling is no longer reached — the nearest-rank
+        90 % upper quantile of the `2 × min_days` judged days on the lower side of the cut
+        (clipped to the segment) at or below the midpoint, at most one of fourteen days above
+        it — instead of counting days below the midpoint; scattered cloudy days leave the
+        fortnight's ceiling up, a steady plant at 0.9 gave 0 series of 50 at p = 0.2 and 0.3
+        (the old rule took 54 of 500 at 0.3), a changed plateau must last about
+        `2 × min_days` days (fourteen days give both steps, ten none), and the wrong-side
+        count is taken over the same `2 × min_days` neighbourhoods so a cloudy day at a
+        window's edge no longer ties the true cut
+        (`scattered_cloudy_days_in_a_steady_plant_give_no_step`,
+        `a_step_amid_scattered_cloudy_days_is_found_with_its_day`). The clear-sky exceedance
+        rule compares a sample with the mean of the Haurwitz model over its expected interval
+        (the larger of the intervals starting and ending at the sample, four midpoint
+        sub-steps each), so 15-minute and hourly interval means of the model itself —
+        labelled at the start or at the end, as SCADA and NSRDB records are — give no finding
+        (`clear_sky_means_over_the_interval_are_not_a_clearsky_exceedance`); and the daily
+        clear-sky insolation sums the model over the grid positions that hold a sample, so a
+        clear day with a 17 % noon gap reads 1.0 instead of 0.7
+        (`a_clear_day_with_a_gap_is_not_judged_low_for_the_energy_it_is_missing`). Docs: 36
+        ids (28 series, 8 group) in spec 064 and `docs/performance.md`; catalogue rows 31 and
+        32 describe the rules of this round; "usable" in check 31 is quality good or
+        estimated. Open should-fix: the season alone moves the clear-day peak by more than
+        `min_change` in mid-winter at high latitudes (6 findings on a clear-sky year at
+        52.5°N, none at 48.1°N); days on both sides of a long data gap (or a run of zero-peak
+        days) are neighbours, so a June–December gap can read as a step; the clear-sky check
+        still integrates the full day grid for a day with a single sample; the window of an
+        earlier step runs to the end of its segment; the binary segmentation is quadratic on
+        long thin records (8,000 days: 130 ms); the PVDAQ measurement is still open.
+      - Review of #176 round 4 (Hermes: DeepSeek 1 blocking, GLM 0): a cloudy first week
+        after a step pulled the 80 % quantile of the `min_days` window down, so the finding
+        reported the cloudy level (after 0.25 and −72.2 % instead of 0.5 and −44.4 %) and the
+        cloud-skewed cut displaced the true one; the flip side, a single cloudy day of the old
+        plateau sitting above the new level, let a cut before the step win the localisation
+        tie. The level of a side is now the nearest-rank 80 % upper quantile of the
+        `2 × min_days` judged days on that side of the cut (clipped to the segment), the same
+        fortnight as the persistence and the wrong-side count, so clear days set the ceiling
+        on both sides; the localisation tolerance narrows from 10 % to 2 % of the largest
+        change (a cloudy day above the new level lowers the change of an off cut, noise moves
+        the quantile of a fortnight by less than a percent), and a cut below `min_change` is
+        no candidate before the cut is chosen, so a cut a hair under the threshold cannot take
+        the finding from one that reaches it. 500 seeded series at 20 % and 30 % cloudy days:
+        the clear-day levels 0.9 → 0.6 (−33.33 %) in every series (0.4 % and 4.2 % of the
+        series reported a wrong level before),
+        the exact day in 358 and 306 of 500, never more than eight days off
+        (`a_step_amid_scattered_cloudy_days_keeps_the_clear_day_levels`,
+        `a_cloudy_week_at_the_cut_keeps_the_clear_day_levels_in_both_directions`,
+        `a_step_just_above_the_threshold_is_found_with_small_noise`); the bindings now run
+        both checks and refuse a bad parameter of each
+        (`test_spec_064_clearsky_and_capacity_shift_runs`). Open should-fix: a heavy cloudy
+        stretch right after a cut can leave the right segment with the level of its clouds
+        and read a spurious rise (1 of 500 series at 30 % cloudy days); the day of a rise
+        whose new plateau starts with a cloudy week lands at the end of that week.
+      - Review of #176 round 5 (Hermes: DeepSeek 1 blocking, GLM 0): a cloudy week at the end of
+        a record was reported as a lasting capacity shift — the lower side of the cut was
+        clipped to as few as `min_days` days there and the 90 % quantile of seven days is their
+        maximum (`[0.9; 30] ++ [0.45; 7]` gave one finding of −50 %). The lower side must now
+        hold the full `2 × min_days` judged days inside the segment: a cloudy week at the
+        record's edge, an eight-day low stretch at its start and a changed plateau of eight,
+        ten or twelve days at its end give no finding; fourteen days give one at the first day
+        and thirteen one a day early (the one day above the midpoint the quantile tolerates)
+        (`a_cloudy_week_at_the_edge_of_the_record_and_a_short_plateau_there_are_no_step`).
+        `tabayyun detect` now names the two new checks' reasons as `docs/detection-benchmark.md`
+        does, and the clear-sky module doc describes the measured insolation as the code sums it.
+      - Open: the rest of S15-1 (soiling and pyranometer drift vs a reference irradiance
+        series, PR sensitivity to gaps) needs a reference beside the plant's own and
+        becomes a second spec; seed scenarios in `deploy/examples/seed.py`; no PVDAQ
+        measurement from the build environment.
+- [ ] **Soiling and pyranometer drift vs reference, PR sensitivity to gaps** (rest of S15-1,
+      spec 064 out of scope): needs a reference irradiance series beside the plant's own
+      (a reference group kind) and a performance ratio whose gap bias is reported.
+- [ ] Seed scenarios in `deploy/examples/seed.py` for `energy.pv.clearsky` and
+      `energy.pv.capacity_shift`.
 - [x] **Spec 065, wind-speed limits and the turbine icing signature** (S15-2, first part):
       `docs/specs/065-wind-speed-limits-and-icing.md`. Check 33 `energy.wind.speed_limits`
       (samples below −0.5 m/s or above 60 m/s on a wind-speed series, as episodes of 30
