@@ -14,9 +14,11 @@ All notable changes to this project are documented here. The format follows
   `insolation_high`; days need 80 % of their expected daylight samples). It needs
   `latitude`/`longitude` (without them it is skipped as missing metadata). `energy.pv.capacity_shift`
   (check 32) looks for a lasting step in a plant's daily peak over `ac_capacity` (binary
-  segmentation over the judged solar days, medians of `min_days` days each side, at least
-  10 % change); its days are solar days with a location and UTC days without one. Neither
-  needs a migration; the catalogue has 34 ids.
+  segmentation over the judged solar days, the 80 % upper quantile of `min_days` days each
+  side, a step that also holds over the medians of the whole stretches before and after the
+  cut, so a cloudy spell of a few days is no step, at least 10 % change); its days are solar
+  days with a location and UTC days without one. Neither needs a migration; the catalogue
+  has 34 ids.
 - **Estimated share in the browser (spec 062):** the series page of a meter's interval series
   (the `interval` member of a `metering` group) shows the monthly estimated share that
   `GET /api/series-groups/{id}/estimated-share` answers — per local month of the workspace's

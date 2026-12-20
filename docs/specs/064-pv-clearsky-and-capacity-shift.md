@@ -87,13 +87,18 @@ one usable sample (quality good, uncertain or estimated; `bad` is left out) its 
 largest such value and its peak share is the peak over `ac_capacity`. A day whose peak is not
 above 0 is not judged (an outage is no capacity shift).
 
-A step is searched by binary segmentation of the ordered judged days: at each cut the median
-peak share of the `min_days` judged days before and of the `min_days` judged days after are
-compared; the cut with the largest relative change is kept when its absolute change is at
-least `min_change` (of the median before), and the halves on both sides are searched in turn.
+A step is searched by binary segmentation of the ordered judged days: at each cut the level
+of the `min_days` judged days before and of the `min_days` judged days after are compared.
+The level of a window is its nearest-rank 80 % upper quantile (rank `ceil(0.8 × n)`): clear
+days set a plant's ceiling and cloudy days only pull days below it. The cut with the largest
+relative change is kept when its absolute change is at least `min_change` (of the level
+before), the medians of the whole stretches before and after the cut change in the same
+direction by at least `min_change` (a cloudy spell of a few days inside a steady plant is
+neither a step down nor one back up), and ties go to the windows whose values sit closest to
+their levels; the halves on both sides are searched in turn.
 Each step is one finding whose window runs from the start of the first judged day after the
 cut to the end of the segment the cut was found in. Evidence: `rule` (`capacity_shift`),
-`before`, `after` (median peak share), `change_pct` (relative change in percent, signed),
+`before`, `after` (level peak share), `change_pct` (relative change in percent, signed),
 `limit_pct`, `ac_capacity`, `capacity_before`, `capacity_after` (`before` and `after` times
 the capacity, in the series' unit), `day_of_change` (start of the first judged day after the
 cut), `days_before`, `days_after`, `from`, `to`.
@@ -118,8 +123,9 @@ Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `buil
    sun above the horizon count as expected daylight.
 4. Metric values are written for every day that has the datum; a day not judged has no
    `insolation_ratio`.
-5. Check 32: median of an even-length window is the mean of its two middle values. A cut
-   whose median before is 0 or below is not a step.
+5. Check 32: the level of a window is its nearest-rank 80 % upper quantile (rank
+   `ceil(0.8 × n)`); the median of an even-length stretch is the mean of its two middle
+   values. A cut whose level before is 0 or below is not a step.
 6. Both checks put `ctx.window.overlap_fraction` into `score_impact` and use the normalized
    frame (sorted, duplicates removed, NaN kept).
 
@@ -141,9 +147,11 @@ Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `buil
 - [x] A power series at 90 % of capacity every day passes check 32; a step from 90 % to 60 %
       on one day gives one `capacity_shift` finding with `change_pct` near −33 and
       `day_of_change` at that day; a step back later gives two findings.
-- [x] A single cloudy day does not trigger check 32; a day with zero peak does not; fewer
-      than `2 × min_days` days give no finding but `peak_share` metrics; a kW series and a
-      series without `ac_capacity` are skipped or missing.
+- [x] A single cloudy day does not trigger check 32; a day with zero peak does not; a cloudy
+      spell of four to seven days inside a steady plant gives no finding, while a real step
+      after such a spell still gives one; fewer than `2 × min_days` days give no finding but
+      `peak_share` metrics; a kW series and a series without `ac_capacity` are skipped or
+      missing.
 - [x] The registry lists both ids; the bindings' catalogue count is 34 (27 series, 7 group);
       the API accepts both ids in a suite and refuses invalid parameters.
 - [x] Catalogue rows 31 and 32 are ✅ with params, evidence and metrics; TASKS.md, CHANGELOG

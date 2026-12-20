@@ -4,9 +4,12 @@
 //! A changed capacity data set, a re-rated inverter or a swapped sensor moves the daily peak
 //! of a power series by a factor that stays. On the solar days of the site (UTC days without
 //! a location) each day's peak over `ac_capacity` is its peak share. Cuts between the judged
-//! days are tried with `min_days` days on each side; the cut whose medians differ most is
-//! kept when the relative change is at least `min_change`, and the two halves are searched in
-//! turn (binary segmentation). Medians keep a single cloudy day from triggering a step.
+//! days are tried with `min_days` days on each side; the level of a window is its 80 % upper
+//! quantile (clear days set the ceiling, clouds only pull days below it), the cut whose
+//! levels differ most is kept when the relative change is at least `min_change` and the
+//! medians of the whole stretches on both sides of it change in the same direction by at
+//! least `min_change` (a cloudy spell of a few days in a steady plant is no step down and
+//! back up); the two halves are searched in turn (binary segmentation).
 
 use super::pv_clipping::{is_power_unit, NOT_POWER};
 use super::{metric, Check, CheckContext, CheckOutput};
@@ -79,6 +82,18 @@ impl CapacityShift {
     }
 }
 
+/// Upper quantile (nearest rank) of a non-empty slice. Clear days set a PV plant's ceiling;
+/// cloudy days only pull days below it, so the ceiling of a window is its upper quantile.
+fn level(xs: &[f64]) -> f64 {
+    let mut v = xs.to_vec();
+    v.sort_by(|a, b| a.total_cmp(b));
+    let n = v.len();
+    let rank = ((n as f64 * LEVEL_QUANTILE).ceil() as usize).clamp(1, n);
+    v[rank - 1]
+}
+
+const LEVEL_QUANTILE: f64 = 0.8;
+
 /// Median of a non-empty slice: the middle value, or the mean of the two middle values of an
 /// even-length slice.
 fn median(xs: &[f64]) -> f64 {
@@ -92,27 +107,38 @@ fn median(xs: &[f64]) -> f64 {
     }
 }
 
-/// Binary segmentation: find the cut with the largest relative change between the medians of
-/// the `min_days` days on each side, keep it when it reaches `min_change`, and search both
-/// halves.
-fn find_steps(days: &[DayPeak], lo: usize, hi: usize, min_days: usize, min_change: f64, out: &mut Vec<Step>) {
+/// Binary segmentation: find the cut with the largest relative change between the levels
+/// (`level`) of the `min_days` days on each side, keep it when it reaches `min_change` and
+/// also persists over the whole stretches on both sides of the cut, and search both halves.
+fn find_steps(shares: &[f64], lo: usize, hi: usize, min_days: usize, min_change: f64, out: &mut Vec<Step>) {
     // Compared this way round, a huge `min_days` (up to `usize::MAX`) cannot overflow.
     let n = hi.saturating_sub(lo);
     if min_days == 0 || n < 2 || min_days > n / 2 {
         return;
     }
-    let shares: Vec<f64> = days.iter().map(|d| d.share).collect();
     let deviation = |slice: &[f64], m: f64| slice.iter().map(|x| (x - m).abs()).sum::<f64>();
     let mut best: Option<(usize, f64, f64, f64, f64)> = None;
     for k in (lo + min_days)..=(hi - min_days) {
         let (left, right) = (&shares[k - min_days..k], &shares[k..k + min_days]);
-        let before = median(left);
-        let after = median(right);
+        let before = level(left);
+        let after = level(right);
         if before <= 0.0 {
             continue;
         }
         let change = after / before - 1.0;
-        // Among cuts with the same change the one whose windows sit closest to their medians
+        // A cloudy spell of a few days lifts or lowers one window without moving the plant:
+        // the cut only counts when the medians of the whole stretches before and after it
+        // change in the same direction by at least `min_change`.
+        let wide_before = median(&shares[lo..k]);
+        let wide_after = median(&shares[k..hi]);
+        if wide_before <= 0.0 {
+            continue;
+        }
+        let wide_change = wide_after / wide_before - 1.0;
+        if change.signum() != wide_change.signum() || wide_change.abs() < min_change {
+            continue;
+        }
+        // Among cuts with the same change the one whose windows sit closest to their levels
         // is the day of the step: a step at day 10 is not at day 7 with a mixed window.
         let cost = deviation(left, before) + deviation(right, after);
         let better = match best {
@@ -135,8 +161,8 @@ fn find_steps(days: &[DayPeak], lo: usize, hi: usize, min_days: usize, min_chang
         return;
     }
     out.push(Step { cut: k, end: hi, before, after, change });
-    find_steps(days, lo, k, min_days, min_change, out);
-    find_steps(days, k, hi, min_days, min_change, out);
+    find_steps(shares, lo, k, min_days, min_change, out);
+    find_steps(shares, k, hi, min_days, min_change, out);
 }
 
 impl Check for CapacityShift {
@@ -188,7 +214,8 @@ impl Check for CapacityShift {
             s = e;
         }
         let mut steps: Vec<Step> = Vec::new();
-        find_steps(&judged, 0, judged.len(), self.min_days, self.min_change, &mut steps);
+        let shares: Vec<f64> = judged.iter().map(|d| d.share).collect();
+        find_steps(&shares, 0, judged.len(), self.min_days, self.min_change, &mut steps);
         steps.sort_by_key(|s| s.cut);
 
         let unit = f.meta.unit.as_deref().map_or("", str::trim);
@@ -351,6 +378,30 @@ mod tests {
     }
 
     #[test]
+    fn a_cloudy_spell_of_a_few_days_inside_a_steady_plant_is_no_step() {
+        // Four to six overcast days in a row happen in winter; the plant did not change.
+        for (low, n) in [(0.45, 4usize), (0.45, 5), (0.8, 5), (0.3, 6), (0.45, 7)] {
+            let mut shares = vec![0.9; 14];
+            shares.extend(vec![low; n]);
+            shares.extend(vec![0.9; 14]);
+            let out = run(&plant(&shares));
+            assert!(out.findings.is_empty(), "low={low} days={n}: {:?}", out.findings);
+        }
+        // A real step still counts when a cloudy spell sits in the stretch before it.
+        let mut shares = vec![0.9; 14];
+        for s in &mut shares[4..8] {
+            *s = 0.3;
+        }
+        shares.extend(vec![0.6; 14]);
+        let out = run(&plant(&shares));
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        // The cloud right before the step shifts the cut by one day (the window that starts
+        // after the cloud has the lower cost).
+        assert_eq!(out.findings[0].evidence["day_of_change"], day_start(15));
+        assert!(out.findings[0].evidence["change_pct"].as_f64().unwrap() < -30.0);
+    }
+
+    #[test]
     fn other_units_and_a_missing_capacity_are_skipped_or_reported() {
         let f = plant(&[0.9; 21]);
         let ctx = CheckContext::from_frame(&f);
@@ -397,6 +448,20 @@ mod tests {
     fn the_median_is_the_mean_of_the_two_middles_for_an_even_length() {
         assert_eq!(median(&[0.9, 0.6]), 0.75);
         assert_eq!(median(&[3.0, 1.0, 2.0]), 2.0);
+    }
+
+    #[test]
+    fn the_level_is_the_eighty_percent_upper_quantile_by_nearest_rank() {
+        // 7 days: rank ceil(5.6) = 6 -> the second largest value.
+        assert_eq!(level(&[0.9, 0.9, 0.9, 0.9, 0.9, 0.2, 0.1]), 0.9);
+        assert_eq!(level(&[0.9, 0.9, 0.45, 0.45, 0.45, 0.45, 0.45]), 0.9);
+        // 6 of 7 cloudy days pull the level down.
+        assert_eq!(level(&[0.9, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45]), 0.45);
+        // Two values: rank ceil(1.6) = 2 -> the larger one.
+        assert_eq!(level(&[0.9, 0.6]), 0.9);
+        // One value and 14 values keep the rank inside the slice.
+        assert_eq!(level(&[0.7]), 0.7);
+        assert_eq!(level(&[0.6; 12]), 0.6);
     }
 
     #[test]

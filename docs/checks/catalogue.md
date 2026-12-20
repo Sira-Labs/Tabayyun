@@ -744,20 +744,22 @@ irradiance a W/m² series measures.
   with at least one sample that is not of quality `bad` has its peak (largest such value)
   over the capacity as `peak_share`; a day whose peak is not above 0 is not judged (an
   outage is no capacity shift). Binary segmentation over the judged days: at each cut the
-  median of the `min_days` judged days before and of the `min_days` after are compared; the
-  cut with the largest relative change is kept when its absolute change is at least
-  `min_change`, the ties going to the window whose values sit closest to their medians; the
-  two halves are searched in turn. Each step is one finding whose window runs from the first
-  judged day after the cut to the end of the segment it was found in.
+  level (nearest-rank 80 % upper quantile) of the `min_days` judged days before and of the
+  `min_days` after are compared; a cut counts only when the medians of the whole stretches
+  before and after it change in the same direction by at least `min_change`, the cut with
+  the largest relative change is kept when its absolute change is at least `min_change`, the
+  ties going to the windows whose values sit closest to their levels; the two halves are
+  searched in turn. Each step is one finding whose window runs from the first judged day
+  after the cut to the end of the segment it was found in.
 - **Params:** `min_days` 7, `min_change` 0.10, `severity` medium.
 - **Evidence:** `rule` (`capacity_shift`), `before`, `after`, `change_pct`, `limit_pct`,
   `ac_capacity`, `capacity_before`, `capacity_after`, `day_of_change`, `days_before`,
   `days_after`, `from`, `to`.
 - **Metrics:** per day with data `peak_share`.
 - **Limits:** a second step within `min_days` of the first is not reported; a lasting drop
-  from clouds of several dull weeks can look like a step, and a plant whose capacity data
-  itself never changes still steps when its real capacity does. No repair is offered: triage
-  decides between accepting a new baseline and splitting the record.
+  from clouds of several dull weeks can still look like a step, and a plant whose capacity
+  data itself never changes still steps when its real capacity does. No repair is offered:
+  triage decides between accepting a new baseline and splitting the record.
 - **Sources:** pvanalytics `data_shifts.detect_data_shifts`; solar-data-tools capacity-change
   detector; research 02 §2.
 
