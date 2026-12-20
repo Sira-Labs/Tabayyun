@@ -271,6 +271,7 @@ describe("series.estimation (spec 063)", () => {
     await user.type(within(form).getByLabelText("Reason"), "AEMO substitution");
     // The message names no field: it goes to the preset select, not to the hidden Repair.
     const stepError = "impute.like_day needs the series' sampling interval";
+    const proposalError = "impute.like_day has no like day within 52 weeks";
     expect(within(form).queryByLabelText("Repair")).toBeNull();
     fake.onPreview = () => json({ detail: stepError }, 422);
     await user.click(within(form).getByRole("button", { name: "Preview" }));
@@ -278,9 +279,9 @@ describe("series.estimation (spec 063)", () => {
     expect(preview.textContent).toBe(stepError);
     expect(preview.id).toBe("correction-preset-error");
 
-    fake.onPropose = () => json({ detail: stepError }, 422);
+    fake.onPropose = () => json({ detail: proposalError }, 422);
     await user.click(within(form).getByRole("button", { name: "Propose" }));
-    await waitFor(() => expect(within(form).getByRole("alert").textContent).toBe(stepError));
+    await waitFor(() => expect(within(form).getByRole("alert").textContent).toBe(proposalError));
     expect(within(form).getByRole("alert").id).toBe("correction-preset-error");
   });
 });
