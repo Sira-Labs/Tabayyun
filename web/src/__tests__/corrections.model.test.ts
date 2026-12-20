@@ -298,6 +298,18 @@ describe("corrections.model: words and errors", () => {
     expect(correctionErrors(apiError(422, [{ loc: ["body", "surprise"], msg: "Extra inputs" }]))).toEqual({ fields: {}, other: "surprise: Extra inputs" });
   });
 
+  it("puts a preset's step error at the preset select, not on the hidden repair", () => {
+    const at = (detail: unknown) => correctionErrors(apiError(422, detail), { preset: true }).fields;
+    expect(at("impute.like_day needs the series' sampling interval")).toEqual({
+      preset: "impute.like_day needs the series' sampling interval",
+    });
+    expect(at("impute.like_day: days must be 1 to 60")).toHaveProperty("preset");
+    expect(at("reason must have 1 to 2000 characters")).toHaveProperty("reason");
+    expect(at("to must be later than from")).toHaveProperty("window");
+    expect(at([{ loc: ["body", "params"], msg: "Field required" }])).toHaveProperty("preset");
+    expect(at([{ loc: ["body", "preset"], msg: "Unknown preset" }])).toEqual({ preset: "Unknown preset" });
+  });
+
   it("says what other refusals mean", () => {
     expect(correctionErrors(null)).toEqual({ fields: {}, other: null });
     expect(correctionErrors(apiError(422, "finding_not_found")).other).toMatch(/no longer exists/);

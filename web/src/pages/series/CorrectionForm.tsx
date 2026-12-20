@@ -131,8 +131,10 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
   // An answer belongs to the form it was asked for: a change of the window, the repair or
   // its fields clears the preview, and the API's messages with it.
   const previewShown = preview.data && preview.variables?.key === opKey ? preview.data : null;
-  const previewError = preview.error && preview.variables?.key === opKey ? correctionErrors(preview.error) : null;
-  const proposeError = propose.error && propose.variables?.key === bodyKey ? correctionErrors(propose.error) : null;
+  // With a preset chosen the repair fields are hidden; its step errors land at the preset select.
+  const errorOpts = { preset: form.preset !== "" };
+  const previewError = preview.error && preview.variables?.key === opKey ? correctionErrors(preview.error, errorOpts) : null;
+  const proposeError = propose.error && propose.variables?.key === bodyKey ? correctionErrors(propose.error, errorOpts) : null;
   const err = (field: FormField) => (touched.has(field) ? local[field] : undefined) ?? proposeError?.fields[field] ?? previewError?.fields[field];
   const other = proposeError?.other ?? previewError?.other ?? null;
 
@@ -228,6 +230,7 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
                 id="correction-preset"
                 className={`${selectClass} min-h-11 w-full min-w-0 sm:max-w-md`}
                 value={form.preset}
+                aria-invalid={err("preset") ? true : undefined}
                 aria-describedby={describedBy("correction-preset", err("preset"), true)}
                 onChange={(e) => set({ preset: e.target.value })}
               >

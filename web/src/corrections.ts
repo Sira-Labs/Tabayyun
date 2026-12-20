@@ -690,16 +690,22 @@ const BODY_FIELDS: Record<string, FormField> = { from: "window", to: "window", r
 
 type Item = { loc?: (string | number)[]; msg?: string; field?: string; message?: string };
 
+/** The fields a form with a chosen preset renders: the window, the preset and the reason. */
+const PRESET_FIELDS: readonly FormField[] = ["window", "reason", "preset"];
+
 /** The API's answer to a refused preview or proposal, by the form's fields: a 422 with the
  * core's message goes to the field it names (to the repair when it names none), FastAPI's
- * list to the field of each item. */
-export function correctionErrors(error: unknown): CorrectionErrors {
+ * list to the field of each item. With `preset` the form shows only the window, the preset
+ * and the reason (the repair fields are hidden, spec 063): a message about a step — or one
+ * that names no field — goes to the preset select instead of a field nobody renders. */
+export function correctionErrors(error: unknown, opts: { preset?: boolean } = {}): CorrectionErrors {
   const out: CorrectionErrors = { fields: {}, other: null };
   if (!error) return out;
   if (!(error instanceof ApiError)) {
     out.other = error instanceof Error ? error.message : String(error);
     return out;
   }
+  const home = (field: FormField): FormField => (opts.preset && !PRESET_FIELDS.includes(field) ? "preset" : field);
   const detail = (error.body as { detail?: unknown } | null)?.detail;
   if (error.status === 403) out.other = "Only editors of the workspace correct series.";
   else if (error.status === 503) out.other = "The data store cannot be read right now. Try again in a moment.";
@@ -707,14 +713,15 @@ export function correctionErrors(error: unknown): CorrectionErrors {
   else if (detail === "window_too_large") out.fields.window = "This window holds too many samples to correct at once. Choose a shorter one.";
   else if (detail === "finding_not_found") out.other = "The finding this correction was started from no longer exists. Clear it and propose again.";
   else if (typeof detail === "string") {
-    const field = FIELD_HINTS.find(([re]) => re.test(detail))?.[1] ?? "method";
-    out.fields[field] = detail;
+    const field = home(FIELD_HINTS.find(([re]) => re.test(detail))?.[1] ?? "method");
+    out.fields[field] = out.fields[field] ? `${out.fields[field]}; ${detail}` : detail;
   } else if (Array.isArray(detail)) {
     const rest: string[] = [];
     for (const item of detail as Item[]) {
       const name = item.field ?? item.loc?.filter((p) => p !== "body")[0];
       const msg = item.message ?? item.msg ?? "invalid";
-      const field = typeof name === "string" ? BODY_FIELDS[name] : undefined;
+      const named = typeof name === "string" ? BODY_FIELDS[name] : undefined;
+      const field = named ? home(named) : undefined;
       if (field) out.fields[field] = out.fields[field] ? `${out.fields[field]}; ${msg}` : msg;
       else rest.push(name === undefined ? msg : `${name}: ${msg}`);
     }

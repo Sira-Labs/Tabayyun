@@ -53,7 +53,10 @@ name is the preset's `name` from the loaded list, else the preset id.
 3. With a preset chosen `operationErrors` checks only the window, `operationBody` is
    `{preset, from, to}` and `proposalBody` adds the trimmed reason and the finding id; no
    `method` or `params` is sent. A preview or proposal whose answer is a 422 that names
-   `preset` (unknown preset; a preset and a method together) is shown at the preset select.
+   `preset` (unknown preset; a preset and a method together) is shown at the preset select;
+   with a preset chosen so is any other 422 about the repair's hidden fields — a step's
+   message such as `impute.like_day needs the series' sampling interval` — while the window
+   and the reason keep theirs.
 4. `impute.previous_year` sends `{years: N}`; a value that is not a whole number from 1 to 4
    is refused at the field ("Enter a whole number from 1 to 4."). `impute.zero` sends `{}`.
    `operationWords` says "Fill gaps from the same date in earlier years (1 year back)" —
@@ -100,11 +103,13 @@ name is the preset's `name` from the loaded list, else the preset id.
 of a preset form (window only), `operationBody`/`proposalBody` of a preset form,
 `operationWords` of both methods, `formOfCorrection` and `bodyOfCorrection` of a preset
 correction, `substitutionWords` with and without codes and with an unknown preset,
-`presetNameOf`, `correctionErrors` at the preset field.
+`presetNameOf`, `correctionErrors` at the preset field, and a preset form's step error at the
+preset select.
 
-`web/src/__tests__/series.corrections.test.tsx`: the preset select and its steps list
+`web/src/__tests__/series.estimation.test.tsx`: the preset select and its steps list
 (preview and proposal bodies with the preset, back to None), the two new methods in the form
-(their fields, bodies and words in the list), a failed presets read, a 422 at the preset,
+(their fields, bodies and words in the list), a failed presets read, a 422 at the preset, a
+422 about a step of the preset at the preset select (preview and proposal),
 and the list/detail of a preset correction (words, Substitution row, preview body, Propose
 again). `correctionsFake.ts` answers `GET /api/corrections/presets` with a fixed list (UBP
 and AEMO) unless `onPresets` replaces the answer, and `correction()` carries
