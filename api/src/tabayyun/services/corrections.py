@@ -102,6 +102,13 @@ class AlreadyDecidedError(CorrectionError):
     code = "already_decided"
 
 
+class WindSpeedChangedError(CorrectionError):
+    """The turbine group no longer gives the wind speed an `impute.power_curve` correction
+    was computed from (spec 066); the message says whether it has another one or none."""
+
+    code = "wind_speed_changed"
+
+
 class WindowTooLargeError(CorrectionError):
     """A preview would read more rows than a correction may."""
 
@@ -711,8 +718,9 @@ async def _plan(
 ) -> _Inputs | str:
     """What computing the operation on the series' corrected layer reads: the window with the
     operation's margin, on the highest approved version, and for `impute.power_curve` the
-    turbine's wind-speed series. A line when the window is too much, when the series has no
-    such wind speed, or when it is another one than the parameters recorded at proposal."""
+    turbine's wind-speed series, read over the same span. A line when that is too much for
+    the series or for the wind speed, when the series has no such wind speed, or when it is
+    another one than the parameters recorded at proposal."""
     wind_speed: Series | None = None
     if turbine_wind.needs_wind_speed(method, params):
         wind_speed = await turbine_wind.wind_speed_of(session, _scope_of(series), series.id)
@@ -726,6 +734,10 @@ async def _plan(
     ext = await series_chart.extent(session, series.id)
     try:
         series_chart.check_size(ext, read_start, read_end, max_rows)
+        if wind_speed is not None:
+            # The series' own coverage says nothing about how dense the wind speed is.
+            wind_ext = await series_chart.extent(session, wind_speed.id)
+            series_chart.check_size(wind_ext, read_start, read_end, max_rows)
     except series_chart.WindowTooLargeError:
         return WINDOW_TOO_LARGE
     base_version = await latest_approved(session, series.id)
@@ -819,7 +831,8 @@ def _repair(inputs: _Inputs, base: pa.RecordBatch | None, wind: pa.RecordBatch |
 async def _read_wind(cache: RunCache, inputs: _Inputs, max_rows: int) -> pa.RecordBatch | None:
     """The rows of the turbine's wind speed over the span the computation reads, from the raw
     layer, as a dataset run reads the members of a group. None without a wind-speed series
-    and without rows.
+    and without rows. `_plan` has refused a span whose coverage holds too many rows before
+    anything is read; the count here is of what the read gave.
 
     Raises:
         CacheError: the store cannot be opened or read.
@@ -1093,6 +1106,31 @@ async def _locked(session: AsyncSession, correction: Correction) -> Correction:
     return correction
 
 
+async def _check_wind_speed(session: AsyncSession, correction: Correction) -> None:
+    """Refuse the approval of a power curve whose wind speed is not the group's any more.
+
+    The lookup is the one of the proposal, in the correction's org and workspace, which are
+    the caller's: the correction was read under the caller's scope.
+
+    Raises:
+        WindSpeedChangedError: the series has no turbine's wind speed now, or another one
+            than the correction recorded.
+    """
+    if not turbine_wind.needs_wind_speed(correction.method, correction.params):
+        return
+    recorded = turbine_wind.recorded_id(correction.method, correction.params)
+    if recorded is None:
+        # Every proposal records the series; a correction stored without one has nothing
+        # to compare with and is approved as before.
+        return
+    scope = Scope(org_id=correction.org_id, workspace_id=correction.workspace_id)
+    wind_speed = await turbine_wind.wind_speed_of(session, scope, correction.series_id)
+    if wind_speed is None:
+        raise WindSpeedChangedError(turbine_wind.NOT_A_TURBINE)
+    if str(wind_speed.id) != recorded:
+        raise WindSpeedChangedError(turbine_wind.GROUP_CHANGED)
+
+
 def _note(note: str | None) -> str | None:
     trimmed = (note or "").strip()
     return trimmed[:MAX_REASON] or None
@@ -1108,10 +1146,13 @@ async def approve(
         StaleError: an overlapping correction of the series was approved after this one was
             computed, so its rows were built without that one; or one with a higher version
             is approved already, which the layer would lay over this one.
+        WindSpeedChangedError: the rows of an `impute.power_curve` were built from a
+            wind-speed series the turbine group no longer has (spec 066).
     """
     await _locked(session, correction)
     if correction.status != "computed":
         raise NotComputedError
+    await _check_wind_speed(session, correction)
     newer = await session.scalar(
         select(Correction.version)
         .where(

@@ -120,7 +120,15 @@ Both need the series' sampling interval. "Usable", "hole" and "missing timestamp
     sent", on any method and on any step. The computation looks the wind speed up again
     and fails the correction when the group has none any more (the 422's sentence) or
     another one than was recorded ("the wind speed of the turbine group changed since this
-    was proposed; propose it again"), so that the recorded series is always the one read.*
+    was proposed; propose it again"), so that the recorded series is always the one read.
+    The approval looks it up once more and is refused with 409 `wind_speed_changed` in the
+    same two cases: a correction computed from series A cannot enter the corrected layer
+    after the group's wind speed became B. The preview route takes an operation, not a
+    stored correction, so the preview a reviewer sees of a stored power curve is computed
+    with the group's wind speed as it is now and may differ from the stored rows after
+    such a change; that is the case the approval refuses. A correction stored without a
+    recorded id is approved as before. The wind-speed series' coverage is held to
+    `TABAYYUN_CORRECTION_MAX_ROWS` before it is read, like the series' own.*
 15. A preview and an applied correction give the same values for the same window.
 
 ## Decisions
@@ -244,9 +252,10 @@ What was not verified:
 
 - No real data: PVDAQ and Kelmarsh are not in the repository (see Out of scope). The 10 %
   of the roadmap is shown on synthetic series only.
-- A repair flow (spec 059) validates its steps with a metadata that has no location, so it
-  refuses a step `impute.clear_sky` when the flow is saved; a step `impute.power_curve`
-  passes that validation, and the wind speed is looked up per series when the flow runs. No
-  test runs either method through a flow.
+- A repair flow (spec 059) validates its steps against a metadata that has a location, so
+  a flow with a step `impute.clear_sky` or `impute.power_curve` can be saved and only the
+  step's own parameters are judged then. A member series without a location, or outside a
+  turbine group with a wind speed, fails that step when the flow runs. A test covers the
+  validation; no test runs either method through a flow.
 - Estimation presets do not use the two methods (Out of scope), so no substitution code is
   tied to them.

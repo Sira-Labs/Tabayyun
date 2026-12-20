@@ -113,17 +113,25 @@ pub(super) fn power_curve(
         most.filter(|m| m.is_finite()).map_or(v, |m| v.min(m))
     };
     let estimate = |t: i64| curve.at(wind.near(t, tolerance)?).filter(|v| v.is_finite()).map(held);
-    // A time can be estimated when a usable wind-speed sample lies within half an interval
-    // of it and the curve has a value at that speed. From `t` on, the first time with a wind
-    // speed is where the next sample at or after `t` comes into reach; a speed the curve
-    // does not cover sends the search on, one step per timestamp that has a wind speed.
+    // The times of the usable wind-speed samples at whose speed the curve has a value, in
+    // time order: the only samples an estimate can come from.
+    let covered: Vec<i64> = wind
+        .ts
+        .iter()
+        .zip(&wind.values)
+        .filter(|(_, &speed)| curve.at(speed).is_some_and(f64::is_finite))
+        .map(|(&t, _)| t)
+        .collect();
+    // A time can be estimated when the usable wind-speed sample nearest to it lies within
+    // half an interval and the curve has a value at its speed. From `t` on, the first such
+    // time is at the earliest where the next covered sample at or after `t` comes into
+    // reach: one search, however many samples with a speed the curve does not cover lie
+    // before it. Where a nearer sample without a value stands in the way, the estimate
+    // fails there and the search goes on from the gap's next timestamp.
     let hope = |t: i64| {
         let reach = |u: i64| {
-            if curve.centres.is_empty() {
-                return None;
-            }
             let from = u.saturating_sub(tolerance);
-            let sample = *wind.ts.get(wind.ts.partition_point(|&w| w < from))?;
+            let sample = *covered.get(covered.partition_point(|&w| w < from))?;
             Some(u.max(sample.saturating_sub(tolerance)))
         };
         first_estimable(t, grid, reach, estimate)

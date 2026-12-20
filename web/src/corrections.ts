@@ -716,6 +716,7 @@ const DECISION_TEXT: Record<string, string> = {
   stale: STALE_TEXT,
   not_computed: "This correction is no longer waiting for a decision.",
   already_decided: "This correction was already decided.",
+  wind_speed_changed: "The turbine group no longer has the wind-speed series this correction was computed from. Reject it and propose it again.",
 };
 
 export function isStale(error: unknown): boolean {

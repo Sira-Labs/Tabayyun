@@ -678,6 +678,40 @@ fn a_far_gap_costs_only_what_can_be_filled() {
     assert_eq!((out.lineage.len(), out.unrepaired), (0, 6_000_000));
 }
 
+#[test]
+fn gaps_under_a_wind_speed_without_a_centre_cost_one_search_each() {
+    // An hour of power every minute at 7 m/s makes the curve. Then 30 000 gaps: power at
+    // the even minutes, which have no wind speed, and wind at the odd minutes, which have
+    // no power. That wind is 12 m/s, where the curve has no centre, except at every
+    // thousandth gap. Walking the later wind samples from each gap would take half a
+    // billion steps; every gap is answered from the samples the curve covers.
+    let gaps = 30_000i64;
+    let first: Vec<i64> = (0..60).map(|m| m * MIN).collect();
+    let even: Vec<i64> = (0..=gaps).map(|k| (60 + 2 * k) * MIN).collect();
+    let odd: Vec<i64> = (0..gaps).map(|k| (61 + 2 * k) * MIN).collect();
+    let ts: Vec<i64> = first.iter().chain(&even).copied().collect();
+    let mut raw =
+        SeriesFrame::with_default_quality(SeriesMeta::new("s"), ts.clone(), vec![5.0; ts.len()]).unwrap();
+    raw.meta.expected_interval_ns = Some(MIN);
+    let wind = |covered_every: usize| {
+        let wind_ts: Vec<i64> = first.iter().chain(&odd).copied().collect();
+        let speeds = (0..wind_ts.len())
+            .map(|i| if i < 60 || (i - 60) % covered_every == covered_every - 1 { 7.0 } else { 12.0 })
+            .collect();
+        SeriesFrame::with_default_quality(SeriesMeta::new("w"), wind_ts, speeds).unwrap()
+    };
+    let all = Window::new(0, i64::MAX);
+    let n = gaps as usize;
+    let out = repair_with(&raw, all, &power_curve(0.5, 5), &with_wind(&wind(1000))).unwrap();
+    assert_eq!((out.lineage.count(Action::Added), out.unrepaired), (30, n - 30));
+    assert!(out.lineage.after.iter().all(|v| *v == 5.0));
+    let filled: Vec<i64> = (0..30).map(|k| odd[k * 1000 + 999]).collect();
+    assert_eq!(out.lineage.ts, filled);
+    // With no gap under a speed the curve covers, nothing is written and all are counted.
+    let out = repair_with(&raw, all, &power_curve(0.5, 5), &with_wind(&wind(usize::MAX))).unwrap();
+    assert_eq!((out.lineage.len(), out.unrepaired), (0, n));
+}
+
 /// A frame of `any_frame` at a site where 1 January 1970 starts at night, around sunrise,
 /// in daylight or around sunset.
 fn any_site_frame() -> impl Strategy<Value = SeriesFrame> {

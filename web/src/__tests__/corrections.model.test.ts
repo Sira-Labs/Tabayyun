@@ -326,6 +326,9 @@ describe("corrections.model: words and errors", () => {
     expect(decisionErrorText(apiError(409, "stale"))).toBe(STALE_TEXT);
     expect(decisionErrorText(apiError(409, "already_decided"))).toBe("This correction was already decided.");
     expect(decisionErrorText(apiError(409, "not_computed"))).toBe("This correction is no longer waiting for a decision.");
+    // Spec 066: a power curve built from a wind speed the group no longer has.
+    expect(decisionErrorText(apiError(409, "wind_speed_changed"))).toMatch(/no longer has the wind-speed series/);
+    expect(isStale(apiError(409, "wind_speed_changed"))).toBe(false);
     expect(decisionErrorText(apiError(500, "boom"))).toBe("boom");
     expect(decisionErrorText(null)).toBeNull();
   });

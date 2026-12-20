@@ -127,6 +127,12 @@ class Farm:
             )
         return {} if batch is None else rows_of(batch)
 
+    async def layer_latest(self, series_id: str) -> dict[int, tuple[float, int]]:
+        """The series' corrected layer at its highest approved version; raw without one."""
+        async with org_session(self.app) as session:
+            version = await corrections.latest_approved(session, uuid.UUID(series_id))
+        return await self.layer(series_id, version)
+
     async def found(self, org: uuid.UUID, workspace: uuid.UUID, series_id: str) -> str | None:
         """What the lookup finds for the series, asked in `org`'s tenant context for
         `workspace`: the wind-speed series' id."""
@@ -424,3 +430,93 @@ async def test_clear_sky_preview_and_apply(farm):
         plain = await farm.propose(c, plant, **farm.body(56, 64, "impute.clear_sky"))
         assert plain.status_code == 201 and plain.json()["params"] == {}
         assert plain.json()["stats"]["added"] == 0  # version 1 filled the gap
+
+
+async def test_a_dense_wind_speed_is_refused_before_it_is_read(farm):
+    """The power series' coverage does not bound the wind speed's: a wind-speed series with
+    more rows in the span than a correction may read is `window_too_large`, for the preview
+    and for the worker, and the cache is not asked for it."""
+    async with farm.client() as c:
+        # Six days every ten minutes: 864 rows, against the power's 141.
+        dense = await farm.upload(c, "dense-wind", {i / 6: speed(i // 6) for i in range(HOURS * 6)})
+        await farm.group(c, "WT dense", farm.power, dense)
+    async with farm.client(correction_max_rows=500) as c:
+        cache = farm.app.state.run_cache
+        read, original = [], cache.read_layer
+
+        def recording(**kwargs):
+            read.append(kwargs["series_id"])
+            return original(**kwargs)
+
+        cache.read_layer = recording
+        seen = await farm.preview(c, farm.power, **farm.body(56, 68))
+        assert (seen.status_code, seen.json()) == (422, {"detail": "window_too_large"})
+        made = await farm.propose(c, farm.power, **farm.body(56, 68))
+        assert made.status_code == 201, made.text
+        assert (made.json()["status"], made.json()["error"]) == ("failed", "window too large")
+        assert read == []
+        # The series alone is within the limit: an operation without the wind speed runs.
+        line = await farm.propose(c, farm.power, **farm.body(56, 68, "impute.linear"))
+        assert line.status_code == 201 and line.json()["status"] == "computed", line.text
+        assert read and dense not in read
+    assert farm.env.scalar("SELECT count(*) FROM corrected_ranges WHERE added > 0") == 1
+
+
+async def test_an_approval_is_refused_when_the_groups_wind_speed_changed(farm):
+    """A computed power curve was built from the wind speed it recorded. When the group has
+    another one by the time of the approval, or none, the approval is 409
+    `wind_speed_changed` and nothing enters the corrected layer; with the group as it was,
+    the approval goes through. The same for a precedence with a power-curve step."""
+    steps = [{"method": "impute.power_curve"}, {"method": "impute.linear"}]
+    async with farm.client() as c:
+        other = await farm.upload(c, "other-wind", {h: speed(h) for h in range(HOURS)})
+        group = await farm.group(c, "WT 1", farm.power, farm.wind)
+
+        async def members(wind_id: str) -> None:
+            body = [{"series_id": farm.power, "role": "power"}, {"series_id": wind_id, "role": "wind_speed"}]
+            r = await c.patch(f"/api/series-groups/{group}", json={"members": body})
+            assert r.status_code == 200, r.text
+
+        async def refused(correction_id: str) -> None:
+            r = await c.post(f"/api/corrections/{correction_id}/approve")
+            assert (r.status_code, r.json()) == (409, {"detail": "wind_speed_changed"}), r.text
+            assert (await c.get(f"/api/corrections/{correction_id}")).json()["status"] == "computed"
+            assert farm.env.scalar("SELECT count(*) FROM corrections WHERE status = 'approved'") == 0
+            assert await farm.layer(farm.power, None) == await farm.layer_latest(farm.power)
+
+        made = {}
+        for name, body in (
+            ("curve", farm.body(56, 68)),
+            ("precedence", farm.body(56, 68, "impute.precedence", steps=steps)),
+            ("legacy", farm.body(70, 72)),
+        ):
+            r = await farm.propose(c, farm.power, **body)
+            assert r.status_code == 201 and r.json()["status"] == "computed", r.text
+            made[name] = r.json()["id"]
+        # The group gets another wind speed: the reviewer's preview is computed from it,
+        # the stored rows were not, and neither correction can be approved.
+        await members(other)
+        assert (await farm.preview(c, farm.power, **farm.body(56, 68))).status_code == 200
+        await refused(made["curve"])
+        await refused(made["precedence"])
+        # A correction stored before the series was recorded has nothing to compare with.
+        farm.env.sql(
+            "UPDATE corrections SET params = params - 'wind_speed_series_id' WHERE id = :id",
+            id=made["legacy"],
+        )
+        legacy = await c.post(f"/api/corrections/{made['legacy']}/approve")
+        assert legacy.status_code == 200, legacy.text
+        farm.env.sql("UPDATE corrections SET status = 'rejected' WHERE id = :id", id=made["legacy"])
+        # No group at all.
+        assert (await c.delete(f"/api/series-groups/{group}")).status_code == 204
+        await refused(made["curve"])
+        await refused(made["precedence"])
+        # As it was when they were computed: the precedence is approved and fills the gap.
+        group = await farm.group(c, "WT 1", farm.power, farm.wind)
+        approved = await c.post(f"/api/corrections/{made['precedence']}/approve")
+        assert approved.status_code == 200, approved.text
+        layer = await farm.layer_latest(farm.power)
+        assert {h: layer[h] for h in MISSING} == {h: (power(h), ESTIMATED) for h in MISSING}
+        # A refusal that is not about the wind speed keeps its own code.
+        stale = await c.post(f"/api/corrections/{made['curve']}/approve")
+        assert (stale.status_code, stale.json()) == (409, {"detail": "stale"})

@@ -1028,6 +1028,12 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         client that sends the key gets 422.
       - The worker looks the group up again and fails the correction when the wind speed is
         gone or another one than recorded, so the recorded series is the one that was read.
+      - Approval looks the group up once more (review of #178): a correction computed from a
+        wind speed the group no longer has answers 409 `wind_speed_changed` and is not
+        applied. The preview of a stored correction takes the operation, not the correction,
+        so it shows the group's current wind speed; approval is what refuses a mismatch. A
+        group change racing the approval in the same instant is not excluded.
+      - The wind speed's coverage is checked against the row limit before it is read.
       - `repair_with` takes a `Context` with the reference by role; `repair` is the same
         with an empty one.
       - Clear-sky refuses a sampling interval above half a day.
