@@ -658,9 +658,9 @@ def test_run_checks_multi_with_a_capacity_and_a_turbine_group():
 
 def test_check_catalogue_and_validate_configs():
     catalogue = tc.check_catalogue()
-    assert [c["id"] for c in catalogue][:25] == tc.builtin_checks()
-    assert len(catalogue) == 32 and {c["scope"] for c in catalogue[25:]} == {"group"}
-    assert {c["scope"] for c in catalogue[:25]} == {"series"}
+    assert [c["id"] for c in catalogue][:27] == tc.builtin_checks()
+    assert len(catalogue) == 34 and {c["scope"] for c in catalogue[27:]} == {"group"}
+    assert {c["scope"] for c in catalogue[:27]} == {"series"}
     by_id = {c["id"]: c for c in catalogue}
     spikes = by_id["tby.spikes"]
     assert spikes["scope"] == "series" and spikes["defaults"]["min_scale"] is None
@@ -749,6 +749,25 @@ def test_check_catalogue_and_validate_configs():
     }
     assert catalogue[24]["id"] == "energy.pv.clipping"
     assert catalogue[-1]["id"] == "energy.wind.power_curve_outlier"
+    # Spec 064: clear-sky and daily insolation limits for GHI, and capacity data shifts.
+    clearsky = by_id["energy.pv.clearsky"]
+    assert clearsky["scope"] == "series" and clearsky["auto"] == {}
+    assert clearsky["defaults"] == {
+        "csi_max": 1.1,
+        "zenith_max": 80.0,
+        "min_duration": "30m",
+        "insolation_min": 0.4,
+        "insolation_max": 1.25,
+        "min_coverage": 0.8,
+        "severity": "high",
+    }
+    capacity = by_id["energy.pv.capacity_shift"]
+    assert capacity["scope"] == "series" and capacity["auto"] == {}
+    assert capacity["defaults"] == {"min_days": 7, "min_change": 0.1, "severity": "medium"}
+    assert [c["id"] for c in catalogue][25:27] == [
+        "energy.pv.clearsky",
+        "energy.pv.capacity_shift",
+    ]
 
     tc.validate_configs([{"id": "tby.spikes", "params": {"window": 21}}, {"id": "tby.balance_residual"}])
     with pytest.raises(ValueError, match="unknown check id: tby.nope"):

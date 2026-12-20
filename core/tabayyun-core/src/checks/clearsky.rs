@@ -1,0 +1,644 @@
+//! `energy.pv.clearsky` — clear-sky exceedance and daily insolation plausibility for global
+//! horizontal irradiance (catalogue #31, spec 064).
+//!
+//! The clear-sky model is the Haurwitz GHI of `solar.rs`, the same one the clear-sky index
+//! metric of check 27 uses. Two rules:
+//!
+//! - `clearsky_exceedance`: a usable GHI sample whose ratio over the model exceeds `csi_max`
+//!   at a zenith below `zenith_max` (pvanalytics' `clearsky_limits`).
+//! - `insolation_low` / `insolation_high`: on a solar day of the site the measured
+//!   insolation (sum of usable daylight samples times the expected interval) over the
+//!   clear-sky insolation (sum of the model over the expected interval grid of the day's
+//!   daylight) lies outside [`insolation_min`, `insolation_max`] (pvanalytics'
+//!   `daily_insolation_limits`). A day is judged only when at least `min_coverage` of its
+//!   expected daylight samples are there.
+
+use super::irradiance_limits::{is_irradiance_unit, NOT_IRRADIANCE};
+use super::{duration_param, expected_interval, metric, Check, CheckContext, CheckOutput};
+use crate::cross::num;
+use crate::error::{Error, Result};
+use crate::finding::{Dimension, Finding, Severity, Window};
+use crate::frame::{IrradianceComponent, SeriesFrame};
+use crate::solar;
+use crate::time::{format_duration, format_utc, NS_PER_HOUR};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const ID: &str = "energy.pv.clearsky";
+/// Why the check did not run on a series of another irradiance component.
+pub const NOT_GHI: &str = "only global horizontal irradiance is judged";
+/// Finest and coarsest expected interval at which the day's grid is drawn.
+const MIN_INTERVAL: i64 = 1_000_000_000;
+const MAX_INTERVAL: i64 = 60 * 60 * 1_000_000_000;
+/// The sun is above the horizon below this zenith, in degrees.
+const SUNRISE_ZENITH: f64 = 90.0;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClearSky {
+    /// Largest clear-sky index (measured over clear-sky GHI) a sample may have.
+    pub csi_max: f64,
+    /// Zenith (degrees) below which the clear-sky index is judged.
+    pub zenith_max: f64,
+    /// Shortest episode above `csi_max` that is reported; empty: one sample.
+    pub min_duration: String,
+    /// Smallest daily measured over clear-sky insolation.
+    pub insolation_min: f64,
+    /// Largest daily measured over clear-sky insolation.
+    pub insolation_max: f64,
+    /// Share of the expected daylight samples a judged day needs.
+    pub min_coverage: f64,
+    pub severity: Severity,
+}
+
+impl Default for ClearSky {
+    fn default() -> Self {
+        Self {
+            csi_max: 1.10,
+            zenith_max: 80.0,
+            min_duration: "30m".into(),
+            insolation_min: 0.4,
+            insolation_max: 1.25,
+            min_coverage: 0.8,
+            severity: Severity::High,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    Low,
+    High,
+}
+
+impl Rule {
+    fn as_str(self) -> &'static str {
+        match self {
+            Rule::Low => "insolation_low",
+            Rule::High => "insolation_high",
+        }
+    }
+}
+
+/// Why a solar day was flagged, and its numbers.
+#[derive(Debug, Clone, Copy)]
+struct DayFlag {
+    day: i64,
+    day_start: i64,
+    rule: Rule,
+    ratio: f64,
+    measured: f64,
+    clearsky: f64,
+}
+
+impl ClearSky {
+    /// Refuses parameters that would make a judgement meaningless; returns `min_duration`.
+    pub(crate) fn validate(&self) -> Result<i64> {
+        let invalid = |reason: &str| Error::InvalidParams { check: ID.into(), reason: reason.into() };
+        if !(self.csi_max.is_finite() && self.csi_max > 0.0) {
+            return Err(invalid("csi_max must be a number above 0"));
+        }
+        if !(0.0..=SUNRISE_ZENITH).contains(&self.zenith_max) {
+            return Err(invalid("zenith_max must be within 0..90 degrees"));
+        }
+        if !(self.insolation_min.is_finite() && self.insolation_min > 0.0) {
+            return Err(invalid("insolation_min must be a number above 0"));
+        }
+        if !(self.insolation_max.is_finite() && self.insolation_max >= self.insolation_min) {
+            return Err(invalid("insolation_max must be at least insolation_min"));
+        }
+        if !(self.min_coverage.is_finite() && self.min_coverage > 0.0 && self.min_coverage <= 1.0) {
+            return Err(invalid("min_coverage must be above 0 and at most 1"));
+        }
+        if self.min_duration.trim().is_empty() {
+            return Ok(0);
+        }
+        Ok(duration_param(ID, "min_duration", &self.min_duration)?.max(0))
+    }
+
+    fn summary_exceedance(
+        value: f64,
+        clearsky: f64,
+        ratio: f64,
+        zenith: f64,
+        ts: i64,
+        samples: usize,
+        window: Window,
+    ) -> String {
+        let span = if samples == 1 {
+            "1 sample".to_string()
+        } else {
+            format!("{samples} samples over {}", format_duration(window.duration()))
+        };
+        format!(
+            "GHI of {} W/m² at {} is {} times the clear-sky GHI of {} W/m² at a zenith of {}° \
+             ({span})",
+            num(value),
+            format_utc(ts),
+            num(ratio),
+            num(clearsky),
+            num(zenith)
+        )
+    }
+
+    fn summary_day(flag: &DayFlag, days: usize, window: Window, limit: f64) -> String {
+        let direction = match flag.rule {
+            Rule::Low => "below",
+            Rule::High => "above",
+        };
+        let span = if days == 1 {
+            format!("on {}", format_utc(flag.day_start))
+        } else {
+            format!("over {days} days from {} to {}", format_utc(window.start), format_utc(window.end))
+        };
+        format!(
+            "Insolation of GHI {span} is at worst {} % of the clear-sky insolation ({direction} the \
+             limit of {} %), measured on {}: {} Wh/m² against {} Wh/m² of clear sky",
+            num(flag.ratio * 100.0),
+            num(limit * 100.0),
+            format_utc(flag.day_start),
+            num(flag.measured),
+            num(flag.clearsky)
+        )
+    }
+}
+
+impl Check for ClearSky {
+    fn id(&self) -> &'static str {
+        ID
+    }
+    fn dimension(&self) -> Dimension {
+        Dimension::Validity
+    }
+    fn default_severity(&self) -> Severity {
+        self.severity
+    }
+
+    fn run(&self, frame: &SeriesFrame, ctx: &CheckContext) -> Result<CheckOutput> {
+        let min_duration = self.validate()?;
+        let mut out = CheckOutput::default();
+        if !is_irradiance_unit(frame.meta.unit.as_deref()) {
+            out.skipped.push((ID.into(), NOT_IRRADIANCE.into()));
+            return Ok(out);
+        }
+        if matches!(
+            frame.meta.irradiance_component,
+            Some(IrradianceComponent::Dni | IrradianceComponent::Dhi | IrradianceComponent::Poa)
+        ) {
+            out.skipped.push((ID.into(), NOT_GHI.into()));
+            return Ok(out);
+        }
+        let Some((lat, lon)) = frame.meta.location() else {
+            return Err(Error::MissingMetadata { check: ID.into(), field: "latitude" });
+        };
+        let (f, _) = frame.normalized();
+        if f.is_empty() {
+            return Ok(out);
+        }
+        let Some(interval) = expected_interval(&f, ctx).filter(|i| (MIN_INTERVAL..=MAX_INTERVAL).contains(i))
+        else {
+            return Ok(out);
+        };
+        let follows = |a: i64, b: i64| b.abs_diff(a) <= (interval as u64) + (interval as u64) / 2;
+        let usable = |i: usize| f.values[i].is_finite() && f.quality[i].is_usable();
+
+        // Rule 1: samples above the clear-sky index limit.
+        let mut ratios: Vec<Option<(f64, f64, f64)>> = Vec::with_capacity(f.len()); // (ratio, clearsky, zenith)
+        for i in 0..f.len() {
+            if !usable(i) {
+                ratios.push(None);
+                continue;
+            }
+            let pos = solar::position(f.ts[i], lat, lon);
+            if pos.zenith_deg >= self.zenith_max {
+                ratios.push(None);
+                continue;
+            }
+            let clearsky = solar::haurwitz_ghi(pos.cos_zenith);
+            if clearsky <= 0.0 {
+                ratios.push(None);
+                continue;
+            }
+            let ratio = f.values[i] / clearsky;
+            if ratio > self.csi_max {
+                ratios.push(Some((ratio, clearsky, pos.zenith_deg)));
+            } else {
+                ratios.push(None);
+            }
+        }
+        let mut i = 0;
+        while i < f.len() {
+            let Some((..)) = ratios[i] else {
+                i += 1;
+                continue;
+            };
+            let s = i;
+            while i + 1 < f.len() && ratios[i + 1].is_some() && follows(f.ts[i], f.ts[i + 1]) {
+                i += 1;
+            }
+            let (e, window) = (i + 1, Window::new(f.ts[s], f.ts[i].saturating_add(interval)));
+            i += 1;
+            if window.duration() < min_duration {
+                continue;
+            }
+            let (worst, (ratio, clearsky, zenith)) = (s..e)
+                .filter_map(|k| ratios[k].map(|r| (k, r)))
+                .fold((s, ratios[s].unwrap()), |best, cur| if cur.1 .0 > best.1 .0 { cur } else { best });
+            out.findings.push(Finding::new(
+                ID,
+                &f.meta.id,
+                Dimension::Validity,
+                self.severity,
+                window,
+                ctx.window.overlap_fraction(&window),
+                Self::summary_exceedance(
+                    f.values[worst],
+                    clearsky,
+                    ratio,
+                    zenith,
+                    f.ts[worst],
+                    e - s,
+                    window,
+                ),
+                serde_json::json!({
+                    "rule": "clearsky_exceedance", "samples": e - s,
+                    "worst_value": f.values[worst], "worst_clearsky": clearsky,
+                    "worst_ratio": ratio, "limit": self.csi_max,
+                    "worst_ts": f.ts[worst], "zenith_at_worst": zenith,
+                    "latitude": lat, "longitude": lon,
+                }),
+            ));
+        }
+
+        // Rule 2: daily insolation against the clear-sky day.
+        let mut days: BTreeMap<i64, (usize, usize)> = BTreeMap::new(); // day -> (from, to)
+        let mut s = 0;
+        while s < f.len() {
+            let day = solar::solar_day(f.ts[s], lon);
+            let mut e = s + 1;
+            while e < f.len() && solar::solar_day(f.ts[e], lon) == day {
+                e += 1;
+            }
+            days.insert(day, (s, e));
+            s = e;
+        }
+        let mut flagged: Vec<DayFlag> = Vec::new();
+        for (&day, &(from, to)) in &days {
+            let start = solar::solar_day_start(day, lon);
+            let end = solar::solar_day_start(day.saturating_add(1), lon);
+            // Expected daylight positions and the clear-sky insolation of the day.
+            let mut expected = 0usize;
+            let mut clearsky_wh = 0.0f64;
+            let mut t = i128::from(start);
+            let end_bound = i128::from(end);
+            while t < end_bound {
+                let pos = solar::position(t as i64, lat, lon);
+                if pos.zenith_deg < SUNRISE_ZENITH {
+                    expected += 1;
+                    clearsky_wh += solar::haurwitz_ghi(pos.cos_zenith) * interval as f64 / NS_PER_HOUR as f64;
+                }
+                t += i128::from(interval);
+            }
+            if expected == 0 {
+                continue;
+            }
+            let mut usable_daylight = 0usize;
+            let mut measured_wh = 0.0f64;
+            for k in from..to {
+                if !usable(k) {
+                    continue;
+                }
+                let pos = solar::position(f.ts[k], lat, lon);
+                if pos.zenith_deg >= SUNRISE_ZENITH {
+                    continue;
+                }
+                usable_daylight += 1;
+                measured_wh += f.values[k] * interval as f64 / NS_PER_HOUR as f64;
+            }
+            let coverage = (usable_daylight as f64 / expected as f64).min(1.0);
+            out.metrics.push(metric(ID, &f, "daylight_coverage", start, coverage));
+            if coverage < self.min_coverage || clearsky_wh <= 0.0 {
+                continue;
+            }
+            let ratio = measured_wh / clearsky_wh;
+            out.metrics.push(metric(ID, &f, "insolation_ratio", start, ratio));
+            let rule = if ratio < self.insolation_min {
+                Some(Rule::Low)
+            } else if ratio > self.insolation_max {
+                Some(Rule::High)
+            } else {
+                None
+            };
+            if let Some(rule) = rule {
+                flagged.push(DayFlag {
+                    day,
+                    day_start: start,
+                    rule,
+                    ratio,
+                    measured: measured_wh,
+                    clearsky: clearsky_wh,
+                });
+            }
+        }
+        // Consecutive flagged solar days of one rule are one finding.
+        let mut k = 0;
+        while k < flagged.len() {
+            let first = flagged[k];
+            let mut last = k;
+            while last + 1 < flagged.len()
+                && flagged[last + 1].rule == first.rule
+                && i128::from(flagged[last + 1].day) - i128::from(flagged[last].day) == 1
+            {
+                last += 1;
+            }
+            let stretch = &flagged[k..=last];
+            k = last + 1;
+            let window = Window::new(
+                solar::solar_day_start(first.day, lon),
+                solar::solar_day_start(stretch[stretch.len() - 1].day.saturating_add(1), lon),
+            );
+            let worst = stretch.iter().copied().fold(first, |best, cur| match first.rule {
+                Rule::Low if cur.ratio < best.ratio => cur,
+                Rule::High if cur.ratio > best.ratio => cur,
+                _ => best,
+            });
+            let limit = match first.rule {
+                Rule::Low => self.insolation_min,
+                Rule::High => self.insolation_max,
+            };
+            out.findings.push(Finding::new(
+                ID,
+                &f.meta.id,
+                Dimension::Validity,
+                self.severity,
+                window,
+                ctx.window.overlap_fraction(&window),
+                Self::summary_day(&worst, stretch.len(), window, limit),
+                serde_json::json!({
+                    "rule": first.rule.as_str(), "days": stretch.len(),
+                    "worst_ratio": worst.ratio, "worst_day": worst.day_start,
+                    "worst_measured": worst.measured, "worst_clearsky": worst.clearsky,
+                    "limit": limit, "from": window.start, "to": window.end,
+                    "latitude": lat, "longitude": lon,
+                }),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::SeriesMeta;
+    use crate::solar::testutil::sky;
+    use crate::time::{NS_PER_MIN, NS_PER_SEC};
+
+    const T0: i64 = 1_718_841_600 * NS_PER_SEC; // 2024-06-20T00:00Z
+    const STEP: i64 = 10 * NS_PER_MIN;
+    const DAYS: usize = 3;
+    const PER_DAY: usize = 144;
+    const N: usize = DAYS * PER_DAY;
+    const LAT: f64 = 48.137;
+    const LON: f64 = 11.575;
+
+    /// Three UTC days of ten-minute clear-sky GHI at Munich, 20–22 June 2024.
+    fn site() -> SeriesFrame {
+        let ts: Vec<i64> = (0..N as i64).map(|i| T0 + i * STEP).collect();
+        let values = ts.iter().map(|&t| sky(t, LAT, LON, 0.15).0).collect();
+        let mut meta = SeriesMeta::new("ghi");
+        meta.unit = Some("W/m2".into());
+        (meta.latitude, meta.longitude) = (Some(LAT), Some(LON));
+        SeriesFrame::with_default_quality(meta, ts, values).unwrap()
+    }
+
+    fn run_with(params: serde_json::Value, f: &SeriesFrame) -> CheckOutput {
+        let mut all = serde_json::json!({"min_duration": ""});
+        all.as_object_mut().unwrap().extend(params.as_object().cloned().unwrap());
+        let check: ClearSky = serde_json::from_value(all).unwrap();
+        check.run(f, &CheckContext::from_frame(f)).unwrap()
+    }
+
+    fn run(f: &SeriesFrame) -> CheckOutput {
+        run_with(serde_json::json!({}), f)
+    }
+
+    fn metric_values(out: &CheckOutput, name: &str) -> Vec<f64> {
+        out.metrics.iter().filter(|m| m.name == name).map(|m| m.value).collect()
+    }
+
+    #[test]
+    fn a_clear_sky_site_passes_with_ratios_near_one() {
+        let f = site();
+        let out = run(&f);
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert!(out.skipped.is_empty());
+        let ratios = metric_values(&out, "insolation_ratio");
+        assert_eq!(ratios.len(), DAYS, "{ratios:?}");
+        assert!(ratios.iter().all(|r| (r - 1.0).abs() < 0.02), "{ratios:?}");
+        let cover = metric_values(&out, "daylight_coverage");
+        // Three solar days with daylight and one edge of the frame that is night only.
+        assert_eq!(cover.len(), DAYS + 1, "{cover:?}");
+        assert!(cover[..DAYS].iter().all(|c| *c > 0.95), "{cover:?}");
+        assert_eq!(cover[DAYS], 0.0);
+        // A day is flagged neither by the exceedance rule: the clear-sky index is 1.
+        let mut f = site();
+        f.values.iter_mut().for_each(|v| *v *= 1.05);
+        assert!(run(&f).findings.is_empty(), "1.05 times the model passes");
+    }
+
+    #[test]
+    fn ghi_above_the_clear_sky_index_gives_one_finding_with_the_worst_sample() {
+        let mut f = site();
+        let noon = PER_DAY + 67; // 11:10Z, near solar noon
+        f.values[noon..noon + 6].iter_mut().for_each(|v| *v *= 1.5);
+        let out = run(&f);
+        let exceed: Vec<&Finding> =
+            out.findings.iter().filter(|x| x.evidence["rule"] == "clearsky_exceedance").collect();
+        assert_eq!(exceed.len(), 1, "{:?}", out.findings);
+        let x = exceed[0];
+        assert_eq!((x.dimension, x.severity), (Dimension::Validity, Severity::High));
+        assert_eq!((x.window.start, x.window.end), (T0 + noon as i64 * STEP, T0 + (noon as i64 + 6) * STEP));
+        assert_eq!(x.evidence["samples"], 6);
+        assert!((x.evidence["worst_ratio"].as_f64().unwrap() - 1.5).abs() < 1e-9);
+        assert_eq!(x.evidence["limit"], 1.1);
+        assert_eq!(x.evidence["latitude"], LAT);
+        assert!(x.summary.contains("times the clear-sky GHI"), "{}", x.summary);
+        // Thirty minutes are the default (three samples); twenty are not enough.
+        let mut short = site();
+        short.values[noon..noon + 2].iter_mut().for_each(|v| *v *= 1.5);
+        assert!(ClearSky::default()
+            .run(&short, &CheckContext::from_frame(&short))
+            .unwrap()
+            .findings
+            .iter()
+            .all(|f| f.evidence["rule"] != "clearsky_exceedance"));
+        assert_eq!(run(&short).findings.len(), 1);
+        // The daily ratio of the day is still inside the insolation limits.
+        assert!(out.findings.iter().all(|x| x.evidence["rule"] == "clearsky_exceedance"));
+    }
+
+    #[test]
+    fn daily_insolation_outside_the_limits_gives_low_and_high_findings() {
+        let mut f = site();
+        // Day 2 at 25 % of the clear-sky day: only the daylight samples are scaled.
+        for (k, v) in f.values.iter_mut().enumerate().take(2 * PER_DAY).skip(PER_DAY) {
+            let t = T0 + k as i64 * STEP;
+            if solar::position(t, LAT, LON).zenith_deg < 90.0 {
+                *v *= 0.25;
+            }
+        }
+        let out = run(&f);
+        let low: Vec<&Finding> =
+            out.findings.iter().filter(|x| x.evidence["rule"] == "insolation_low").collect();
+        assert_eq!(low.len(), 1, "{:?}", out.findings);
+        let x = low[0];
+        assert_eq!(x.evidence["days"], 1);
+        let ratio = x.evidence["worst_ratio"].as_f64().unwrap();
+        assert!((ratio - 0.25).abs() < 0.02, "{ratio}");
+        assert_eq!(x.evidence["limit"], 0.4);
+        assert_eq!(
+            x.evidence["worst_day"],
+            solar::solar_day_start(solar::solar_day(T0 + PER_DAY as i64 * STEP, LON), LON)
+        );
+        assert!(x.summary.contains("25"), "{}", x.summary);
+        assert!(
+            x.evidence["worst_measured"].as_f64().unwrap() < x.evidence["worst_clearsky"].as_f64().unwrap()
+        );
+
+        // A day at 1.4 times the clear-sky model gives the high rule; three days in a row
+        // are one finding with three days.
+        let mut f = site();
+        for v in f.values.iter_mut() {
+            if *v > 0.0 {
+                *v *= 1.4;
+            }
+        }
+        let out = run(&f);
+        let high: Vec<&Finding> =
+            out.findings.iter().filter(|x| x.evidence["rule"] == "insolation_high").collect();
+        assert_eq!(
+            high.len(),
+            1,
+            "{:?}",
+            out.findings.iter().map(|f| f.evidence["rule"].clone()).collect::<Vec<_>>()
+        );
+        assert_eq!(high[0].evidence["days"], 3);
+        assert!((high[0].evidence["worst_ratio"].as_f64().unwrap() - 1.4).abs() < 0.02);
+        assert_eq!(high[0].evidence["limit"], 1.25);
+    }
+
+    #[test]
+    fn a_day_with_too_few_daylight_samples_is_not_judged() {
+        let mut f = site();
+        // Drop every other daylight sample of day 1 (3 hours missing) and darken the rest.
+        for (k, v) in f.values.iter_mut().enumerate().take(2 * PER_DAY).skip(PER_DAY) {
+            let t = T0 + k as i64 * STEP;
+            if solar::position(t, LAT, LON).zenith_deg < 90.0 {
+                *v *= 0.2;
+                if k % 4 == 0 {
+                    *v = f64::NAN;
+                }
+            }
+        }
+        let out = run(&f);
+        assert!(out.findings.iter().all(|x| x.evidence["rule"] != "insolation_low"), "{:?}", out.findings);
+        let ratios: Vec<&crate::finding::Metric> =
+            out.metrics.iter().filter(|m| m.name == "insolation_ratio").collect();
+        assert_eq!(ratios.len(), 2, "{ratios:?}");
+        let cover: Vec<f64> = metric_values(&out, "daylight_coverage");
+        assert_eq!(cover.len(), DAYS + 1, "{cover:?}");
+        assert!(cover[1] < 0.8, "{cover:?}");
+        assert!(cover[0] > 0.95 && cover[2] > 0.95);
+    }
+
+    #[test]
+    fn other_components_units_and_locations_are_skipped_or_reported() {
+        let f = site();
+        let ctx = CheckContext::from_frame(&f);
+        for component in [IrradianceComponent::Dni, IrradianceComponent::Dhi, IrradianceComponent::Poa] {
+            let mut other = f.clone();
+            other.meta.irradiance_component = Some(component);
+            let out = ClearSky::default().run(&other, &ctx).unwrap();
+            assert_eq!(out.skipped, vec![(ID.to_string(), NOT_GHI.to_string())]);
+            assert!(out.findings.is_empty() && out.metrics.is_empty());
+        }
+        let mut ghi = f.clone();
+        ghi.meta.irradiance_component = Some(IrradianceComponent::Ghi);
+        assert!(ClearSky::default().run(&ghi, &ctx).unwrap().skipped.is_empty());
+        let mut kw = f.clone();
+        kw.meta.unit = Some("kW".into());
+        assert_eq!(
+            ClearSky::default().run(&kw, &ctx).unwrap().skipped,
+            vec![(ID.to_string(), NOT_IRRADIANCE.to_string())]
+        );
+        let mut nowhere = f.clone();
+        (nowhere.meta.latitude, nowhere.meta.longitude) = (None, None);
+        let err = ClearSky::default().run(&nowhere, &ctx).unwrap_err();
+        assert!(matches!(err, Error::MissingMetadata { ref check, field: "latitude" } if check == ID));
+    }
+
+    #[test]
+    fn a_site_at_another_longitude_keeps_the_same_solar_days() {
+        // The same local curve at 150°E: shifted in UTC by the longitude difference, the
+        // daily ratios of the solar days stay the same.
+        let f = site();
+        let lon: f64 = 150.0;
+        let shift_ns = -(((lon - LON) / 15.0 * 3600.0 * 1e9) as i64);
+        let ts: Vec<i64> = f.ts.iter().map(|&t| t + shift_ns).collect();
+        let mut meta = f.meta.clone();
+        meta.longitude = Some(lon);
+        let east = SeriesFrame::with_default_quality(meta, ts, f.values.clone()).unwrap();
+        let out = run(&east);
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        let ratios = metric_values(&out, "insolation_ratio");
+        assert_eq!(ratios.len(), DAYS);
+        assert!(ratios.iter().all(|r| (r - 1.0).abs() < 0.02), "{ratios:?}");
+    }
+
+    #[test]
+    fn without_an_expected_interval_in_range_nothing_is_given() {
+        let f = site();
+        let ctx = CheckContext::from_frame(&f);
+        // Two samples an hour and a half apart: the expected interval is out of range.
+        let meta = f.meta.clone();
+        let far = SeriesFrame::with_default_quality(meta, vec![T0, T0 + 90 * NS_PER_MIN], vec![100.0, 200.0])
+            .unwrap();
+        let out = ClearSky::default().run(&far, &ctx).unwrap();
+        assert!(out.findings.is_empty() && out.metrics.is_empty());
+        let empty = SeriesFrame::with_default_quality(f.meta.clone(), vec![], vec![]).unwrap();
+        assert_eq!(ClearSky::default().run(&empty, &ctx).unwrap(), CheckOutput::default());
+    }
+
+    #[test]
+    fn bad_params_are_invalid() {
+        let f = site();
+        let ctx = CheckContext::from_frame(&f);
+        for (params, message) in [
+            (serde_json::json!({"csi_max": 0}), "csi_max must be"),
+            (serde_json::json!({"zenith_max": 120}), "zenith_max must be"),
+            (serde_json::json!({"insolation_min": -1}), "insolation_min must be"),
+            (serde_json::json!({"insolation_min": 1.4, "insolation_max": 1.2}), "insolation_max must be"),
+            (serde_json::json!({"min_coverage": 0}), "min_coverage must be"),
+            (serde_json::json!({"min_coverage": 1.2}), "min_coverage must be"),
+            (serde_json::json!({"min_duration": "soon"}), "cannot parse duration"),
+        ] {
+            let check: ClearSky = serde_json::from_value(params).unwrap();
+            let err = check.run(&f, &ctx).unwrap_err();
+            assert!(matches!(err, Error::InvalidParams { .. }) && err.to_string().contains(message), "{err}");
+        }
+        assert!(crate::Registry::build(ID, &serde_json::json!({"csi_max": 0})).is_err());
+    }
+
+    #[test]
+    fn the_registry_runs_the_check_under_its_id() {
+        let info = crate::Registry::catalogue().into_iter().find(|c| c.id == ID).expect("in catalogue");
+        assert_eq!(info.scope, crate::registry::CheckScope::Series);
+        let configs =
+            vec![crate::CheckConfig { id: ID.into(), params: serde_json::Value::Null, enabled: true }];
+        let f = site();
+        let out = crate::Registry::run(&configs, &f, &CheckContext::from_frame(&f)).unwrap();
+        assert!(out.findings.is_empty());
+        assert!(out.skipped.is_empty());
+    }
+}

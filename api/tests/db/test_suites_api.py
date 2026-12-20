@@ -128,6 +128,8 @@ async def test_validation_422_409(admin_env, tmp_path):
             ({"checks": [{"id": "energy.pv.clipping", "params": {"margin": 1}}]}, "checks"),
             ({"checks": [{"id": "energy.wind.power_curve_outlier", "params": {"k": 0}}]}, "checks"),
             ({"checks": [{"id": "energy.pv.time_shift", "params": {"threshold": 1}}]}, "checks"),
+            ({"checks": [{"id": "energy.pv.clearsky", "params": {"csi_max": 0}}]}, "checks"),
+            ({"checks": [{"id": "energy.pv.capacity_shift", "params": {"min_change": 1.5}}]}, "checks"),
             (
                 {
                     "checks": [

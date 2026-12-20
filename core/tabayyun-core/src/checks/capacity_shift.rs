@@ -1,0 +1,401 @@
+//! `energy.pv.capacity_shift` — a lasting step in a PV plant's daily peak (catalogue #32,
+//! spec 064).
+//!
+//! A changed capacity data set, a re-rated inverter or a swapped sensor moves the daily peak
+//! of a power series by a factor that stays. On the solar days of the site (UTC days without
+//! a location) each day's peak over `ac_capacity` is its peak share. Cuts between the judged
+//! days are tried with `min_days` days on each side; the cut whose medians differ most is
+//! kept when the relative change is at least `min_change`, and the two halves are searched in
+//! turn (binary segmentation). Medians keep a single cloudy day from triggering a step.
+
+use super::pv_clipping::{is_power_unit, NOT_POWER};
+use super::{metric, Check, CheckContext, CheckOutput};
+use crate::cross::num;
+use crate::error::{Error, Result};
+use crate::finding::{Dimension, Finding, Severity, Window};
+use crate::frame::SeriesFrame;
+use crate::solar;
+use crate::time::format_utc;
+use serde::{Deserialize, Serialize};
+
+pub const ID: &str = "energy.pv.capacity_shift";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CapacityShift {
+    /// Days in each window before and after a step.
+    pub min_days: usize,
+    /// Smallest relative change of the daily peak share that is reported.
+    pub min_change: f64,
+    pub severity: Severity,
+}
+
+impl Default for CapacityShift {
+    fn default() -> Self {
+        Self { min_days: 7, min_change: 0.10, severity: Severity::Medium }
+    }
+}
+
+/// One judged day: its solar (or UTC) day number and the daily peak over the capacity.
+#[derive(Debug, Clone, Copy)]
+struct DayPeak {
+    day: i64,
+    share: f64,
+}
+
+/// A step found at `cut` in the judged days `lo..end`.
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    cut: usize,
+    end: usize,
+    before: f64,
+    after: f64,
+    change: f64,
+}
+
+impl CapacityShift {
+    pub(crate) fn validate(&self) -> Result<()> {
+        let invalid = |reason: &str| Error::InvalidParams { check: ID.into(), reason: reason.into() };
+        if self.min_days == 0 {
+            return Err(invalid("min_days must be at least 1"));
+        }
+        if !(self.min_change.is_finite() && self.min_change > 0.0 && self.min_change < 1.0) {
+            return Err(invalid("min_change must be above 0 and below 1"));
+        }
+        Ok(())
+    }
+
+    fn summary(before: f64, after: f64, change: f64, capacity: f64, unit: &str, day: i64) -> String {
+        let verb = if change < 0.0 { "fell" } else { "rose" };
+        format!(
+            "Daily peak power {verb} from {} % to {} % of the AC capacity of {} {unit} on {} \
+             (a change of {} %): the capacity data or the sensor shifted",
+            num(before * 100.0),
+            num(after * 100.0),
+            num(capacity),
+            format_utc(day),
+            num(change * 100.0)
+        )
+    }
+}
+
+/// Median of a non-empty slice: the middle value, or the mean of the two middle values of an
+/// even-length slice.
+fn median(xs: &[f64]) -> f64 {
+    let mut v = xs.to_vec();
+    v.sort_by(|a, b| a.total_cmp(b));
+    let n = v.len();
+    if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    }
+}
+
+/// Binary segmentation: find the cut with the largest relative change between the medians of
+/// the `min_days` days on each side, keep it when it reaches `min_change`, and search both
+/// halves.
+fn find_steps(days: &[DayPeak], lo: usize, hi: usize, min_days: usize, min_change: f64, out: &mut Vec<Step>) {
+    if hi < lo + 2 * min_days {
+        return;
+    }
+    let shares: Vec<f64> = days.iter().map(|d| d.share).collect();
+    let deviation = |slice: &[f64], m: f64| slice.iter().map(|x| (x - m).abs()).sum::<f64>();
+    let mut best: Option<(usize, f64, f64, f64, f64)> = None;
+    for k in (lo + min_days)..=(hi - min_days) {
+        let (left, right) = (&shares[k - min_days..k], &shares[k..k + min_days]);
+        let before = median(left);
+        let after = median(right);
+        if before <= 0.0 {
+            continue;
+        }
+        let change = after / before - 1.0;
+        // Among cuts with the same change the one whose windows sit closest to their medians
+        // is the day of the step: a step at day 10 is not at day 7 with a mixed window.
+        let cost = deviation(left, before) + deviation(right, after);
+        let better = match best {
+            None => true,
+            Some((_, _, _, bchange, bcost)) => {
+                let bmag = bchange.abs();
+                if (change.abs() - bmag).abs() > 1e-9 {
+                    change.abs() > bmag
+                } else {
+                    cost < bcost - 1e-12
+                }
+            }
+        };
+        if better {
+            best = Some((k, before, after, change, cost));
+        }
+    }
+    let Some((k, before, after, change, _)) = best else { return };
+    if change.abs() + 1e-12 < min_change {
+        return;
+    }
+    out.push(Step { cut: k, end: hi, before, after, change });
+    find_steps(days, lo, k, min_days, min_change, out);
+    find_steps(days, k, hi, min_days, min_change, out);
+}
+
+impl Check for CapacityShift {
+    fn id(&self) -> &'static str {
+        ID
+    }
+    fn dimension(&self) -> Dimension {
+        Dimension::Consistency
+    }
+    fn default_severity(&self) -> Severity {
+        self.severity
+    }
+
+    fn run(&self, frame: &SeriesFrame, ctx: &CheckContext) -> Result<CheckOutput> {
+        self.validate()?;
+        let mut out = CheckOutput::default();
+        if !is_power_unit(frame.meta.unit.as_deref()) {
+            out.skipped.push((ID.into(), NOT_POWER.into()));
+            return Ok(out);
+        }
+        let Some(capacity) = frame.meta.capacity() else {
+            return Err(Error::MissingMetadata { check: ID.into(), field: "ac_capacity" });
+        };
+        let (f, _) = frame.normalized();
+        if f.is_empty() {
+            return Ok(out);
+        }
+        // Without a location the days are UTC days: solar days at longitude 0.
+        let lon = f.meta.location().map_or(0.0, |(_, lon)| lon);
+        let counts = |i: usize| f.values[i].is_finite() && f.quality[i] != crate::Quality::Bad;
+
+        // Each day with data: its peak over the capacity.
+        let mut judged: Vec<DayPeak> = Vec::new();
+        let mut s = 0;
+        while s < f.len() {
+            let day = solar::solar_day(f.ts[s], lon);
+            let mut e = s + 1;
+            while e < f.len() && solar::solar_day(f.ts[e], lon) == day {
+                e += 1;
+            }
+            let peak = (s..e).filter(|&i| counts(i)).map(|i| f.values[i]).fold(f64::NEG_INFINITY, f64::max);
+            if peak.is_finite() {
+                let share = peak / capacity;
+                out.metrics.push(metric(ID, &f, "peak_share", solar::solar_day_start(day, lon), share));
+                if peak > 0.0 {
+                    judged.push(DayPeak { day, share });
+                }
+            }
+            s = e;
+        }
+        let mut steps: Vec<Step> = Vec::new();
+        find_steps(&judged, 0, judged.len(), self.min_days, self.min_change, &mut steps);
+        steps.sort_by_key(|s| s.cut);
+
+        let unit = f.meta.unit.as_deref().map_or("", str::trim);
+        for step in steps {
+            let first = &judged[step.cut];
+            let last = &judged[step.end - 1];
+            let window = Window::new(
+                solar::solar_day_start(first.day, lon),
+                solar::solar_day_start(last.day.saturating_add(1), lon),
+            );
+            out.findings.push(Finding::new(
+                ID,
+                &f.meta.id,
+                Dimension::Consistency,
+                self.severity,
+                window,
+                ctx.window.overlap_fraction(&window),
+                Self::summary(step.before, step.after, step.change, capacity, unit, window.start),
+                serde_json::json!({
+                    "rule": "capacity_shift", "before": step.before, "after": step.after,
+                    "change_pct": step.change * 100.0, "limit_pct": self.min_change * 100.0,
+                    "ac_capacity": capacity, "capacity_before": step.before * capacity,
+                    "capacity_after": step.after * capacity, "day_of_change": window.start,
+                    "days_before": self.min_days, "days_after": self.min_days,
+                    "from": window.start, "to": window.end,
+                }),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::SeriesMeta;
+    use crate::time::{NS_PER_MIN, NS_PER_SEC};
+
+    const T0: i64 = 1_718_841_600 * NS_PER_SEC; // 2024-06-20T00:00Z
+    const STEP: i64 = 10 * NS_PER_MIN;
+    const PER_DAY: usize = 144;
+    const CAP: f64 = 100.0;
+
+    /// A PV plant with a sine-shaped daily curve whose peak is `share` × the capacity.
+    fn plant(shares: &[f64]) -> SeriesFrame {
+        let mut ts = Vec::new();
+        let mut values = Vec::new();
+        for (d, &share) in shares.iter().enumerate() {
+            for k in 0..PER_DAY {
+                let hour = k as f64 * 24.0 / PER_DAY as f64;
+                let shape = if (6.0..=18.0).contains(&hour) {
+                    (std::f64::consts::PI * (hour - 6.0) / 12.0).sin()
+                } else {
+                    0.0
+                };
+                ts.push(T0 + (d * PER_DAY + k) as i64 * STEP);
+                values.push(CAP * share * shape);
+            }
+        }
+        let mut meta = SeriesMeta::new("power");
+        meta.unit = Some("kW".into());
+        meta.ac_capacity = Some(CAP);
+        SeriesFrame::with_default_quality(meta, ts, values).unwrap()
+    }
+
+    fn run_with(params: serde_json::Value, f: &SeriesFrame) -> CheckOutput {
+        let check: CapacityShift = serde_json::from_value(params).unwrap();
+        check.run(f, &CheckContext::from_frame(f)).unwrap()
+    }
+
+    fn run(f: &SeriesFrame) -> CheckOutput {
+        CapacityShift::default().run(f, &CheckContext::from_frame(f)).unwrap()
+    }
+
+    fn day_start(day: usize) -> i64 {
+        T0 + day as i64 * PER_DAY as i64 * STEP
+    }
+
+    #[test]
+    fn a_steady_plant_passes_with_a_peak_share_per_day() {
+        let f = plant(&[0.9; 21]);
+        let out = run(&f);
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert!(out.skipped.is_empty());
+        let shares: Vec<f64> =
+            out.metrics.iter().filter(|m| m.name == "peak_share").map(|m| m.value).collect();
+        assert_eq!(shares.len(), 21);
+        assert!(shares.iter().all(|s| (s - 0.9).abs() < 1e-9), "{shares:?}");
+        assert_eq!(out.metrics[0].ts, T0);
+    }
+
+    #[test]
+    fn a_step_down_gives_one_finding_at_that_day() {
+        let mut shares = vec![0.9; 10];
+        shares.extend(vec![0.6; 11]);
+        let out = run(&plant(&shares));
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let x = &out.findings[0];
+        assert_eq!((x.check_id.as_str(), x.series_id.as_str()), (ID, "power"));
+        assert_eq!((x.dimension, x.severity), (Dimension::Consistency, Severity::Medium));
+        let ev = &x.evidence;
+        assert_eq!(ev["rule"], "capacity_shift");
+        assert!((ev["before"].as_f64().unwrap() - 0.9).abs() < 1e-9);
+        assert!((ev["after"].as_f64().unwrap() - 0.6).abs() < 1e-9);
+        assert!((ev["change_pct"].as_f64().unwrap() + 100.0 / 3.0).abs() < 1e-6);
+        assert_eq!(ev["ac_capacity"], CAP);
+        assert!((ev["capacity_before"].as_f64().unwrap() - 90.0).abs() < 1e-9);
+        assert!((ev["capacity_after"].as_f64().unwrap() - 60.0).abs() < 1e-9);
+        assert_eq!(ev["day_of_change"], day_start(10));
+        assert_eq!((x.window.start, x.window.end), (day_start(10), day_start(21)));
+        assert_eq!((ev["from"].as_i64(), ev["to"].as_i64()), (Some(day_start(10)), Some(day_start(21))));
+        assert_eq!((ev["days_before"].as_u64(), ev["days_after"].as_u64()), (Some(7), Some(7)));
+        assert!(
+            x.summary.contains("fell from 90 % to 60 %") && x.summary.contains("100 kW"),
+            "{}",
+            x.summary
+        );
+        assert!(x.summary.contains("2024-06-30"), "{}", x.summary);
+    }
+
+    #[test]
+    fn a_step_up_and_back_gives_two_findings() {
+        let mut shares = vec![0.9; 10];
+        shares.extend(vec![0.6; 10]);
+        shares.extend(vec![0.9; 10]);
+        let out = run(&plant(&shares));
+        assert_eq!(out.findings.len(), 2, "{:?}", out.findings);
+        let (a, b) = (&out.findings[0], &out.findings[1]);
+        assert_eq!(a.evidence["day_of_change"], day_start(10));
+        assert!(a.evidence["change_pct"].as_f64().unwrap() < 0.0);
+        assert_eq!(b.evidence["day_of_change"], day_start(20));
+        assert!(b.evidence["change_pct"].as_f64().unwrap() > 0.0);
+        assert!(b.evidence["change_pct"].as_f64().unwrap() > 40.0, "{:?}", b.evidence["change_pct"]);
+        assert!(b.summary.contains("rose from 60 % to 90 %"), "{}", b.summary);
+        // A small change is not reported.
+        let mut small = vec![0.9; 10];
+        small.extend(vec![0.85; 10]);
+        assert!(run(&plant(&small)).findings.is_empty());
+        assert!(run_with(serde_json::json!({"min_change": 0.02}), &plant(&small)).findings.len() == 1);
+    }
+
+    #[test]
+    fn a_cloudy_day_a_zero_day_and_too_few_days_do_not_give_a_step() {
+        // One day at 0.3 is no step.
+        let mut shares = vec![0.9; 21];
+        shares[10] = 0.3;
+        assert!(run(&plant(&shares)).findings.is_empty());
+        // A day with zero peak is not judged (an outage), and a short series gives no step.
+        let mut zero = vec![0.9; 10];
+        zero.extend(vec![0.0; 5]);
+        zero.extend(vec![0.9; 6]);
+        let out = run(&plant(&zero));
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert_eq!(out.metrics.iter().filter(|m| m.name == "peak_share").count(), 21);
+        let mut shares = vec![0.9; 5];
+        shares.extend(vec![0.6; 5]);
+        let out = run(&plant(&shares));
+        assert!(out.findings.is_empty());
+        assert_eq!(out.metrics.iter().filter(|m| m.name == "peak_share").count(), 10);
+    }
+
+    #[test]
+    fn other_units_and_a_missing_capacity_are_skipped_or_reported() {
+        let f = plant(&[0.9; 21]);
+        let ctx = CheckContext::from_frame(&f);
+        let mut energy = f.clone();
+        energy.meta.unit = Some("kWh".into());
+        assert_eq!(
+            CapacityShift::default().run(&energy, &ctx).unwrap().skipped,
+            vec![(ID.to_string(), NOT_POWER.to_string())]
+        );
+        let mut no_capacity = f.clone();
+        no_capacity.meta.ac_capacity = None;
+        let err = CapacityShift::default().run(&no_capacity, &ctx).unwrap_err();
+        assert!(matches!(err, Error::MissingMetadata { ref check, field: "ac_capacity" } if check == ID));
+        let empty = SeriesFrame::with_default_quality(f.meta.clone(), vec![], vec![]).unwrap();
+        assert_eq!(CapacityShift::default().run(&empty, &ctx).unwrap().findings.len(), 0);
+    }
+
+    #[test]
+    fn bad_params_are_invalid() {
+        let f = plant(&[0.9; 21]);
+        let ctx = CheckContext::from_frame(&f);
+        for (params, message) in [
+            (serde_json::json!({"min_days": 0}), "min_days must be at least 1"),
+            (serde_json::json!({"min_change": 0}), "min_change must be above 0"),
+            (serde_json::json!({"min_change": 1.5}), "min_change must be above 0"),
+        ] {
+            let check: CapacityShift = serde_json::from_value(params).unwrap();
+            let err = check.run(&f, &ctx).unwrap_err();
+            assert!(matches!(err, Error::InvalidParams { .. }) && err.to_string().contains(message), "{err}");
+        }
+        assert!(crate::Registry::build(ID, &serde_json::json!({"min_change": 2})).is_err());
+    }
+
+    #[test]
+    fn the_median_is_the_mean_of_the_two_middles_for_an_even_length() {
+        assert_eq!(median(&[0.9, 0.6]), 0.75);
+        assert_eq!(median(&[3.0, 1.0, 2.0]), 2.0);
+    }
+
+    #[test]
+    fn the_registry_runs_the_check_under_its_id() {
+        let info = crate::Registry::catalogue().into_iter().find(|c| c.id == ID).expect("in catalogue");
+        assert_eq!(info.scope, crate::registry::CheckScope::Series);
+        let configs =
+            vec![crate::CheckConfig { id: ID.into(), params: serde_json::Value::Null, enabled: true }];
+        let f = plant(&[0.9; 21]);
+        let out = crate::Registry::run(&configs, &f, &CheckContext::from_frame(&f)).unwrap();
+        assert!(out.findings.is_empty() && out.skipped.is_empty());
+    }
+}

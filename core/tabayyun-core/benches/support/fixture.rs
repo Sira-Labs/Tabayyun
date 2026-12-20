@@ -123,6 +123,12 @@ pub fn case(id: &str) -> Option<Case> {
         "energy.metering.usage_plausibility" => single(usage()),
         "tby.distribution_drift" => single(dense("drift", 7)),
         "energy.pv.irradiance_limits" | "energy.pv.time_shift" => single(ghi()),
+        "energy.pv.clearsky" => single(ghi()),
+        "energy.pv.capacity_shift" => {
+            let mut power = shaped("pv", 5, "kW", |i, v| daylight(i) * (900.0 + 3.0 * (v - 50.0)));
+            power.meta.ac_capacity = Some(1000.0);
+            single(at_site(power))
+        }
         "energy.pv.clipping" => {
             // A plant of 1 000 kW behind an 800 kW inverter: clipped around noon.
             let mut power =
