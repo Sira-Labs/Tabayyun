@@ -210,10 +210,13 @@ async def test_location_in_metadata_is_stored_and_reaches_the_core(client):
     assert (await client.get(f"/api/series/{series_id}")).json()["metadata"] == site
 
     skipped, findings = pv(await run_again())
-    # (Clipping, spec 044, is for a plant that states its capacity.)
+    # (Clipping, spec 044, is for a plant that states its capacity; the clear-sky check wants
+    # irradiance, and capacity shifts a capacity, spec 064.)
     assert [(s["check_id"], s["missing"]) for s in skipped] == [
         ("energy.pv.irradiance_limits", "not an irradiance series"),
         ("energy.pv.clipping", "ac_capacity"),
+        ("energy.pv.clearsky", "not an irradiance series"),
+        ("energy.pv.capacity_shift", "ac_capacity"),
     ]
     [shift] = findings
     assert shift["check_id"] == "energy.pv.time_shift"

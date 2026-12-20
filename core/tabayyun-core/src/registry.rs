@@ -218,6 +218,8 @@ impl Registry {
             checks::irradiance_limits::ID,
             checks::time_shift::ID,
             checks::pv_clipping::ID,
+            checks::clearsky::ID,
+            checks::capacity_shift::ID,
             checks::wind_speed_limits::ID,
         ]
     }
@@ -296,6 +298,12 @@ impl Registry {
             checks::pv_clipping::ID => {
                 checked(id, params, |c: &checks::pv_clipping::PvClipping| c.validate().map(drop))
             }
+            checks::clearsky::ID => {
+                checked(id, params, |c: &checks::clearsky::ClearSky| c.validate().map(drop))
+            }
+            checks::capacity_shift::ID => {
+                checked(id, params, |c: &checks::capacity_shift::CapacityShift| c.validate())
+            }
             checks::wind_speed_limits::ID => {
                 checked(id, params, |c: &checks::wind_speed_limits::WindSpeedLimits| c.validate().map(drop))
             }
@@ -351,6 +359,8 @@ impl Registry {
             checks::time_shift::ID => d::<checks::time_shift::TimeShift>(),
             checks::pv_clipping::ID => d::<checks::pv_clipping::PvClipping>(),
             checks::power_curve_outlier::ID => d::<checks::power_curve_outlier::PowerCurveOutlier>(),
+            checks::clearsky::ID => d::<checks::clearsky::ClearSky>(),
+            checks::capacity_shift::ID => d::<checks::capacity_shift::CapacityShift>(),
             checks::wind_speed_limits::ID => d::<checks::wind_speed_limits::WindSpeedLimits>(),
             checks::wind_icing::ID => d::<checks::wind_icing::WindIcing>(),
             _ => None,
@@ -693,8 +703,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 34);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (26, 8));
+        assert_eq!(catalogue.len(), 36);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 8));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);

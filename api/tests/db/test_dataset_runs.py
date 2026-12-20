@@ -255,7 +255,18 @@ async def test_dataset_run_with_an_irradiance_group_and_a_location(client):
         ]
         return sorted(found, key=lambda f: f["check_id"], reverse=True)
 
-    limits, consistency = await findings(ghi_id)
+    ghi_findings = await findings(ghi_id)
+    assert len(ghi_findings) == 3, [f["check_id"] for f in ghi_findings]
+    by_check = {f["check_id"]: f for f in ghi_findings}
+    # Spec 064: the hour of 3000 W/m² is above the clear-sky model as well.
+    assert set(by_check) == {
+        "energy.pv.irradiance_limits",
+        "energy.pv.irradiance_consistency",
+        "energy.pv.clearsky",
+    }
+    limits = by_check["energy.pv.irradiance_limits"]
+    consistency = by_check["energy.pv.irradiance_consistency"]
+    clearsky = by_check["energy.pv.clearsky"]
     start = datetime_to_ns(HOUR0)
     ten = 600 * 10**9
     assert limits["check_id"] == "energy.pv.irradiance_limits"
@@ -265,6 +276,14 @@ async def test_dataset_run_with_an_irradiance_group_and_a_location(client):
     assert (evidence["rule"], evidence["component"], evidence["samples"]) == ("possible_max", "ghi", 3)
     # The location of the series' metadata reached the core.
     assert (evidence["latitude"], evidence["longitude"], evidence["worst_value"]) == (-1.3, 0.0, 3000.0)
+    # Check 31: three samples of the 3000 W/m² hour are the first clear-sky exceedance.
+    assert (clearsky["dimension"], clearsky["severity"]) == ("validity", "high")
+    assert clearsky["window"] == {"start": start + (at + 12) * ten, "end": start + (at + 15) * ten}
+    evidence = clearsky["evidence"]
+    assert (evidence["rule"], evidence["samples"], evidence["limit"]) == ("clearsky_exceedance", 3, 1.1)
+    assert evidence["worst_value"] == 3000.0 and evidence["worst_ratio"] > 2.0
+    assert (evidence["latitude"], evidence["longitude"]) == (-1.3, 0.0)
+    assert "times the clear-sky GHI" in clearsky["summary"]
     assert consistency["check_id"] == "energy.pv.irradiance_consistency"
     assert (consistency["dimension"], consistency["severity"]) == ("consistency", "medium")
     assert consistency["window"] == {"start": start + at * ten, "end": start + (at + 12) * ten}
@@ -275,15 +294,19 @@ async def test_dataset_run_with_an_irradiance_group_and_a_location(client):
     assert evidence["worst_ratio"] == pytest.approx(2.0, abs=1e-3)
     assert "times the global irradiance" in consistency["summary"]
     assert await findings(dhi_id) == []
-    # The diffuse series has no location of its own: the two single-series checks say so.
-    # Neither series is a power series: clipping (spec 044) is not for them.
+    # The diffuse series has no location of its own (its component is not in the metadata, so
+    # the clear-sky check reads it as GHI and misses the location). Neither series is a power
+    # series: clipping (spec 044) and capacity shifts (spec 064) are not for them.
     skipped = [s for s in run["stats"]["skipped_checks"] if s["check_id"].startswith("energy.pv.")]
     assert sorted((s["series_id"], s["check_id"], s["missing"]) for s in skipped) == sorted(
         [
             (dhi_id, "energy.pv.irradiance_limits", "latitude"),
             (dhi_id, "energy.pv.time_shift", "latitude"),
             (dhi_id, "energy.pv.clipping", "not a power series"),
+            (dhi_id, "energy.pv.clearsky", "latitude"),
+            (dhi_id, "energy.pv.capacity_shift", "not a power series"),
             (ghi_id, "energy.pv.clipping", "not a power series"),
+            (ghi_id, "energy.pv.capacity_shift", "not a power series"),
         ]
     )
 

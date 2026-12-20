@@ -523,6 +523,8 @@ fn reason(id: &str) -> &'static str {
             "needs PV metadata (power or W/m², latitude and longitude); follow-up in TASKS.md"
         }
         "energy.pv.clipping" => "needs PV metadata (ac_capacity, power series); follow-up in TASKS.md",
+        "energy.pv.clearsky" => "needs PV metadata (W/m² GHI, latitude and longitude); follow-up in TASKS.md",
+        "energy.pv.capacity_shift" => "needs PV metadata (ac_capacity, power series); follow-up in TASKS.md",
         "energy.wind.speed_limits" => "needs a wind-speed series (m/s); follow-up in TASKS.md",
         "energy.wind.icing" => "needs a turbine group with a temperature series; follow-up in TASKS.md",
         _ if Registry::cross_builtin_ids().contains(&id) => {
