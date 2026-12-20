@@ -14,6 +14,12 @@ All notable changes to this project are documented here. The format follows
   `{preset, from, to}`. The repair select gains `impute.zero` and `impute.previous_year`
   ("Years back", 1 to 4), and a correction's `substitution` shows in the list and the detail
   ("AEMO preset, codes 17, 15"). Web only; no API change.
+- **Estimated share in the browser (spec 062):** the series page of a meter's interval series
+  (the `interval` member of a `metering` group) shows the monthly estimated share that
+  `GET /api/series-groups/{id}/estimated-share` answers — per local month of the workspace's
+  timezone the intervals, the estimated ones and their share as a percentage, for the layer
+  the page shows (raw or `corrected@latest`), with previous/next year. Any other series
+  shows no panel; no API changed.
 
 ## [0.7.0] - 2026-12-20
 

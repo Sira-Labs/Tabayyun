@@ -38,6 +38,7 @@ import { SeriesPicker } from "./compare/SeriesPicker";
 import { ShareButton } from "./share/ShareDialog";
 import { BaselinePanel } from "./series/BaselinePanel";
 import { Corrections, useCorrections } from "./series/Corrections";
+import { EstimatedSharePanel } from "./series/EstimatedSharePanel";
 import { LayerSwitch } from "./series/LayerSwitch";
 import { Suggestions } from "./series/Suggestions";
 
@@ -311,6 +312,7 @@ export function SeriesDetail() {
           {s && <MetadataPanel series={s} />}
           <ProfilePanel profile={profile.data} error={profile.error} />
           <BaselinePanel key={seriesId} seriesId={seriesId} />
+          <EstimatedSharePanel key={seriesId} seriesId={seriesId} layer={layer} />
         </aside>
       </div>
     </section>

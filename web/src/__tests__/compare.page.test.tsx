@@ -326,6 +326,7 @@ describe("Compare", () => {
       if (path === `/api/series/${IDS[0]}/chart`) return { window: { from: String(T0), to: String(END) }, extent: { start: String(T0), end: String(END) }, layer: "raw", width_px: 1200, n_raw: 2, ts: [String(T0)], values: [1], quality: [] };
       if (path === `/api/series/${IDS[0]}/profile`) return { window: null, profile: null, quality_counts: { good: 0, uncertain: 0, bad: 0, estimated: 0 }, band: null };
       if (path === "/api/findings") return { items: [f], next_cursor: null };
+      if (path === "/api/series-groups") return { items: [], next_cursor: null };
       if (path === "/api/series") return { items: IDS.slice(0, 3).map((id, n) => ({ id, source_id: "src", external_id: `f${n + 1}`, name: `F${n + 1}`, unit: "MW", kind: "measurement", latest_score: null, open_findings: 0, last_run_at: null })), next_cursor: null };
       throw new Error(`unexpected ${url}`);
     });

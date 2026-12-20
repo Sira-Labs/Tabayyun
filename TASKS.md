@@ -846,8 +846,16 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       chrono-tz refuses them, so the spec 060 fill skips such a workspace zone and check 5
       stays on `UTC`. Tightening `clean_timezone` to the core's set needs a decision about
       existing workspace rows.
-- [ ] **Estimated share in the browser** (from spec 058): a meter page or the report shows
-      the monthly share of the API route `GET /api/series-groups/{id}/estimated-share`.
+- [x] **Spec 062, estimated share in the browser** (from spec 058):
+      `docs/specs/062-estimated-share-in-the-browser.md`. The series page of a meter's
+      interval series (the `interval` member of a `metering` group) has an **Estimated
+      share** panel: per local month of the workspace's timezone the intervals, the
+      estimated ones and their share as a percentage, for the layer the page shows (raw or
+      `corrected@latest`, with its version), with previous/next year. The first request
+      names no year; the answer's year is the one shown. A series that is not such a member,
+      a failed groups read or a group with no rows shows nothing (or the error line); the
+      panel makes no share request without a metering group. No API change; the web reads
+      `GET /api/series-groups?series_id=` and `GET /api/series-groups/{id}/estimated-share`.
 - [x] **Spec 061, `impute.seasonal` and `impute.kalman`** (S14-5, the sprint's last story:
       `[minor]`, 0.7.0). Done 20 Dec 2026.
       - The period is a parameter (a day by default for seasonal, none for kalman), not
