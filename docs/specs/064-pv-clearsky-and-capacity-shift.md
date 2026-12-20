@@ -45,23 +45,30 @@ check 27 uses.
 Rules:
 
 - `clearsky_exceedance`: a usable sample with zenith below `zenith_max` whose measured GHI
-  over the clear-sky GHI exceeds `csi_max`. Samples of one rule that follow each other at the
+  over the clear-sky GHI exceeds `csi_max`. The clear-sky GHI of a sample is the mean of the
+  model over the expected interval that holds it: the larger of the mean over `[t, t +
+  interval)` and the mean over `[t − interval, t)` (midpoint rule over four sub-steps each).
+  A sample that is the mean of the model over its interval — labelled at its start or at its
+  end, as SCADA 15-minute means and NSRDB hourly records are — is therefore not above the
+  model for the sun's movement within the interval. Samples of one rule that follow each other at the
   expected interval form an episode of at least `min_duration`; each episode is one finding
   with the worst (largest) ratio. Evidence: `rule`, `samples`, `worst_value`, `worst_clearsky`
-  (the model's GHI at the worst sample), `worst_ratio`, `limit`, `worst_ts`,
+  (the model's GHI over the worst sample's interval), `worst_ratio`, `limit`, `worst_ts`,
   `zenith_at_worst`, `latitude`, `longitude`.
 - `insolation_low`, `insolation_high`: on the solar days of the site (UTC days shifted by
   `longitude / 15` hours, as check 28 and 29), the measured insolation is the sum of usable
   GHI samples with the sun above the horizon (zenith below 90°) times their spacing — the
   time to the next usable sample, at most the expected interval — in Wh/m²; the clear-sky
-  insolation is the same sum of the Haurwitz model over the expected interval grid of the
-  day (positions of the expected interval from the start of the solar day; those with the
-  sun above the horizon). The coverage of the day is the number of expected daylight
+  insolation is the same sum of the Haurwitz model over the expected interval grid positions
+  of the day that hold a usable daylight sample (positions of the expected interval from the
+  start of the solar day; those with the sun above the horizon at the grid point). A day
+  with a gap is compared with the clean sky of the energy it covers. The coverage of the day is the number of expected daylight
   positions that hold a usable daylight sample over the expected daylight positions: a
-  sample counts for the position it falls in, so sampling finer than the expected interval
+  sample counts for the position it falls in (a position is a daylight one by its grid
+  point), so sampling finer than the expected interval
   fills a position once and two observed hours of a day with hourly positions give a
   coverage of two hours, not one. A day is judged when its coverage is at least
-  `min_coverage` and its clear-sky insolation is above 0; a judged day whose ratio of
+  `min_coverage` and the clear-sky insolation of its occupied positions is above 0; a judged day whose ratio of
   measured to clear-sky insolation is below `insolation_min` or above `insolation_max` is
   flagged.
   Consecutive flagged solar days give one finding over those days: `rule` (`insolation_low`,
@@ -97,15 +104,20 @@ A step is searched by binary segmentation of the ordered judged days: at each cu
 of the `min_days` judged days before and of the `min_days` judged days after are compared.
 The level of a window is its nearest-rank 80 % upper quantile (rank `ceil(0.8 × n)`): clear
 days set a plant's ceiling and cloudy days only pull days below it. A cut counts when the
-lower of the two levels holds on more than `min_days` of the `2 × min_days` judged days on
-its own side of the cut — the days after the cut when the series dropped, the days before it
-when it rose, clipped to the record (a cloudy spell of up to `min_days` days in a steady
-plant fills no more than `min_days` of them, so it is neither a step down nor one back up; a
-changed plateau longer than `min_days` days counts wherever it lies in the record). Among
+lower of the two levels lasts: the old ceiling is no longer reached, so the nearest-rank
+90 % upper quantile (rank `ceil(0.9 × n)`) of the `2 × min_days` judged days on its own side
+of the cut — the days after the cut when the series dropped, the days before it when it
+rose, clipped to the segment — lies at or below the midpoint of the two levels (at most one
+of fourteen days may still reach above it). Scattered cloudy days pull single days down and
+leave the ceiling of the fortnight up, so ordinary cloudy weather in a steady plant is
+neither a step down nor one back up; a changed plateau of two `min_days` weeks or more
+counts wherever it lies in the record. Among
 the cuts whose absolute relative change is within 10 % of the largest, the day of the step is
-the one with the fewest judged days on the wrong side of the midpoint of the two levels (for
-a drop: a left day at or below the midpoint, a right day above it; the opposite for a rise) —
-noise moves the quantile of a window, not the day the plateau changes. Equal cuts go to the
+the one with the fewest judged days on the wrong side of the midpoint counted in its two
+`2 × min_days` neighbourhoods (for a drop: a left day at or below the midpoint, a right day
+above it; the opposite for a rise) — noise moves the quantile of a window, not the day the
+plateau changes, and over two weeks a single cloudy day at a window's edge cannot tie the
+true cut. Equal cuts go to the
 windows whose values sit closest to their levels, then to the larger change; the cut is kept
 when its absolute change is at least `min_change` (of the level before) and the halves on
 both sides are searched in turn.
@@ -120,27 +132,32 @@ Metric per day with data: `peak_share` (at its solar-day start). Fewer than `2 �
 judged days give no findings; the metrics stay.
 
 Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `build` and
-`defaults`; the core catalogue has 34 ids (27 series, 7 group).
+`defaults`; the core catalogue has 36 ids (28 series, 8 group).
 
 ## Behaviour
 
 1. Check 31: unit, component and location are checked in that order; an unknown component
    word is refused when the suite is saved, as the other energy checks refuse their
    parameters.
-2. A sample of the clear-sky exceedance rule counts when it is usable and its zenith is
-   below `zenith_max`; the model's GHI is positive there. Episodes follow the expected
-   interval and need `min_duration`; a sample that passes or is missing ends an episode.
+2. A sample of the clear-sky exceedance rule counts when it is usable (quality good or
+   estimated, as in the other checks of the pack) and its zenith is below `zenith_max`; the
+   model's GHI is positive there. Its clear-sky GHI is the mean of the model over the
+   expected interval as described above, so a sample that passes or is missing ends an
+   episode and an interval mean of the model itself does not start one.
 3. Daily insolation: samples of a solar day are those whose timestamp is on that day; the
    measured sum only takes usable samples with the sun above the horizon. The expected grid
    starts at the start of the solar day and steps by the expected interval; positions with the
-   sun above the horizon count as expected daylight.
+   sun above the horizon at their grid point count as expected daylight and carry the model's
+   GHI; the clear-sky insolation sums that GHI over the positions that hold a usable daylight
+   sample.
 4. Metric values are written for every day that has the datum; a day not judged has no
    `insolation_ratio`.
 5. Check 32: the level of a window is its nearest-rank 80 % upper quantile (rank
    `ceil(0.8 × n)`). A cut whose level before is 0 or below is not a step; the lower level
-   holds when more than `min_days` of the `2 × min_days` judged days on its side of the cut
-   (after it for a drop, before it for a rise, clipped to the record) are at or below the
-   midpoint of the two levels.
+   lasts when the nearest-rank 90 % upper quantile (rank `ceil(0.9 × n)`) of the
+   `2 × min_days` judged days on its side of the cut (after it for a drop, before it for a
+   rise, clipped to the segment) lies at or below the midpoint of the two levels — at most
+   one of fourteen days may still reach above it.
 6. Both checks put `ctx.window.overlap_fraction` into `score_impact` and use the normalized
    frame (sorted, duplicates removed, NaN kept).
 
@@ -155,7 +172,12 @@ Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `buil
       day, with `worst_ratio` near 0.25; a day at 1.4 times gives `insolation_high`;
       three such days in a row are one finding with `days` 3.
 - [x] A day with fewer than 80 % of its expected daylight samples is not judged (no
-      `insolation_ratio`, no finding) but has its `daylight_coverage` metric.
+      `insolation_ratio`, no finding) but has its `daylight_coverage` metric; a clear-sky day
+      with 17 % of its daylight samples missing around noon has a coverage of 0.83, is judged
+      and has an `insolation_ratio` near 1 (the sky of the positions it covers, not 0.7).
+- [x] Clear-sky means of the model over 15-minute and hourly intervals, labelled at the
+      start or at the end of each interval, give no `clearsky_exceedance` and daily ratios
+      near 1; the same series at 1.5 times the model is reported with `worst_ratio` near 1.5.
 - [x] DNI, DHI and POA series are skipped with their reason; kW and no location are skipped
       or reported as missing metadata; a site at longitude 150°E gives the same solar days as
       one at 0° for the same local curves.
@@ -163,18 +185,24 @@ Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `buil
       on one day gives one `capacity_shift` finding with `change_pct` near −33 and
       `day_of_change` at that day; a step back later gives two findings.
 - [x] A single cloudy day does not trigger check 32; a day with zero peak does not; a cloudy
-      spell of four to seven days inside a steady plant gives no finding, while a real step
-      after such a spell still gives one; a changed plateau of ten days between two long
-      steady stretches (14 and 14 days) gives both steps — down and back up — and the same
-      plateau at the end of the record gives one; fewer than `2 × min_days` days give no
+      spell of four to twelve days inside a steady plant gives no finding, while a real step
+      after such a spell still gives one; a changed plateau of two `min_days` weeks (14 days)
+      between two long steady stretches (14 and 14 days) gives both steps — down and back up —
+      and the same plateau at the end of the record gives one, while a ten-day plateau gives
+      none; fewer than `2 × min_days` days give no
       finding but `peak_share` metrics; a kW series and a series without `ac_capacity` are
       skipped or missing.
+- [x] Scattered cloudy days: a steady plant at 90 % of capacity over 90 days gives no step in
+      50 seeded series each at 20 % and 30 % cloudy days (the old counting rule took 54 of
+      500 series at 30 %); a 0.9 → 0.6 step at day 30 of 60 with 20 % cloudy days gives one
+      finding per series with the change of the two clear-day levels, the exact day in most
+      series and never more than five days off.
 - [x] Coverage counts the expected positions a day holds: an hourly interval with one-minute
       samples in two daylight hours gives a coverage of 2 positions (not one) and no finding,
       while a half-hour series over a whole day gives 1; a day 28 years into the gap between
       two days of data still has `daylight_coverage` 0, and two one-second bursts 2,000 days
       apart run without integrating the empty days in between.
-- [x] The registry lists both ids; the bindings' catalogue count is 34 (27 series, 7 group);
+- [x] The registry lists both ids; the bindings' catalogue count is 36 (28 series, 8 group);
       the API accepts both ids in a suite and refuses invalid parameters.
 - [x] Catalogue rows 31 and 32 are ✅ with params, evidence and metrics; TASKS.md, CHANGELOG
       and `docs/roadmap/roadmap.md` name the spec.

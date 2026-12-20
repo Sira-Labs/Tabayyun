@@ -709,19 +709,26 @@ irradiance a W/m² series measures.
   global horizontal irradiance is judged"), latitude and longitude, an expected interval of
   1 second to 60 minutes (otherwise no output).
 - **Algorithm:** the clear-sky model is the Haurwitz GHI of `solar.rs` (the model of check
-  27's clear-sky index metric). (a) `clearsky_exceedance`: a usable sample at a zenith below
-  `zenith_max` whose measured GHI over the model exceeds `csi_max`; samples of the rule that
+  27's clear-sky index metric). (a) `clearsky_exceedance`: a usable sample (quality good or
+  estimated) at a zenith below `zenith_max` whose measured GHI over the clear-sky GHI
+  exceeds `csi_max`; the clear-sky GHI of a sample is the mean of the model over the
+  expected interval that holds it — the larger of the mean over `[t, t + interval)` and over
+  `[t − interval, t)`, four midpoint sub-steps each — so an interval mean of the model,
+  labelled at its start or at its end, is not above the model for the sun's movement within
+  the interval. Samples of the rule that
   follow each other at the expected interval form an episode of at least `min_duration`, the
   worst (largest) ratio is the finding's. (b) `insolation_low`, `insolation_high`: on the
   solar days of the site (UTC days shifted by `longitude / 15` hours), the measured insolation
   is the sum of usable samples with the sun above the horizon (zenith below 90°) times their
   spacing — the time to the next usable sample, at most the expected interval — in Wh/m²; the
-  clear-sky insolation is the same sum of the model over the expected interval grid of the
-  day's daylight positions. Coverage is the expected daylight positions that hold a usable
-  daylight sample over the expected daylight positions (a sample fills the position it falls
+  clear-sky insolation is the same sum of the model over the expected interval grid positions
+  of the day that hold a usable daylight sample, so a day with a gap is compared with the
+  clean sky of the energy it covers. Coverage is the expected daylight positions (a position
+  is daylight by its grid point) that hold a usable daylight sample over the expected
+  daylight positions (a sample fills the position it falls
   in, so finer sampling fills a position once); a day is judged when coverage is at least
   `min_coverage` and the clear-sky
-  insolation is above 0. A judged day whose ratio is below `insolation_min` or above
+  insolation of its occupied positions is above 0. A judged day whose ratio is below `insolation_min` or above
   `insolation_max` is flagged; consecutive flagged solar days of one rule give one finding,
   with the worst day's numbers.
 - **Params:** `csi_max` 1.10, `zenith_max` 80, `min_duration` `30m`, `insolation_min` 0.4,
@@ -736,8 +743,12 @@ irradiance a W/m² series measures.
   `insolation_ratio` (judged days only).
 - **Limits:** the Haurwitz model needs the zenith only and has no turbidity term, so a hazy
   day at high sun can read below the model; `insolation_min` 0.4 and `csi_max` 1.1 are the
-  pvanalytics defaults. Soiling, pyranometer drift vs a reference series and the sensitivity
-  of a performance ratio to gaps are follow-ups (spec 064, out of scope).
+  pvanalytics defaults. A sample is compared with the model averaged over the expected
+  interval that holds it; a series whose timestamps sit in the middle of their interval (a
+  centred average) is compared with the brighter of the two neighbouring interval means and
+  is therefore judged a little leniently near sunrise and sunset. Soiling, pyranometer drift
+  vs a reference series and the sensitivity of a performance ratio to gaps are follow-ups
+  (spec 064, out of scope).
 - **Sources:** pvanalytics `clearsky_limits(csi_max=1.1)`, `daily_insolation_limits(0.4, 1.25)`;
   Haurwitz (1945); research 02 §2.
 
@@ -750,11 +761,17 @@ irradiance a W/m² series measures.
   over the capacity as `peak_share`; a day whose peak is not above 0 is not judged (an
   outage is no capacity shift). Binary segmentation over the judged days: at each cut the
   level (nearest-rank 80 % upper quantile) of the `min_days` judged days before and of the
-  `min_days` after are compared; a cut counts only when the lower of the two levels holds on
-  more than `min_days` of the `2 × min_days` judged days on its side of the cut (after it
-  for a drop, before it for a rise), the cut with the largest relative change is kept when
-  its absolute change is at least `min_change`, the ties going to the windows whose values
-  sit closest to their levels; the two halves are searched in turn. Each step is one finding
+  `min_days` after are compared; a cut counts only when the old ceiling is no longer
+  reached: the nearest-rank 90 % upper quantile of the `2 × min_days` judged days on its
+  side of the cut (after it for a drop, before it for a rise) lies at or below the midpoint
+  of the two levels, so at most one of fourteen days still reaches above it — scattered
+  cloudy days pull single days down and leave the ceiling of the fortnight up, so they are
+  no step. Among the cuts whose absolute relative change is within 10 % of the largest, the
+  one with the fewest judged days on the wrong side of the midpoint in its two
+  `2 × min_days` neighbourhoods is the day of the step; equal cuts go to the windows whose
+  values sit closest to their levels, then to the larger change. The cut is kept when its
+  absolute change is at least `min_change` (of the level before) and the two halves are
+  searched in turn. Each step is one finding
   whose window runs from the first judged day after the cut to the end of the segment it was
   found in.
 - **Params:** `min_days` 7, `min_change` 0.10, `severity` medium.
@@ -762,11 +779,17 @@ irradiance a W/m² series measures.
   `ac_capacity`, `capacity_before`, `capacity_after`, `day_of_change`, `days_before`,
   `days_after`, `from`, `to`.
 - **Metrics:** per day with data `peak_share`.
-- **Limits:** a second step within `min_days` of the first is not reported (a plateau of
-  `min_days` days or fewer cannot be told from a cloudy spell); a lasting drop
-  from clouds of several dull weeks can still look like a step, and a plant whose capacity
-  data itself never changes still steps when its real capacity does. No repair is offered:
-  triage decides between accepting a new baseline and splitting the record.
+- **Limits:** a changed plateau of fewer than about `2 × min_days` days is not told from a
+  cloudy spell (a ten-day plateau gives no step; fourteen days give both steps), and a
+  second step within `min_days` of the first is not reported; a lasting drop from clouds of
+  several dull weeks can still look like a step; at high latitudes the season alone moves the
+  clear-day peak by more than `min_change` within a week in mid-winter (6 findings on a
+  clear-sky year at 52.5°N, none at 48.1°N — unmeasured against a plant until the PVDAQ
+  measurement is done); days judged on both sides of a long data gap (or a run of zero-peak
+  days) are neighbours, so a gap between two seasons can read as a step; the day of a step
+  in cloudy weather can be a few days off; and a plant whose capacity data itself never
+  changes still steps when its real capacity does. No repair is offered: triage decides
+  between accepting a new baseline and splitting the record.
 - **Sources:** pvanalytics `data_shifts.detect_data_shifts`; solar-data-tools capacity-change
   detector; research 02 §2.
 ### 33. `energy.wind.speed_limits` — Wind speed the anemometer cannot have shown

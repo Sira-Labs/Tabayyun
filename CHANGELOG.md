@@ -9,17 +9,22 @@ All notable changes to this project are documented here. The format follows
 ### Added
 - **Clear-sky and daily insolation limits, capacity data shifts (spec 064):** two PV checks.
   `energy.pv.clearsky` (check 31) compares global horizontal irradiance with the Haurwitz
-  clear-sky model: samples above `csi_max` (1.1) for `min_duration`, and solar days whose
-  measured insolation is below 0.4 or above 1.25 of the clear-sky day's (`insolation_low`,
+  clear-sky model, averaged over the sample's interval (so 15-minute or hourly interval means
+  are not above the model for the sun's movement within the interval): samples above
+  `csi_max` (1.1) for `min_duration`, and solar days whose
+  measured insolation is below 0.4 or above 1.25 of the clear-sky day of the positions that
+  hold a sample (`insolation_low`,
   `insolation_high`; days need 80 % of their expected daylight samples). It needs
   `latitude`/`longitude` (without them it is skipped as missing metadata). `energy.pv.capacity_shift`
   (check 32) looks for a lasting step in a plant's daily peak over `ac_capacity` (binary
   segmentation over the judged solar days, the 80 % upper quantile of `min_days` days each
-  side, a step whose lower level holds on more than `min_days` of the `2 × min_days` days on
-  its side of the cut, so a cloudy spell of a few days is no step while a longer plateau
-  counts wherever it lies, at least 10 % change; among the cuts within 10 % of the largest
+  side, a step whose lower level lasts — the 90 % upper quantile of the `2 × min_days` days on
+  its side of the cut stays at or below the midpoint, at most one of fourteen days above it —
+  so scattered cloudy days are no step while a plateau of two weeks counts wherever it lies,
+  at least 10 % change; among the cuts within 10 % of the largest
   change the day of the step is the one with the fewest judged days on the wrong side of
-  the midpoint, so noise on the plateaus does not move it); its days are solar
+  the midpoint in its two `2 × min_days` neighbourhoods, so noise on the plateaus does not
+  move it); its days are solar
   days with a location and UTC days without one. Neither needs a migration; the catalogue
   has 36 ids.
 - **Wind-speed limits and the turbine icing signature (spec 065):** two wind checks.

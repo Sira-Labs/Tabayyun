@@ -927,11 +927,36 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         series because noise moves the 80 % quantile of a window; the day of the step is now
         the cut with the fewest days on the wrong side of the midpoint among those within
         10 % of the largest change (`noisy_plateaus_find_the_exact_day_of_change_both_ways`,
-        400 of 400 exact). Open should-fix: the persistence rule counts days below the
-        midpoint rather than clear days, so a steady plant with ordinary weather can give
-        false steps (the PVDAQ measurement is still open); the clear-sky check still
-        integrates the full day grid for a day with a single sample; the window of an earlier
-        step runs to the end of its segment.
+        400 of 400 exact).
+      - Review of #176 round 3 (Hermes: Fable 1 blocking, GLM 1 blocking): the capacity-shift
+        persistence rule now asks that the old ceiling is no longer reached — the nearest-rank
+        90 % upper quantile of the `2 × min_days` judged days on the lower side of the cut
+        (clipped to the segment) at or below the midpoint, at most one of fourteen days above
+        it — instead of counting days below the midpoint; scattered cloudy days leave the
+        fortnight's ceiling up, a steady plant at 0.9 gave 0 series of 50 at p = 0.2 and 0.3
+        (the old rule took 54 of 500 at 0.3), a changed plateau must last about
+        `2 × min_days` days (fourteen days give both steps, ten none), and the wrong-side
+        count is taken over the same `2 × min_days` neighbourhoods so a cloudy day at a
+        window's edge no longer ties the true cut
+        (`scattered_cloudy_days_in_a_steady_plant_give_no_step`,
+        `a_step_amid_scattered_cloudy_days_is_found_with_its_day`). The clear-sky exceedance
+        rule compares a sample with the mean of the Haurwitz model over its expected interval
+        (the larger of the intervals starting and ending at the sample, four midpoint
+        sub-steps each), so 15-minute and hourly interval means of the model itself —
+        labelled at the start or at the end, as SCADA and NSRDB records are — give no finding
+        (`clear_sky_means_over_the_interval_are_not_a_clearsky_exceedance`); and the daily
+        clear-sky insolation sums the model over the grid positions that hold a sample, so a
+        clear day with a 17 % noon gap reads 1.0 instead of 0.7
+        (`a_clear_day_with_a_gap_is_not_judged_low_for_the_energy_it_is_missing`). Docs: 36
+        ids (28 series, 8 group) in spec 064 and `docs/performance.md`; catalogue rows 31 and
+        32 describe the rules of this round; "usable" in check 31 is quality good or
+        estimated. Open should-fix: the season alone moves the clear-day peak by more than
+        `min_change` in mid-winter at high latitudes (6 findings on a clear-sky year at
+        52.5°N, none at 48.1°N); days on both sides of a long data gap (or a run of zero-peak
+        days) are neighbours, so a June–December gap can read as a step; the clear-sky check
+        still integrates the full day grid for a day with a single sample; the window of an
+        earlier step runs to the end of its segment; the binary segmentation is quadratic on
+        long thin records (8,000 days: 130 ms); the PVDAQ measurement is still open.
       - Open: the rest of S15-1 (soiling and pyranometer drift vs a reference irradiance
         series, PR sensitivity to gaps) needs a reference beside the plant's own and
         becomes a second spec; seed scenarios in `deploy/examples/seed.py`; no PVDAQ

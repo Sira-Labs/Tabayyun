@@ -4,14 +4,18 @@
 //! The clear-sky model is the Haurwitz GHI of `solar.rs`, the same one the clear-sky index
 //! metric of check 27 uses. Two rules:
 //!
-//! - `clearsky_exceedance`: a usable GHI sample whose ratio over the model exceeds `csi_max`
-//!   at a zenith below `zenith_max` (pvanalytics' `clearsky_limits`).
+//! - `clearsky_exceedance`: a usable GHI sample whose ratio over the clear-sky model exceeds
+//!   `csi_max` at a zenith below `zenith_max` (pvanalytics' `clearsky_limits`). The clear-sky
+//!   GHI of a sample is the mean of the model over the expected interval that holds it (the
+//!   larger of the interval starting at the sample and the one ending at it), so a sample that
+//!   is an interval average — labelled at its start or at its end, as SCADA and NSRDB records
+//!   are — is not above the model for the sun's movement within the interval.
 //! - `insolation_low` / `insolation_high`: on a solar day of the site the measured
 //!   insolation (sum of usable daylight samples times the expected interval) over the
-//!   clear-sky insolation (sum of the model over the expected interval grid of the day's
-//!   daylight) lies outside [`insolation_min`, `insolation_max`] (pvanalytics'
-//!   `daily_insolation_limits`). A day is judged only when at least `min_coverage` of its
-//!   expected daylight samples are there.
+//!   clear-sky insolation (sum of the model over the expected interval grid positions that
+//!   hold a usable daylight sample) lies outside [`insolation_min`, `insolation_max`]
+//!   (pvanalytics' `daily_insolation_limits`). A day is judged only when at least
+//!   `min_coverage` of its expected daylight samples are there.
 
 use super::irradiance_limits::{is_irradiance_unit, NOT_IRRADIANCE};
 use super::{duration_param, expected_interval, metric, Check, CheckContext, CheckOutput};
@@ -32,6 +36,31 @@ const MIN_INTERVAL: i64 = 1_000_000_000;
 const MAX_INTERVAL: i64 = 60 * 60 * 1_000_000_000;
 /// The sun is above the horizon below this zenith, in degrees.
 const SUNRISE_ZENITH: f64 = 90.0;
+/// Sub-steps of one expected interval for the mean of the clear-sky model over the interval:
+/// a quarter of an interval is ten minutes at most, in which the sun moves by a few degrees.
+const MODEL_SUBSTEPS: i64 = 4;
+
+/// Mean Haurwitz GHI over `[from, from + interval)`, W/m²: the clear-sky value of a sample
+/// that is the average over its interval. Midpoint rule with `MODEL_SUBSTEPS` sub-steps.
+fn interval_ghi(from: i64, interval: i64, lat: f64, lon: f64) -> f64 {
+    let step = interval / MODEL_SUBSTEPS;
+    let mut sum = 0.0;
+    for s in 0..MODEL_SUBSTEPS {
+        let mid = from.saturating_add(s * step + step / 2);
+        sum += solar::haurwitz_ghi(solar::position(mid, lat, lon).cos_zenith);
+    }
+    sum / MODEL_SUBSTEPS as f64
+}
+
+/// The clear-sky GHI a sample is compared with: the larger of the mean of the model over the
+/// expected interval that starts at the sample and the mean over the interval that ends at
+/// it. A sample that is the mean of the clear-sky model over its interval, labelled at its
+/// start or at its end, is therefore not above the model for the sun's movement within the
+/// interval; an instantaneous sample is compared with the brighter of the two neighbouring
+/// interval means.
+fn reference_ghi(ts: i64, interval: i64, lat: f64, lon: f64) -> f64 {
+    interval_ghi(ts, interval, lat, lon).max(interval_ghi(ts.saturating_sub(interval), interval, lat, lon))
+}
 
 /// Whether a solar day `start..end` has any expected daylight position at all, without
 /// integrating the day's whole grid: the grid point nearest the middle of the solar day (the
@@ -225,7 +254,7 @@ impl Check for ClearSky {
                 ratios.push(None);
                 continue;
             }
-            let clearsky = solar::haurwitz_ghi(pos.cos_zenith);
+            let clearsky = reference_ghi(f.ts[i], interval, lat, lon);
             if clearsky <= 0.0 {
                 ratios.push(None);
                 continue;
@@ -320,27 +349,34 @@ impl Check for ClearSky {
                 }
                 continue;
             };
-            // Expected daylight positions and the clear-sky insolation of the day.
+            // Expected daylight positions and the model's GHI at every grid position of the
+            // day (0 at night): the clear-sky insolation of the day and of the positions a
+            // sample holds.
             let mut expected = 0usize;
-            let mut clearsky_wh = 0.0f64;
+            let mut grid: Vec<f64> = Vec::new();
             let mut t = i128::from(start);
             let end_bound = i128::from(end);
             while t < end_bound {
                 let pos = solar::position(t as i64, lat, lon);
-                if pos.zenith_deg < SUNRISE_ZENITH {
+                let ghi =
+                    if pos.zenith_deg < SUNRISE_ZENITH { solar::haurwitz_ghi(pos.cos_zenith) } else { 0.0 };
+                if ghi > 0.0 {
                     expected += 1;
-                    clearsky_wh += solar::haurwitz_ghi(pos.cos_zenith) * interval as f64 / NS_PER_HOUR as f64;
                 }
+                grid.push(ghi);
                 t += i128::from(interval);
             }
             if expected == 0 {
                 continue;
             }
             // The coverage counts the expected grid positions that hold a usable daylight
-            // sample: samples finer than the declared interval fill a position once.
+            // sample: samples finer than the declared interval fill a position once. A
+            // position is a daylight one by its grid point, so a sample just past sunrise in
+            // the position before its grid point does not fill a night position.
             let mut occupied = 0usize;
-            let mut last_index: Option<i128> = None;
+            let mut last_index: Option<usize> = None;
             let mut measured_wh = 0.0f64;
+            let mut clearsky_wh = 0.0f64;
             for k in from..to {
                 if !usable(k) {
                     continue;
@@ -349,19 +385,26 @@ impl Check for ClearSky {
                 if pos.zenith_deg >= SUNRISE_ZENITH {
                     continue;
                 }
-                let index = (i128::from(f.ts[k]) - i128::from(start)) / i128::from(interval);
+                let index = ((i128::from(f.ts[k]) - i128::from(start)) / i128::from(interval)) as usize;
                 if last_index != Some(index) {
-                    occupied += 1;
                     last_index = Some(index);
+                    if let Some(&ghi) = grid.get(index) {
+                        if ghi > 0.0 {
+                            occupied += 1;
+                            clearsky_wh += ghi * interval as f64 / NS_PER_HOUR as f64;
+                        }
+                    }
                 }
                 let spacing = next_usable[k].map_or(interval, |t| t.saturating_sub(f.ts[k]).max(0));
                 measured_wh += f.values[k] * spacing.min(interval) as f64 / NS_PER_HOUR as f64;
             }
-            let coverage = (occupied as f64 / expected as f64).min(1.0);
+            let coverage = occupied as f64 / expected as f64;
             out.metrics.push(metric(ID, &f, "daylight_coverage", start, coverage));
             if coverage < self.min_coverage || clearsky_wh <= 0.0 {
                 continue;
             }
+            // Measured over the clear sky of the positions that hold a sample: a day with a
+            // gap is compared with the sky of the energy it covers, not with the whole day.
             let ratio = measured_wh / clearsky_wh;
             out.metrics.push(metric(ID, &f, "insolation_ratio", start, ratio));
             let rule = if ratio < self.insolation_min {
@@ -502,7 +545,10 @@ mod tests {
         assert_eq!((x.dimension, x.severity), (Dimension::Validity, Severity::High));
         assert_eq!((x.window.start, x.window.end), (T0 + noon as i64 * STEP, T0 + (noon as i64 + 6) * STEP));
         assert_eq!(x.evidence["samples"], 6);
-        assert!((x.evidence["worst_ratio"].as_f64().unwrap() - 1.5).abs() < 1e-9);
+        // The reference is the mean of the model over the sample's interval, within a fraction
+        // of a percent of the model at the sample: 1.5 times the model is 1.5 times it.
+        let ratio = x.evidence["worst_ratio"].as_f64().unwrap();
+        assert!((ratio - 1.5).abs() < 0.02, "{ratio}");
         assert_eq!(x.evidence["limit"], 1.1);
         assert_eq!(x.evidence["latitude"], LAT);
         assert!(x.summary.contains("times the clear-sky GHI"), "{}", x.summary);
@@ -690,6 +736,100 @@ mod tests {
         let ratios = metric_values(&out, "insolation_ratio");
         assert_eq!(ratios.len(), 3, "{ratios:?}");
         assert!(ratios.iter().all(|r| (r - 1.0).abs() < 0.05), "{ratios:?}");
+    }
+
+    /// Three UTC days of interval means of the clear-sky model itself at Munich, labelled at
+    /// the start (`label_end` false) or at the end of each interval.
+    fn averaged_site(interval: i64, label_end: bool) -> SeriesFrame {
+        const SUB: i64 = 48;
+        let per_day = (24 * NS_PER_HOUR / interval) as usize;
+        let n = DAYS * per_day;
+        let mut ts = Vec::with_capacity(n);
+        let mut values = Vec::with_capacity(n);
+        for i in 0..n as i64 {
+            let from = T0 + i * interval;
+            let mut sum = 0.0;
+            for s in 0..SUB {
+                sum += sky(from + (2 * s + 1) * interval / (2 * SUB), LAT, LON, 0.15).0;
+            }
+            ts.push(if label_end { from + interval } else { from });
+            values.push(sum / SUB as f64);
+        }
+        let mut meta = SeriesMeta::new("ghi");
+        meta.unit = Some("W/m2".into());
+        (meta.latitude, meta.longitude) = (Some(LAT), Some(LON));
+        SeriesFrame::with_default_quality(meta, ts, values).unwrap()
+    }
+
+    #[test]
+    fn clear_sky_means_over_the_interval_are_not_a_clearsky_exceedance() {
+        // 15-minute and hourly means of the clear-sky model itself, labelled at the start or at
+        // the end of their interval: morning and evening hours sit above the model at their own
+        // instant, but not above the model averaged over the interval, so nothing is reported
+        // and the daily ratios stay near 1.
+        for &(interval, name) in &[(15 * NS_PER_MIN, "15m"), (NS_PER_HOUR, "1h")] {
+            for &label_end in &[false, true] {
+                let f = averaged_site(interval, label_end);
+                let out = run(&f);
+                assert!(out.findings.is_empty(), "{name} label_end={label_end}: {:?}", out.findings);
+                let ratios = metric_values(&out, "insolation_ratio");
+                assert_eq!(ratios.len(), DAYS, "{name} label_end={label_end}: {ratios:?}");
+                assert!(
+                    ratios.iter().all(|r| (r - 1.0).abs() < 0.03),
+                    "{name} label_end={label_end}: {ratios:?}"
+                );
+            }
+        }
+        // The same series at 1.5 times the model is still reported.
+        let mut doubled = averaged_site(NS_PER_HOUR, false);
+        doubled.values.iter_mut().for_each(|v| *v *= 1.5);
+        let out = run(&doubled);
+        let exceed: Vec<&Finding> =
+            out.findings.iter().filter(|x| x.evidence["rule"] == "clearsky_exceedance").collect();
+        assert_eq!(exceed.len(), DAYS, "{:?}", out.findings);
+        for x in exceed {
+            let ratio = x.evidence["worst_ratio"].as_f64().unwrap();
+            assert!((ratio - 1.5).abs() < 0.05, "{ratio}");
+        }
+        // The daily insolation of the same series is 1.5 times the clear-sky day as well.
+        assert!(out.findings.iter().any(|x| x.evidence["rule"] == "insolation_high"), "{:?}", out.findings);
+    }
+
+    #[test]
+    fn a_clear_day_with_a_gap_is_not_judged_low_for_the_energy_it_is_missing() {
+        // A clear-sky day with 17 % of its daylight samples missing around noon: the coverage
+        // of 0.83 still judges it, and the ratio compares the measured energy with the clear
+        // sky of the positions that hold a sample — about 1, not 0.7.
+        let mut f = site();
+        let day = solar::solar_day(T0 + PER_DAY as i64 * STEP, LON);
+        let start = solar::solar_day_start(day, LON);
+        let end = solar::solar_day_start(day.saturating_add(1), LON);
+        let daylight: Vec<usize> = (0..N)
+            .filter(|&k| {
+                f.ts[k] >= start
+                    && f.ts[k] < end
+                    && solar::position(f.ts[k], LAT, LON).zenith_deg < SUNRISE_ZENITH
+            })
+            .collect();
+        let from = daylight.len() * 40 / 100;
+        let n = daylight.len() * 17 / 100;
+        for &k in &daylight[from..from + n] {
+            f.values[k] = f64::NAN;
+        }
+        let out = run(&f);
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        let ratio = out
+            .metrics
+            .iter()
+            .find(|m| m.name == "insolation_ratio" && m.ts == start)
+            .expect("the day with the gap is judged");
+        assert!((ratio.value - 1.0).abs() < 0.05, "{}", ratio.value);
+        let cover = out
+            .metrics
+            .iter()
+            .find(|m| m.name == "daylight_coverage" && m.ts == start)
+            .expect("coverage of the day");
+        assert!((0.8..0.9).contains(&cover.value), "{}", cover.value);
     }
 
     #[test]
