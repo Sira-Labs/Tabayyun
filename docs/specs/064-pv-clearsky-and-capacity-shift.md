@@ -56,17 +56,23 @@ Rules:
   time to the next usable sample, at most the expected interval — in Wh/m²; the clear-sky
   insolation is the same sum of the Haurwitz model over the expected interval grid of the
   day (positions of the expected interval from the start of the solar day; those with the
-  sun above the horizon). The coverage of the day is its usable daylight samples over the
-  expected daylight positions. A day is judged when its coverage is at least `min_coverage`
-  and its clear-sky insolation is above 0; a judged day whose ratio of measured to
-  clear-sky insolation is below `insolation_min` or above `insolation_max` is flagged.
+  sun above the horizon). The coverage of the day is the number of expected daylight
+  positions that hold a usable daylight sample over the expected daylight positions: a
+  sample counts for the position it falls in, so sampling finer than the expected interval
+  fills a position once and two observed hours of a day with hourly positions give a
+  coverage of two hours, not one. A day is judged when its coverage is at least
+  `min_coverage` and its clear-sky insolation is above 0; a judged day whose ratio of
+  measured to clear-sky insolation is below `insolation_min` or above `insolation_max` is
+  flagged.
   Consecutive flagged solar days give one finding over those days: `rule` (`insolation_low`,
   `insolation_high`), `days`, `worst_ratio` (the smallest ratio for low, the largest for
   high), `worst_day` (start of the worst solar day), `worst_measured`, `worst_clearsky`
   (Wh/m² of the worst day), `limit`, `from`, `to`, `latitude`, `longitude`.
 
-Metrics per solar day: `daylight_coverage` (for every day with expected daylight positions,
-0 for a solar day without a sample) and `insolation_ratio` (for every judged day).
+Metrics per solar day: `daylight_coverage` (for every solar day between the first and the
+last day of the frame that has expected daylight positions, 0 for a solar day without a
+sample; a day without samples is tested for daylight at the grid point nearest its middle,
+not integrated over its grid) and `insolation_ratio` (for every judged day).
 
 Without an expected interval in the range 1 second to 60 minutes the check gives no output.
 
@@ -92,10 +98,13 @@ of the `min_days` judged days before and of the `min_days` judged days after are
 The level of a window is its nearest-rank 80 % upper quantile (rank `ceil(0.8 × n)`): clear
 days set a plant's ceiling and cloudy days only pull days below it. The cut with the largest
 relative change is kept when its absolute change is at least `min_change` (of the level
-before), the medians of the whole stretches before and after the cut change in the same
-direction by at least `min_change` (a cloudy spell of a few days inside a steady plant is
-neither a step down nor one back up), and ties go to the windows whose values sit closest to
-their levels; the halves on both sides are searched in turn.
+before), the lower of the two levels holds on more than `min_days` of the `2 × min_days`
+judged days on its own side of the cut — the days after the cut when the series dropped,
+the days before it when it rose, clipped to the record (a cloudy spell of up to `min_days`
+days in a steady plant fills no more than `min_days` of them, so it is neither a step down
+nor one back up; a changed plateau longer than `min_days` days counts wherever it lies in
+the record), and ties go to the windows whose values sit closest to their levels; the
+halves on both sides are searched in turn.
 Each step is one finding whose window runs from the start of the first judged day after the
 cut to the end of the segment the cut was found in. Evidence: `rule` (`capacity_shift`),
 `before`, `after` (level peak share), `change_pct` (relative change in percent, signed),
@@ -124,8 +133,10 @@ Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `buil
 4. Metric values are written for every day that has the datum; a day not judged has no
    `insolation_ratio`.
 5. Check 32: the level of a window is its nearest-rank 80 % upper quantile (rank
-   `ceil(0.8 × n)`); the median of an even-length stretch is the mean of its two middle
-   values. A cut whose level before is 0 or below is not a step.
+   `ceil(0.8 × n)`). A cut whose level before is 0 or below is not a step; the lower level
+   holds when more than `min_days` of the `2 × min_days` judged days on its side of the cut
+   (after it for a drop, before it for a rise, clipped to the record) are at or below the
+   midpoint of the two levels.
 6. Both checks put `ctx.window.overlap_fraction` into `score_impact` and use the normalized
    frame (sorted, duplicates removed, NaN kept).
 
@@ -149,9 +160,16 @@ Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `buil
       `day_of_change` at that day; a step back later gives two findings.
 - [x] A single cloudy day does not trigger check 32; a day with zero peak does not; a cloudy
       spell of four to seven days inside a steady plant gives no finding, while a real step
-      after such a spell still gives one; fewer than `2 × min_days` days give no finding but
-      `peak_share` metrics; a kW series and a series without `ac_capacity` are skipped or
-      missing.
+      after such a spell still gives one; a changed plateau of ten days between two long
+      steady stretches (14 and 14 days) gives both steps — down and back up — and the same
+      plateau at the end of the record gives one; fewer than `2 × min_days` days give no
+      finding but `peak_share` metrics; a kW series and a series without `ac_capacity` are
+      skipped or missing.
+- [x] Coverage counts the expected positions a day holds: an hourly interval with one-minute
+      samples in two daylight hours gives a coverage of 2 positions (not one) and no finding,
+      while a half-hour series over a whole day gives 1; a day 28 years into the gap between
+      two days of data still has `daylight_coverage` 0, and two one-second bursts 2,000 days
+      apart run without integrating the empty days in between.
 - [x] The registry lists both ids; the bindings' catalogue count is 34 (27 series, 7 group);
       the API accepts both ids in a suite and refuses invalid parameters.
 - [x] Catalogue rows 31 and 32 are ✅ with params, evidence and metrics; TASKS.md, CHANGELOG

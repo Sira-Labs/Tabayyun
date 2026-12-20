@@ -892,7 +892,16 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       `energy.pv.clearsky` (GHI over the Haurwitz clear-sky model; daily measured over
       clear-sky insolation on solar days, days need 80 % of their expected daylight
       samples) and check 32 `energy.pv.capacity_shift` (a lasting step in a power series'
-      daily peak over `ac_capacity`, binary segmentation with medians of 7 days each side).
+      daily peak over `ac_capacity`, binary segmentation with the 80 % upper quantile of 7
+      days each side).
+      - Review of #176 (CodeRabbit on 2db4ff9): the capacity shift judges the persistence of
+        the lower level in a bounded neighbourhood (`2 × min_days` judged days on its side of
+        the cut) instead of the medians of the whole remaining stretches, so a ten-day plateau
+        between two long steady stretches gives both steps; the clear-sky check counts the
+        expected positions that hold a usable sample for `daylight_coverage` (finer sampling
+        fills a position once), and a day without samples is tested for daylight at the grid
+        point nearest its middle instead of integrating its grid, so a 28-year record keeps
+        its zero-coverage days and two 1-second bursts 2,000 days apart are computed at once.
       - The clear-sky exceedance rule uses the Haurwitz model of check 27's clear-sky index
         metric; only GHI is judged, DNI/DHI/POA series are skipped with a reason.
       - The daily insolation ratio sums usable daylight samples over the grid of the

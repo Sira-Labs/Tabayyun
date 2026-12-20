@@ -715,8 +715,10 @@ irradiance a W/m² series measures.
   is the sum of usable samples with the sun above the horizon (zenith below 90°) times their
   spacing — the time to the next usable sample, at most the expected interval — in Wh/m²; the
   clear-sky insolation is the same sum of the model over the expected interval grid of the
-  day's daylight positions. Coverage is usable daylight samples over expected daylight
-  positions; a day is judged when coverage is at least `min_coverage` and the clear-sky
+  day's daylight positions. Coverage is the expected daylight positions that hold a usable
+  daylight sample over the expected daylight positions (a sample fills the position it falls
+  in, so finer sampling fills a position once); a day is judged when coverage is at least
+  `min_coverage` and the clear-sky
   insolation is above 0. A judged day whose ratio is below `insolation_min` or above
   `insolation_max` is flagged; consecutive flagged solar days of one rule give one finding,
   with the worst day's numbers.
@@ -727,8 +729,9 @@ irradiance a W/m² series measures.
   `longitude`; for `insolation_low` / `insolation_high`: `rule`, `days`, `worst_ratio`,
   `worst_day`, `worst_measured`, `worst_clearsky`, `limit`, `from`, `to`, `latitude`,
   `longitude`.
-- **Metrics:** per solar day `daylight_coverage` (every day with expected daylight positions,
-  0 for a day without a sample) and `insolation_ratio` (judged days only).
+- **Metrics:** per solar day `daylight_coverage` (every solar day between the first and the
+  last that has expected daylight positions, 0 for a day without a sample) and
+  `insolation_ratio` (judged days only).
 - **Limits:** the Haurwitz model needs the zenith only and has no turbidity term, so a hazy
   day at high sun can read below the model; `insolation_min` 0.4 and `csi_max` 1.1 are the
   pvanalytics defaults. Soiling, pyranometer drift vs a reference series and the sensitivity
@@ -745,18 +748,20 @@ irradiance a W/m² series measures.
   over the capacity as `peak_share`; a day whose peak is not above 0 is not judged (an
   outage is no capacity shift). Binary segmentation over the judged days: at each cut the
   level (nearest-rank 80 % upper quantile) of the `min_days` judged days before and of the
-  `min_days` after are compared; a cut counts only when the medians of the whole stretches
-  before and after it change in the same direction by at least `min_change`, the cut with
-  the largest relative change is kept when its absolute change is at least `min_change`, the
-  ties going to the windows whose values sit closest to their levels; the two halves are
-  searched in turn. Each step is one finding whose window runs from the first judged day
-  after the cut to the end of the segment it was found in.
+  `min_days` after are compared; a cut counts only when the lower of the two levels holds on
+  more than `min_days` of the `2 × min_days` judged days on its side of the cut (after it
+  for a drop, before it for a rise), the cut with the largest relative change is kept when
+  its absolute change is at least `min_change`, the ties going to the windows whose values
+  sit closest to their levels; the two halves are searched in turn. Each step is one finding
+  whose window runs from the first judged day after the cut to the end of the segment it was
+  found in.
 - **Params:** `min_days` 7, `min_change` 0.10, `severity` medium.
 - **Evidence:** `rule` (`capacity_shift`), `before`, `after`, `change_pct`, `limit_pct`,
   `ac_capacity`, `capacity_before`, `capacity_after`, `day_of_change`, `days_before`,
   `days_after`, `from`, `to`.
 - **Metrics:** per day with data `peak_share`.
-- **Limits:** a second step within `min_days` of the first is not reported; a lasting drop
+- **Limits:** a second step within `min_days` of the first is not reported (a plateau of
+  `min_days` days or fewer cannot be told from a cloudy spell); a lasting drop
   from clouds of several dull weeks can still look like a step, and a plant whose capacity
   data itself never changes still steps when its real capacity does. No repair is offered:
   triage decides between accepting a new baseline and splitting the record.

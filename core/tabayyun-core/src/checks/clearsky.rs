@@ -33,6 +33,17 @@ const MAX_INTERVAL: i64 = 60 * 60 * 1_000_000_000;
 /// The sun is above the horizon below this zenith, in degrees.
 const SUNRISE_ZENITH: f64 = 90.0;
 
+/// Whether a solar day `start..end` has any expected daylight position at all, without
+/// integrating the day's whole grid: the grid point nearest the middle of the solar day (the
+/// sun is highest there) is asked for its zenith. An empty day in a record that spans years
+/// therefore costs one solar position instead of one per interval.
+fn has_daylight(start: i64, end: i64, interval: i64, lat: f64, lon: f64) -> bool {
+    let mid = (i128::from(start) + i128::from(end)) / 2;
+    let steps = (mid - i128::from(start)) / i128::from(interval);
+    let t = i128::from(start) + steps * i128::from(interval);
+    solar::position(t as i64, lat, lon).zenith_deg < SUNRISE_ZENITH
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClearSky {
@@ -292,21 +303,23 @@ impl Check for ClearSky {
                 next = Some(f.ts[i]);
             }
         }
-        // Every solar day between the first and the last with daylight positions has its
-        // coverage, also a day without a sample at all — unless the span is absurd (a frame
-        // of extreme timestamps), where only the days with data are visited.
+        // Every solar day between the first and the last has its coverage, also a day without a
+        // sample at all. A day without samples costs one solar position (see `has_daylight`),
+        // not its whole grid, so an empty day in a long record is cheap.
         let mut day_list: Vec<i64> = Vec::new();
         if let (Some(&first), Some(&last)) = (days.keys().next(), days.keys().next_back()) {
-            if i128::from(last) - i128::from(first) <= 10_000 {
-                day_list.extend(first..=last);
-            } else {
-                day_list.extend(days.keys().copied());
-            }
+            day_list.extend(first..=last);
         }
         let mut flagged: Vec<DayFlag> = Vec::new();
         for day in day_list {
             let start = solar::solar_day_start(day, lon);
             let end = solar::solar_day_start(day.saturating_add(1), lon);
+            let Some(&(from, to)) = days.get(&day) else {
+                if has_daylight(start, end, interval, lat, lon) {
+                    out.metrics.push(metric(ID, &f, "daylight_coverage", start, 0.0));
+                }
+                continue;
+            };
             // Expected daylight positions and the clear-sky insolation of the day.
             let mut expected = 0usize;
             let mut clearsky_wh = 0.0f64;
@@ -323,11 +336,10 @@ impl Check for ClearSky {
             if expected == 0 {
                 continue;
             }
-            let Some(&(from, to)) = days.get(&day) else {
-                out.metrics.push(metric(ID, &f, "daylight_coverage", start, 0.0));
-                continue;
-            };
-            let mut usable_daylight = 0usize;
+            // The coverage counts the expected grid positions that hold a usable daylight
+            // sample: samples finer than the declared interval fill a position once.
+            let mut occupied = 0usize;
+            let mut last_index: Option<i128> = None;
             let mut measured_wh = 0.0f64;
             for k in from..to {
                 if !usable(k) {
@@ -337,11 +349,15 @@ impl Check for ClearSky {
                 if pos.zenith_deg >= SUNRISE_ZENITH {
                     continue;
                 }
-                usable_daylight += 1;
+                let index = (i128::from(f.ts[k]) - i128::from(start)) / i128::from(interval);
+                if last_index != Some(index) {
+                    occupied += 1;
+                    last_index = Some(index);
+                }
                 let spacing = next_usable[k].map_or(interval, |t| t.saturating_sub(f.ts[k]).max(0));
                 measured_wh += f.values[k] * spacing.min(interval) as f64 / NS_PER_HOUR as f64;
             }
-            let coverage = (usable_daylight as f64 / expected as f64).min(1.0);
+            let coverage = (occupied as f64 / expected as f64).min(1.0);
             out.metrics.push(metric(ID, &f, "daylight_coverage", start, coverage));
             if coverage < self.min_coverage || clearsky_wh <= 0.0 {
                 continue;
@@ -674,6 +690,100 @@ mod tests {
         let ratios = metric_values(&out, "insolation_ratio");
         assert_eq!(ratios.len(), 3, "{ratios:?}");
         assert!(ratios.iter().all(|r| (r - 1.0).abs() < 0.05), "{ratios:?}");
+    }
+
+    #[test]
+    fn a_missing_day_has_zero_coverage_also_in_a_record_of_many_years() {
+        // 28 years between two days of data exceed 10,000 days: every day in between has no
+        // sample and still gets its daylight_coverage of 0.
+        let far: i64 = 10_227;
+        let shift = far * 86_400 * NS_PER_SEC;
+        let mut ts: Vec<i64> = (0..PER_DAY as i64).map(|k| T0 + k * STEP).collect();
+        let mut values: Vec<f64> = ts.iter().map(|&t| sky(t, LAT, LON, 0.15).0).collect();
+        ts.extend((0..PER_DAY as i64).map(|k| T0 + shift + k * STEP));
+        values.extend((0..PER_DAY as i64).map(|k| sky(T0 + shift + k * STEP, LAT, LON, 0.15).0));
+        let mut meta = SeriesMeta::new("ghi");
+        meta.unit = Some("W/m2".into());
+        (meta.latitude, meta.longitude) = (Some(LAT), Some(LON));
+        let f = SeriesFrame::with_default_quality(meta, ts, values).unwrap();
+        let out = run(&f);
+        let cover = metric_values(&out, "daylight_coverage");
+        assert!(cover.len() > 10_000, "{}", cover.len());
+        assert!(cover.iter().all(|c| (0.0..=1.0).contains(c)));
+        let mid = solar::solar_day_start(solar::solar_day(T0, LON) + far / 2, LON);
+        let m = out
+            .metrics
+            .iter()
+            .find(|m| m.name == "daylight_coverage" && m.ts == mid)
+            .expect("coverage of a missing day in the gap");
+        assert_eq!(m.value, 0.0);
+    }
+
+    #[test]
+    fn two_one_second_bursts_far_apart_do_not_integrate_the_days_between() {
+        // Two ten-minute bursts 2,000 days apart under a one-second declared interval: the
+        // empty days in between are not integrated over their day-long grid.
+        let mut ts: Vec<i64> = (0..600).map(|i| T0 + i * NS_PER_SEC).collect();
+        let later = T0 + 2_000i64 * 86_400 * NS_PER_SEC;
+        ts.extend((0..600).map(|i| later + i * NS_PER_SEC));
+        let values = vec![500.0; ts.len()];
+        let mut meta = SeriesMeta::new("ghi");
+        meta.unit = Some("W/m2".into());
+        (meta.latitude, meta.longitude) = (Some(LAT), Some(LON));
+        meta.expected_interval_ns = Some(NS_PER_SEC);
+        let f = SeriesFrame::with_default_quality(meta, ts, values).unwrap();
+        let began = std::time::Instant::now();
+        let out = run(&f);
+        let took = began.elapsed();
+        assert!(took.as_secs() < 20, "took {took:?}");
+        let cover = metric_values(&out, "daylight_coverage");
+        assert!(cover.len() >= 2_000, "{}", cover.len());
+        assert!(cover.iter().filter(|c| **c == 0.0).count() >= 1_998);
+    }
+
+    #[test]
+    fn coverage_counts_the_expected_positions_a_day_actually_has() {
+        // An hourly declared interval with one-minute samples in two daylight hours: the
+        // samples fill two of the day's expected positions, not the whole day.
+        let day = solar::solar_day(T0 + 60 * STEP, LON);
+        let start = solar::solar_day_start(day, LON);
+        let daylight: Vec<i64> = (0..24)
+            .filter(|&h| solar::position(start + h * NS_PER_HOUR, LAT, LON).zenith_deg < 90.0)
+            .collect();
+        let expected = daylight.len();
+        assert!(expected >= 8, "June at Munich: {expected}");
+        let hours = [daylight[3], daylight[4]];
+        let ts: Vec<i64> = hours
+            .iter()
+            .flat_map(|&h| (0..60).map(move |m| start + h * NS_PER_HOUR + m * NS_PER_MIN))
+            .collect();
+        let values = vec![0.0; ts.len()];
+        let mut meta = SeriesMeta::new("ghi");
+        meta.unit = Some("W/m2".into());
+        (meta.latitude, meta.longitude) = (Some(LAT), Some(LON));
+        meta.expected_interval_ns = Some(NS_PER_HOUR);
+        let f = SeriesFrame::with_default_quality(meta.clone(), ts, values).unwrap();
+        let out = run(&f);
+        let cover = out
+            .metrics
+            .iter()
+            .find(|m| m.name == "daylight_coverage" && m.ts == start)
+            .expect("coverage of the day");
+        assert!((cover.value - 2.0 / expected as f64).abs() < 1e-9, "{}", cover.value);
+        assert!(cover.value < 0.8);
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert!(metric_values(&out, "insolation_ratio").is_empty());
+        // A half-hour series over a whole day still covers it: no finer sample is counted twice.
+        let half: Vec<i64> = (0..24 * 2).map(|i| start + i * 30 * NS_PER_MIN).collect();
+        let half_values = vec![100.0; half.len()];
+        let f = SeriesFrame::with_default_quality(meta.clone(), half, half_values).unwrap();
+        let out = run(&f);
+        let cover = out
+            .metrics
+            .iter()
+            .find(|m| m.name == "daylight_coverage" && m.ts == start)
+            .expect("coverage of the day");
+        assert!((cover.value - 1.0).abs() < 1e-9, "{}", cover.value);
     }
 
     #[test]

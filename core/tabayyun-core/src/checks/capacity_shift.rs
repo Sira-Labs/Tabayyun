@@ -7,8 +7,8 @@
 //! days are tried with `min_days` days on each side; the level of a window is its 80 % upper
 //! quantile (clear days set the ceiling, clouds only pull days below it), the cut whose
 //! levels differ most is kept when the relative change is at least `min_change` and the
-//! medians of the whole stretches on both sides of it change in the same direction by at
-//! least `min_change` (a cloudy spell of a few days in a steady plant is no step down and
+//! lower of the two levels holds on more than `min_days` of the `2 × min_days` judged days on
+//! its side of the cut (a cloudy spell of a few days in a steady plant is no step down and
 //! back up); the two halves are searched in turn (binary segmentation).
 
 use super::pv_clipping::{is_power_unit, NOT_POWER};
@@ -94,22 +94,24 @@ fn level(xs: &[f64]) -> f64 {
 
 const LEVEL_QUANTILE: f64 = 0.8;
 
-/// Median of a non-empty slice: the middle value, or the mean of the two middle values of an
-/// even-length slice.
-fn median(xs: &[f64]) -> f64 {
-    let mut v = xs.to_vec();
-    v.sort_by(|a, b| a.total_cmp(b));
-    let n = v.len();
-    if n % 2 == 1 {
-        v[n / 2]
+/// Whether the lower of two levels holds for a lasting stretch: on more than `min_days` of
+/// the `2 × min_days` judged days on its own side of the cut — the days after the cut when
+/// the series dropped, the days before it when it rose (clipped to the record). A cloudy
+/// spell of up to `min_days` days cannot fill more than `min_days` of them; a changed
+/// plateau longer than that does, wherever it lies in the record.
+fn lower_level_holds(shares: &[f64], cut: usize, mid: f64, dropping: bool, min_days: usize) -> bool {
+    let span = min_days.saturating_mul(2);
+    let days = if dropping {
+        &shares[cut..shares.len().min(cut.saturating_add(span))]
     } else {
-        (v[n / 2 - 1] + v[n / 2]) / 2.0
-    }
+        &shares[cut.saturating_sub(span)..cut]
+    };
+    days.iter().filter(|&&x| x <= mid).count() > min_days
 }
 
 /// Binary segmentation: find the cut with the largest relative change between the levels
 /// (`level`) of the `min_days` days on each side, keep it when it reaches `min_change` and
-/// also persists over the whole stretches on both sides of the cut, and search both halves.
+/// the lower level holds (`lower_level_holds`), and search both halves.
 fn find_steps(shares: &[f64], lo: usize, hi: usize, min_days: usize, min_change: f64, out: &mut Vec<Step>) {
     // Compared this way round, a huge `min_days` (up to `usize::MAX`) cannot overflow.
     let n = hi.saturating_sub(lo);
@@ -127,15 +129,9 @@ fn find_steps(shares: &[f64], lo: usize, hi: usize, min_days: usize, min_change:
         }
         let change = after / before - 1.0;
         // A cloudy spell of a few days lifts or lowers one window without moving the plant:
-        // the cut only counts when the medians of the whole stretches before and after it
-        // change in the same direction by at least `min_change`.
-        let wide_before = median(&shares[lo..k]);
-        let wide_after = median(&shares[k..hi]);
-        if wide_before <= 0.0 {
-            continue;
-        }
-        let wide_change = wide_after / wide_before - 1.0;
-        if change.signum() != wide_change.signum() || wide_change.abs() < min_change {
+        // the cut only counts when the lower of the two levels lasts longer than min_days.
+        let mid = (before + after) / 2.0;
+        if !lower_level_holds(shares, k, mid, change < 0.0, min_days) {
             continue;
         }
         // Among cuts with the same change the one whose windows sit closest to their levels
@@ -358,6 +354,28 @@ mod tests {
     }
 
     #[test]
+    fn a_plateau_longer_than_min_days_gives_both_steps_wherever_it_lies() {
+        // Long steady stretches on both sides of a ten-day plateau: the persistence is judged
+        // in a bounded neighbourhood of the cut, not over the whole remaining record.
+        let mut shares = vec![0.9; 14];
+        shares.extend(vec![0.6; 10]);
+        shares.extend(vec![0.9; 14]);
+        let out = run(&plant(&shares));
+        assert_eq!(out.findings.len(), 2, "{:?}", out.findings);
+        let (a, b) = (&out.findings[0], &out.findings[1]);
+        assert_eq!(a.evidence["day_of_change"], day_start(14));
+        assert!((a.evidence["change_pct"].as_f64().unwrap() + 100.0 / 3.0).abs() < 1e-6);
+        assert_eq!(b.evidence["day_of_change"], day_start(24));
+        assert!((b.evidence["change_pct"].as_f64().unwrap() - 50.0).abs() < 1e-6);
+        // The same plateau at the very end of the record is one step.
+        let mut end = vec![0.9; 14];
+        end.extend(vec![0.6; 10]);
+        let out = run(&plant(&end));
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].evidence["day_of_change"], day_start(14));
+    }
+
+    #[test]
     fn a_cloudy_day_a_zero_day_and_too_few_days_do_not_give_a_step() {
         // One day at 0.3 is no step.
         let mut shares = vec![0.9; 21];
@@ -445,9 +463,18 @@ mod tests {
     }
 
     #[test]
-    fn the_median_is_the_mean_of_the_two_middles_for_an_even_length() {
-        assert_eq!(median(&[0.9, 0.6]), 0.75);
-        assert_eq!(median(&[3.0, 1.0, 2.0]), 2.0);
+    fn the_lower_level_holds_only_on_more_than_min_days_of_its_side() {
+        // 2 × min_days = 6 days on the lower side of the cut.
+        let shares = [0.9, 0.9, 0.9, 0.9, 0.45, 0.45, 0.45, 0.45, 0.9, 0.9];
+        assert!(lower_level_holds(&shares, 4, 0.675, true, 3)); // four low days after the cut
+        assert!(!lower_level_holds(&shares, 4, 0.675, true, 4)); // not more than four
+        assert!(!lower_level_holds(&shares, 8, 0.675, true, 3)); // a drop after the spell
+        assert!(lower_level_holds(&shares, 8, 0.675, false, 3)); // four low days before the rise
+        assert!(!lower_level_holds(&shares, 8, 0.675, false, 4));
+        // The side is clipped to the record: a drop near the end counts its remaining days.
+        let end = [0.9, 0.9, 0.9, 0.6, 0.6, 0.6, 0.6];
+        assert!(lower_level_holds(&end, 3, 0.75, true, 3));
+        assert!(!lower_level_holds(&[0.9, 0.9, 0.9, 0.6, 0.6, 0.6], 3, 0.75, true, 3));
     }
 
     #[test]
