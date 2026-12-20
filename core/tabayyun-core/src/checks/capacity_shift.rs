@@ -4,17 +4,19 @@
 //! A changed capacity data set, a re-rated inverter or a swapped sensor moves the daily peak
 //! of a power series by a factor that stays. On the solar days of the site (UTC days without
 //! a location) each day's peak over `ac_capacity` is its peak share. Cuts between the judged
-//! days are tried with `min_days` days on each side; the level of a window is its 80 % upper
-//! quantile (clear days set the ceiling, clouds only pull days below it). A cut counts when
-//! the lower of the two levels lasts: the old level is no longer reached, so the 90 % upper
-//! quantile of the `2 × min_days` judged days on its side of the cut stays at or below the
-//! midpoint of the two levels (at most one of fourteen days may still reach above it).
-//! Scattered cloudy days pull single days down without lowering the ceiling of a steady
-//! plant, so ordinary weather gives no step down and back up. Among the cuts whose change is
-//! within `LOCALISE_TOLERANCE` of the largest, the one with the fewest days on the wrong side
-//! of the midpoint in its two `2 × min_days` neighbourhoods is the day of the step (noise
-//! moves the quantile of a window, not the day the plateau changes); the two halves are
-//! searched in turn (binary segmentation).
+//! days are tried with `min_days` days on each side; the level of a side is the 80 % upper
+//! quantile of its `2 × min_days` judged days (clipped to the segment): clear days set a
+//! plant's ceiling and cloudy days only pull days below it, so a cloudy week at the cut does
+//! not lower the level of a lasting change. A cut counts when the lower of the two levels
+//! lasts: the old level is no longer reached, so the 90 % upper quantile of the `2 × min_days`
+//! judged days on its side of the cut stays at or below the midpoint of the two levels (at
+//! most one of fourteen days may still reach above it). Scattered cloudy days pull single days
+//! down without lowering the ceiling of a steady plant, so ordinary weather gives no step
+//! down and back up. Among the cuts whose change is within `LOCALISE_TOLERANCE` of the
+//! largest, the one with the fewest days on the wrong side of the midpoint in its two
+//! `2 × min_days` neighbourhoods is the day of the step (noise moves the quantile of a
+//! window, not the day the plateau changes); the two halves are searched in turn (binary
+//! segmentation).
 
 use super::pv_clipping::{is_power_unit, NOT_POWER};
 use super::{metric, Check, CheckContext, CheckOutput};
@@ -31,7 +33,7 @@ pub const ID: &str = "energy.pv.capacity_shift";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CapacityShift {
-    /// Days in each window before and after a step.
+    /// Days a step needs on each side; a level is taken over up to `2 × min_days` days.
     pub min_days: usize,
     /// Smallest relative change of the daily peak share that is reported.
     pub min_change: f64,
@@ -96,7 +98,7 @@ fn quantile(xs: &[f64], q: f64) -> f64 {
     v[rank - 1]
 }
 
-/// The level of a window: its 80 % upper quantile. Clear days set a PV plant's ceiling;
+/// The level of a side: its 80 % upper quantile. Clear days set a PV plant's ceiling;
 /// cloudy days only pull days below it, so the ceiling of a window is its upper quantile.
 fn level(xs: &[f64]) -> f64 {
     quantile(xs, LEVEL_QUANTILE)
@@ -158,17 +160,34 @@ fn wrong_side(
     }
 }
 
+/// The ceiling of one side of a cut: the 80 % upper quantile of the `2 × min_days` judged
+/// days on that side of the cut (clipped to the segment). Clear days set a plant's ceiling
+/// and cloudy days only pull days below it; over the fortnight on each side a cloudy week
+/// near the cut — or a single cloudy day that happens to sit above the new level — does not
+/// lower the ceiling, so a lasting change reports the clear-day levels of both sides instead
+/// of the level of a cloudy first week after a step.
+fn side_level(shares: &[f64], lo: usize, hi: usize, cut: usize, min_days: usize, before: bool) -> f64 {
+    let span = min_days.saturating_mul(2);
+    let days = if before {
+        &shares[lo.max(cut.saturating_sub(span))..cut]
+    } else {
+        &shares[cut..hi.min(cut.saturating_add(span))]
+    };
+    level(days)
+}
+
 /// Relative width below the largest change within which a cut is still a candidate for the day
-/// of the step: noise moves the 80 % quantile of a `min_days` window by a few percent of the
-/// change, while a cut half a plateau away is a different change.
-const LOCALISE_TOLERANCE: f64 = 0.10;
+/// of the step: over a fortnight the 80 % quantile moves by less than a percent of the change
+/// under daily noise, while a cut a few days into the plateau has a different change (a cloudy
+/// day above the new level in its window lifts that side's level and lowers its change).
+const LOCALISE_TOLERANCE: f64 = 0.02;
 
 /// Binary segmentation: find the cut with the largest relative change between the levels
-/// (`level`) of the `min_days` days on each side, keep it when it reaches `min_change` and
-/// the lower level lasts (`lower_level_holds`), and search both halves. Among the cuts whose
-/// change is within `LOCALISE_TOLERANCE` of the largest, the one with the fewest days on the
-/// wrong side of the midpoint is the day of the step; equal cuts are decided by the cost of
-/// their windows and then by the change itself.
+/// (`side_level`) of the `2 × min_days` days on each side, keep it when it reaches `min_change`
+/// and the lower level lasts (`lower_level_holds`), and search both halves. Among the cuts
+/// whose change is within `LOCALISE_TOLERANCE` of the largest, the one with the fewest days on
+/// the wrong side of the midpoint is the day of the step; equal cuts are decided by the cost of
+/// their windows and then by the change itself. A cut below `min_change` is no candidate.
 fn find_steps(shares: &[f64], lo: usize, hi: usize, min_days: usize, min_change: f64, out: &mut Vec<Step>) {
     // Compared this way round, a huge `min_days` (up to `usize::MAX`) cannot overflow.
     let n = hi.saturating_sub(lo);
@@ -180,12 +199,15 @@ fn find_steps(shares: &[f64], lo: usize, hi: usize, min_days: usize, min_change:
     let mut candidates: Vec<(usize, f64, f64, f64, usize, f64)> = Vec::new();
     for k in (lo + min_days)..=(hi - min_days) {
         let (left, right) = (&shares[k - min_days..k], &shares[k..k + min_days]);
-        let before = level(left);
-        let after = level(right);
+        let before = side_level(shares, lo, hi, k, min_days, true);
+        let after = side_level(shares, lo, hi, k, min_days, false);
         if before <= 0.0 {
             continue;
         }
         let change = after / before - 1.0;
+        if change.abs() + 1e-12 < min_change {
+            continue;
+        }
         // A cloudy spell of a few days lifts or lowers one window without moving the plant:
         // the cut only counts when the old ceiling is no longer reached (see the rule).
         let mid = (before + after) / 2.0;
@@ -207,9 +229,6 @@ fn find_steps(shares: &[f64], lo: usize, hi: usize, min_days: usize, min_change:
         a.4.cmp(&b.4).then_with(|| a.5.total_cmp(&b.5)).then_with(|| b.3.abs().total_cmp(&a.3.abs()))
     });
     let Some((k, before, after, change, _, _)) = best else { return };
-    if change.abs() + 1e-12 < min_change {
-        return;
-    }
     out.push(Step { cut: k, end: hi, before, after, change });
     find_steps(shares, lo, k, min_days, min_change, out);
     find_steps(shares, k, hi, min_days, min_change, out);
@@ -576,6 +595,110 @@ mod tests {
             }
         }
         assert!(exact >= 30, "the exact day in {exact} of 50 series");
+    }
+
+    #[test]
+    fn a_step_amid_scattered_cloudy_days_keeps_the_clear_day_levels() {
+        // The review's probe: a 0.9 -> 0.6 step at day 30 of 60, each day cloudy with
+        // probability p, 500 seeded series per p. The level of a side is the 80 % quantile of
+        // its fortnight, so the week at the cut being overcast does not pull the level of a
+        // lasting change down: the step is reported with the two clear-day levels in every
+        // series, at the day of the step in most and never more than eight days off (a long
+        // overcast run after the step leaves the localisation fuzzy).
+        for &p in &[0.2_f64, 0.3] {
+            let mut weather = Weather(0x2f6e_2b1d);
+            let mut exact = 0;
+            for _ in 0..500 {
+                let shares: Vec<f64> =
+                    (0..60).map(|d| weather.day(if d < 30 { 0.9 } else { 0.6 }, p)).collect();
+                let out = run(&plant(&shares));
+                assert!(!out.findings.is_empty(), "p={p}: {shares:?}");
+                let ev = &out.findings[0].evidence;
+                assert!(
+                    (ev["before"].as_f64().unwrap() - 0.9).abs() < 1e-9,
+                    "p={p}: {:?}: {shares:?}",
+                    ev["before"]
+                );
+                assert!(
+                    (ev["after"].as_f64().unwrap() - 0.6).abs() < 1e-9,
+                    "p={p}: {:?}: {shares:?}",
+                    ev["after"]
+                );
+                assert!(
+                    (ev["change_pct"].as_f64().unwrap() + 100.0 / 3.0).abs() < 1e-6,
+                    "p={p}: {:?}",
+                    ev["change_pct"]
+                );
+                let day = (ev["day_of_change"].as_i64().unwrap() - T0) / (PER_DAY as i64 * STEP);
+                assert!((day - 30).abs() <= 8, "p={p}: day {day} of 60: {shares:?}");
+                if day == 30 {
+                    exact += 1;
+                }
+            }
+            assert!(exact >= 300, "p={p}: the exact day in {exact} of 500 series");
+        }
+    }
+
+    #[test]
+    fn a_step_just_above_the_threshold_is_found_with_small_noise() {
+        // A 0.90 -> 0.805 step (10.6 %, just above min_change 10 %) with +-0.05 % daily noise:
+        // every series gives one finding — a cut a hair under the threshold is no candidate
+        // and cannot take the finding from a cut that reaches it.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut noise = || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let u = ((state >> 33) as f64) / ((1u64 << 31) as f64);
+            (u - 0.5) * 0.0009
+        };
+        for _ in 0..200 {
+            let mut shares: Vec<f64> = Vec::with_capacity(40);
+            for _ in 0..20 {
+                shares.push(0.9 + noise());
+            }
+            for _ in 0..20 {
+                shares.push(0.805 + noise());
+            }
+            let out = run(&plant(&shares));
+            assert_eq!(out.findings.len(), 1, "{shares:?}: {:?}", out.findings);
+            let ch = out.findings[0].evidence["change_pct"].as_f64().unwrap();
+            assert!((ch + 100.0 * 0.095 / 0.9).abs() < 0.1, "{ch}: {shares:?}");
+        }
+    }
+
+    #[test]
+    fn a_cloudy_week_at_the_cut_keeps_the_clear_day_levels_in_both_directions() {
+        // Drop: days 0-29 at 0.9, the first six days after the step overcast, then 0.5 until
+        // the end. Rise: the mirror, days 0-29 at 0.6 with the last six days overcast, then
+        // 0.9. In both the finding is the step between the clear-day levels, not to or from
+        // the cloudy week at the cut.
+        let mut down = vec![0.9; 30];
+        down.extend([0.15, 0.10, 0.20, 0.125, 0.25, 0.175]);
+        down.extend(vec![0.5; 24]);
+        let out = run(&plant(&down));
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let ev = &out.findings[0].evidence;
+        assert_eq!(ev["day_of_change"], day_start(30));
+        assert!((ev["before"].as_f64().unwrap() - 0.9).abs() < 1e-9, "{:?}", ev["before"]);
+        assert!((ev["after"].as_f64().unwrap() - 0.5).abs() < 1e-9, "{:?}", ev["after"]);
+        assert!(
+            (ev["change_pct"].as_f64().unwrap() + 100.0 * 4.0 / 9.0).abs() < 1e-6,
+            "{:?}",
+            ev["change_pct"]
+        );
+
+        let mut up = vec![0.6; 30];
+        up.extend([0.12, 0.09, 0.20, 0.15, 0.10, 0.18]);
+        up.extend(vec![0.9; 24]);
+        let out = run(&plant(&up));
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let ev = &out.findings[0].evidence;
+        // The clear-day levels are reported; the day sits on the step or at the end of the
+        // cloudy week (clouds below the new level count as days of the old regime).
+        let day = (ev["day_of_change"].as_i64().unwrap() - T0) / (PER_DAY as i64 * STEP);
+        assert!((30..=36).contains(&day), "day {day}: {:?}", out.findings);
+        assert!((ev["before"].as_f64().unwrap() - 0.6).abs() < 1e-9, "{:?}", ev["before"]);
+        assert!((ev["after"].as_f64().unwrap() - 0.9).abs() < 1e-9, "{:?}", ev["after"]);
+        assert!((ev["change_pct"].as_f64().unwrap() - 50.0).abs() < 1e-6, "{:?}", ev["change_pct"]);
     }
 
     #[test]

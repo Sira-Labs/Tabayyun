@@ -87,7 +87,7 @@ Without an expected interval in the range 1 second to 60 minutes the check gives
 
 | Param | Default | Meaning |
 |---|---|---|
-| `min_days` | `7` | days in each window before and after a step |
+| `min_days` | `7` | days a step needs on each side; a level is taken over `2 × min_days` days |
 | `min_change` | `0.10` | smallest relative change of the daily peak share reported |
 | `severity` | `medium` | |
 
@@ -100,27 +100,30 @@ one usable sample (quality good, uncertain or estimated; `bad` is left out) its 
 largest such value and its peak share is the peak over `ac_capacity`. A day whose peak is not
 above 0 is not judged (an outage is no capacity shift).
 
-A step is searched by binary segmentation of the ordered judged days: at each cut the level
-of the `min_days` judged days before and of the `min_days` judged days after are compared.
-The level of a window is its nearest-rank 80 % upper quantile (rank `ceil(0.8 × n)`): clear
-days set a plant's ceiling and cloudy days only pull days below it. A cut counts when the
-lower of the two levels lasts: the old ceiling is no longer reached, so the nearest-rank
-90 % upper quantile (rank `ceil(0.9 × n)`) of the `2 × min_days` judged days on its own side
-of the cut — the days after the cut when the series dropped, the days before it when it
-rose, clipped to the segment — lies at or below the midpoint of the two levels (at most one
-of fourteen days may still reach above it). Scattered cloudy days pull single days down and
-leave the ceiling of the fortnight up, so ordinary cloudy weather in a steady plant is
-neither a step down nor one back up; a changed plateau of two `min_days` weeks or more
-counts wherever it lies in the record. Among
-the cuts whose absolute relative change is within 10 % of the largest, the day of the step is
+A step is searched by binary segmentation of the ordered judged days: at each cut (at least
+`min_days` judged days on each side) the level of the `2 × min_days` judged days before and of
+the `2 × min_days` judged days after, clipped to the segment, are compared. The level of a
+side is its nearest-rank 80 % upper quantile (rank `ceil(0.8 × n)`): clear days set a plant's
+ceiling and cloudy days only pull days below it, so a cloudy week at the cut — or a single
+cloudy day that happens to sit above the new level — does not lower the level of a lasting
+change. A cut counts when the lower of the two levels lasts: the old ceiling is no longer
+reached, so the nearest-rank 90 % upper quantile (rank `ceil(0.9 × n)`) of the `2 × min_days`
+judged days on its own side of the cut — the days after the cut when the series dropped, the
+days before it when it rose, clipped to the segment — lies at or below the midpoint of the
+two levels (at most one of fourteen days may still reach above it). Scattered cloudy days
+pull single days down and leave the ceiling of the fortnight up, so ordinary cloudy weather
+in a steady plant is neither a step down nor one back up; a changed plateau of two `min_days`
+weeks or more counts wherever it lies in the record. A cut whose absolute change is below
+`min_change` is no candidate (as the level before, `before`). Among
+the cuts whose absolute relative change is within 2 % of the largest, the day of the step is
 the one with the fewest judged days on the wrong side of the midpoint counted in its two
 `2 × min_days` neighbourhoods (for a drop: a left day at or below the midpoint, a right day
-above it; the opposite for a rise) — noise moves the quantile of a window, not the day the
-plateau changes, and over two weeks a single cloudy day at a window's edge cannot tie the
-true cut. Equal cuts go to the
-windows whose values sit closest to their levels, then to the larger change; the cut is kept
-when its absolute change is at least `min_change` (of the level before) and the halves on
-both sides are searched in turn.
+above it; the opposite for a rise) — noise moves the quantile of a fortnight by less than a
+percent of the change, not the day the plateau changes, while a cut a few days into the
+plateau has a different change (a cloudy day above the new level in its window lifts that
+side's level and lowers its change). Equal cuts go to the
+windows whose values sit closest to their levels, then to the larger change; the halves on
+both sides of the kept cut are searched in turn.
 Each step is one finding whose window runs from the start of the first judged day after the
 cut to the end of the segment the cut was found in. Evidence: `rule` (`capacity_shift`),
 `before`, `after` (level peak share), `change_pct` (relative change in percent, signed),
@@ -129,7 +132,8 @@ the capacity, in the series' unit), `day_of_change` (start of the first judged d
 cut), `days_before`, `days_after`, `from`, `to`.
 
 Metric per day with data: `peak_share` (at its solar-day start). Fewer than `2 × min_days`
-judged days give no findings; the metrics stay.
+judged days give no findings; the metrics stay. `days_before` and `days_after` in the
+evidence are the `min_days` parameter.
 
 Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `build` and
 `defaults`; the core catalogue has 36 ids (28 series, 8 group).
@@ -152,12 +156,15 @@ Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `buil
    sample.
 4. Metric values are written for every day that has the datum; a day not judged has no
    `insolation_ratio`.
-5. Check 32: the level of a window is its nearest-rank 80 % upper quantile (rank
-   `ceil(0.8 × n)`). A cut whose level before is 0 or below is not a step; the lower level
-   lasts when the nearest-rank 90 % upper quantile (rank `ceil(0.9 × n)`) of the
-   `2 × min_days` judged days on its side of the cut (after it for a drop, before it for a
-   rise, clipped to the segment) lies at or below the midpoint of the two levels — at most
-   one of fourteen days may still reach above it.
+5. Check 32: the level of a side of a cut is the nearest-rank 80 % upper quantile (rank
+   `ceil(0.8 × n)`) of the `2 × min_days` judged days on that side of the cut (clipped to the
+   segment). A cut whose level before is 0 or below is not a step, and a cut whose absolute
+   change is below `min_change` is no candidate; the lower level lasts when the nearest-rank
+   90 % upper quantile (rank `ceil(0.9 × n)`) of the `2 × min_days` judged days on its side
+   of the cut (after it for a drop, before it for a rise, clipped to the segment) lies at or
+   below the midpoint of the two levels — at most one of fourteen days may still reach above
+   it. Among the candidates within 2 % of the largest change the one with the fewest days on
+   the wrong side of the midpoint is the step.
 6. Both checks put `ctx.window.overlap_fraction` into `score_impact` and use the normalized
    frame (sorted, duplicates removed, NaN kept).
 
@@ -196,7 +203,11 @@ Registration: both ids are in `builtin_ids` after `energy.pv.clipping`, in `buil
       50 seeded series each at 20 % and 30 % cloudy days (the old counting rule took 54 of
       500 series at 30 %); a 0.9 → 0.6 step at day 30 of 60 with 20 % cloudy days gives one
       finding per series with the change of the two clear-day levels, the exact day in most
-      series and never more than five days off.
+      series and never more than five days off. In 500 seeded series each at 20 % and 30 %
+      cloudy days the step reports the clear-day levels 0.9 and 0.6 (change −33.33 %) in
+      every series (the level is the 80 % quantile of the fortnight on each side), the exact
+      day in more than 300 of 500 and never more than eight days off; with an overcast week
+      at the cut both the drop and its mirror rise report the clear-day levels.
 - [x] Coverage counts the expected positions a day holds: an hourly interval with one-minute
       samples in two daylight hours gives a coverage of 2 positions (not one) and no finding,
       while a half-hour series over a whole day gives 1; a day 28 years into the gap between
@@ -222,8 +233,9 @@ defaults are the pvanalytics values (`clearsky_limits(csi_max=1.1)`, `daily_inso
 
 Core: `checks::clearsky::tests`, `checks::capacity_shift::tests` (one test per criterion,
 `bad_params_are_invalid`, registry), `registry::tests` catalogue counts. Bindings:
-`test_check_catalogue_and_validate_configs` (counts) and a run of each check. API:
-`test_suites_api` refuses a bad parameter of each id.
+`test_check_catalogue_and_validate_configs` (counts) and
+`test_spec_064_clearsky_and_capacity_shift_runs` (a run of each check and a bad parameter of
+each). API: `test_suites_api` refuses a bad parameter of each id.
 
 ## Out of scope
 

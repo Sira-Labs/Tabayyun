@@ -17,11 +17,12 @@ All notable changes to this project are documented here. The format follows
   `insolation_high`; days need 80 % of their expected daylight samples). It needs
   `latitude`/`longitude` (without them it is skipped as missing metadata). `energy.pv.capacity_shift`
   (check 32) looks for a lasting step in a plant's daily peak over `ac_capacity` (binary
-  segmentation over the judged solar days, the 80 % upper quantile of `min_days` days each
-  side, a step whose lower level lasts — the 90 % upper quantile of the `2 × min_days` days on
+  segmentation over the judged solar days, the 80 % upper quantile of the `2 × min_days` days
+  on each side of a cut, so a cloudy week at the cut does not lower a lasting level, a step
+  whose lower level lasts — the 90 % upper quantile of the `2 × min_days` days on
   its side of the cut stays at or below the midpoint, at most one of fourteen days above it —
   so scattered cloudy days are no step while a plateau of two weeks counts wherever it lies,
-  at least 10 % change; among the cuts within 10 % of the largest
+  at least 10 % change; among the cuts within 2 % of the largest
   change the day of the step is the one with the fewest judged days on the wrong side of
   the midpoint in its two `2 × min_days` neighbourhoods, so noise on the plateaus does not
   move it); its days are solar

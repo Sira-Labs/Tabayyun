@@ -759,21 +759,22 @@ irradiance a W/m² series measures.
 - **Algorithm:** days are solar days of the site with a location, else UTC days. Each day
   with at least one sample that is not of quality `bad` has its peak (largest such value)
   over the capacity as `peak_share`; a day whose peak is not above 0 is not judged (an
-  outage is no capacity shift). Binary segmentation over the judged days: at each cut the
-  level (nearest-rank 80 % upper quantile) of the `min_days` judged days before and of the
-  `min_days` after are compared; a cut counts only when the old ceiling is no longer
-  reached: the nearest-rank 90 % upper quantile of the `2 × min_days` judged days on its
-  side of the cut (after it for a drop, before it for a rise) lies at or below the midpoint
-  of the two levels, so at most one of fourteen days still reaches above it — scattered
-  cloudy days pull single days down and leave the ceiling of the fortnight up, so they are
-  no step. Among the cuts whose absolute relative change is within 10 % of the largest, the
-  one with the fewest judged days on the wrong side of the midpoint in its two
-  `2 × min_days` neighbourhoods is the day of the step; equal cuts go to the windows whose
-  values sit closest to their levels, then to the larger change. The cut is kept when its
-  absolute change is at least `min_change` (of the level before) and the two halves are
-  searched in turn. Each step is one finding
-  whose window runs from the first judged day after the cut to the end of the segment it was
-  found in.
+  outage is no capacity shift). Binary segmentation over the judged days: at each cut (at
+  least `min_days` judged days on each side) the level (nearest-rank 80 % upper quantile) of
+  the `2 × min_days` judged days on each side, clipped to the segment, are compared — a
+  cloudy week at the cut or a single cloudy day above the new level does not lower the level
+  of a lasting change. A cut counts only when the old ceiling is no longer reached: the
+  nearest-rank 90 % upper quantile of the `2 × min_days` judged days on its side of the cut
+  (after it for a drop, before it for a rise) lies at or below the midpoint of the two
+  levels, so at most one of fourteen days still reaches above it — scattered cloudy days
+  pull single days down and leave the ceiling of the fortnight up, so they are no step. A cut
+  whose absolute change is below `min_change` is no candidate. Among the candidate cuts
+  whose absolute relative change is within 2 % of the largest, the one with the fewest judged
+  days on the wrong side of the midpoint in its two `2 × min_days` neighbourhoods is the day
+  of the step; equal cuts go to the windows whose values sit closest to their levels, then
+  to the larger change. The two halves are searched in turn. Each step is one finding whose
+  window runs from the first judged day after the cut to the end of the segment it was found
+  in.
 - **Params:** `min_days` 7, `min_change` 0.10, `severity` medium.
 - **Evidence:** `rule` (`capacity_shift`), `before`, `after`, `change_pct`, `limit_pct`,
   `ac_capacity`, `capacity_before`, `capacity_after`, `day_of_change`, `days_before`,
@@ -782,12 +783,15 @@ irradiance a W/m² series measures.
 - **Limits:** a changed plateau of fewer than about `2 × min_days` days is not told from a
   cloudy spell (a ten-day plateau gives no step; fourteen days give both steps), and a
   second step within `min_days` of the first is not reported; a lasting drop from clouds of
-  several dull weeks can still look like a step; at high latitudes the season alone moves the
+  several dull weeks can still look like a step; a heavy cloudy stretch right after a cut
+  can leave the right segment with the level of its clouds and read a spurious rise (1 of
+  500 series at 30 % cloudy days); at high latitudes the season alone moves the
   clear-day peak by more than `min_change` within a week in mid-winter (6 findings on a
   clear-sky year at 52.5°N, none at 48.1°N — unmeasured against a plant until the PVDAQ
   measurement is done); days judged on both sides of a long data gap (or a run of zero-peak
   days) are neighbours, so a gap between two seasons can read as a step; the day of a step
-  in cloudy weather can be a few days off; and a plant whose capacity data itself never
+  in cloudy weather can be a few days off (the end of a cloudy week at a new higher plateau);
+  and a plant whose capacity data itself never
   changes still steps when its real capacity does. No repair is offered: triage decides
   between accepting a new baseline and splitting the record.
 - **Sources:** pvanalytics `data_shifts.detect_data_shifts`; solar-data-tools capacity-change

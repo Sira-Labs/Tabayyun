@@ -957,6 +957,30 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         still integrates the full day grid for a day with a single sample; the window of an
         earlier step runs to the end of its segment; the binary segmentation is quadratic on
         long thin records (8,000 days: 130 ms); the PVDAQ measurement is still open.
+      - Review of #176 round 4 (Hermes: DeepSeek 1 blocking, GLM 0): a cloudy first week
+        after a step pulled the 80 % quantile of the `min_days` window down, so the finding
+        reported the cloudy level (after 0.25 and −72.2 % instead of 0.5 and −44.4 %) and the
+        cloud-skewed cut displaced the true one; the flip side, a single cloudy day of the old
+        plateau sitting above the new level, let a cut before the step win the localisation
+        tie. The level of a side is now the nearest-rank 80 % upper quantile of the
+        `2 × min_days` judged days on that side of the cut (clipped to the segment), the same
+        fortnight as the persistence and the wrong-side count, so clear days set the ceiling
+        on both sides; the localisation tolerance narrows from 10 % to 2 % of the largest
+        change (a cloudy day above the new level lowers the change of an off cut, noise moves
+        the quantile of a fortnight by less than a percent), and a cut below `min_change` is
+        no candidate before the cut is chosen, so a cut a hair under the threshold cannot take
+        the finding from one that reaches it. 500 seeded series at 20 % and 30 % cloudy days:
+        the clear-day levels 0.9 → 0.6 (−33.33 %) in every series (0.4 % and 4.2 % of the
+        series reported a wrong level before),
+        the exact day in 358 and 306 of 500, never more than eight days off
+        (`a_step_amid_scattered_cloudy_days_keeps_the_clear_day_levels`,
+        `a_cloudy_week_at_the_cut_keeps_the_clear_day_levels_in_both_directions`,
+        `a_step_just_above_the_threshold_is_found_with_small_noise`); the bindings now run
+        both checks and refuse a bad parameter of each
+        (`test_spec_064_clearsky_and_capacity_shift_runs`). Open should-fix: a heavy cloudy
+        stretch right after a cut can leave the right segment with the level of its clouds
+        and read a spurious rise (1 of 500 series at 30 % cloudy days); the day of a rise
+        whose new plateau starts with a cloudy week lands at the end of that week.
       - Open: the rest of S15-1 (soiling and pyranometer drift vs a reference irradiance
         series, PR sensitivity to gaps) needs a reference beside the plant's own and
         becomes a second spec; seed scenarios in `deploy/examples/seed.py`; no PVDAQ

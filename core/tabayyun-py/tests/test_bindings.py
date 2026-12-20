@@ -925,3 +925,46 @@ def test_repair_precedence_reports_what_each_step_filled():
     assert out["steps"] == [{"method": "impute.linear", "filled": 1}, {"method": "impute.zero", "filled": 0}]
     assert (out["changed"], out["added"], out["unrepaired"]) == (1, 0, 0)
     assert out["window"].column("value").to_pylist() == [1.0, 2.0, 3.0, 4.0]
+
+
+def test_spec_064_clearsky_and_capacity_shift_runs():
+    """Spec 064 through the bindings: a clear June GHI day gives its daily coverage and
+    insolation ratio and no exceeding sample; a step in the daily peak over `ac_capacity`
+    from 0.9 to 0.6 gives one `capacity_shift` finding; a bad parameter of each id is
+    refused."""
+    t0 = 1_717_200_000 * 10**9  # 2024-06-01T00:00Z
+    day = 86400 * 10**9
+    # A clear June day at 48°N, 0°E: a half sine of 900 W/m² around solar noon (12:00 UTC).
+    ts, ghi = _daily_curve(t0, 2, 720, 900.0)
+    report = tc.run_checks(
+        _ns_table(ts, ghi),
+        {"id": "ghi", "unit": "W/m2", "latitude": 48.0, "longitude": 0.0},
+        configs=[{"id": "energy.pv.clearsky"}],
+    )
+    assert report["skipped"] == []
+    assert report["findings"] == []
+    metric_names = [m["name"] for m in report["metrics"]]
+    assert metric_names.count("daylight_coverage") == 2 and metric_names.count("insolation_ratio") == 2
+    coverage = [m["value"] for m in report["metrics"] if m["name"] == "daylight_coverage"]
+    ratios = [m["value"] for m in report["metrics"] if m["name"] == "insolation_ratio"]
+    assert coverage == [1.0, 1.0] and all(abs(r - 1.0) < 0.05 for r in ratios), (coverage, ratios)
+
+    ts, power = _daily_curve(t0, 10, 840, 90.0)
+    ts2, power2 = _daily_curve(t0 + 10 * day, 11, 840, 60.0)
+    table = _ns_table([*ts, *ts2], [*power, *power2])
+    meta = {"id": "pv", "unit": "kW", "ac_capacity": 100.0}
+    report = tc.run_checks(table, meta, configs=[{"id": "energy.pv.capacity_shift"}])
+    [finding] = report["findings"]
+    assert finding["check_id"] == "energy.pv.capacity_shift"
+    assert (finding["dimension"], finding["severity"]) == ("consistency", "medium")
+    ev = finding["evidence"]
+    assert ev["before"] == pytest.approx(0.9) and ev["after"] == pytest.approx(0.6)
+    assert ev["change_pct"] == pytest.approx(-100.0 / 3.0)
+    assert ev["day_of_change"] == t0 + 10 * day
+    assert (finding["window"]["start"], finding["window"]["end"]) == (t0 + 10 * day, t0 + 21 * day)
+    assert "fell from 90 % to 60 %" in finding["summary"]
+
+    with pytest.raises(ValueError, match="invalid parameters for energy.pv.capacity_shift"):
+        tc.run_checks(table, meta, configs=[{"id": "energy.pv.capacity_shift", "params": {"min_change": 2}}])
+    with pytest.raises(ValueError, match="invalid parameters for energy.pv.clearsky"):
+        tc.run_checks(table, meta, configs=[{"id": "energy.pv.clearsky", "params": {"csi_max": -1}}])
