@@ -227,6 +227,27 @@ describe("series.estimation (spec 063)", () => {
     expect(fake.proposals[0]).toMatchObject({ method: "impute.linear", params: {} });
   });
 
+  it("keeps a chosen preset visible by its id and lets None clear it without the presets", async () => {
+    const stale = presetCorrection({ finding_id: FINDING_ID, reason: "AEMO substitution" });
+    const fake = backend({ corrections: [stale] });
+    fake.onPresets = () => json({ detail: "boom" }, 500);
+    fake.onDecide = () => json({ detail: "stale" }, 409);
+    const { user, section } = await page(fake);
+    await user.click(await within(section).findByRole("button", { name: /Version 2/ }));
+    await user.click(await within(section).findByRole("button", { name: "Approve" }));
+    await within(section).findByText(STALE_TEXT);
+    await user.click(within(section).getByRole("button", { name: "Propose again" }));
+    const form = within(section).getByRole("form", { name: "Correct a window" });
+    const select = within(form).getByLabelText("Estimation preset") as HTMLSelectElement;
+    expect(select.value).toBe("aemo");
+    expect([...select.options].map((o) => o.textContent)).toEqual(["None — choose a repair", "aemo"]);
+    expect(within(form).queryByLabelText("Repair")).toBeNull();
+    // None clears the preset even though the list did not load: the repair fields return.
+    await user.selectOptions(select, "");
+    expect(within(form).getByLabelText("Repair")).toBeTruthy();
+    expect(within(form).queryByLabelText("Estimation preset")).toBeNull();
+  });
+
   it("shows a 422 that names the preset at the preset select", async () => {
     const fake = backend();
     const { user, section } = await page(fake);

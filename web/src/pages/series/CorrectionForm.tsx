@@ -216,7 +216,7 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
 
       <div className="space-y-2">
         <ErrorLine error={presetsError} prefix="Could not load the estimation presets" />
-        {presets.length > 0 && (
+        {(presets.length > 0 || form.preset !== "") && (
           <div className="space-y-1">
             <Field
               id="correction-preset"
@@ -237,6 +237,9 @@ export function CorrectionForm({ seriesId, label, unit, form, onForm, selecting,
                     {p.name} — {p.standard}
                   </option>
                 ))}
+                {/* A stored preset correction keeps its preset visible, by its id, when the
+                    presets could not be loaded; None clears it. */}
+                {form.preset !== "" && !chosenPreset && <option value={form.preset}>{form.preset}</option>}
               </select>
             </Field>
             {chosenPreset && (

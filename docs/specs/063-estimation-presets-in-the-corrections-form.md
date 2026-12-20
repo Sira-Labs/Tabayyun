@@ -68,7 +68,9 @@ name is the preset's `name` from the loaded list, else the preset id.
    "Propose again" fills the form with the preset selected, its reason and its finding.
 7. A failed presets read shows "Could not load the estimation presets" in the form and no
    preset select; preview, proposal and the list/detail (`aemo preset, codes 17, 15` with the
-   id) work without the list.
+   id) work without the list. A form filled from a stored preset correction ("Propose again")
+   still shows the preset select, the preset by its id, and "None — choose a repair" clears
+   it: no chosen preset is ever hidden (spec 063, CodeRabbit).
 
 ## Acceptance criteria
 
