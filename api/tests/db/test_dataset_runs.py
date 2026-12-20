@@ -394,7 +394,15 @@ async def test_dataset_run_with_a_turbine_group(client):
     reasons = [
         s["missing"] for s in run["stats"]["skipped_checks"] if s["check_id"].startswith("energy.wind.")
     ]
-    assert reasons == ["wt1-wind is in km/h, not m/s"]
+    # The power-curve check names the unit; the icing check (spec 065) has no temperature,
+    # and the wind-speed limits (spec 065) are skipped on the power series and on the wind
+    # series whose unit the patch just changed.
+    assert sorted(reasons) == [
+        "no temperature series in the group",
+        "not a wind-speed series",
+        "not a wind-speed series",
+        "wt1-wind is in km/h, not m/s",
+    ]
 
 
 async def test_a_window_past_the_core_range_reaches_its_last_instant(client):

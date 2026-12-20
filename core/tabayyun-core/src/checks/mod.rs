@@ -38,6 +38,8 @@ pub mod time_shift;
 pub mod timestamp_integrity;
 pub mod usage_plausibility;
 pub mod value_type;
+pub mod wind_icing;
+pub mod wind_speed_limits;
 
 use crate::error::{Error, Result};
 use crate::finding::{Dimension, Finding, Metric, Severity, Window};

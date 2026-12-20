@@ -100,6 +100,10 @@ baseline items checked; one pilot installation running.
 ## R2 — Energy and oil-and-gas depth (sprints 14–18; forecast in `sprints.md`)
 
 Progress log:
+- **2026-12-20** sprint 15: wind-speed limits (`energy.wind.speed_limits`, check 33) and the
+  turbine icing signature (`energy.wind.icing`, check 34, over a `turbine` group with an
+  optional `temperature` member in °C) — spec 065; IEC 61400-12-1 filter presets, event-log
+  correlation and the min/max/std statistics rule follow.
 - **2026-12-19** sprint 14: VEE rule presets (spec 056) — the UBP, AEMO, Elexon (weekly and
   daily) and MHHS thresholds as suite templates, each value with its section; a **Rule
   preset** select on `/suites/new` and `GET /api/suites/presets`.

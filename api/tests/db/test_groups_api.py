@@ -46,7 +46,7 @@ async def _series(client, name: str) -> str:
 
 @pytest.fixture
 async def ids(client) -> dict[str, str]:
-    return {name: await _series(client, name) for name in ("pt-a", "pt-b", "pt-c")}
+    return {name: await _series(client, name) for name in ("pt-a", "pt-b", "pt-c", "pt-d")}
 
 
 def _members(*pairs: tuple[str, str]) -> list[dict[str, str]]:
@@ -188,6 +188,24 @@ async def test_turbine_group_create_read_and_patch(client, ids):
     r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": twins})
     assert r.status_code == 422
     assert "exactly one power and one wind_speed series" in r.json()["detail"][0]["msg"]
+    # Spec 065: an optional ambient temperature joins a turbine, at most one.
+    hot = _members((ids["pt-a"], "power"), (ids["pt-c"], "wind_speed"), (ids["pt-b"], "temperature"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": hot})
+    assert r.status_code == 200, r.text
+    assert [(m["external_id"], m["role"]) for m in r.json()["members"]] == [
+        ("pt-a", "power"),
+        ("pt-c", "wind_speed"),
+        ("pt-b", "temperature"),
+    ]
+    twice = _members(
+        (ids["pt-a"], "power"),
+        (ids["pt-b"], "wind_speed"),
+        (ids["pt-c"], "temperature"),
+        (ids["pt-d"], "temperature"),
+    )
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": twice})
+    assert r.status_code == 422
+    assert "at most one temperature series" in r.json()["detail"][0]["msg"]
     # A role that no kind knows is refused by the body's schema.
     odd = {**body, "name": "WT 2", "members": _members((ids["pt-a"], "power"), (ids["pt-b"], "wind"))}
     assert (await client.post("/api/series-groups", json=odd)).status_code == 422
@@ -222,10 +240,21 @@ async def test_turbine_group_create_read_and_patch(client, ids):
         ("related", ["member", "ghi"], "members", "role `member` only"),
         ("balance", ["input", "dni"], "members", "roles `input` and `output` only"),
         ("metering", ["interval", "dhi"], "members", "roles `interval`, `register` and `reactive` only"),
-        # Spec 044: a turbine has exactly one power and one wind-speed series.
+        # Spec 044: a turbine has exactly one power and one wind-speed series; spec 065 adds
+        # the optional temperature.
         ("turbine", ["power"], "members", "needs 2 to 32 members, has 1"),
-        ("turbine", ["power", "member"], "members", "roles `power` and `wind_speed` only"),
-        ("turbine", ["power", "ghi"], "members", "roles `power` and `wind_speed` only"),
+        (
+            "turbine",
+            ["power", "member"],
+            "members",
+            "roles `power`, `wind_speed` and `temperature` only",
+        ),
+        (
+            "turbine",
+            ["power", "ghi"],
+            "members",
+            "roles `power`, `wind_speed` and `temperature` only",
+        ),
         ("turbine", ["power", "power"], "members", "exactly one power and one wind_speed series"),
         ("turbine", ["wind_speed", "wind_speed"], "members", "exactly one power and one wind_speed series"),
         ("turbine", ["power", "wind_speed", "wind_speed"], "members", "exactly one power and one wind_speed"),

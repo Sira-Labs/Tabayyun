@@ -104,7 +104,7 @@ struct Point {
 }
 
 /// Whether `unit` is metres per second (`m/s`, `m s-1`, any case).
-fn is_wind_speed_unit(unit: Option<&str>) -> bool {
+pub(crate) fn is_wind_speed_unit(unit: Option<&str>) -> bool {
     let Some(unit) = unit else { return false };
     let u: String = unit
         .trim()
