@@ -906,6 +906,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         optional); a group without one still runs check 30, and check 34 is skipped with
         "no temperature series in the group".
       - Open: the rest of S15-2.
+- [~] **Spec 066, physics-aware imputation** (S15-3): `impute.clear_sky` and
+      `impute.power_curve`. In progress on `claude/spec-066-physics-aware-imputation`.
 - [ ] **IEC 61400-12-1 filter presets** (rest of S15-2): air-density normalisation of wind
       speed (temperature and pressure together), sector exclusion (wind direction) and a
       status filter need members a turbine group does not have yet.
