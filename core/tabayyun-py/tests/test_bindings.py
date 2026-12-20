@@ -651,16 +651,16 @@ def test_run_checks_multi_with_a_capacity_and_a_turbine_group():
     with pytest.raises(ValueError, match="exactly one power and one wind_speed"):
         members = [{"series_id": "p", "role": "power"}, {"series_id": "pv", "role": "power"}]
         tc.run_checks_multi(tables, metas, [dict(group, members=members)], configs=configs)
-    with pytest.raises(ValueError, match="`power` and `wind_speed` only"):
+    with pytest.raises(ValueError, match="`power`, `wind_speed` and `temperature` only"):
         members = [{"series_id": "p", "role": "power"}, {"series_id": "w", "role": "member"}]
         tc.run_checks_multi(tables, metas, [dict(group, members=members)], configs=configs)
 
 
 def test_check_catalogue_and_validate_configs():
     catalogue = tc.check_catalogue()
-    assert [c["id"] for c in catalogue][:25] == tc.builtin_checks()
-    assert len(catalogue) == 32 and {c["scope"] for c in catalogue[25:]} == {"group"}
-    assert {c["scope"] for c in catalogue[:25]} == {"series"}
+    assert [c["id"] for c in catalogue][:26] == tc.builtin_checks()
+    assert len(catalogue) == 34 and {c["scope"] for c in catalogue[26:]} == {"group"}
+    assert {c["scope"] for c in catalogue[:26]} == {"series"}
     by_id = {c["id"]: c for c in catalogue}
     spikes = by_id["tby.spikes"]
     assert spikes["scope"] == "series" and spikes["defaults"]["min_scale"] is None
@@ -723,7 +723,7 @@ def test_check_catalogue_and_validate_configs():
         "severity": "medium",
     }
     assert [c["id"] for c in catalogue][22:24] == ["energy.pv.irradiance_limits", "energy.pv.time_shift"]
-    assert catalogue[-2]["id"] == "energy.pv.irradiance_consistency"
+    assert catalogue[-3]["id"] == "energy.pv.irradiance_consistency"
     # Spec 044: clipping for a series with a capacity, the power curve for a turbine group.
     clipping = by_id["energy.pv.clipping"]
     assert clipping["scope"] == "series" and clipping["auto"] == {}
@@ -748,7 +748,28 @@ def test_check_catalogue_and_validate_configs():
         "severity": "medium",
     }
     assert catalogue[24]["id"] == "energy.pv.clipping"
-    assert catalogue[-1]["id"] == "energy.wind.power_curve_outlier"
+    assert catalogue[-1]["id"] == "energy.wind.icing"
+    # Spec 065: the wind-speed limits and the turbine icing signature.
+    limits = by_id["energy.wind.speed_limits"]
+    assert limits["scope"] == "series" and limits["auto"] == {}
+    assert limits["defaults"] == {
+        "min": -0.5,
+        "max": 60.0,
+        "min_duration": "30m",
+        "severity": "high",
+    }
+    assert catalogue[25]["id"] == "energy.wind.speed_limits"
+    icing = by_id["energy.wind.icing"]
+    assert icing["scope"] == "group" and icing["auto"] == {}
+    assert icing["defaults"] == {
+        "temp_max": 0.0,
+        "zero_power": 0.01,
+        "derate": 0.25,
+        "bin_width": 0.5,
+        "min_bin": 20,
+        "min_duration": "2h",
+        "severity": "medium",
+    }
 
     tc.validate_configs([{"id": "tby.spikes", "params": {"window": 21}}, {"id": "tby.balance_residual"}])
     with pytest.raises(ValueError, match="unknown check id: tby.nope"):

@@ -1,4 +1,4 @@
-# Check catalogue — the first 30
+# Check catalogue — the first 34
 
 The R1 catalogue. Selection criteria: frequency in real energy/historian data × downstream
 damage × implementability in Rust without ML infrastructure. 24 generic checks that run on
@@ -19,9 +19,10 @@ key set of one kind of finding stable.
 Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned. Checks 26 and 27
 have two rows and two ids each, one for a series and one for a group
 ([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md),
-[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 32 ids are
-built for numbers 1 to 30 (25 for a series, 7 for a group). Check 30 is built without its
-statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md)).
+[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 34 ids are
+built (26 for a series, 8 for a group) for the checks of numbers 1 to 30 and 33 and 34. Check
+30 is built without its statistics rule
+([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md)).
 
 | # | id | Title | Dim | Needs | Sev | Status |
 |---|---|---|---|---|---|---|
@@ -57,6 +58,8 @@ statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-
 | 28 | `energy.pv.time_shift` | Timezone/DST error via solar-noon offset | integrity | unit of power or W/m², latitude and longitude, interval ≤ 30 min | critical | ✅ |
 | 29 | `energy.pv.clipping` | Inverter clipping / curtailment not flagged | plausibility | unit of power, ac_capacity, interval ≤ 30 min; latitude and longitude (else UTC days) | low | ✅ |
 | 30 | `energy.wind.power_curve_outlier` | Power vs wind speed off the curve; stoppages | plausibility | series group (turbine): power and wind speed in m/s; rated_power, cut_in, cut_out optional | medium | ✅ (statistics rule not built) |
+| 33 | `energy.wind.speed_limits` | Wind speed the anemometer cannot have shown | validity | unit m/s | high | ✅ |
+| 34 | `energy.wind.icing` | Icing signature: no power or a derated curve in the cold | plausibility | series group (turbine) with a temperature series in °C; power in a unit of power, wind speed in m/s | medium | ✅ |
 
 ## Baseline profile
 
@@ -698,6 +701,58 @@ irradiance a W/m² series measures.
   as stopped in it.
 - **Sources:** OpenOA `bin_filter`, `cluster_mahalanobis_2d(3.0)`; CARE dataset filters; IEC 61400-12-1 method of bins.
 
+### 33. `energy.wind.speed_limits` — Wind speed the anemometer cannot have shown
+- **Dim:** validity. **Sev:** high. **Needs:** unit m/s (`m/s`, `m s-1`, any case and
+  spelling the wind checks accept; others are skipped with "not a wind-speed series").
+- **Algorithm:** a usable sample below `min` (default −0.5 m/s: the offset a cup anemometer
+  reads near calm) is `below_min`, one above `max` (default 60 m/s: a storm the mast does not
+  survive) is `above_max`. Samples of one rule that follow each other at the expected interval
+  (no more than one and a half intervals apart) form an episode of at least `min_duration`;
+  each episode is one finding with the worst sample.
+- **Params:** `min` −0.5, `max` 60, `min_duration` `30m`, `severity` high.
+- **Evidence:** `rule` (`below_min`, `above_max`), `samples`, `worst_value`, `worst_limit`,
+  `worst_ts`.
+- **Metrics:** per UTC day `limit_violations` and `max_wind_speed` (largest usable sample).
+- **Not built:** the statistics rule (minimum above mean, standard deviation below 0) needs a
+  signal's channels (ADR-0023).
+- **Sources:** IEC 61400-12-1 clause 8.4 data rejection; research 02 §5 (wind).
+
+### 34. `energy.wind.icing` — Icing signature: no power or a derated curve in the cold
+- **Dim:** plausibility. **Sev:** medium. **Needs:** series group (turbine) with one power
+  series (a unit of power), one wind-speed series (m/s) and one `temperature` series (°C;
+  optional in the group, but without data the check is skipped with "no temperature series in
+  the group").
+- **Algorithm:** on the aligned grid of the three members, a point is cold when its
+  temperature is at or below `temp_max` (default 0 °C) and its wind speed is inside
+  `[cut_in, cut_out]`. (a) `icing_stop`: a cold point whose power is at or below `zero_power`
+  × rated power — wind to produce and a turbine standing still in freezing air. (b)
+  `icing_derate`: a cold point whose power is at least `derate` below the centre of its
+  wind-speed bin (the median power of the turbine's own data, as check 30 builds it); a bin
+  with fewer than `min_bin` points has no centre. A point whose power sample is marked
+  `estimated` counts as flagged (ADR-0023): it is on the grid and in the centres and the
+  day's metrics, but gives no finding and ends a run; a bin whose power is `uncertain` or
+  `bad` only has no usable value on the grid and is not judged at all. A point of the other
+  rule, a warm point and a gap end a run as well. Points of one rule that follow each other
+  for at least `min_duration` (default 2h) give one finding on the power series, with the
+  coldest (`icing_stop`) or the most derated point as its worst.
+- **Params:** `temp_max` 0, `zero_power` 0.01, `derate` 0.25, `bin_width` 0.5, `min_bin` 20,
+  `min_duration` `2h`, `severity` medium; group params `rated_power`, `cut_in` (3), `cut_out`
+  (25) as check 30.
+- **Evidence:** the group's base keys, `rule` (`icing_stop`, `icing_derate`), `samples`,
+  `from`, `to`, `rated_power`, `temp_max`, `cut_in`, `cut_out`; for `icing_stop`:
+  `temperature_min`, `temperature_mean`, `wind_speed_mean`, `unflagged_samples`; for
+  `icing_derate`: `worst_power`, `worst_expected`, `worst_wind_speed`, `worst_temperature`,
+  `derate`.
+- **Metrics:** per UTC day on the power series `icing_minutes` and `derated_minutes`.
+- **Not built:** the IEC 61400-12-1 filter presets (air-density normalisation needs
+  temperature and pressure together, sector exclusion needs wind direction, a status filter
+  needs a status series), event-log correlation and the statistics rule (ADR-0023).
+- **Limits:** without a temperature series a turbine is not judged for icing; a cold stoppage
+  is also reported by check 30 (`stopped`) beside this one; a derated curve in mild air (ice
+  that formed overnight and stayed) is check 30's `off_curve`.
+- **Sources:** Pandit 2024 icing review (deviation from the power curve); research 02 §5
+  (wind).
+
 ---
 
 ## Suggested repair per check
@@ -710,7 +765,7 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 | 1 completeness, 4 timestamp_integrity | `impute.linear` (gaps ≤ 2 h), `impute.like_day` (longer gaps, metering), `impute.seasonal` (strong seasonality), `impute.kalman`; duplicates: `dedupe.keep_first` / `dedupe.mean` |
 | 5 sampling_regularity, 28 pv.time_shift | `align.resample` to expected interval; `align.shift` by detected offset; `align.timezone` reassign |
 | 6 quality_flags | `mask.by_quality` (drop bad/uncertain), then imputation as above |
-| 7 value_type, 9 physical_range, 11 non_negative, 27 pv.irradiance_limits | `mask.window` (drop), `clamp` to limits, `impute.*` |
+| 7 value_type, 9 physical_range, 11 non_negative, 27 pv.irradiance_limits, 33 wind.speed_limits | `mask.window` (drop), `clamp` to limits, `impute.*` |
 | 8 flatline, 17 interpolation_artifacts | `mask.window`, `impute.*` (never keep the flat run as real data) |
 | 12 scale_shift | `transform.scale` / `transform.affine` (undo ×1000, °F→°C) on the affected segment |
 | 13 spikes, 14 rate_of_change | `mask.points` then `impute.linear`; `filter.hampel` for automated flows |

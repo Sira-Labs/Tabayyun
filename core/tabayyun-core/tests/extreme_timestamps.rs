@@ -182,19 +182,30 @@ fn pv_checks_survive_extreme_timestamps() {
 
 #[test]
 fn plant_checks_survive_extreme_timestamps() {
-    // The checks of spec 044: the days and positions of the daily curve of a PV plant, with and
-    // without a location, and the grid and wind-speed bins of a turbine group.
-    let plant = ["energy.pv.clipping", "energy.wind.power_curve_outlier"];
+    // The checks of spec 044 and 065: the days and positions of the daily curve of a PV plant,
+    // with and without a location, the grid and wind-speed bins of a turbine group, the
+    // wind-speed limits and the icing signature.
+    let plant = [
+        "energy.pv.clipping",
+        "energy.wind.power_curve_outlier",
+        "energy.wind.speed_limits",
+        "energy.wind.icing",
+    ];
     let narrowest = serde_json::json!({
         "min_duration": "", "min_days": 1, "min_flat": "1ns", "power_min": 1e-9, "slope_max": 1e9,
-        "min_bin": 1, "bin_width": 1e-9, "k": 1e-9,
+        "min_bin": 1, "bin_width": 1e-9, "k": 1e-9, "derate": 1e-9, "temp_max": 1000.0,
+        "min": -1000.0, "max": 1000.0,
     });
     let member = |id: &str, role| GroupMember { series_id: id.into(), role };
     let turbine = SeriesGroup {
         id: "wt".into(),
         name: "WT".into(),
         kind: GroupKind::Turbine,
-        members: vec![member("p", MemberRole::Power), member("w", MemberRole::WindSpeed)],
+        members: vec![
+            member("p", MemberRole::Power),
+            member("w", MemberRole::WindSpeed),
+            member("t", MemberRole::Temperature),
+        ],
         params: serde_json::Value::Null,
     };
     for (name, ts) in layouts() {
@@ -205,7 +216,9 @@ fn plant_checks_survive_extreme_timestamps() {
             (power.meta.latitude, power.meta.longitude) = (location.map(|l| l.0), location.map(|l| l.1));
             let mut wind = frame("w", ts.clone(), 0.5);
             wind.meta.unit = Some("m/s".into());
-            let frames = [power, wind];
+            let mut temp = frame("t", ts.clone(), 0.0);
+            temp.meta.unit = Some("°C".into());
+            let frames = [power, wind, temp];
             for params in [serde_json::Value::Null, narrowest.clone()] {
                 let configs: Vec<CheckConfig> = plant
                     .iter()
@@ -221,7 +234,9 @@ fn plant_checks_survive_extreme_timestamps() {
                     for (id, o) in &out.per_series {
                         assert_windows(&format!("{name}: {id}"), &o.findings);
                         assert!(
-                            o.skipped.iter().all(|s| s.1 == "not a power series"),
+                            o.skipped
+                                .iter()
+                                .all(|s| s.1 == "not a power series" || s.1 == "not a wind-speed series"),
                             "{name}: {:?}",
                             o.skipped
                         );

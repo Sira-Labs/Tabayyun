@@ -7,6 +7,14 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Wind-speed limits and the turbine icing signature (spec 065):** two wind checks.
+  `energy.wind.speed_limits` (check 33) flags a wind-speed series in m/s below `min` (−0.5)
+  or above `max` (60 m/s) in episodes of 30 minutes (`below_min`, `above_max`).
+  `energy.wind.icing` (check 34) runs on a `turbine` group with an optional `temperature`
+  member in °C (new role `temperature`, migration 0032): `icing_stop` when a turbine gives no
+  power for 2 h with wind inside `[cut_in, cut_out]` at or below `temp_max` (0 °C), and
+  `icing_derate` when its power sits at least 25 % below its wind-speed bin's centre while
+  cold. The catalogue has 34 ids.
 - **Estimation presets and substitution codes in the corrections form (spec 063):** the
   "Correct a window" form offers the estimation presets of `GET /api/corrections/presets`
   (UBP, AEMO) in an **Estimation preset** select; choosing one shows the standard's summary
