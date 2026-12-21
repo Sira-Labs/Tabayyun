@@ -636,7 +636,7 @@ mod tests {
         }
         let start = T0 + 20 * NS_PER_DAY + NS_PER_DAY / 2;
         let window = Window::new(start, start + 2 * NS_PER_DAY);
-        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end, window, profile: None, shut_in: None };
         let out = UsagePlausibility::default().run(&f, &ctx).unwrap();
         let zeros = rule(&out, "zeros");
         assert_eq!(zeros.len(), 1, "{:?}", out.findings);
@@ -649,7 +649,7 @@ mod tests {
         let f = meter(days, 0, move |day| if day >= days - 30 { 0.7 } else { 1.0 });
         let start = T0 + (days as i64 - 15) * NS_PER_DAY;
         let window = Window::new(start, start + 30 * NS_PER_DAY);
-        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end, window, profile: None, shut_in: None };
         let out = UsagePlausibility::default().run(&f, &ctx).unwrap();
         let low = rule(&out, "high_low");
         assert_eq!(low.len(), 1, "{:?}", out.findings);

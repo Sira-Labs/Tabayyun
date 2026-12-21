@@ -692,7 +692,7 @@ mod tests {
         // The stretch covers days 100 to 300; a run over days 250 to 350 holds 50 of its days.
         let f = plant(0.0, 365, summer, None);
         let window = Window::new(T0 + 250 * NS_PER_DAY, T0 + 350 * NS_PER_DAY);
-        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end, window, profile: None, shut_in: None };
         let out = TimeShift::default().run(&f, &ctx).unwrap();
         assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
         let x = &out.findings[0];
@@ -700,7 +700,8 @@ mod tests {
         assert!((x.score_impact - 0.5).abs() < 1e-9, "{}", x.score_impact);
         // A window after the stretch holds none of it.
         let window = Window::new(T0 + 320 * NS_PER_DAY, T0 + 360 * NS_PER_DAY);
-        let out = TimeShift::default().run(&f, &CheckContext { now_ns: window.end, window, profile: None });
+        let out = TimeShift::default()
+            .run(&f, &CheckContext { now_ns: window.end, window, profile: None, shut_in: None });
         assert_eq!(out.unwrap().findings[0].score_impact, 0.0);
     }
 

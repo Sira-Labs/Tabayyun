@@ -562,7 +562,7 @@ mod tests {
         }
         let start = T0 + (MORNING as i64 + 6) * STEP;
         let window = crate::finding::Window::new(start, start + 24 * STEP);
-        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end, window, profile: None, shut_in: None };
         let refs: Vec<&SeriesFrame> = frames.iter().collect();
         let out = IrradianceConsistency::default().run(&refs, &group(serde_json::Value::Null), &ctx).unwrap();
         assert_eq!(out.findings.len(), 1, "{:?}", out.findings);

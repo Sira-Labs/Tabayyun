@@ -233,6 +233,38 @@ def test_run_checks_multi():
     assert out["reports"]["pt-a"]["profile"]["expected_interval_ns"] == 60_000_000_000
 
 
+def test_run_checks_multi_masks_a_well_signal_during_shut_in():
+    """Spec 073: a well group's state series masks a shut-in well's signal series."""
+    n = 180
+    pressure = [50.0 + 0.1 * (i % 7) for i in range(n)]
+    for i in range(60, 120):
+        pressure[i] = 0.0  # the well is shut in: the pressure tag sits at zero for an hour
+    state = [0.0 if 55 <= i < 125 else 1.0 for i in range(n)]
+    tables = {"p": _series(pressure), "st": _series(state)}
+    metas = {"p": {"id": "p", "unit": "bar"}, "st": {"id": "st", "kind": "status"}}
+    configs = [{"id": "tby.flatline"}, {"id": "tby.non_negative"}]
+    # Without the companion group the flat zero of the shut-in period is reported.
+    alone = tc.run_checks_multi(tables, metas, [], configs=configs)
+    assert [f["check_id"] for f in alone["reports"]["p"]["findings"]] == ["tby.flatline"]
+    group = {
+        "id": "w",
+        "name": "Well 3W-1",
+        "kind": "well",
+        "params": {"state_max": 0.0},
+        "members": [{"series_id": "p", "role": "signal"}, {"series_id": "st", "role": "state"}],
+    }
+    masked = tc.run_checks_multi(tables, metas, [group], configs=configs)
+    assert masked["groups_skipped"] == []
+    assert masked["reports"]["p"]["findings"] == []
+    assert masked["reports"]["st"]["findings"] == []
+    metrics = {m["name"]: m["value"] for m in masked["reports"]["p"]["metrics"]}
+    assert metrics["shut_in_fraction"] == pytest.approx(70 / n)
+    # Bad group params are refused, naming the group.
+    bad = dict(group, params={"hold": "soon"})
+    with pytest.raises(ValueError, match="group w"):
+        tc.run_checks_multi(tables, metas, [bad], configs=configs)
+
+
 def test_run_checks_multi_uses_given_profiles():
     """A series with a stored baseline is judged against it, the others against themselves."""
     tables = {sid: tc.synth(n=1440, seed=seed) for sid, seed in (("pt-a", 1), ("pt-b", 2))}

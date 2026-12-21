@@ -636,10 +636,20 @@ impl Registry {
             if by_id.insert(frame.meta.id.as_str(), frame).is_some() {
                 return Err(Error::InvalidFrame(format!("series {} appears twice", frame.meta.id)));
             }
+        }
+        // Well-state companion groups (spec 073) mask their signal series before the checks
+        // run: a shut-in window comes from the group's state member, so the whole group has to
+        // be known first. A group whose members are not all in this run masks nothing.
+        let masks = Self::shut_in_masks(groups, &by_id)?;
+        for frame in frames {
             let configs = per_series.get(&frame.meta.id).map_or(configs, Vec::as_slice);
+            let mut frame_ctx = ctx.clone();
+            if let Some(mask) = masks.get(frame.meta.id.as_str()) {
+                frame_ctx = frame_ctx.with_shut_in(mask.clone());
+            }
             let output = match profiles.get(&frame.meta.id) {
-                Some(p) => Self::run(configs, frame, &ctx.clone().with_profile(p.clone()))?,
-                None => Self::run(configs, frame, ctx)?,
+                Some(p) => Self::run(configs, frame, &frame_ctx.with_profile(p.clone()))?,
+                None => Self::run(configs, frame, &frame_ctx)?,
             };
             out.per_series.insert(frame.meta.id.clone(), output);
         }
@@ -680,6 +690,35 @@ impl Registry {
             }
         }
         Ok(out)
+    }
+
+    /// The shut-in mask of every signal member of the `well` groups whose state member is in
+    /// this run (spec 073). A series that is a signal of two well groups gets the union of
+    /// their windows. The group's params are validated here, before any check runs.
+    fn shut_in_masks(
+        groups: &[SeriesGroup],
+        by_id: &HashMap<&str, &SeriesFrame>,
+    ) -> Result<HashMap<String, crate::checks::ShutIn>> {
+        let mut masks: HashMap<String, crate::checks::ShutIn> = HashMap::new();
+        for group in groups.iter().filter(|g| g.kind == crate::cross::GroupKind::Well) {
+            group.validate()?;
+            let params = crate::cross::well_params(crate::cross::WELL_CHECK_ID, group)?;
+            let state_id = group
+                .members
+                .iter()
+                .find(|m| m.role == crate::cross::MemberRole::State)
+                .map(|m| m.series_id.as_str());
+            let state = state_id.and_then(|id| by_id.get(id)).filter(|f| !f.is_empty());
+            let Some(state) = state else {
+                continue;
+            };
+            let mask = crate::checks::ShutIn::from_state(state, params.state_max, params.hold_ns);
+            for member in group.members.iter().filter(|m| m.role == crate::cross::MemberRole::Signal) {
+                let entry = masks.entry(member.series_id.clone()).or_default();
+                entry.merge(&mask);
+            }
+        }
+        Ok(masks)
     }
 }
 
@@ -929,6 +968,65 @@ mod tests {
             let single = Registry::run(&configs, f, &ctx.clone().with_profile(profiles[&f.meta.id].clone()));
             assert_eq!(out.per_series[&f.meta.id], single.unwrap());
         }
+    }
+
+    #[test]
+    fn a_well_group_masks_its_signal_series_before_the_checks_run() {
+        let mut sig = frame("sig", 48);
+        sig.meta.unit = Some("m3/h".into());
+        sig.values[5..9].fill(-2.0); // negative while the well is closed
+        let mut other = frame("other", 48);
+        other.meta.unit = Some("m3/h".into());
+        other.values[5..9].fill(-2.0); // the same negatives, but not a signal of the well
+        let mut state = frame("state", 48);
+        state
+            .values
+            .iter_mut()
+            .enumerate()
+            .for_each(|(i, v)| *v = if (4..=10).contains(&i) { 0.0 } else { 1.0 });
+        let frames = vec![sig, other, state];
+        let ctx = CheckContext::from_frame(&frames[0]);
+        let configs = vec![CheckConfig {
+            id: checks::non_negative::ID.into(),
+            params: serde_json::Value::Null,
+            enabled: true,
+        }];
+        let negatives = |out: &MultiOutput, id: &str| {
+            out.per_series[id].findings.iter().filter(|f| f.check_id == checks::non_negative::ID).count()
+        };
+        let none: BTreeMap<String, Profile> = BTreeMap::new();
+        // Without the group the negative samples are reported on both series.
+        let out = Registry::run_multi(&configs, &frames, &none, &[], &ctx).unwrap();
+        assert_eq!((negatives(&out, "sig"), negatives(&out, "other")), (1, 1));
+        // A well group masks its signal from hour 4 to 10; the series outside it is untouched.
+        let well = SeriesGroup {
+            id: "well-1".into(),
+            name: "Well 3W-1".into(),
+            kind: GroupKind::Well,
+            members: vec![
+                GroupMember { series_id: "sig".into(), role: MemberRole::Signal },
+                GroupMember { series_id: "state".into(), role: MemberRole::State },
+            ],
+            params: serde_json::json!({}),
+        };
+        let out = Registry::run_multi(&configs, &frames, &none, std::slice::from_ref(&well), &ctx).unwrap();
+        assert_eq!((negatives(&out, "sig"), negatives(&out, "other")), (0, 1));
+        let share =
+            out.per_series["sig"].metrics.iter().find(|m| m.name == "shut_in_fraction").unwrap().value;
+        assert!((share - 7.0 / 48.0).abs() < 1e-9, "{share}");
+        assert!(out.per_series["other"].metrics.iter().all(|m| m.name != "shut_in_fraction"));
+        assert!(out.per_series["state"].metrics.iter().all(|m| m.name != "shut_in_fraction"));
+        // state_max 0.5 keeps the closed zeros as closed, as 0 does; bad params are refused
+        // before any check runs, naming the group.
+        let mut loose = well.clone();
+        loose.params = serde_json::json!({"state_max": 0.5});
+        let out = Registry::run_multi(&configs, &frames, &none, &[loose], &ctx).unwrap();
+        assert_eq!((negatives(&out, "sig"), negatives(&out, "other")), (0, 1));
+        let mut bad = well;
+        bad.params = serde_json::json!({"hold": "soon"});
+        let err = Registry::run_multi(&configs, &frames, &none, &[bad], &ctx).unwrap_err();
+        assert!(matches!(err, Error::InvalidParams { .. }), "{err}");
+        assert!(err.to_string().contains("group well-1"), "{err}");
     }
 
     #[test]
@@ -1578,7 +1676,7 @@ mod tests {
     fn extra_findings_join_the_score() {
         let frames = vec![frame("a", 48), frame("b", 48)];
         let window = Window::new(frames[0].ts[0], frames[0].ts[47] + HOUR);
-        let ctx = CheckContext { now_ns: window.end - 1, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end - 1, window, profile: None, shut_in: None };
         let mut out = Registry::run_multi(&[], &frames, &none(), &[], &ctx).unwrap();
         let scorer = crate::score::Scorer::default();
         let before = scorer.score_window("a", &out.per_series["a"].findings, window);
@@ -1604,7 +1702,7 @@ mod tests {
     fn extra_findings_refuse_foreign_ids_and_series() {
         let frames = vec![frame("a", 48)];
         let window = Window::new(frames[0].ts[0], frames[0].ts[47] + HOUR);
-        let ctx = CheckContext { now_ns: window.end - 1, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end - 1, window, profile: None, shut_in: None };
         let run = || Registry::run_multi(&[], &frames, &none(), &[], &ctx).unwrap();
         let one = |series: &str, f: ExtraFinding| BTreeMap::from([(series.to_string(), vec![f])]);
 

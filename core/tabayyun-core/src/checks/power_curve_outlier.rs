@@ -998,7 +998,7 @@ mod tests {
         set(&mut frames, AT, 12, 10.0, curve(10.0) / 2.0);
         let start = T0 + (AT as i64 + 6) * STEP;
         let window = crate::finding::Window::new(start, start + 24 * STEP);
-        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end, window, profile: None, shut_in: None };
         let refs: Vec<&SeriesFrame> = frames.iter().collect();
         let out = PowerCurveOutlier::default().run(&refs, &group(serde_json::Value::Null), &ctx).unwrap();
         assert_eq!(out.findings.len(), 1, "{:?}", out.findings);

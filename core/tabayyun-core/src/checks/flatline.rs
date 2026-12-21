@@ -81,6 +81,10 @@ impl Check for Flatline {
             return Ok(out);
         }
         let interval = expected_interval(&f, ctx).unwrap_or(0);
+        if let Some(mask) = &ctx.shut_in {
+            let masked = (0..n).filter(|&i| mask.contains(f.ts[i])).count();
+            out.metrics.push(metric(ID, &f, "shut_in_fraction", ctx.window.end, masked as f64 / n as f64));
+        }
         if let Some(finding) = self.frozen_frame(&f, ctx, interval) {
             out.findings.push(finding);
             out.metrics.push(metric(ID, &f, "flat_fraction", ctx.window.end, 1.0));
@@ -106,11 +110,13 @@ impl Check for Flatline {
             .unwrap_or(0.0);
         let floor = if self.ignore_floor { resting_floor(&f, atol, self.floor_fraction) } else { None };
 
-        // Runs of samples whose value stays within atol of the run's first value.
+        // Runs of samples whose value stays within atol of the run's first value. A sample
+        // inside a shut-in window of the well-state companion (spec 073) is no part of a run
+        // and breaks it, like an unusable sample.
         let mut runs: Vec<(usize, usize)> = Vec::new();
         let mut s = 0usize;
         while s < n {
-            if !f.values[s].is_finite() || !f.quality[s].is_usable() {
+            if !f.values[s].is_finite() || !f.quality[s].is_usable() || ctx.is_shut_in(f.ts[s]) {
                 s += 1;
                 continue;
             }
@@ -119,6 +125,7 @@ impl Check for Flatline {
             while e < n
                 && f.values[e].is_finite()
                 && f.quality[e].is_usable()
+                && !ctx.is_shut_in(f.ts[e])
                 && (f.values[e] - anchor).abs() <= atol
             {
                 e += 1;
@@ -203,8 +210,9 @@ impl Flatline {
             .unwrap_or(0.0);
         let mut first: Option<f64> = None;
         let (mut usable, mut same) = (0usize, 0usize);
-        for (v, q) in f.values.iter().zip(&f.quality) {
-            if !v.is_finite() || !q.is_usable() {
+        for i in 0..f.len() {
+            let (v, q) = (&f.values[i], &f.quality[i]);
+            if !v.is_finite() || !q.is_usable() || ctx.is_shut_in(f.ts[i]) {
                 continue;
             }
             usable += 1;
@@ -267,6 +275,7 @@ fn resting_floor(f: &SeriesFrame, atol: f64, min_fraction: f64) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::checks::testutil::*;
+    use crate::checks::ShutIn;
     use crate::synth::inject;
     use crate::Profile;
 
@@ -366,5 +375,62 @@ mod tests {
         assert!(ids(&Flatline::default().run(&f, &c).unwrap(), ID).is_empty());
         // Without a profile the 15 h run is reported as stuck.
         assert_eq!(ids(&Flatline::default().run(&f, &ctx(&f)).unwrap(), ID).len(), 1);
+    }
+
+    /// A state companion that is closed (`state_max` 0) from `from` to `to` (indices into `f`).
+    fn shut_in(f: &SeriesFrame, from: usize, to: usize) -> ShutIn {
+        let values: Vec<f64> = (0..f.len()).map(|i| if i >= from && i <= to { 0.0 } else { 1.0 }).collect();
+        let state = SeriesFrame::with_default_quality(
+            crate::frame::SeriesMeta::new("well-state"),
+            f.ts.clone(),
+            values,
+        )
+        .unwrap();
+        ShutIn::from_state(&state, 0.0, 5 * 60 * 1_000_000_000)
+    }
+
+    #[test]
+    fn a_flat_run_inside_a_shut_in_window_is_left_out() {
+        // The well is closed from 4:55 to 7:05 and the pressure sits still from 5:00 to 7:00:
+        // no stuck finding, and the masked share is reported.
+        let mut f = base(1440);
+        inject::flatline(&mut f, 300, 120);
+        let c = ctx(&f).with_shut_in(shut_in(&f, 295, 425));
+        let out = Flatline::default().run(&f, &c).unwrap();
+        assert!(ids(&out, ID).is_empty(), "{:?}", out.findings);
+        let share = out.metrics.iter().find(|m| m.name == "shut_in_fraction").unwrap().value;
+        assert!((share - 131.0 / 1440.0).abs() < 1e-9, "{share}");
+        // The window runs from the first closed sample to the open one after the last.
+        assert_eq!(shut_in(&f, 295, 425).windows(), [(f.ts[295], f.ts[426])]);
+        // Without the mask the same run is reported.
+        assert_eq!(ids(&Flatline::default().run(&f, &ctx(&f)).unwrap(), ID).len(), 1);
+    }
+
+    #[test]
+    fn a_flat_run_that_starts_before_the_shut_in_is_reported_for_its_open_part() {
+        // Stuck from 3:00 to 7:00, closed from 4:55 to 7:05: the open 1 h 55 m before it is
+        // reported (115 samples), not the closed part.
+        let mut f = base(1440);
+        inject::flatline(&mut f, 180, 240);
+        let c = ctx(&f).with_shut_in(shut_in(&f, 295, 425));
+        let out = Flatline::default().run(&f, &c).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 1, "{:?}", out.findings);
+        assert_eq!(fs[0].evidence["run_samples"], 115);
+    }
+
+    #[test]
+    fn a_frame_frozen_only_inside_the_shut_in_is_not_frozen() {
+        // Frozen from 0 to 20:00, closed from 0 to 20:00: one usable sample outside the mask,
+        // below min_run, so no frozen-frame finding; a fully masked frame gives none either.
+        let mut f = base(1440);
+        inject::flatline(&mut f, 0, 1440);
+        let out = Flatline::default().run(&f, &ctx(&f).with_shut_in(shut_in(&f, 0, 1439))).unwrap();
+        assert!(ids(&out, ID).is_empty(), "{:?}", out.findings);
+        // An open stretch of 3 h inside a masked frame still shows the frozen tag there.
+        let out = Flatline::default().run(&f, &ctx(&f).with_shut_in(shut_in(&f, 180, 1439))).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 1, "{:?}", out.findings);
+        assert_eq!(fs[0].evidence["usable_samples"], 180);
     }
 }

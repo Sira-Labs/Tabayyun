@@ -180,7 +180,8 @@ fn run_checks_multi(
             Window::new(start, end.max(now_ns.unwrap_or(i64::MIN)))
         };
         let window = window.map_or_else(data_window, |(s, e)| Window::new(s, e));
-        let ctx = CheckContext { now_ns: now_ns.unwrap_or(window.end - 1), window, profile: None };
+        let ctx =
+            CheckContext { now_ns: now_ns.unwrap_or(window.end - 1), window, profile: None, shut_in: None };
         let mut profiles = stored;
         profiles.retain(|id, _| frames.iter().any(|f| &f.meta.id == id));
         if compute_profile {
