@@ -117,7 +117,12 @@ fn cross_checks_survive_extreme_timestamps() {
         let frames = [frame("a", ts.clone(), 0.0), frame("b", ts, 0.5)];
         let profiles: BTreeMap<String, Profile> =
             frames.iter().map(|f| (f.meta.id.clone(), Profile::compute(f))).collect();
-        let ctx = CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None };
+        let ctx = CheckContext {
+            now_ns: i64::MAX,
+            window: Window::new(i64::MIN, i64::MAX),
+            profile: None,
+            shut_in: None,
+        };
         let out = Registry::run_multi(&Registry::default_multi_configs(), &frames, &profiles, &all, &ctx)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         for (id, o) in &out.per_series {
@@ -164,7 +169,12 @@ fn pv_checks_survive_extreme_timestamps() {
                     .collect();
                 for ctx in [
                     CheckContext::from_frame(&frames[0]),
-                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                    CheckContext {
+                        now_ns: i64::MAX,
+                        window: Window::new(i64::MIN, i64::MAX),
+                        profile: None,
+                        shut_in: None,
+                    },
                 ] {
                     let groups = std::slice::from_ref(&site);
                     let out = Registry::run_multi(&configs, &frames, &BTreeMap::new(), groups, &ctx)
@@ -229,7 +239,12 @@ fn plant_checks_survive_extreme_timestamps() {
                     .collect();
                 for ctx in [
                     CheckContext::from_frame(&frames[0]),
-                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                    CheckContext {
+                        now_ns: i64::MAX,
+                        window: Window::new(i64::MIN, i64::MAX),
+                        profile: None,
+                        shut_in: None,
+                    },
                 ] {
                     let groups = std::slice::from_ref(&turbine);
                     let out = Registry::run_multi(&configs, &frames, &BTreeMap::new(), groups, &ctx)
@@ -280,7 +295,12 @@ fn reference_ratio_survives_extreme_timestamps() {
             for params in [serde_json::Value::Null, narrowest.clone()] {
                 for ctx in [
                     CheckContext::from_frame(&frames[0]),
-                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                    CheckContext {
+                        now_ns: i64::MAX,
+                        window: Window::new(i64::MIN, i64::MAX),
+                        profile: None,
+                        shut_in: None,
+                    },
                 ] {
                     let out = Registry::run_multi(
                         &configs(&params),
@@ -336,7 +356,12 @@ fn performance_ratio_survives_extreme_timestamps() {
             for params in [serde_json::Value::Null, narrowest.clone()] {
                 for ctx in [
                     CheckContext::from_frame(&frames[0]),
-                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                    CheckContext {
+                        now_ns: i64::MAX,
+                        window: Window::new(i64::MIN, i64::MAX),
+                        profile: None,
+                        shut_in: None,
+                    },
                 ] {
                     let out = Registry::run_multi(
                         &configs(&params),
@@ -392,7 +417,12 @@ fn performance_trend_survives_extreme_timestamps() {
             for params in [serde_json::Value::Null, narrowest.clone()] {
                 for ctx in [
                     CheckContext::from_frame(&frames[0]),
-                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                    CheckContext {
+                        now_ns: i64::MAX,
+                        window: Window::new(i64::MIN, i64::MAX),
+                        profile: None,
+                        shut_in: None,
+                    },
                 ] {
                     let out = Registry::run_multi(
                         &configs(&params),
@@ -442,7 +472,12 @@ fn statistics_channels_survives_extreme_timestamps() {
         for params in [serde_json::Value::Null, narrowest.clone()] {
             for ctx in [
                 CheckContext::from_frame(&frames[0]),
-                CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                CheckContext {
+                    now_ns: i64::MAX,
+                    window: Window::new(i64::MIN, i64::MAX),
+                    profile: None,
+                    shut_in: None,
+                },
             ] {
                 let out = Registry::run_multi(
                     &configs(&params),

@@ -1183,6 +1183,23 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       `checks::interpolation_artifacts::tests` (10), `registry::tests::interpolation_artifacts_refuses_bad_params`.
       Open: compression-aware tolerances from PI `CompDev`/`ExcDev` (S16-2); the 3W instance
       itself was not run here (no corpus in the sandbox).
+- [x] **Spec 073, a well's state companion and shut-in masking** (S16-1):
+      `docs/specs/073-well-state-shut-in-masking.md`, ADR-0030. Group kind `well` (migration
+      0037) with exactly one `state` member and at least one `signal`: a usable state sample
+      at or below the group's `state_max` (default 0) masks the signals from its timestamp to
+      the next usable state sample, at most `hold` (default 5m); quality bad or uncertain
+      does not speak, estimated counts. The registry builds the masks before the single-series
+      checks run (`CheckContext.shut_in`); `tby.flatline`, `tby.non_negative` and
+      `tby.physical_range` skip masked samples, a masked sample breaks a run, and each
+      reports `shut_in_fraction`. No new check id (catalogue stays 41). Bad `state_max`/`hold`
+      are `InvalidParams` naming the group before any check runs; a series in two well groups
+      gets the union of the windows. A run without the state series has no mask. Tests: core 8
+      `shut_in_tests` cases and the masked tests of the three checks, the well and params
+      rules in `cross.rs`, the registry run, a bindings `run_checks_multi` case, the API's
+      well group and 0037 migration tests. Local api DB tests on PostgreSQL 16: groups API
+      green, 0037 up and down green (the suites tests fail on the container's Berlin
+      timezone rendering, unrelated). Open: the rest of S16-1 (a 3W instance measured on real
+      data), the console, masking other checks.
 
 ## Later sprints
 

@@ -721,7 +721,7 @@ mod tests {
             *v *= 0.9;
         }
         let window = Window::new(T0 + 7 * NS_PER_DAY, T0 + 11 * NS_PER_DAY);
-        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end, window, profile: None, shut_in: None };
         let g = group(serde_json::Value::Null);
         let out = RegisterReconciliation::default().run(&[&interval, &register], &g, &ctx).unwrap();
         assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
@@ -735,7 +735,7 @@ mod tests {
             *r -= base;
         }
         let window = Window::new(T0 + 4 * NS_PER_DAY + NS_PER_DAY / 2, T0 + 6 * NS_PER_DAY + NS_PER_DAY / 2);
-        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end, window, profile: None, shut_in: None };
         let out = RegisterReconciliation::default().run(&[&interval, &register], &g, &ctx).unwrap();
         assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
         assert_eq!(out.findings[0].series_id, "reg");

@@ -40,6 +40,9 @@ pub enum GroupKind {
     /// The mean of a signal and its minimum, maximum and standard deviation channels
     /// (spec 071, ADR-0028).
     Statistics,
+    /// The signals of one well and the state series that says whether it is shut in
+    /// (spec 073, ADR-0030).
+    Well,
 }
 
 impl GroupKind {
@@ -53,6 +56,7 @@ impl GroupKind {
             GroupKind::Turbine => "turbine",
             GroupKind::Reference => "reference",
             GroupKind::Statistics => "statistics",
+            GroupKind::Well => "well",
         }
     }
 }
@@ -108,6 +112,10 @@ pub enum MemberRole {
     Max,
     /// The standard deviation of each interval of the mean (`statistics` groups).
     Std,
+    /// A measured signal of a well that the state companion masks (`well` groups, spec 073).
+    Signal,
+    /// The shut-in state of a well: 0 is closed, 1 open (`well` groups, spec 073).
+    State,
 }
 
 impl MemberRole {
@@ -135,6 +143,8 @@ impl MemberRole {
             MemberRole::Min => "min",
             MemberRole::Max => "max",
             MemberRole::Std => "std",
+            MemberRole::Signal => "signal",
+            MemberRole::State => "state",
         }
     }
 }
@@ -172,7 +182,8 @@ impl SeriesGroup {
     /// `temperature`, `air_pressure`, `wind_direction`, `status` and `event_log` and no other
     /// role; a `reference` group has exactly one `plant` and one `reference` and at most one
     /// `power` and no other role; a `statistics` group has exactly one `mean` and at most one
-    /// each of `min`, `max` and `std`, at least one of them, and no other role; `params` is an
+    /// each of `min`, `max` and `std`, at least one of them, and no other role; a `well` group
+    /// has exactly one `state` and at least one `signal` and no other role; `params` is an
     /// object or null.
     pub fn validate(&self) -> Result<()> {
         let bad = |reason: String| Err(Error::InvalidGroup { group: self.id.clone(), reason });
@@ -280,6 +291,12 @@ impl SeriesGroup {
                 if count(MemberRole::Min) > 1 || count(MemberRole::Max) > 1 || count(MemberRole::Std) > 1 =>
             {
                 return bad("statistics groups take at most one min, one max and one std series".into());
+            }
+            GroupKind::Well if count(MemberRole::Signal) + count(MemberRole::State) != n => {
+                return bad("well groups take roles `signal` and `state` only".into());
+            }
+            GroupKind::Well if count(MemberRole::State) != 1 => {
+                return bad("well groups need exactly one state series".into());
             }
             _ => {}
         }
@@ -418,6 +435,46 @@ pub fn turbine_params(id: &str, group: &SeriesGroup) -> Result<TurbineParams> {
         return Err(invalid("cut_out must be above cut_in".into()));
     }
     Ok(params)
+}
+
+/// The check name of a well group's own parameter errors (spec 073).
+pub const WELL_CHECK_ID: &str = "well_state";
+
+/// A well group's own parameters (ADR-0030, spec 073): `state_max`, the state value at or
+/// below which the well is closed in (default 0), and `hold`, how long one state sample holds
+/// when the state series stops reporting (default 5m). A state sample at or below `state_max`
+/// masks the group's signals until the next usable state sample or the end of `hold`,
+/// whichever comes first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WellParams {
+    pub state_max: f64,
+    pub hold_ns: i64,
+}
+
+/// Read [`WellParams`] from a group's `params`: `state_max` a finite number, `hold` a
+/// positive duration; else `InvalidParams` naming the group.
+pub fn well_params(id: &str, group: &SeriesGroup) -> Result<WellParams> {
+    let invalid = |reason: String| Error::InvalidParams {
+        check: id.into(),
+        reason: format!("group {}: {reason}", group.id),
+    };
+    let state_max = match group.params.get("state_max") {
+        None | Some(serde_json::Value::Null) => 0.0,
+        Some(v) => v
+            .as_f64()
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| invalid("state_max must be a finite number".into()))?,
+    };
+    let hold_ns = match group.params.get("hold") {
+        None | Some(serde_json::Value::Null) => 5 * 60 * 1_000_000_000,
+        Some(serde_json::Value::String(s)) => {
+            crate::time::parse_duration(s).filter(|ns| *ns > 0).ok_or_else(|| {
+                invalid(format!("hold: cannot parse duration `{s}` (use e.g. 90s, 15m, 2h, 1d)"))
+            })?
+        }
+        Some(_) => return Err(invalid("hold: cannot parse duration (use e.g. 90s, 15m, 2h, 1d)".into())),
+    };
+    Ok(WellParams { state_max, hold_ns })
 }
 
 /// The frame of the first member with `role`, if the group has one with data. `frames` holds
@@ -797,6 +854,63 @@ mod tests {
         // `plant` and `reference` are required; `power` is optional by kind (spec 068).
         assert!(!g.is_optional(MemberRole::Plant) && !g.is_optional(MemberRole::Reference));
         assert!(g.is_optional(MemberRole::Power));
+    }
+
+    #[test]
+    fn group_validation_counts_and_roles_of_well() {
+        use MemberRole::*;
+        let ok = |members: &[(&str, MemberRole)]| group(GroupKind::Well, members).validate().is_ok();
+        assert!(ok(&[("p", Signal), ("s", State)]));
+        assert!(ok(&[("s", State), ("p", Signal), ("q", Signal)]));
+        let err = |members: &[(&str, MemberRole)]| {
+            group(GroupKind::Well, members).validate().unwrap_err().to_string()
+        };
+        assert!(err(&[("s", State)]).contains("2 to 32"));
+        assert!(err(&[("p", Signal), ("m", Member)]).contains("`signal` and `state` only"));
+        assert!(err(&[("p", Signal), ("q", Power)]).contains("`signal` and `state` only"));
+        assert!(err(&[("p", Signal), ("q", Signal)]).contains("exactly one state series"));
+        assert!(err(&[("s", State), ("t", State)]).contains("exactly one state series"));
+        // The other kinds do not take the well roles.
+        let other = |kind, members: &[(&str, MemberRole)]| group(kind, members).validate().is_err();
+        assert!(other(GroupKind::Related, &[("a", Member), ("s", State)]));
+        assert!(other(GroupKind::Statistics, &[("a", Mean), ("s", State)]));
+        assert!(other(GroupKind::Well, &[("a", Signal), ("s", Ghi)]));
+        // The kind and the roles read and write as lower-case words.
+        let g: SeriesGroup = serde_json::from_value(json!({
+            "id": "w", "name": "Well 3W-1", "kind": "well",
+            "members": [{"series_id": "p", "role": "signal"}, {"series_id": "s", "role": "state"}]
+        }))
+        .unwrap();
+        g.validate().unwrap();
+        assert_eq!(g.kind.as_str(), "well");
+        assert_eq!(serde_json::to_value(g.kind).unwrap(), json!("well"));
+        assert_eq!(serde_json::to_value(&g.members[1]).unwrap(), json!({"series_id": "s", "role": "state"}));
+        // Every role of a well group is required.
+        assert!(!g.is_optional(Signal) && !g.is_optional(State));
+    }
+
+    #[test]
+    fn well_params_defaults_and_validation() {
+        let g = |params: serde_json::Value| {
+            let mut g = group(GroupKind::Well, &[("p", MemberRole::Signal), ("s", MemberRole::State)]);
+            g.params = params;
+            g
+        };
+        let defaults = well_params(WELL_CHECK_ID, &g(json!({}))).unwrap();
+        assert_eq!((defaults.state_max, defaults.hold_ns), (0.0, 5 * 60 * 1_000_000_000));
+        let set = well_params(WELL_CHECK_ID, &g(json!({"state_max": 0.5, "hold": "90s"}))).unwrap();
+        assert_eq!((set.state_max, set.hold_ns), (0.5, 90 * 1_000_000_000));
+        for (bad, message) in [
+            (json!({"state_max": "closed"}), "state_max must be a finite number"),
+            (json!({"hold": "later"}), "hold: cannot parse duration"),
+            (json!({"hold": 90}), "hold: cannot parse duration"),
+            (json!({"hold": "0s"}), "hold: cannot parse duration"),
+        ] {
+            let err = well_params(WELL_CHECK_ID, &g(bad)).unwrap_err();
+            assert!(matches!(err, Error::InvalidParams { .. }), "{err}");
+            assert!(err.to_string().contains(message), "{err}");
+            assert!(err.to_string().contains("group g1"), "{err}");
+        }
     }
 
     #[test]
