@@ -1037,7 +1037,20 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Metrics per judged day on the power series: `pr` and `gap_pct`. A group without a
         power member is skipped ("no power series in the group"). 38 ids (28 series, 10
         group) in the registry, the bindings and the catalogue.
-      - Open: a PR trend rule; measuring a public plant against a satellite reference (S15-1).
+      - Open: measuring a public plant against a satellite reference (S15-1).
+- [x] **Spec 070, the declining performance ratio over the window** (rest of S15-2,
+      follow-up of spec 068): `docs/specs/070-pv-performance-trend.md`. Check 37
+      `energy.pv.performance_trend` runs on a `reference` group with a `power` member (the
+      judged days of check 36, shared in `performance_ratio::judged_days`): with at least
+      `min_days` (14) judged days the Theil–Sen slope of the daily PR against the day offset
+      since the first judged day gives the fitted drop (`−slope × span`); `drop ≥ max_drop`
+      (0.05) is one `declining_pr` finding on the power series with `days`, `slope_per_day`,
+      `drop`, `first_pr`, `last_pr`, `limit`, `from`, `to`. No metric (the daily PR is check
+      36's `pr`); no schema change, no new group kind. Catalogue 39 ids (28 series, 11 group)
+      when it merged; 40 with spec 071. Tests: `checks::performance_trend::tests`,
+      `performance_trend_survives_extreme_timestamps`, bindings `test_spec_070_performance_trend_runs`,
+      api counts and across list. Open: the rest of S15-2 (event-log correlation, min/max/std
+      built in spec 071).
 - [x] **Spec 071, the statistics rule of the wind pack** (S15-2, fourth part):
       `docs/specs/071-wind-statistics-channels.md`, ADR-0028. A new group kind `statistics`
       names a signal's `mean` and at least one of `min`, `max` and `std` (at most one each,
@@ -1049,16 +1062,14 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       `samples`, `worst_value`, `worst_mean`, `tolerance`, `worst_ts`, `from`, `to`, and
       `implausible_samples` per UTC day. Members must share the mean's unit or the group is
       skipped with the member and its unit. The statistics rule that checks 30, 33 and 34
-      named as not built (ADR-0023); 39 ids (28 series, 11 group) in the registry, the
-      bindings and the catalogue. Tests: 7 core cases in `checks::statistics_channels`,
+      named as not built (ADR-0023); 40 ids (28 series, 12 group) in the registry, the
+      bindings and the catalogue (spec 070's check 37 next to check 38). Tests: 7 core cases in `checks::statistics_channels`,
       `registry::tests::statistics_groups_run_only_the_statistics_channels_check`,
       `tests/extreme_timestamps.rs`, bindings `test_spec_071_statistics_channels_runs`,
       API `test_groups_api` (a statistics group and its bad roles), `test_migrations`
       (0035), `test_suites_api` (bad params), `test_plugins_runs`/`test_rescoring`.
       Open: a repair (the statistics are unusable, not which channel is right); a channel
       finer than the mean is averaged into the grid's bin.
-- [ ] **A PR trend or degradation rule** (follow-up of spec 068): a declining PR over a
-      window, beside the absolute `pr_min` limit.
 - [ ] Seed scenarios in `deploy/examples/seed.py` for `energy.pv.clearsky` and
       `energy.pv.capacity_shift`.
 - [x] **Spec 065, wind-speed limits and the turbine icing signature** (S15-2, first part):

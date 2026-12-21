@@ -289,6 +289,7 @@ def test_checks_across_series_are_left_out():
         "energy.metering.register_reconciliation",
         "energy.pv.irradiance_consistency",
         "energy.pv.performance_ratio",
+        "energy.pv.performance_trend",
         "energy.pv.reference_ratio",
         "energy.wind.icing",
         "energy.wind.power_curve_outlier",

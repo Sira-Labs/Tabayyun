@@ -365,6 +365,7 @@ impl Registry {
             checks::wind_icing::ID => d::<checks::wind_icing::WindIcing>(),
             checks::reference_ratio::ID => d::<checks::reference_ratio::ReferenceRatio>(),
             checks::performance_ratio::ID => d::<checks::performance_ratio::PerformanceRatio>(),
+            checks::performance_trend::ID => d::<checks::performance_trend::PerformanceTrend>(),
             checks::statistics_channels::ID => d::<checks::statistics_channels::StatisticsChannels>(),
             _ => None,
         }
@@ -439,6 +440,7 @@ impl Registry {
             checks::wind_icing::ID,
             checks::reference_ratio::ID,
             checks::performance_ratio::ID,
+            checks::performance_trend::ID,
             checks::statistics_channels::ID,
         ]
     }
@@ -505,6 +507,10 @@ impl Registry {
             }
             checks::performance_ratio::ID => {
                 type T = checks::performance_ratio::PerformanceRatio;
+                checked(id, params, |c: &T| c.validate())
+            }
+            checks::performance_trend::ID => {
+                type T = checks::performance_trend::PerformanceTrend;
                 checked(id, params, |c: &T| c.validate())
             }
             checks::statistics_channels::ID => {
@@ -721,8 +727,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 39);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 11));
+        assert_eq!(catalogue.len(), 40);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 12));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);
