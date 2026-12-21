@@ -366,6 +366,8 @@ impl Registry {
             checks::reference_ratio::ID => d::<checks::reference_ratio::ReferenceRatio>(),
             checks::performance_ratio::ID => d::<checks::performance_ratio::PerformanceRatio>(),
             checks::performance_trend::ID => d::<checks::performance_trend::PerformanceTrend>(),
+            checks::statistics_channels::ID => d::<checks::statistics_channels::StatisticsChannels>(),
+            checks::event_log::ID => d::<checks::event_log::WindEventLog>(),
             _ => None,
         }
     }
@@ -440,6 +442,8 @@ impl Registry {
             checks::reference_ratio::ID,
             checks::performance_ratio::ID,
             checks::performance_trend::ID,
+            checks::statistics_channels::ID,
+            checks::event_log::ID,
         ]
     }
 
@@ -510,6 +514,14 @@ impl Registry {
             checks::performance_trend::ID => {
                 type T = checks::performance_trend::PerformanceTrend;
                 checked(id, params, |c: &T| c.validate())
+            }
+            checks::statistics_channels::ID => {
+                type T = checks::statistics_channels::StatisticsChannels;
+                checked(id, params, |c: &T| c.validate().map(drop))
+            }
+            checks::event_log::ID => {
+                type T = checks::event_log::WindEventLog;
+                checked(id, params, |c: &T| c.validate().map(drop))
             }
             other => Err(Error::UnknownCheck(other.to_string())),
         }
@@ -624,10 +636,20 @@ impl Registry {
             if by_id.insert(frame.meta.id.as_str(), frame).is_some() {
                 return Err(Error::InvalidFrame(format!("series {} appears twice", frame.meta.id)));
             }
+        }
+        // Well-state companion groups (spec 073) mask their signal series before the checks
+        // run: a shut-in window comes from the group's state member, so the whole group has to
+        // be known first. A group whose members are not all in this run masks nothing.
+        let masks = Self::shut_in_masks(groups, &by_id)?;
+        for frame in frames {
             let configs = per_series.get(&frame.meta.id).map_or(configs, Vec::as_slice);
+            let mut frame_ctx = ctx.clone();
+            if let Some(mask) = masks.get(frame.meta.id.as_str()) {
+                frame_ctx = frame_ctx.with_shut_in(mask.clone());
+            }
             let output = match profiles.get(&frame.meta.id) {
-                Some(p) => Self::run(configs, frame, &ctx.clone().with_profile(p.clone()))?,
-                None => Self::run(configs, frame, ctx)?,
+                Some(p) => Self::run(configs, frame, &frame_ctx.with_profile(p.clone()))?,
+                None => Self::run(configs, frame, &frame_ctx)?,
             };
             out.per_series.insert(frame.meta.id.clone(), output);
         }
@@ -668,6 +690,42 @@ impl Registry {
             }
         }
         Ok(out)
+    }
+
+    /// The shut-in mask of every signal member of the `well` groups whose state member is in
+    /// this run (spec 073). A series that is a signal of two well groups gets the union of
+    /// their windows. The group's params are validated here, before any check runs.
+    fn shut_in_masks(
+        groups: &[SeriesGroup],
+        by_id: &HashMap<&str, &SeriesFrame>,
+    ) -> Result<HashMap<String, crate::checks::ShutIn>> {
+        let mut masks: HashMap<String, crate::checks::ShutIn> = HashMap::new();
+        for group in groups.iter().filter(|g| g.kind == crate::cross::GroupKind::Well) {
+            group.validate()?;
+            let params = crate::cross::well_params(crate::cross::WELL_CHECK_ID, group)?;
+            // A group is skipped as "members without data" when any of its members is absent
+            // or empty; it then masks nothing, so a skipped group's signals keep their findings.
+            let has_data = |m: &crate::cross::GroupMember| {
+                by_id.get(m.series_id.as_str()).is_some_and(|f| !f.is_empty())
+            };
+            if !group.members.iter().all(has_data) {
+                continue;
+            }
+            let state_id = group
+                .members
+                .iter()
+                .find(|m| m.role == crate::cross::MemberRole::State)
+                .map(|m| m.series_id.as_str());
+            let Some(state) = state_id.and_then(|id| by_id.get(id).copied()) else {
+                continue;
+            };
+            let mask = crate::checks::ShutIn::from_state(state, params.state_max, params.hold_ns);
+            for member in group.members.iter().filter(|m| m.role == crate::cross::MemberRole::Signal) {
+                let entry = masks.entry(member.series_id.clone()).or_default();
+                entry.merge(&mask);
+            }
+        }
+        Ok(masks)
     }
 }
 
@@ -721,8 +779,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 39);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 11));
+        assert_eq!(catalogue.len(), 41);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 13));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);
@@ -920,6 +978,72 @@ mod tests {
     }
 
     #[test]
+    fn a_well_group_masks_its_signal_series_before_the_checks_run() {
+        let mut sig = frame("sig", 48);
+        sig.meta.unit = Some("m3/h".into());
+        sig.values[5..9].fill(-2.0); // negative while the well is closed
+        let mut other = frame("other", 48);
+        other.meta.unit = Some("m3/h".into());
+        other.values[5..9].fill(-2.0); // the same negatives, but not a signal of the well
+        let mut state = frame("state", 48);
+        state
+            .values
+            .iter_mut()
+            .enumerate()
+            .for_each(|(i, v)| *v = if (4..=10).contains(&i) { 0.0 } else { 1.0 });
+        let frames = vec![sig, other, state];
+        let ctx = CheckContext::from_frame(&frames[0]);
+        let configs = vec![CheckConfig {
+            id: checks::non_negative::ID.into(),
+            params: serde_json::Value::Null,
+            enabled: true,
+        }];
+        let negatives = |out: &MultiOutput, id: &str| {
+            out.per_series[id].findings.iter().filter(|f| f.check_id == checks::non_negative::ID).count()
+        };
+        let none: BTreeMap<String, Profile> = BTreeMap::new();
+        // Without the group the negative samples are reported on both series.
+        let out = Registry::run_multi(&configs, &frames, &none, &[], &ctx).unwrap();
+        assert_eq!((negatives(&out, "sig"), negatives(&out, "other")), (1, 1));
+        // A well group masks its signal from hour 4 to 10; the series outside it is untouched.
+        let well = SeriesGroup {
+            id: "well-1".into(),
+            name: "Well 3W-1".into(),
+            kind: GroupKind::Well,
+            members: vec![
+                GroupMember { series_id: "sig".into(), role: MemberRole::Signal },
+                GroupMember { series_id: "state".into(), role: MemberRole::State },
+            ],
+            params: serde_json::json!({}),
+        };
+        let out = Registry::run_multi(&configs, &frames, &none, std::slice::from_ref(&well), &ctx).unwrap();
+        assert_eq!((negatives(&out, "sig"), negatives(&out, "other")), (0, 1));
+        let share =
+            out.per_series["sig"].metrics.iter().find(|m| m.name == "shut_in_fraction").unwrap().value;
+        assert!((share - 7.0 / 48.0).abs() < 1e-9, "{share}");
+        assert!(out.per_series["other"].metrics.iter().all(|m| m.name != "shut_in_fraction"));
+        assert!(out.per_series["state"].metrics.iter().all(|m| m.name != "shut_in_fraction"));
+        // A well group with a member that has no data is skipped and masks nothing.
+        let mut incomplete = well.clone();
+        incomplete.members.push(GroupMember { series_id: "ghost".into(), role: MemberRole::Signal });
+        let out = Registry::run_multi(&configs, &frames, &none, &[incomplete], &ctx).unwrap();
+        assert_eq!(out.groups_skipped.len(), 1);
+        assert_eq!((negatives(&out, "sig"), negatives(&out, "other")), (1, 1));
+        assert!(out.per_series["sig"].metrics.iter().all(|m| m.name != "shut_in_fraction"));
+        // state_max 0.5 keeps the closed zeros as closed, as 0 does; bad params are refused
+        // before any check runs, naming the group.
+        let mut loose = well.clone();
+        loose.params = serde_json::json!({"state_max": 0.5});
+        let out = Registry::run_multi(&configs, &frames, &none, &[loose], &ctx).unwrap();
+        assert_eq!((negatives(&out, "sig"), negatives(&out, "other")), (0, 1));
+        let mut bad = well;
+        bad.params = serde_json::json!({"hold": "soon"});
+        let err = Registry::run_multi(&configs, &frames, &none, &[bad], &ctx).unwrap_err();
+        assert!(matches!(err, Error::InvalidParams { .. }), "{err}");
+        assert!(err.to_string().contains("group well-1"), "{err}");
+    }
+
+    #[test]
     fn run_multi_skips_and_reports_groups_with_members_lacking_data() {
         let frames = vec![frame("a", 24), frame("b", 24), frame("empty", 0)];
         let ctx = CheckContext::from_frame(&frames[0]);
@@ -1091,6 +1215,7 @@ mod tests {
         // The power-curve check runs on the turbine group only, and finds the stop.
         let curve = checks::power_curve_outlier::ID;
         let icing = checks::wind_icing::ID;
+        let log = checks::event_log::ID;
         let out = Registry::run_multi(&only(&[curve]), &frames, &none(), &groups, &ctx).unwrap();
         let found: Vec<(&str, &serde_json::Value, &serde_json::Value)> = out
             .per_series
@@ -1103,12 +1228,15 @@ mod tests {
         // Its metrics are filed under the power series.
         assert!(out.per_series["p"].metrics.iter().any(|m| m.name == "stopped_minutes" && m.value == 60.0));
         assert!(out.per_series["w"].metrics.is_empty());
-        // No other cross check takes the kind, and these two take no other.
-        let others: Vec<&str> =
-            Registry::cross_builtin_ids().iter().copied().filter(|id| *id != curve && *id != icing).collect();
+        // No other cross check takes the kind, and these three take no other.
+        let others: Vec<&str> = Registry::cross_builtin_ids()
+            .iter()
+            .copied()
+            .filter(|id| *id != curve && *id != icing && *id != log)
+            .collect();
         for id in Registry::cross_builtin_ids() {
             let check = Registry::build_cross(id, &serde_json::Value::Null).unwrap();
-            assert_eq!(check.kinds().contains(&GroupKind::Turbine), [curve, icing].contains(id), "{id}");
+            assert_eq!(check.kinds().contains(&GroupKind::Turbine), [curve, icing, log].contains(id), "{id}");
         }
         let check = Registry::build_cross(curve, &serde_json::Value::Null).unwrap();
         assert_eq!(check.kinds(), &[GroupKind::Turbine]);
@@ -1186,6 +1314,80 @@ mod tests {
             (icing_check.dimension(), icing_check.default_severity()),
             (Dimension::Plausibility, Severity::Medium)
         );
+    }
+
+    #[test]
+    fn statistics_groups_run_only_the_statistics_channels_check() {
+        // Ten-minute wind speed with its minimum channel; on the second day the minimum is
+        // above the mean for half an hour.
+        let t0 = 1_704_067_200_000_000_000 / HOUR * HOUR;
+        let step = HOUR / 6;
+        let ts: Vec<i64> = (0..4 * 144).map(|i| t0 + i * step).collect();
+        let mean: Vec<f64> =
+            ts.iter().enumerate().map(|(i, _)| 7.0 + 2.0 * (i as f64 / 23.0).sin()).collect();
+        let mut min: Vec<f64> = mean.iter().map(|m| m - 0.5).collect();
+        for k in 300..303 {
+            min[k] = mean[k] + 0.5;
+        }
+        let series = |id: &str, values: Vec<f64>| {
+            let mut meta = SeriesMeta::new(id);
+            meta.unit = Some("m/s".into());
+            SeriesFrame::with_default_quality(meta, ts.clone(), values).unwrap()
+        };
+        let frames = vec![series("ws", mean), series("ws-min", min), series("other", vec![1.0; ts.len()])];
+        let ctx = CheckContext::from_frame(&frames[0]);
+        let stats_group = SeriesGroup {
+            id: "stats".into(),
+            name: "Statistics".into(),
+            kind: GroupKind::Statistics,
+            members: vec![
+                GroupMember { series_id: "ws".into(), role: MemberRole::Mean },
+                GroupMember { series_id: "ws-min".into(), role: MemberRole::Min },
+            ],
+            params: serde_json::Value::Null,
+        };
+        let related = SeriesGroup {
+            id: "twins".into(),
+            name: "Twins".into(),
+            kind: GroupKind::Related,
+            members: vec![
+                GroupMember { series_id: "ws".into(), role: MemberRole::Member },
+                GroupMember { series_id: "other".into(), role: MemberRole::Member },
+            ],
+            params: serde_json::Value::Null,
+        };
+        let groups = vec![stats_group.clone(), related];
+        let only = |ids: &[&str]| -> Vec<CheckConfig> {
+            Registry::default_multi_configs().into_iter().filter(|c| ids.contains(&c.id.as_str())).collect()
+        };
+        let stats = checks::statistics_channels::ID;
+        // The check runs on the statistics group only, and files the finding on the min series.
+        let out = Registry::run_multi(&only(&[stats]), &frames, &none(), &groups, &ctx).unwrap();
+        let found: Vec<(&str, &serde_json::Value, &serde_json::Value)> = out
+            .per_series
+            .iter()
+            .flat_map(|(id, o)| {
+                o.findings.iter().map(move |f| (id.as_str(), &f.evidence["group_id"], &f.evidence["rule"]))
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![("ws-min", &serde_json::json!("stats"), &serde_json::json!("min_above_mean"))]
+        );
+        for id in Registry::cross_builtin_ids() {
+            let check = Registry::build_cross(id, &serde_json::Value::Null).unwrap();
+            assert_eq!(check.kinds().contains(&GroupKind::Statistics), *id == stats, "{id}");
+        }
+        let check = Registry::build_cross(stats, &serde_json::Value::Null).unwrap();
+        assert_eq!(check.kinds(), &[GroupKind::Statistics]);
+        assert_eq!(
+            Registry::defaults(stats).unwrap(),
+            serde_json::json!({"tolerance": 0.001, "min_duration": "", "severity": "medium"})
+        );
+        // The mean is required: a statistics group without its frame is skipped and reported.
+        let out = Registry::run_multi(&only(&[stats]), &frames[1..], &none(), &groups[..1], &ctx).unwrap();
+        assert_eq!(out.groups_skipped.len(), 1);
+        assert_eq!(out.groups_skipped[0].missing, vec!["ws".to_string()]);
     }
 
     #[test]
@@ -1488,7 +1690,7 @@ mod tests {
     fn extra_findings_join_the_score() {
         let frames = vec![frame("a", 48), frame("b", 48)];
         let window = Window::new(frames[0].ts[0], frames[0].ts[47] + HOUR);
-        let ctx = CheckContext { now_ns: window.end - 1, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end - 1, window, profile: None, shut_in: None };
         let mut out = Registry::run_multi(&[], &frames, &none(), &[], &ctx).unwrap();
         let scorer = crate::score::Scorer::default();
         let before = scorer.score_window("a", &out.per_series["a"].findings, window);
@@ -1514,7 +1716,7 @@ mod tests {
     fn extra_findings_refuse_foreign_ids_and_series() {
         let frames = vec![frame("a", 48)];
         let window = Window::new(frames[0].ts[0], frames[0].ts[47] + HOUR);
-        let ctx = CheckContext { now_ns: window.end - 1, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end - 1, window, profile: None, shut_in: None };
         let run = || Registry::run_multi(&[], &frames, &none(), &[], &ctx).unwrap();
         let one = |series: &str, f: ExtraFinding| BTreeMap::from([(series.to_string(), vec![f])]);
 

@@ -117,7 +117,12 @@ fn cross_checks_survive_extreme_timestamps() {
         let frames = [frame("a", ts.clone(), 0.0), frame("b", ts, 0.5)];
         let profiles: BTreeMap<String, Profile> =
             frames.iter().map(|f| (f.meta.id.clone(), Profile::compute(f))).collect();
-        let ctx = CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None };
+        let ctx = CheckContext {
+            now_ns: i64::MAX,
+            window: Window::new(i64::MIN, i64::MAX),
+            profile: None,
+            shut_in: None,
+        };
         let out = Registry::run_multi(&Registry::default_multi_configs(), &frames, &profiles, &all, &ctx)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         for (id, o) in &out.per_series {
@@ -164,7 +169,12 @@ fn pv_checks_survive_extreme_timestamps() {
                     .collect();
                 for ctx in [
                     CheckContext::from_frame(&frames[0]),
-                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                    CheckContext {
+                        now_ns: i64::MAX,
+                        window: Window::new(i64::MIN, i64::MAX),
+                        profile: None,
+                        shut_in: None,
+                    },
                 ] {
                     let groups = std::slice::from_ref(&site);
                     let out = Registry::run_multi(&configs, &frames, &BTreeMap::new(), groups, &ctx)
@@ -190,6 +200,7 @@ fn plant_checks_survive_extreme_timestamps() {
         "energy.wind.power_curve_outlier",
         "energy.wind.speed_limits",
         "energy.wind.icing",
+        "energy.wind.event_log",
     ];
     let narrowest = serde_json::json!({
         "min_duration": "", "min_days": 1, "min_flat": "1ns", "power_min": 1e-9, "slope_max": 1e9,
@@ -205,6 +216,7 @@ fn plant_checks_survive_extreme_timestamps() {
             member("p", MemberRole::Power),
             member("w", MemberRole::WindSpeed),
             member("t", MemberRole::Temperature),
+            member("e", MemberRole::EventLog),
         ],
         params: serde_json::Value::Null,
     };
@@ -218,7 +230,8 @@ fn plant_checks_survive_extreme_timestamps() {
             wind.meta.unit = Some("m/s".into());
             let mut temp = frame("t", ts.clone(), 0.0);
             temp.meta.unit = Some("°C".into());
-            let frames = [power, wind, temp];
+            let log = frame("e", ts.clone(), 0.0);
+            let frames = [power, wind, temp, log];
             for params in [serde_json::Value::Null, narrowest.clone()] {
                 let configs: Vec<CheckConfig> = plant
                     .iter()
@@ -226,7 +239,12 @@ fn plant_checks_survive_extreme_timestamps() {
                     .collect();
                 for ctx in [
                     CheckContext::from_frame(&frames[0]),
-                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                    CheckContext {
+                        now_ns: i64::MAX,
+                        window: Window::new(i64::MIN, i64::MAX),
+                        profile: None,
+                        shut_in: None,
+                    },
                 ] {
                     let groups = std::slice::from_ref(&turbine);
                     let out = Registry::run_multi(&configs, &frames, &BTreeMap::new(), groups, &ctx)
@@ -277,7 +295,12 @@ fn reference_ratio_survives_extreme_timestamps() {
             for params in [serde_json::Value::Null, narrowest.clone()] {
                 for ctx in [
                     CheckContext::from_frame(&frames[0]),
-                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                    CheckContext {
+                        now_ns: i64::MAX,
+                        window: Window::new(i64::MIN, i64::MAX),
+                        profile: None,
+                        shut_in: None,
+                    },
                 ] {
                     let out = Registry::run_multi(
                         &configs(&params),
@@ -333,7 +356,12 @@ fn performance_ratio_survives_extreme_timestamps() {
             for params in [serde_json::Value::Null, narrowest.clone()] {
                 for ctx in [
                     CheckContext::from_frame(&frames[0]),
-                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                    CheckContext {
+                        now_ns: i64::MAX,
+                        window: Window::new(i64::MIN, i64::MAX),
+                        profile: None,
+                        shut_in: None,
+                    },
                 ] {
                     let out = Registry::run_multi(
                         &configs(&params),
@@ -389,7 +417,12 @@ fn performance_trend_survives_extreme_timestamps() {
             for params in [serde_json::Value::Null, narrowest.clone()] {
                 for ctx in [
                     CheckContext::from_frame(&frames[0]),
-                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                    CheckContext {
+                        now_ns: i64::MAX,
+                        window: Window::new(i64::MIN, i64::MAX),
+                        profile: None,
+                        shut_in: None,
+                    },
                 ] {
                     let out = Registry::run_multi(
                         &configs(&params),
@@ -402,6 +435,60 @@ fn performance_trend_survives_extreme_timestamps() {
                     for (id, o) in &out.per_series {
                         assert_windows(&format!("{name}: {id}"), &o.findings);
                     }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn statistics_channels_survives_extreme_timestamps() {
+    // Spec 071: a mean with a min and a std channel on the layouts that overflow naive
+    // timestamp differences; the narrowest parameters too.
+    let narrowest = serde_json::json!({"tolerance": 0.0, "min_duration": "0s"});
+    let member = |id: &str, role| GroupMember { series_id: id.into(), role };
+    let group = SeriesGroup {
+        id: "stats".into(),
+        name: "Statistics".into(),
+        kind: GroupKind::Statistics,
+        members: vec![
+            member("a", MemberRole::Mean),
+            member("b", MemberRole::Min),
+            member("c", MemberRole::Std),
+        ],
+        params: serde_json::Value::Null,
+    };
+    let configs = |params: &serde_json::Value| {
+        vec![CheckConfig { id: "tby.statistics_channels".into(), params: params.clone(), enabled: true }]
+    };
+    for (name, ts) in layouts() {
+        let mut a = frame("a", ts.clone(), 0.0);
+        a.meta.unit = Some("m/s".into());
+        let mut b = frame("b", ts.clone(), -1.0);
+        b.meta.unit = Some("m/s".into());
+        let mut c = frame("c", ts.clone(), 0.5);
+        c.meta.unit = Some("m/s".into());
+        let frames = [a, b, c];
+        for params in [serde_json::Value::Null, narrowest.clone()] {
+            for ctx in [
+                CheckContext::from_frame(&frames[0]),
+                CheckContext {
+                    now_ns: i64::MAX,
+                    window: Window::new(i64::MIN, i64::MAX),
+                    profile: None,
+                    shut_in: None,
+                },
+            ] {
+                let out = Registry::run_multi(
+                    &configs(&params),
+                    &frames,
+                    &BTreeMap::new(),
+                    std::slice::from_ref(&group),
+                    &ctx,
+                )
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+                for (id, o) in &out.per_series {
+                    assert_windows(&format!("{name}: {id}"), &o.findings);
                 }
             }
         }

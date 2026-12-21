@@ -455,7 +455,8 @@ fn check_multi_cmd(a: CheckMultiArgs) -> Result<(), Box<dyn std::error::Error>> 
     }
     let start = frames.iter().filter_map(SeriesFrame::first_ts).min().unwrap_or(0);
     let end = frames.iter().filter_map(SeriesFrame::last_ts).max().map_or(start, |t| t + 1);
-    let mut ctx = CheckContext { now_ns: end - 1, window: Window::new(start, end), profile: None };
+    let mut ctx =
+        CheckContext { now_ns: end - 1, window: Window::new(start, end), profile: None, shut_in: None };
     if let Some(now) = &a.now {
         ctx.now_ns = rfc3339_ns(now)?;
         ctx.window = Window::new(start, end.max(ctx.now_ns));

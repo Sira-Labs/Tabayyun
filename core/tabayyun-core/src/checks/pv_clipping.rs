@@ -690,7 +690,7 @@ mod tests {
         // The stretch covers days 5 to 25; a run over days 20 to 30 holds five of them.
         let f = plant(0.0, 80.0);
         let window = Window::new(T0 + 20 * NS_PER_DAY, T0 + 30 * NS_PER_DAY);
-        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end, window, profile: None, shut_in: None };
         let out = PvClipping::default().run(&f, &ctx).unwrap();
         assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
         let x = &out.findings[0];
@@ -699,7 +699,8 @@ mod tests {
         assert_eq!(out.metrics.last().map(|m| (m.name.as_str(), m.ts)), Some(("clipping_level", window.end)));
         // A window after the stretch holds none of it.
         let window = Window::new(T0 + 26 * NS_PER_DAY, T0 + 30 * NS_PER_DAY);
-        let out = PvClipping::default().run(&f, &CheckContext { now_ns: window.end, window, profile: None });
+        let out = PvClipping::default()
+            .run(&f, &CheckContext { now_ns: window.end, window, profile: None, shut_in: None });
         assert_eq!(out.unwrap().findings[0].score_impact, 0.0);
     }
 

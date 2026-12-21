@@ -61,7 +61,7 @@ bench detect --format markdown`, 2.5 s):
 
 ## Not covered in this pass
 
-21 of the 38 built-in checks have a scenario. The rest need more than one series or domain
+21 of the 41 built-in checks have a scenario. The rest need more than one series or domain
 metadata, and are follow-ups in `TASKS.md`:
 
 - `energy.metering.usage_plausibility` — needs a metering series (energy unit, kind not
@@ -73,9 +73,11 @@ metadata, and are follow-ups in `TASKS.md`:
 - `energy.pv.capacity_shift` — needs PV metadata (ac_capacity, power series)
 - `energy.wind.speed_limits` — needs a wind-speed series (m/s)
 - `energy.wind.icing` — needs a turbine group with a temperature series (°C)
+- `energy.wind.event_log` — needs a turbine group with an event log (codes, no unit)
 - `energy.pv.reference_ratio` — needs a reference group (plant and reference in W/m²)
 - `energy.pv.performance_ratio` — needs a reference group with a power series (`ac_capacity`)
 - `energy.pv.performance_trend` — needs a reference group with a power series (`ac_capacity`)
+- `tby.statistics_channels` — needs a statistics group (a mean with a min, max or std channel)
 - `tby.correlation_break`, `tby.redundant_disagreement`, `tby.balance_residual`,
   `energy.metering.register_reconciliation`, `energy.metering.reactive_without_active`,
   `energy.pv.irradiance_consistency`, `energy.wind.power_curve_outlier` — need a series

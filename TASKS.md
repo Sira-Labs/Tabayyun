@@ -1046,10 +1046,46 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       since the first judged day gives the fitted drop (`−slope × span`); `drop ≥ max_drop`
       (0.05) is one `declining_pr` finding on the power series with `days`, `slope_per_day`,
       `drop`, `first_pr`, `last_pr`, `limit`, `from`, `to`. No metric (the daily PR is check
-      36's `pr`); no schema change, no new group kind. Catalogue 39 ids (28 series, 11 group).
-      Tests: `checks::performance_trend::tests`, `performance_trend_survives_extreme_timestamps`,
-      bindings `test_spec_070_performance_trend_runs`, api counts and across list. Open: the
-      rest of S15-2 (spec 069 in review, event-log correlation, min/max/std).
+      36's `pr`); no schema change, no new group kind. Catalogue 39 ids (28 series, 11 group)
+      when it merged; 40 with spec 071. Tests: `checks::performance_trend::tests`,
+      `performance_trend_survives_extreme_timestamps`, bindings `test_spec_070_performance_trend_runs`,
+      api counts and across list. Open: the rest of S15-2 (event-log correlation, min/max/std
+      built in spec 071).
+- [x] **Spec 071, the statistics rule of the wind pack** (S15-2, fourth part):
+      `docs/specs/071-wind-statistics-channels.md`, ADR-0028. A new group kind `statistics`
+      names a signal's `mean` and at least one of `min`, `max` and `std` (at most one each,
+      optional; migration 0035) and check 38 `tby.statistics_channels` (plausibility,
+      medium) compares each channel with the mean on the aligned grid: `min_above_mean`
+      (min > mean + tolerance × |mean|), `max_below_mean` (max < mean − tolerance × |mean|)
+      and `negative_std` (std < −tolerance × |mean|), episodes of `min_duration` (default
+      one bin), one finding on the channel's series per episode with `rule`, `channel`,
+      `samples`, `worst_value`, `worst_mean`, `tolerance`, `worst_ts`, `from`, `to`, and
+      `implausible_samples` per UTC day. Members must share the mean's unit or the group is
+      skipped with the member and its unit. The statistics rule that checks 30, 33 and 34
+      named as not built (ADR-0023); 40 ids (28 series, 12 group) in the registry, the
+      bindings and the catalogue (spec 070's check 37 next to check 38). Tests: 7 core cases in `checks::statistics_channels`,
+      `registry::tests::statistics_groups_run_only_the_statistics_channels_check`,
+      `tests/extreme_timestamps.rs`, bindings `test_spec_071_statistics_channels_runs`,
+      API `test_groups_api` (a statistics group and its bad roles), `test_migrations`
+      (0035), `test_suites_api` (bad params), `test_plugins_runs`/`test_rescoring`.
+      Open: a repair (the statistics are unusable, not which channel is right); a channel
+      finer than the mean is averaged into the grid's bin.
+- [x] **Spec 072, the turbine's event log against its stoppages** (rest of S15-2):
+      `docs/specs/072-event-log-correlation.md`, ADR-0029. A `turbine` group takes the
+      optional member `event_log` (migration 0036; a sparse series of integer event codes at
+      their own timestamps, no unit, never aligned) and check 39 `energy.wind.event_log`
+      matches every stoppage episode (power at or below `zero_power` × rated with wind inside
+      `[cut_in, cut_out]` and its wind-speed bin's centre above zero, at least
+      `min_duration`) against it: an event with a code in `codes` (any code when empty)
+      within `[start − match_before, end + match_after]` explains the episode (no finding,
+      `logged_minutes`); an unexplained episode is `unlogged_stop` (`unlogged_icing` when the
+      group's temperature member's mean in the window is at or below `temp_max`) with
+      `nearby_codes` in the evidence and `unlogged_minutes` per day. Catalogue 41 ids (28
+      series, 13 group). Tests: `checks::event_log::tests` (9), `cross.rs` role rules,
+      `registry.rs` counts, bindings catalogue and event-log run, api groups and migration
+      0036 (`test_0036_takes_the_turbine_event_log_role`), counts in the api tests. Open: the
+      event log does not read a `status` series and does not match check 34's derate or
+      check 30's off-curve points.
 - [ ] Seed scenarios in `deploy/examples/seed.py` for `energy.pv.clearsky` and
       `energy.pv.capacity_shift`.
 - [x] **Spec 065, wind-speed limits and the turbine icing signature** (S15-2, first part):
@@ -1124,10 +1160,30 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       tests and the 29 bindings tests green.
       - Open: event-log correlation, implausible min/max/std and the statistics rule of
         check 30 (rest of S15-2); the filter does not change check 34's bins.
-- [ ] **Event-log correlation** (rest of S15-2): matching an icing or stoppage episode
-      against a turbine's event log needs a log structure, not only a status series.
-- [ ] **Implausible min/max/std** (rest of S15-2): the statistics rule of check 30 needs a
-      signal's minimum, maximum and standard deviation as series of their own (ADR-0023).
+- [x] **Event-log correlation** (rest of S15-2): spec 072 — the role `event_log` on a
+      `turbine` group and check 39 `energy.wind.event_log` (see its entry above).
+- [x] **Implausible min/max/std** (rest of S15-2): spec 071 — the `statistics` group kind
+      and check 38 `tby.statistics_channels` (see its entry above).
+
+## Sprint 16 — oil and gas pack 1 (started 21 Dec 2026)
+
+- [x] **Spec 073, a well's state companion and shut-in masking** (S16-1):
+      `docs/specs/073-well-state-shut-in-masking.md`, ADR-0030. Group kind `well` (migration
+      0037) with exactly one `state` member and at least one `signal`: a usable state sample
+      at or below the group's `state_max` (default 0) masks the signals from its timestamp to
+      the next usable state sample, at most `hold` (default 5m); quality bad or uncertain
+      does not speak, estimated counts. The registry builds the masks before the single-series
+      checks run (`CheckContext.shut_in`); `tby.flatline`, `tby.non_negative` and
+      `tby.physical_range` skip masked samples, a masked sample breaks a run, and each
+      reports `shut_in_fraction`. No new check id (catalogue stays 41). Bad `state_max`/`hold`
+      are `InvalidParams` naming the group before any check runs; a series in two well groups
+      gets the union of the windows. A run without the state series has no mask. Tests: core 8
+      `shut_in_tests` cases and the masked tests of the three checks, the well and params
+      rules in `cross.rs`, the registry run, a bindings `run_checks_multi` case, the API's
+      well group and 0037 migration tests. Local api DB tests on PostgreSQL 16: groups API
+      green, 0037 up and down green (the suites tests fail on the container's Berlin
+      timezone rendering, unrelated). Open: the rest of S16-1 (a 3W instance measured on real
+      data), the console, masking other checks.
 
 ## Later sprints
 

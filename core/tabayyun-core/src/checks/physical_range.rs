@@ -98,9 +98,15 @@ impl Check for PhysicalRange {
             });
         }
         let outside = |v: f64| v.is_finite() && (lo.is_some_and(|l| v < l) || hi.is_some_and(|h| v > h));
-        let runs = runs_where(n, |i| outside(f.values[i]));
+        // A value outside the limits inside a shut-in window of the well-state companion
+        // (spec 073) is no finding and breaks a run, like an in-range value.
+        let runs = runs_where(n, |i| outside(f.values[i]) && !ctx.is_shut_in(f.ts[i]));
         let count: usize = runs.iter().map(|(s, e)| e - s).sum();
         out.metrics.push(metric(ID, &f, "out_of_range_ratio", ctx.window.end, count as f64 / n as f64));
+        if let Some(mask) = &ctx.shut_in {
+            let masked = (0..n).filter(|&i| mask.contains(f.ts[i])).count();
+            out.metrics.push(metric(ID, &f, "shut_in_fraction", ctx.window.end, masked as f64 / n as f64));
+        }
 
         // Runs starting less than `cluster_gap` after the previous run's end join its episode.
         let mut episodes: Vec<Episode> = Vec::new();
@@ -208,6 +214,36 @@ mod tests {
         let mut f = base(n);
         f.meta.unit = Some("%".into());
         f
+    }
+
+    #[test]
+    fn an_excursion_inside_a_shut_in_window_is_left_out() {
+        let mut f = percent(1000);
+        inject::set(&mut f, 400, 5, 250.0);
+        assert_eq!(ids(&PhysicalRange::default().run(&f, &ctx(&f)).unwrap(), ID).len(), 1);
+        // The well is closed from 6:35 to 6:50: the out-of-range samples from 6:40 to 6:44
+        // are masked and no finding is left; the masked share is reported.
+        let values: Vec<f64> =
+            (0..f.len()).map(|i| if (395..=410).contains(&i) { 0.0 } else { 1.0 }).collect();
+        let state = SeriesFrame::with_default_quality(
+            crate::frame::SeriesMeta::new("well-state"),
+            f.ts.clone(),
+            values,
+        )
+        .unwrap();
+        let mask = crate::checks::ShutIn::from_state(&state, 0.0, 5 * 60 * 1_000_000_000);
+        assert_eq!(mask.windows(), [(f.ts[395], f.ts[411])]);
+        let out = PhysicalRange::default().run(&f, &ctx(&f).with_shut_in(mask.clone())).unwrap();
+        assert!(ids(&out, ID).is_empty(), "{:?}", out.findings);
+        let share = out.metrics.iter().find(|m| m.name == "shut_in_fraction").unwrap().value;
+        assert!((share - 16.0 / 1000.0).abs() < 1e-9, "{share}");
+        // An excursion outside the window is still reported.
+        inject::set(&mut f, 600, 5, 250.0);
+        let out = PhysicalRange::default().run(&f, &ctx(&f).with_shut_in(mask)).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 1, "{:?}", out.findings);
+        assert_eq!(fs[0].evidence["count"], 5);
+        assert_eq!(fs[0].window.start, f.ts[600]);
     }
 
     #[test]

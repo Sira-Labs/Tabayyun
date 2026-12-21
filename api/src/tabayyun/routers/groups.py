@@ -18,7 +18,17 @@ from tabayyun.services import groups as groups_service
 
 router = APIRouter(prefix="/api/series-groups", tags=["series-groups"])
 
-GroupKind = Literal["related", "redundant", "balance", "metering", "irradiance", "turbine", "reference"]
+GroupKind = Literal[
+    "related",
+    "redundant",
+    "balance",
+    "metering",
+    "irradiance",
+    "turbine",
+    "reference",
+    "statistics",
+    "well",
+]
 MemberRole = Literal[
     "member",
     "input",
@@ -35,8 +45,15 @@ MemberRole = Literal[
     "air_pressure",
     "wind_direction",
     "status",
+    "event_log",
     "plant",
     "reference",
+    "mean",
+    "min",
+    "max",
+    "std",
+    "signal",
+    "state",
 ]
 Name = Annotated[str, Field(min_length=1, max_length=256)]
 

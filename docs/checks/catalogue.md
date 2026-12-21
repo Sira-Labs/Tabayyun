@@ -1,4 +1,4 @@
-# Check catalogue — the first 37
+# Check catalogue — the first 39
 
 The R1 catalogue. Selection criteria: frequency in real energy/historian data × downstream
 damage × implementability in Rust without ML infrastructure. 24 generic checks that run on
@@ -19,9 +19,15 @@ key set of one kind of finding stable.
 Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned. Checks 26 and 27
 have two rows and two ids each, one for a series and one for a group
 ([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md),
-[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 39 ids are
-built for numbers 1 to 37 (28 for a series, 11 for a group). Check 30 is built without its
-statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md)).
+[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 41 ids are
+built for numbers 1 to 39 (28 for a series, 13 for a group). Check 30 is built without its
+statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md));
+the statistics rule of the wind pack is check 38
+([ADR-0028](../adr/0028-statistics-channel-groups.md)). Check 39 is the turbine event log
+of spec 072 ([ADR-0029](../adr/0029-event-log-role-and-check-39.md)). A `well` group
+(spec 073, [ADR-0030](../adr/0030-well-state-group-and-shut-in-masking.md)) masks its `signal`
+series during shut-in for checks 8, 9 and 11 (`shut_in_fraction` metric; no check id of its
+own).
 
 | # | id | Title | Dim | Needs | Sev | Status |
 |---|---|---|---|---|---|---|
@@ -56,7 +62,7 @@ statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-
 | 27b | `energy.pv.irradiance_consistency` | Global, direct and diffuse irradiance do not agree | consistency | series group (irradiance): GHI with DHI and/or DNI; location of the GHI series | medium | ✅ |
 | 28 | `energy.pv.time_shift` | Timezone/DST error via solar-noon offset | integrity | unit of power or W/m², latitude and longitude, interval ≤ 30 min | critical | ✅ |
 | 29 | `energy.pv.clipping` | Inverter clipping / curtailment not flagged | plausibility | unit of power, ac_capacity, interval ≤ 30 min; latitude and longitude (else UTC days) | low | ✅ |
-| 30 | `energy.wind.power_curve_outlier` | Power vs wind speed off the curve; stoppages | plausibility | series group (turbine): power and wind speed in m/s; rated_power, cut_in, cut_out optional | medium | ✅ (statistics rule not built) |
+| 30 | `energy.wind.power_curve_outlier` | Power vs wind speed off the curve; stoppages | plausibility | series group (turbine): power and wind speed in m/s; rated_power, cut_in, cut_out optional | medium | ✅ (statistics rule: check 38) |
 | 31 | `energy.pv.clearsky` | Clear-sky exceedance and daily insolation limits | validity | unit W/m² (GHI only: no DNI, DHI or POA), latitude and longitude, interval 1 s–60 min | high | ✅ |
 | 32 | `energy.pv.capacity_shift` | Lasting step in the daily peak vs capacity | consistency | unit of power, ac_capacity; latitude and longitude (else UTC days) | medium | ✅ |
 | 33 | `energy.wind.speed_limits` | Wind speed the anemometer cannot have shown | validity | unit m/s | high | ✅ |
@@ -64,6 +70,8 @@ statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-
 | 35 | `energy.pv.reference_ratio` | Plant irradiance sensor vs reference: soiling and drift | consistency | series group (reference): a `plant` and a `reference` series in W/m²; latitude and longitude (else UTC days) | medium | ✅ |
 | 36 | `energy.pv.performance_ratio` | Daily performance ratio vs the reference, with its gap bias | consistency | series group (reference): `plant`, `reference` in W/m² and a `power` series with `ac_capacity`; latitude and longitude (else UTC days) | medium | ✅ |
 | 37 | `energy.pv.performance_trend` | Declining daily performance ratio over the window | consistency | series group (reference): `plant`, `reference` in W/m² and a `power` series with `ac_capacity`; latitude and longitude (else UTC days) | medium | ✅ |
+| 38 | `tby.statistics_channels` | Implausible statistics: min above mean, max below mean, negative std | plausibility | series group (statistics): a `mean` and at least one of `min`, `max`, `std`, in the mean's unit | medium | ✅ |
+| 39 | `energy.wind.event_log` | Turbine stoppages matched against the controller's event log | plausibility | series group (turbine): power, wind speed in m/s, an `event_log` member (codes, no unit); temperature in °C optional | low | ✅ |
 
 ## Baseline profile
 
@@ -183,6 +191,10 @@ Profiles are versioned and stored; findings link to the profile they used.
   receive yet): compression awareness, i.e. if the source uses deadband/swinging-door
   compression, a flat run with no archived points is not evidence of stuck; require archived
   samples inside the run or a run longer than `CompMax`, and report the compression mode.
+  **Shut-in masking (spec 073):** a signal of a `well` group skips samples inside a shut-in
+  window (a masked sample is no part of a run and breaks it); the frozen rule counts only
+  unmasked samples, a frozen finding's window covers the unmasked usable samples only while
+  a mask is set, and `shut_in_fraction` reports the masked share.
 - **Params:** `min_run` 6 (pvanalytics) to 10; `min_duration` auto = max(1 h, 10 × interval);
   `atol` auto; `frozen_fraction` 0.99; `ignore_floor` true; `floor_fraction` 0.05;
   `min_floor_runs` 3; `floor_run_factor` 3.0; OpenOA uses 3 intervals for 10-min SCADA.
@@ -201,6 +213,8 @@ Profiles are versioned and stored; findings link to the profile they used.
   than `max_findings` (20) episodes collapse into one low-severity summary (ADR-0011).
 - **Params:** `min`/`max` (else `physical_min/max` from metadata, else the unit's defaults),
   `cluster_gap`, `max_findings`; `capacity_factor_max` 1.1 is designed, not implemented yet.
+  **Shut-in masking (spec 073):** values of a `well` group's signal inside a shut-in window
+  are left out (they break a run); `shut_in_fraction` reports the masked share.
 - **Evidence:** count, min/max observed, limits, `n_excursions`, `first_ts`, `last_ts`
   (summary: `n_episodes`, `share`, `largest`).
 - **Sources:** Timeseer "improbable limits"; Elexon CoP max kWh table; AEMO CT-ratio max; OpenOA `range_flag`.
@@ -217,6 +231,8 @@ Profiles are versioned and stored; findings link to the profile they used.
 - **Dim:** validity. **Sev:** high.
 - **Algorithm:** for kinds/units flagged non-negative (flow, level, concentration, energy
   import, irradiance with −4 W/m² tolerance), value < −`tolerance` → finding.
+  **Shut-in masking (spec 073):** negative values of a `well` group's signal inside a
+  shut-in window are left out (they break a run); `shut_in_fraction` reports the masked share.
 - **Params:** `tolerance` = resolution (irradiance: 4 W/m² per BSRN).
 - **Sources:** MHHS §2.25; Oracle Negative Consumption Check; BSRN min limits.
 
@@ -712,11 +728,11 @@ irradiance a W/m² series measures.
   `estimated`, times the grid; bins whose power is `uncertain` or `bad` are not usable on the
   grid, are not judged and count for no metric); with `iec_filter` on also `filtered_share`
   (excluded grid points over all grid points of the day).
-- **Not built:** the statistics rule (10-minute minimum above the mean, standard deviation
-  below 0): it needs a signal's minimum and standard-deviation channels as series with a
-  known relation to the mean, which comes with the asset model (ADR-0023). The IEC filter is
+- **Statistics rule:** built as check 38 (`tby.statistics_channels`, spec 071) on a
+  `statistics` group of the mean and its min, max and std channels (ADR-0028). The IEC filter is
   off by default and does not mark samples (the flag stays the sample's quality, ADR-0023);
-  a manufacturer's curve is not used, and event-log correlation is a follow-up of S15-2.
+  a manufacturer's curve is not used, and event-log correlation is check 39
+  (`energy.wind.event_log`, spec 072).
 - **Limits:** `k` 2, the first default, gave 183 `off_curve` findings in a year of one
   Kelmarsh turbine, most of them above the curve at 2 to 5 m/s, where a bin holds idling and
   producing points and its deviation is at the floor; `k` 3 gives 59. A turbine that stands
@@ -841,8 +857,8 @@ irradiance a W/m² series measures.
 - **Evidence:** `rule` (`below_min`, `above_max`), `samples`, `worst_value`, `worst_limit`,
   `worst_ts`.
 - **Metrics:** per UTC day `limit_violations` and `max_wind_speed` (largest usable sample).
-- **Not built:** the statistics rule (minimum above mean, standard deviation below 0) needs a
-  signal's channels (ADR-0023).
+- **Statistics rule:** built as check 38 (`tby.statistics_channels`, spec 071) on a
+  `statistics` group (ADR-0028).
 - **Sources:** IEC 61400-12-1 clause 8.4 data rejection; research 02 §5 (wind).
 
 ### 34. `energy.wind.icing` — Icing signature: no power or a derated curve in the cold
@@ -873,7 +889,8 @@ irradiance a W/m² series measures.
   `derate`.
 - **Metrics:** per UTC day on the power series `icing_minutes` and `derated_minutes`.
 - **Not built:** the IEC 61400-12-1 filter presets (check 30's `iec_filter`, spec 069, does
-  not filter this check's bins), event-log correlation and the statistics rule (ADR-0023).
+  not filter this check's bins), event-log correlation and the statistics rule, which are
+  check 39 (`energy.wind.event_log`, spec 072) and check 38 (spec 071, ADR-0028).
 - **Limits:** without a temperature series a turbine is not judged for icing; a cold stoppage
   is also reported by check 30 (`stopped`) beside this one; a derated curve in mild air (ice
   that formed overnight and stayed) is check 30's `off_curve`.
@@ -972,6 +989,78 @@ irradiance a W/m² series measures.
 - **Sources:** IEC 61724-1 performance ratio; research 02 §2 (performance ratio against the
   reference).
 
+### 39. `energy.wind.event_log` — Turbine stoppages matched against the controller's event log
+- **Dim:** plausibility. **Sev:** low. **Needs:** series group (turbine): one `power` series
+  (a unit of power), one `wind_speed` series (m/s) and an `event_log` member with data (a
+  series of event codes at their own timestamps; no unit — a unit skips the group naming the
+  member and its unit, a missing or empty log skips with "no event log in the group");
+  optionally a `temperature` series (°C).
+- **Algorithm:** on the aligned grid of power and wind speed, the turbine's own curve gives
+  every wind-speed bin (`bin_width` 0.5 m/s) with at least `min_bin` points a centre (the
+  median power of its points). A point is a **stop point** when its power is usable and at or
+  below `zero_power` × rated power, its wind speed is inside `[cut_in, cut_out]` and its
+  bin's centre is above `zero_power` × rated power (a bin whose centre gives no power expects
+  none there). A point whose power sample is `estimated` counts as flagged (ADR-0023): it is
+  on the grid, gives no finding, ends a run and is in no episode's minutes; a power sample of
+  `uncertain` or `bad` quality is not usable and not on the grid. Consecutive unflagged stop
+  points of at least `min_duration` give an episode, its window `[first point, last point +
+  grid)`. The **event log** is read as it is (never aligned or averaged): its usable samples
+  with an integer code are the events. The log explains an episode when an event with a code
+  in `codes` (any code when `codes` is empty) lies within `[start − match_before, end +
+  match_after]`, both ends inclusive. An explained episode gives no finding. An episode the
+  log does not explain gives one finding on the power series: `unlogged_icing` when the group
+  has a `temperature` series with data and the mean of its usable samples inside the
+  episode's window is at or below `temp_max` (default 0 °C), else `unlogged_stop`.
+- **Params:** `temp_max` 0, `zero_power` 0.01, `bin_width` 0.5, `min_bin` 20, `min_duration`
+  `30m`, `match_before` `15m`, `match_after` `15m`, `codes` `[]`, `severity` low; group
+  params `rated_power`, `cut_in` (3), `cut_out` (25) as check 30.
+- **Evidence:** the group's base keys, `rule` (`unlogged_stop`, `unlogged_icing`), `samples`,
+  `from`, `to`, `rated_power`, `cut_in`, `cut_out`, `wind_speed_mean`, `match_before`,
+  `match_after`, `codes`, `nearby_codes` (the distinct codes of the log's usable events
+  inside the match window, sorted; empty when none); for `unlogged_icing` also
+  `temperature_mean` and `temp_max`.
+- **Metrics:** per UTC day on the power series `logged_minutes` (stop points of episodes the
+  log explains, times the grid) and `unlogged_minutes` (stop points of episodes it does not).
+- **Not built:** matching a `status` series instead of a log (the role `status` stays the
+  IEC filter's, spec 069), a text message per code, and check 34's `icing_derate` episodes
+  or check 30's `off_curve` points (S15-2 is closed with the stoppage correlation).
+- **Limits:** a cold stop is still check 34's `icing_stop` as well (this check asks only
+  whether the log has an entry); a stoppage whose wind-speed bin the turbine mostly stood
+  still in has a centre of no power and is not judged (as check 30); `match_before` and
+  `match_after` are the whole allowance — an event a moment further out is no near miss.
+- **Sources:** turbine controller event and alarm logs (SCADA); IEC 61400-12-1 §8.1
+  (non-operational data and filtering).
+
+---
+
+### 38. `tby.statistics_channels` — Implausible statistics: min above mean, max below mean, negative std
+- **Dim:** plausibility. **Sev:** medium. **Needs:** series group (`statistics`): one `mean`
+  series and at least one of `min`, `max` and `std`, all in the mean's unit (trimmed,
+  compared without regard to case); a channel without data is optional and its rule does
+  not run.
+- **Algorithm:** the mean and the channels are aligned on the common grid (the coarsest
+  expected interval, spec 008). In a bin where the mean and a channel have a usable finite
+  value, with `a = tolerance × |mean|`: `min_above_mean` when `min − mean > a`,
+  `max_below_mean` when `mean − max > a`, `negative_std` when `std < −a`. Flagged bins of
+  one rule that follow each other on the grid for at least `min_duration` are one finding
+  on the channel's series, with the bin whose excess is largest as its worst; a passing or
+  empty bin ends a run.
+- **Params:** `tolerance` 0.001 (a share of |mean|), `min_duration` `""` (one bin),
+  `severity` medium.
+- **Evidence:** the group's base keys, `rule` (`min_above_mean`, `max_below_mean`,
+  `negative_std`), `channel` (`min`, `max`, `std`), `samples`, `worst_value`, `worst_mean`,
+  `tolerance`, `worst_ts`, `from`, `to`.
+- **Metrics:** per UTC day on the channel's series `implausible_samples` (bins of the day
+  that violate its rule).
+- **Limits:** the values are the grid's bin means: a channel on the mean's interval keeps
+  its own values, a channel sampled finer than the mean is averaged into the bin and a min
+  or max channel is smoothed by that; a member in another unit skips the group; the
+  tolerance guards against rounding in stored aggregates and is a relative share of the
+  mean, so a mean of 0 allows no deviation.
+- **Sources:** IEC 61400-12-1 clause 8.4 statistics consistency; research 02 §5 (wind);
+  ADR-0028.
+
+---
 ---
 
 ## Suggested repair per check
@@ -993,7 +1082,8 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 | 20 changepoint, 32 pv.capacity_shift | no repair; triage decides "accept and re-baseline" or "mask segment" |
 | 24 balance_residual, 25 register_reconciliation | `reconcile.balance` (data reconciliation distributing the residual by measurement uncertainty), `replace.with_register_apportionment` |
 | 29 pv.clipping, 30 wind.power_curve_outlier | `mask.window` tagged as curtailment/clipping (excluded from performance KPIs, not treated as missing) |
-| 35 pv.reference_ratio, 36 pv.performance_ratio, 37 pv.performance_trend | no repair; triage decides (clean the sensor, recalibrate or accept) |
+| 35 pv.reference_ratio, 36 pv.performance_ratio, 37 pv.performance_trend, 39 wind.event_log | no repair; triage decides (clean the sensor, recalibrate or accept) |
+| 38 statistics_channels | no repair; the statistics themselves are unusable, triage decides (mask the interval or fix the aggregation at the source) |
 
 Implemented in `core::repair` so far: `mask`, `clamp`, `dedupe`, `impute.linear`,
 `impute.like_day` (spec 034), `impute.seasonal` and `impute.kalman` (spec 061),

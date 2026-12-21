@@ -752,7 +752,7 @@ mod tests {
         f.values[NOON..NOON + 6].fill(3000.0);
         let start = T0 + (NOON as i64 + 3) * STEP;
         let window = Window::new(start, start + 2 * NS_PER_HOUR);
-        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end, window, profile: None, shut_in: None };
         let out = IrradianceLimits::default().run(&f, &ctx).unwrap();
         assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
         assert_eq!(out.findings[0].window.duration(), NS_PER_HOUR);

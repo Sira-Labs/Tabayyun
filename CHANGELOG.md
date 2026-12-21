@@ -7,6 +7,37 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **A well's shut-in state masks flatline, negative and range findings (spec 073):** a new
+  group kind `well` names a well's measured `signal` series and the `state` series that says
+  whether it is shut in (exactly one state, at least one signal; migration 0037). A usable
+  state sample at or below the group's `state_max` (default 0; 0.5 also counts a half-open
+  valve) masks the signals from its timestamp to the next usable state sample, at most `hold`
+  (default 5m); a longer gap is unknown, not closed, and quality bad or uncertain does not
+  speak. `tby.flatline`, `tby.non_negative` and `tby.physical_range` skip masked samples, a
+  masked sample breaks a run (a stuck run that starts before the shut-in is reported for its
+  open part) and each reports a `shut_in_fraction` metric; the frozen-frame rule counts only
+  unmasked samples. No new check id (the catalogue stays at 41 ids). Bad `state_max` or
+  `hold` are refused naming the group before any check runs; a run that does not include the
+  state series has no mask.
+- **Turbine stoppages matched against the event log (spec 072):** a `turbine` group takes
+  the optional member `event_log` (a sparse series of integer event codes at their own
+  timestamps; no unit; at most one; API role `event_log`, migration 0036) and check 39
+  `energy.wind.event_log` matches every stoppage episode (power at or below 1 % of rated
+  with wind inside `[cut_in, cut_out]` and its wind-speed bin's centre above zero, at least
+  `min_duration`) against it. An event with a code in `codes` (any code when empty) within
+  `[start − match_before, end + match_after]` explains the episode (no finding,
+  `logged_minutes`); an episode the log does not explain is one `unlogged_stop` finding on
+  the power series — `unlogged_icing` when the group's temperature member's mean in the
+  window is at or below `temp_max` — with `nearby_codes` in the evidence and
+  `unlogged_minutes` per day. The catalogue has 41 ids (28 series, 13 group).
+- **A signal's statistics against its mean (spec 071):** a new group kind `statistics` names
+  a signal's mean and the minimum, maximum and standard deviation channels its source
+  records beside it (`mean` and at least one of `min`, `max`, `std`, at most one each, in
+  the mean's unit; migration 0035), with the channels optional. Check 38
+  `tby.statistics_channels` aligns them on the common grid and reports `min_above_mean`,
+  `max_below_mean` and `negative_std` as episodes on the channel's series (`tolerance`
+  0.1 % of the mean, `min_duration` one bin), with an `implausible_samples` metric per UTC
+  day. The statistics rule that checks 30, 33 and 34 named as not built (migration 0035).
 - **Declining performance ratio over the window (spec 070):** check 37
   `energy.pv.performance_trend` runs on a `reference` group with a `power` member (the
   judged solar days of check 36, shared in `performance_ratio::judged_days`). With at least

@@ -397,9 +397,10 @@ async def test_dataset_run_with_a_turbine_group(client):
         s["missing"] for s in run["stats"]["skipped_checks"] if s["check_id"].startswith("energy.wind.")
     ]
     # The power-curve check names the unit; the icing check (spec 065) has no temperature,
-    # and the wind-speed limits (spec 065) are skipped on the power series and on the wind
-    # series whose unit the patch just changed.
+    # the event-log check (spec 072) has no event log, and the wind-speed limits (spec 065)
+    # are skipped on the power series and on the wind series whose unit the patch just changed.
     assert sorted(reasons) == [
+        "no event log in the group",
         "no temperature series in the group",
         "not a wind-speed series",
         "not a wind-speed series",

@@ -53,7 +53,17 @@ SERIES_KINDS = ("measurement", "counter", "setpoint", "status")
 RUN_TRIGGERS = ("upload", "suite", "manual")
 RUN_STATUSES = ("queued", "running", "succeeded", "failed")
 FINDING_STATUSES = ("open", "acked", "muted", "resolved")
-GROUP_KINDS = ("related", "redundant", "balance", "metering", "irradiance", "turbine", "reference")
+GROUP_KINDS = (
+    "related",
+    "redundant",
+    "balance",
+    "metering",
+    "irradiance",
+    "turbine",
+    "reference",
+    "statistics",
+    "well",
+)
 BASELINE_TRIGGERS = ("schedule", "manual")
 FINDING_FEEDBACK = ("false_positive",)
 MEMBER_ROLES = (
@@ -72,8 +82,15 @@ MEMBER_ROLES = (
     "air_pressure",
     "wind_direction",
     "status",
+    "event_log",
     "plant",
     "reference",
+    "mean",
+    "min",
+    "max",
+    "std",
+    "signal",
+    "state",
 )
 ORG_ROLES = ("owner", "admin", "member")
 WORKSPACE_ROLES = ("admin", "editor", "viewer")
@@ -975,7 +992,9 @@ class DatasetSeries(OrgMixin, Base):
 class SeriesGroup(TenantMixin, Base):
     """Series that belong together and how (spec 008): related, redundant, a balance, the
     series of one meter (`metering`, spec 042), the irradiance components of one site
-    (`irradiance`, spec 043) or the power and wind speed of one turbine (`turbine`, spec 044)."""
+    (`irradiance`, spec 043) or the power and wind speed of one turbine (`turbine`, spec 044).
+    A `reference` group pairs a plant's sensor with a reference (spec 067); a `statistics`
+    group holds a signal's mean and its min, max and std channels (spec 071)."""
 
     __tablename__ = "series_groups"
     __table_args__ = (
