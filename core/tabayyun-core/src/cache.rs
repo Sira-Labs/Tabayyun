@@ -824,9 +824,48 @@ mod tests {
         cache.write("raw", "src", &hourly("series-b", jan15(), 6, 0.0)).unwrap();
         let b = cache.read("raw", "src", &["series-b"], s, e).unwrap();
         assert_eq!(b[0].quality_code, None);
-        // An object of an older schema (no quality_code column) decodes as no codes.
+        // An object of the current schema whose codes are all null also reads as no codes.
         let old = encode(&hourly("series-c", jan15(), 3, 0.0)).unwrap();
         assert_eq!(decode("series-c", &old).unwrap().quality_code, None);
+    }
+
+    /// An object written before spec 076 has no `quality_code` column at all: `decode_part`
+    /// reads it as no codes rather than failing (spec 076).
+    #[test]
+    fn legacy_object_without_quality_code_column_decodes_as_no_codes() {
+        let ts = DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()));
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("series_id", DataType::Utf8, false),
+            Field::new("ts", ts.clone(), false),
+            Field::new("value", DataType::Float64, false),
+            Field::new("quality", DataType::UInt8, false),
+            Field::new("ingest_ts", ts, true),
+        ]));
+        let n = 3usize;
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(StringArray::from(vec!["series-c"; n])),
+                Arc::new(
+                    TimestampNanosecondArray::from(vec![jan15(), jan15() + HOUR, jan15() + 2 * HOUR])
+                        .with_timezone("UTC"),
+                ),
+                Arc::new(Float64Array::from(vec![0.0, 1.0, 2.0])),
+                Arc::new(UInt8Array::from(vec![0u8; n])),
+                Arc::new(TimestampNanosecondArray::from(vec![None::<i64>; n]).with_timezone("UTC")),
+            ],
+        )
+        .unwrap();
+        let mut buf = Vec::new();
+        let mut writer = ArrowWriter::try_new(&mut buf, schema, None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let legacy = Bytes::from(buf);
+        let reader_schema =
+            ParquetRecordBatchReaderBuilder::try_new(legacy.clone()).unwrap().schema().clone();
+        assert!(reader_schema.fields().iter().all(|f| f.name() != "quality_code"));
+        let frame = decode("series-c", &[legacy]).unwrap();
+        assert_eq!((frame.len(), frame.quality_code), (n, None));
     }
 
     /// An id asked for twice comes back twice, in request order, with the same rows.

@@ -104,8 +104,16 @@ impl QualityFlags {
         let n = f.len();
         let flags: Vec<Option<(&'static str, &'static str)>> =
             codes.iter().map(|c| opc_status_flag(*c).map(|s| (s.kind, s.label))).collect();
+        let kind_index = |kind: &str| match kind {
+            "manual_override" => 0,
+            "clamped_at_limit" => 1,
+            _ => 2,
+        };
+        // One pass: the runs in time order and, per kind, the number of runs and samples of
+        // the whole window (capped runs still count in the evidence of the emitted ones).
+        let mut runs: Vec<(usize, usize, &'static str, &'static str)> = Vec::new();
+        let mut totals = [(0usize, 0usize); 3];
         let mut i = 0usize;
-        let mut emitted = 0usize;
         while i < n {
             let Some((kind, label)) = flags[i] else {
                 i += 1;
@@ -115,14 +123,13 @@ impl QualityFlags {
             while i < n && flags[i].is_some_and(|(k, _)| k == kind) {
                 i += 1;
             }
-            let end = i;
-            let kind_runs = runs_where(n, |k| flags[k].is_some_and(|(kd, _)| kd == kind));
-            let runs = kind_runs.len();
-            let in_kind: usize = kind_runs.iter().map(|(s, e)| e - s).sum();
-            if emitted >= self.max_run_findings {
-                continue;
-            }
-            emitted += 1;
+            runs.push((start, i, kind, label));
+            let t = &mut totals[kind_index(kind)];
+            t.0 += 1;
+            t.1 += i - start;
+        }
+        for (start, end, kind, label) in runs.into_iter().take(self.max_run_findings) {
+            let (runs, in_kind) = totals[kind_index(kind)];
             let run = end - start;
             let code = codes[start];
             let why = match kind {

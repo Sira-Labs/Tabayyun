@@ -4,9 +4,9 @@ use crate::error::{Error, Result};
 use crate::quality::Quality;
 use crate::time::snap_to_nice;
 use arrow::array::{
-    Array, ArrayRef, Float32Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray,
-    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray,
-    UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+    Array, ArrayRef, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array, Int8Array, RecordBatch,
+    StringArray, TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+    TimestampSecondArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
 };
 use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use serde::{Deserialize, Serialize};
@@ -474,6 +474,8 @@ fn quality_codes_from_column(col: &ArrayRef) -> Result<Vec<u32>> {
         DataType::UInt64 => conv!(UInt64Array),
         DataType::Int64 => conv!(Int64Array),
         DataType::Int32 => conv!(Int32Array),
+        DataType::Int16 => conv!(Int16Array),
+        DataType::Int8 => conv!(Int8Array),
         DataType::UInt16 => conv!(UInt16Array),
         DataType::UInt8 => conv!(UInt8Array),
         other => Err(Error::InvalidFrame(format!("unsupported quality_code type {other}"))),
@@ -635,6 +637,37 @@ mod tests {
             .unwrap()
             .with_quality_code(vec![])
             .is_err());
+        // Signed columns of any width are accepted (Int16 here; an empty Int8 column too).
+        let int16 = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("ts", DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into())), false),
+                Field::new("value", DataType::Float64, true),
+                Field::new("quality_code", DataType::Int16, false),
+            ])),
+            vec![
+                Arc::new(TimestampNanosecondArray::from(vec![1i64]).with_timezone("UTC")),
+                Arc::new(Float64Array::from(vec![Some(1.0)])),
+                Arc::new(Int16Array::from(vec![512i16])),
+            ],
+        )
+        .unwrap();
+        let g = SeriesFrame::from_record_batch(SeriesMeta::new("t"), &int16, "ts", "value", None).unwrap();
+        assert_eq!(g.quality_code, Some(vec![512]));
+        let int8 = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("ts", DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into())), false),
+                Field::new("value", DataType::Float64, true),
+                Field::new("quality_code", DataType::Int8, false),
+            ])),
+            vec![
+                Arc::new(TimestampNanosecondArray::from(vec![1i64]).with_timezone("UTC")),
+                Arc::new(Float64Array::from(vec![Some(1.0)])),
+                Arc::new(Int8Array::from(vec![0i8])),
+            ],
+        )
+        .unwrap();
+        let g = SeriesFrame::from_record_batch(SeriesMeta::new("t"), &int8, "ts", "value", None).unwrap();
+        assert_eq!(g.quality_code, None);
     }
 
     #[test]

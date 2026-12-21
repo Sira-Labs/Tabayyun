@@ -146,7 +146,10 @@ Unit (Rust, `tabayyun-core`):
   codes; a batch without the column gives `None`; `normalized` reorders codes with the rows and
   treats a different code as a conflict, not an exact duplicate.
 - `cache::tests::quality_code_round_trip`: write and read a frame with codes; a frame without
-  codes reads back `None`; a part encoded without the column decodes as no codes.
+  codes reads back `None`; all-null codes read as no codes.
+- `cache::tests::legacy_object_without_quality_code_column_decodes_as_no_codes`: a Parquet
+  object whose schema has no `quality_code` column (as written before this spec) decodes as no
+  codes.
 - `checks::quality_flags::tests::sub_findings_for_override_clamped_and_uncertain`: a frame with
   runs of each kind (below the share thresholds) yields one sub-finding per run with its kind,
   label, status code and counts.

@@ -1197,8 +1197,9 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       (`uncertain`, label the OPC UA name), severity medium, independent of the share
       limits, with `sub`, `label`, `status_code`, `run_samples`, `runs` and `share` in
       evidence; frames without codes give exactly the findings they gave before. Tests: core
-      `opc_status_flags`, `quality_code_round_trip` (frame and cache), four `quality_flags`
-      sub-finding cases; api `test_a_day_with_quality` (raw codes) and
+      `opc_status_flags`, `quality_code_round_trip` (frame and cache), the legacy object
+      without the column, four `quality_flags` sub-finding cases; api
+      `test_a_day_with_quality` (raw codes) and
       `test_overridden_node_yields_quality_flags_sub_findings` (connector → core), the db
       `test_opc_ua_source` run. Open: sub-code tables for other sources, codes through
       corrected layers.
