@@ -528,6 +528,9 @@ fn reason(id: &str) -> &'static str {
         "energy.wind.speed_limits" => "needs a wind-speed series (m/s); follow-up in TASKS.md",
         "energy.wind.icing" => "needs a turbine group with a temperature series; follow-up in TASKS.md",
         "energy.wind.event_log" => "needs a turbine group with an event log; follow-up in TASKS.md",
+        "tby.statistics_channels" => {
+            "needs a statistics group (a mean with a min, max or std channel); follow-up in TASKS.md"
+        }
         _ if Registry::cross_builtin_ids().contains(&id) => {
             "needs a series group (two or more series); group scenarios are a follow-up in TASKS.md"
         }

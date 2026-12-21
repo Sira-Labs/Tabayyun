@@ -1046,26 +1046,46 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       since the first judged day gives the fitted drop (`−slope × span`); `drop ≥ max_drop`
       (0.05) is one `declining_pr` finding on the power series with `days`, `slope_per_day`,
       `drop`, `first_pr`, `last_pr`, `limit`, `from`, `to`. No metric (the daily PR is check
-      36's `pr`); no schema change, no new group kind. Catalogue 39 ids (28 series, 11 group).
-      Tests: `checks::performance_trend::tests`, `performance_trend_survives_extreme_timestamps`,
-      bindings `test_spec_070_performance_trend_runs`, api counts and across list. Open: the
-      rest of S15-2 (spec 069 in review, event-log correlation, min/max/std).
+      36's `pr`); no schema change, no new group kind. Catalogue 39 ids (28 series, 11 group)
+      when it merged; 40 with spec 071. Tests: `checks::performance_trend::tests`,
+      `performance_trend_survives_extreme_timestamps`, bindings `test_spec_070_performance_trend_runs`,
+      api counts and across list. Open: the rest of S15-2 (event-log correlation, min/max/std
+      built in spec 071).
+- [x] **Spec 071, the statistics rule of the wind pack** (S15-2, fourth part):
+      `docs/specs/071-wind-statistics-channels.md`, ADR-0028. A new group kind `statistics`
+      names a signal's `mean` and at least one of `min`, `max` and `std` (at most one each,
+      optional; migration 0035) and check 38 `tby.statistics_channels` (plausibility,
+      medium) compares each channel with the mean on the aligned grid: `min_above_mean`
+      (min > mean + tolerance × |mean|), `max_below_mean` (max < mean − tolerance × |mean|)
+      and `negative_std` (std < −tolerance × |mean|), episodes of `min_duration` (default
+      one bin), one finding on the channel's series per episode with `rule`, `channel`,
+      `samples`, `worst_value`, `worst_mean`, `tolerance`, `worst_ts`, `from`, `to`, and
+      `implausible_samples` per UTC day. Members must share the mean's unit or the group is
+      skipped with the member and its unit. The statistics rule that checks 30, 33 and 34
+      named as not built (ADR-0023); 40 ids (28 series, 12 group) in the registry, the
+      bindings and the catalogue (spec 070's check 37 next to check 38). Tests: 7 core cases in `checks::statistics_channels`,
+      `registry::tests::statistics_groups_run_only_the_statistics_channels_check`,
+      `tests/extreme_timestamps.rs`, bindings `test_spec_071_statistics_channels_runs`,
+      API `test_groups_api` (a statistics group and its bad roles), `test_migrations`
+      (0035), `test_suites_api` (bad params), `test_plugins_runs`/`test_rescoring`.
+      Open: a repair (the statistics are unusable, not which channel is right); a channel
+      finer than the mean is averaged into the grid's bin.
 - [x] **Spec 072, the turbine's event log against its stoppages** (rest of S15-2):
-      `docs/specs/072-event-log-correlation.md`. A `turbine` group takes the optional member
-      `event_log` (migration 0035; a sparse series of integer event codes at their own
-      timestamps, no unit, never aligned) and check 39 `energy.wind.event_log` matches every
-      stoppage episode (power at or below `zero_power` × rated with wind inside
+      `docs/specs/072-event-log-correlation.md`, ADR-0029. A `turbine` group takes the
+      optional member `event_log` (migration 0036; a sparse series of integer event codes at
+      their own timestamps, no unit, never aligned) and check 39 `energy.wind.event_log`
+      matches every stoppage episode (power at or below `zero_power` × rated with wind inside
       `[cut_in, cut_out]` and its wind-speed bin's centre above zero, at least
       `min_duration`) against it: an event with a code in `codes` (any code when empty)
       within `[start − match_before, end + match_after]` explains the episode (no finding,
       `logged_minutes`); an unexplained episode is `unlogged_stop` (`unlogged_icing` when the
       group's temperature member's mean in the window is at or below `temp_max`) with
-      `nearby_codes` in the evidence and `unlogged_minutes` per day. Catalogue 40 ids (28
-      series, 12 group). Tests: `checks::event_log::tests` (9), `cross.rs` role rules,
+      `nearby_codes` in the evidence and `unlogged_minutes` per day. Catalogue 41 ids (28
+      series, 13 group). Tests: `checks::event_log::tests` (9), `cross.rs` role rules,
       `registry.rs` counts, bindings catalogue and event-log run, api groups and migration
-      0035 (`test_0035_takes_the_turbine_event_log_role`), counts in the api tests. Open:
-      min/max/std (spec 071 in review); the event log does not read a `status` series and
-      does not match check 34's derate or check 30's off-curve points.
+      0036 (`test_0036_takes_the_turbine_event_log_role`), counts in the api tests. Open: the
+      event log does not read a `status` series and does not match check 34's derate or
+      check 30's off-curve points.
 - [ ] Seed scenarios in `deploy/examples/seed.py` for `energy.pv.clearsky` and
       `energy.pv.capacity_shift`.
 - [x] **Spec 065, wind-speed limits and the turbine icing signature** (S15-2, first part):
@@ -1142,8 +1162,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         check 30 (rest of S15-2); the filter does not change check 34's bins.
 - [x] **Event-log correlation** (rest of S15-2): spec 072 — the role `event_log` on a
       `turbine` group and check 39 `energy.wind.event_log` (see its entry above).
-- [ ] **Implausible min/max/std** (rest of S15-2): the statistics rule of check 30 needs a
-      signal's minimum, maximum and standard deviation as series of their own (ADR-0023).
+- [x] **Implausible min/max/std** (rest of S15-2): spec 071 — the `statistics` group kind
+      and check 38 `tby.statistics_channels` (see its entry above).
 
 ## Later sprints
 

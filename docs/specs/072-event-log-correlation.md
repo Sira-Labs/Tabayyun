@@ -5,7 +5,7 @@ Sprint 15, story S15-2 (last part: event-log correlation, after spec 065, spec 0
 signature), spec 069 (optional roles of a turbine group) and ADR-0023; records its design
 decisions in ADR-0029. Packages:
 `core/tabayyun-core` (`checks/event_log.rs`, `cross.rs`, `registry.rs`), `core/tabayyun-cli`,
-`core/tabayyun-py`, `api/` (role `event_log`, migration 0035), `docs/`.
+`core/tabayyun-py`, `api/` (role `event_log`, migration 0036), `docs/`.
 
 ## Goal
 
@@ -38,7 +38,7 @@ member and its unit.
 
 `turbine` groups keep exactly one `power` and one `wind_speed`; `temperature`, `air_pressure`,
 `wind_direction`, `status` and `event_log` are optional and ignored by the checks that do
-not read them. The API accepts the role (migration 0035 replaces the role check constraint,
+not read them. The API accepts the role (migration 0036 replaces the role check constraint,
 keeping every role of 0033 and 0034, and refuses to downgrade while a member has it).
 
 ### `energy.wind.event_log` (check 39; cross check, kind `turbine`; plausibility, low)
@@ -104,8 +104,8 @@ none), and for `unlogged_icing` `temperature_mean` and `temp_max`.
 Metrics per UTC day on the power series: `logged_minutes` (stop points of episodes the log
 explains, times the grid) and `unlogged_minutes` (stop points of episodes it does not).
 
-Registration: the id is in `cross_builtin_ids` after `energy.pv.performance_trend`, in
-`build_cross`, `validate` and `defaults`; the core catalogue has 40 ids (28 series, 12
+Registration: the id is in `cross_builtin_ids` after `tby.statistics_channels`, in
+`build_cross`, `validate` and `defaults`; the core catalogue has 41 ids (28 series, 13
 group).
 
 ## Behaviour
@@ -150,9 +150,9 @@ group).
   and a `match_before` shorter than the gap each change the finding as stated; a `codes`
   that is not a list of integers is refused naming the group.
 - [x] The API accepts a turbine group with an `event_log` member, refuses a second one, and
-  migration 0035 lets the role through and refuses to downgrade while one exists.
+  migration 0036 lets the role through and refuses to downgrade while one exists.
 - [x] `cargo test -p tabayyun-core`, the Python bindings' catalogue test and the API's
-  catalogue and group tests pass with 40 ids (28 series, 12 group); `cargo fmt --check`,
+  catalogue and group tests pass with 41 ids (28 series, 13 group); `cargo fmt --check`,
   `cargo clippy --all-targets -D warnings`, `uv run ruff`, `uv run mypy` clean.
 
 ## Test cases
@@ -170,14 +170,14 @@ Unit (`core/tabayyun-core`, `checks::event_log::tests`): the week-long turbine b
 `event_log` and its optionality; `registry.rs`: the catalogue count and the turbine-kind
 checks.
 
-Bindings (`core/tabayyun-py/tests/test_bindings.py`): the catalogue count 40 (28 series, 12
+Bindings (`core/tabayyun-py/tests/test_bindings.py`): the catalogue count 41 (28 series, 13
 group), the defaults of `energy.wind.event_log`, and an `event_log` member through
 `run_checks_multi`.
 
 Integration (`api/tests/db/test_groups_api.py`, `test_migrations.py`,
 `test_suites_api.py`, `test_plugins_runs.py`, `test_rescoring.py`): a turbine group with an
-`event_log` member stored, read and patched; a second `event_log` refused; 0035 up and down
-to 0034, which refuses while one exists; the catalogue counts 40 (28 + 12) and 41 with a
+`event_log` member stored, read and patched; a second `event_log` refused; 0036 up and down
+to 0035, which refuses while one exists; the catalogue counts 41 (28 + 13) and 42 with a
 plugin.
 
 ## Out of scope

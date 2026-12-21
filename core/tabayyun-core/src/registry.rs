@@ -366,6 +366,7 @@ impl Registry {
             checks::reference_ratio::ID => d::<checks::reference_ratio::ReferenceRatio>(),
             checks::performance_ratio::ID => d::<checks::performance_ratio::PerformanceRatio>(),
             checks::performance_trend::ID => d::<checks::performance_trend::PerformanceTrend>(),
+            checks::statistics_channels::ID => d::<checks::statistics_channels::StatisticsChannels>(),
             checks::event_log::ID => d::<checks::event_log::WindEventLog>(),
             _ => None,
         }
@@ -441,6 +442,7 @@ impl Registry {
             checks::reference_ratio::ID,
             checks::performance_ratio::ID,
             checks::performance_trend::ID,
+            checks::statistics_channels::ID,
             checks::event_log::ID,
         ]
     }
@@ -512,6 +514,10 @@ impl Registry {
             checks::performance_trend::ID => {
                 type T = checks::performance_trend::PerformanceTrend;
                 checked(id, params, |c: &T| c.validate())
+            }
+            checks::statistics_channels::ID => {
+                type T = checks::statistics_channels::StatisticsChannels;
+                checked(id, params, |c: &T| c.validate().map(drop))
             }
             checks::event_log::ID => {
                 type T = checks::event_log::WindEventLog;
@@ -727,8 +733,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 40);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 12));
+        assert_eq!(catalogue.len(), 41);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 13));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);
@@ -1196,6 +1202,80 @@ mod tests {
             (icing_check.dimension(), icing_check.default_severity()),
             (Dimension::Plausibility, Severity::Medium)
         );
+    }
+
+    #[test]
+    fn statistics_groups_run_only_the_statistics_channels_check() {
+        // Ten-minute wind speed with its minimum channel; on the second day the minimum is
+        // above the mean for half an hour.
+        let t0 = 1_704_067_200_000_000_000 / HOUR * HOUR;
+        let step = HOUR / 6;
+        let ts: Vec<i64> = (0..4 * 144).map(|i| t0 + i * step).collect();
+        let mean: Vec<f64> =
+            ts.iter().enumerate().map(|(i, _)| 7.0 + 2.0 * (i as f64 / 23.0).sin()).collect();
+        let mut min: Vec<f64> = mean.iter().map(|m| m - 0.5).collect();
+        for k in 300..303 {
+            min[k] = mean[k] + 0.5;
+        }
+        let series = |id: &str, values: Vec<f64>| {
+            let mut meta = SeriesMeta::new(id);
+            meta.unit = Some("m/s".into());
+            SeriesFrame::with_default_quality(meta, ts.clone(), values).unwrap()
+        };
+        let frames = vec![series("ws", mean), series("ws-min", min), series("other", vec![1.0; ts.len()])];
+        let ctx = CheckContext::from_frame(&frames[0]);
+        let stats_group = SeriesGroup {
+            id: "stats".into(),
+            name: "Statistics".into(),
+            kind: GroupKind::Statistics,
+            members: vec![
+                GroupMember { series_id: "ws".into(), role: MemberRole::Mean },
+                GroupMember { series_id: "ws-min".into(), role: MemberRole::Min },
+            ],
+            params: serde_json::Value::Null,
+        };
+        let related = SeriesGroup {
+            id: "twins".into(),
+            name: "Twins".into(),
+            kind: GroupKind::Related,
+            members: vec![
+                GroupMember { series_id: "ws".into(), role: MemberRole::Member },
+                GroupMember { series_id: "other".into(), role: MemberRole::Member },
+            ],
+            params: serde_json::Value::Null,
+        };
+        let groups = vec![stats_group.clone(), related];
+        let only = |ids: &[&str]| -> Vec<CheckConfig> {
+            Registry::default_multi_configs().into_iter().filter(|c| ids.contains(&c.id.as_str())).collect()
+        };
+        let stats = checks::statistics_channels::ID;
+        // The check runs on the statistics group only, and files the finding on the min series.
+        let out = Registry::run_multi(&only(&[stats]), &frames, &none(), &groups, &ctx).unwrap();
+        let found: Vec<(&str, &serde_json::Value, &serde_json::Value)> = out
+            .per_series
+            .iter()
+            .flat_map(|(id, o)| {
+                o.findings.iter().map(move |f| (id.as_str(), &f.evidence["group_id"], &f.evidence["rule"]))
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![("ws-min", &serde_json::json!("stats"), &serde_json::json!("min_above_mean"))]
+        );
+        for id in Registry::cross_builtin_ids() {
+            let check = Registry::build_cross(id, &serde_json::Value::Null).unwrap();
+            assert_eq!(check.kinds().contains(&GroupKind::Statistics), *id == stats, "{id}");
+        }
+        let check = Registry::build_cross(stats, &serde_json::Value::Null).unwrap();
+        assert_eq!(check.kinds(), &[GroupKind::Statistics]);
+        assert_eq!(
+            Registry::defaults(stats).unwrap(),
+            serde_json::json!({"tolerance": 0.001, "min_duration": "", "severity": "medium"})
+        );
+        // The mean is required: a statistics group without its frame is skipped and reported.
+        let out = Registry::run_multi(&only(&[stats]), &frames[1..], &none(), &groups[..1], &ctx).unwrap();
+        assert_eq!(out.groups_skipped.len(), 1);
+        assert_eq!(out.groups_skipped[0].missing, vec!["ws".to_string()]);
     }
 
     #[test]

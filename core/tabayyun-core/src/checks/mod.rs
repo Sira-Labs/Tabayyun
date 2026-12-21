@@ -38,6 +38,7 @@ pub mod scale_shift;
 pub mod seasonality_break;
 pub mod spikes;
 pub mod staleness;
+pub mod statistics_channels;
 pub mod time_shift;
 pub mod timestamp_integrity;
 pub mod usage_plausibility;

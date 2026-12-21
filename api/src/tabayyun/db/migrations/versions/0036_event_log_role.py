@@ -3,18 +3,18 @@
 `series_group_members.role` takes `event_log`: the optional member of a `turbine` group
 that holds the turbine controller's event log, the sparse series of event codes check 39
 (`energy.wind.event_log`) matches stoppages against (at most one, checked by the service
-and the core). Only the role check constraint is replaced; the kinds are those of 0027,
-and every role of 0033 (`plant`, `reference`) and 0034 (`air_pressure`, `wind_direction`,
-`status`) stays in the check.
+and the core). Only the role check constraint is replaced; the kinds are those of 0027 and
+0035, and every role of 0033 (`plant`, `reference`), 0034 (`air_pressure`, `wind_direction`,
+`status`) and 0035 (`mean`, `min`, `max`, `std`) stays in the check.
 
 The downgrade refuses while a member with the new role exists: the old constraint cannot
 hold it, and deleting a user's group is not a migration's call. A downgrade that goes on
 below 0003 drops both tables with every group in them, so there is nothing to hold and
 nothing to refuse: it leaves the check as it is for 0003 to drop.
 
-Revision ID: 0035
-Revises: 0034
-Create Date: 2026-12-21 14:00:00+00:00
+Revision ID: 0036
+Revises: 0035
+Create Date: 2026-12-21 15:00:00+00:00
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import context, op
 
-revision: str = "0035"
-down_revision: str | None = "0034"
+revision: str = "0036"
+down_revision: str | None = "0035"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -48,6 +48,10 @@ OLD_ROLES = (
     "status",
     "plant",
     "reference",
+    "mean",
+    "min",
+    "max",
+    "std",
 )
 NEW_ROLES = ("event_log",)
 
@@ -76,7 +80,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Back to the role check of 0034, unless a member has the new role.
+    """Back to the role check of 0035, unless a member has the new role.
 
     Raises:
         RuntimeError: a member with role `event_log` exists.
@@ -89,7 +93,7 @@ def downgrade() -> None:
         if _tables_go():
             return
         raise RuntimeError(
-            f"cannot downgrade below 0035: {members} member(s) with role `event_log` exist. "
+            f"cannot downgrade below 0036: {members} member(s) with role `event_log` exist. "
             "Remove the event log from the turbine group (PATCH /api/series-groups/{id}) and "
             "run the downgrade again."
         )

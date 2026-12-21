@@ -9,7 +9,7 @@ All notable changes to this project are documented here. The format follows
 ### Added
 - **Turbine stoppages matched against the event log (spec 072):** a `turbine` group takes
   the optional member `event_log` (a sparse series of integer event codes at their own
-  timestamps; no unit; at most one; API role `event_log`, migration 0035) and check 39
+  timestamps; no unit; at most one; API role `event_log`, migration 0036) and check 39
   `energy.wind.event_log` matches every stoppage episode (power at or below 1 % of rated
   with wind inside `[cut_in, cut_out]` and its wind-speed bin's centre above zero, at least
   `min_duration`) against it. An event with a code in `codes` (any code when empty) within
@@ -17,7 +17,15 @@ All notable changes to this project are documented here. The format follows
   `logged_minutes`); an episode the log does not explain is one `unlogged_stop` finding on
   the power series — `unlogged_icing` when the group's temperature member's mean in the
   window is at or below `temp_max` — with `nearby_codes` in the evidence and
-  `unlogged_minutes` per day. The catalogue has 40 ids (28 series, 12 group).
+  `unlogged_minutes` per day. The catalogue has 41 ids (28 series, 13 group).
+- **A signal's statistics against its mean (spec 071):** a new group kind `statistics` names
+  a signal's mean and the minimum, maximum and standard deviation channels its source
+  records beside it (`mean` and at least one of `min`, `max`, `std`, at most one each, in
+  the mean's unit; migration 0035), with the channels optional. Check 38
+  `tby.statistics_channels` aligns them on the common grid and reports `min_above_mean`,
+  `max_below_mean` and `negative_std` as episodes on the channel's series (`tolerance`
+  0.1 % of the mean, `min_duration` one bin), with an `implausible_samples` metric per UTC
+  day. The statistics rule that checks 30, 33 and 34 named as not built (migration 0035).
 - **Declining performance ratio over the window (spec 070):** check 37
   `energy.pv.performance_trend` runs on a `reference` group with a `power` member (the
   judged solar days of check 36, shared in `performance_ratio::judged_days`). With at least

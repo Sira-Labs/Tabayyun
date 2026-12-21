@@ -678,7 +678,7 @@ def test_run_checks_multi_with_a_capacity_and_a_turbine_group():
 def test_check_catalogue_and_validate_configs():
     catalogue = tc.check_catalogue()
     assert [c["id"] for c in catalogue][:28] == tc.builtin_checks()
-    assert len(catalogue) == 40 and {c["scope"] for c in catalogue[28:]} == {"group"}
+    assert len(catalogue) == 41 and {c["scope"] for c in catalogue[28:]} == {"group"}
     assert {c["scope"] for c in catalogue[:28]} == {"series"}
     by_id = {c["id"]: c for c in catalogue}
     spikes = by_id["tby.spikes"]
@@ -742,7 +742,7 @@ def test_check_catalogue_and_validate_configs():
         "severity": "medium",
     }
     assert [c["id"] for c in catalogue][22:24] == ["energy.pv.irradiance_limits", "energy.pv.time_shift"]
-    assert catalogue[-7]["id"] == "energy.pv.irradiance_consistency"
+    assert catalogue[-8]["id"] == "energy.pv.irradiance_consistency"
     # Spec 044: clipping for a series with a capacity, the power curve for a turbine group.
     clipping = by_id["energy.pv.clipping"]
     assert clipping["scope"] == "series" and clipping["auto"] == {}
@@ -772,7 +772,7 @@ def test_check_catalogue_and_validate_configs():
         "status_ok": [0],
     }
     assert catalogue[24]["id"] == "energy.pv.clipping"
-    assert catalogue[-5]["id"] == "energy.wind.icing"
+    assert catalogue[-6]["id"] == "energy.wind.icing"
     # Spec 064: clear-sky and daily insolation limits for GHI, and capacity data shifts.
     clearsky = by_id["energy.pv.clearsky"]
     assert clearsky["scope"] == "series" and clearsky["auto"] == {}
@@ -826,7 +826,7 @@ def test_check_catalogue_and_validate_configs():
         "drift_min_days": 28,
         "severity": "medium",
     }
-    assert catalogue[-4]["id"] == "energy.pv.reference_ratio"
+    assert catalogue[-5]["id"] == "energy.pv.reference_ratio"
     # Spec 068: the daily performance ratio of a plant against the reference and its gap.
     performance = by_id["energy.pv.performance_ratio"]
     assert performance["scope"] == "group" and performance["auto"] == {}
@@ -838,7 +838,7 @@ def test_check_catalogue_and_validate_configs():
         "min_days": 7,
         "severity": "medium",
     }
-    assert catalogue[-3]["id"] == "energy.pv.performance_ratio"
+    assert catalogue[-4]["id"] == "energy.pv.performance_ratio"
     # Spec 070: the falling performance ratio over the judged days of the window.
     trend = by_id["energy.pv.performance_trend"]
     assert trend["scope"] == "group" and trend["auto"] == {}
@@ -850,7 +850,16 @@ def test_check_catalogue_and_validate_configs():
         "min_days": 14,
         "severity": "medium",
     }
-    assert catalogue[-1]["id"] == "energy.wind.event_log"
+    assert catalogue[-3]["id"] == "energy.pv.performance_trend"
+    # Spec 071: a signal's mean with its min, max and std channels.
+    statistics = by_id["tby.statistics_channels"]
+    assert statistics["scope"] == "group" and statistics["auto"] == {}
+    assert statistics["defaults"] == {
+        "tolerance": 0.001,
+        "min_duration": "",
+        "severity": "medium",
+    }
+    assert catalogue[-2]["id"] == "tby.statistics_channels"
     # Spec 072: the turbine's stoppages matched against its event log.
     log = by_id["energy.wind.event_log"]
     assert log["scope"] == "group" and log["auto"] == {}
@@ -865,7 +874,7 @@ def test_check_catalogue_and_validate_configs():
         "codes": [],
         "severity": "low",
     }
-    assert catalogue[-2]["id"] == "energy.pv.performance_trend"
+    assert catalogue[-1]["id"] == "energy.wind.event_log"
 
     tc.validate_configs([{"id": "tby.spikes", "params": {"window": 21}}, {"id": "tby.balance_residual"}])
     with pytest.raises(ValueError, match="unknown check id: tby.nope"):
@@ -1241,6 +1250,69 @@ def test_spec_068_performance_ratio_runs():
     two_power = members + [{"series_id": "power2", "role": "power"}]
     with pytest.raises(ValueError, match="at most one power series"):
         tc.run_checks_multi(tables, metas, [dict(group, members=two_power)], configs=configs)
+
+
+def test_spec_071_statistics_channels_runs():
+    """Spec 071 through the bindings: a mean with a min and a std channel; two bins where the
+    minimum is above the mean give one `min_above_mean` finding on the min series and per-day
+    `implausible_samples` metrics; a bad parameter and a bad group are refused."""
+    t0 = 1_717_200_000 * 10**9  # 2024-06-01T00:00Z
+    step = 10 * 60 * 10**9
+    ts = [t0 + i * step for i in range(2 * 144)]
+    mean = [6.0 + (i % 5) * 0.2 for i in range(len(ts))]
+    low = [m - 0.5 for m in mean]
+    for k in (20, 21):
+        low[k] = mean[k] + 0.4
+    std = [0.2] * len(ts)
+    tables = {"ws": _ns_table(ts, mean), "ws-min": _ns_table(ts, low), "ws-std": _ns_table(ts, std)}
+    metas = {
+        "ws": {"id": "ws", "name": "WT 1 wind speed", "unit": "m/s"},
+        "ws-min": {"id": "ws-min", "name": "WT 1 wind speed min", "unit": "m/s"},
+        "ws-std": {"id": "ws-std", "name": "WT 1 wind speed std", "unit": "m/s"},
+    }
+    group = {
+        "id": "g-ws",
+        "name": "WT 1 statistics",
+        "kind": "statistics",
+        "members": [
+            {"series_id": "ws", "role": "mean"},
+            {"series_id": "ws-min", "role": "min"},
+            {"series_id": "ws-std", "role": "std"},
+        ],
+    }
+    configs = [{"id": "tby.statistics_channels"}]
+    out = tc.run_checks_multi(tables, metas, [group], configs=configs)
+    assert out["groups_skipped"] == []
+    (f,) = out["reports"]["ws-min"]["findings"]
+    assert (f["check_id"], f["dimension"], f["severity"]) == (
+        "tby.statistics_channels",
+        "plausibility",
+        "medium",
+    )
+    assert f["window"] == {"start": t0 + 20 * step, "end": t0 + 22 * step}
+    assert f["evidence"]["rule"] == "min_above_mean" and f["evidence"]["samples"] == 2
+    assert f["evidence"]["channel"] == "min" and f["evidence"]["tolerance"] == 0.001
+    assert f["summary"].startswith("WT 1 wind speed min is above WT 1 wind speed for 20m from ")
+    metrics = [m for m in out["reports"]["ws-min"]["metrics"] if m["check_id"] == "tby.statistics_channels"]
+    assert [m["name"] for m in metrics] == ["implausible_samples", "implausible_samples"]
+    assert [m["value"] for m in metrics] == [2.0, 0.0]
+    assert out["reports"]["ws"]["findings"] == [] and out["reports"]["ws-std"]["findings"] == []
+    # A channel in another unit skips the group with the member's name and unit.
+    out = tc.run_checks_multi(tables, {**metas, "ws-min": {"id": "ws-min", "name": "WT 1 wind speed min", "unit": "km/h"}}, [group], configs=configs)
+    assert out["reports"]["ws"]["findings"] == []
+    assert {"check_id": "tby.statistics_channels", "missing": "WT 1 wind speed min is in km/h, not m/s"} in out["reports"]["ws"]["skipped"]
+    with pytest.raises(ValueError, match="tolerance must be a number of 0 or more"):
+        tc.run_checks_multi(tables, metas, [group], configs=[{"id": "tby.statistics_channels", "params": {"tolerance": -1}}])
+    with pytest.raises(ValueError, match="exactly one mean series"):
+        bad = [{"series_id": "ws", "role": "min"}, {"series_id": "ws-min", "role": "max"}]
+        tc.run_checks_multi(tables, metas, [dict(group, members=bad)], configs=configs)
+    with pytest.raises(ValueError, match="at most one min, one max and one std series"):
+        bad = [
+            {"series_id": "ws", "role": "mean"},
+            {"series_id": "ws-min", "role": "min"},
+            {"series_id": "ws-std", "role": "min"},
+        ]
+        tc.run_checks_multi(tables, metas, [dict(group, members=bad)], configs=configs)
 
 
 def test_spec_070_performance_trend_runs():

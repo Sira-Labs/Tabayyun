@@ -17,7 +17,7 @@ very fact the log carries — when.
 ## Decision
 
 - **The event log is a series of its own: optional role `event_log` in a `turbine` group**
-  (at most one; API role `event_log`, migration 0035; a unitless series whose usable
+  (at most one; API role `event_log`, migration 0036; a unitless series whose usable
   samples are integer event codes at their own timestamps). It is never aligned into bins
   and never averaged; a finite non-integral sample is no event.
 - **A new check, 39 `energy.wind.event_log`, matches stoppage episodes against it**, rather
@@ -45,8 +45,8 @@ very fact the log carries — when.
 
 ## Consequences
 
-- `series_group_members.role` takes `event_log` (migration 0035); the catalogue has 40 ids
-  (28 series, 12 group).
+- `series_group_members.role` takes `event_log` (migration 0036); the catalogue has 41 ids
+  (28 series, 13 group).
 - `codes` narrows which events explain an episode; the other codes of the window are
   reported in `nearby_codes` so a reader sees what the log did say.
 - Event-log correlation for check 34's `icing_derate` episodes or check 30's `off_curve`
