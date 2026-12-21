@@ -76,8 +76,13 @@ retrieves, linear between the kept points), for the tests.
      among the stored attributes.
    - Values that would fail behaviour 1 are dropped one by one, with a log line
      `series.compression_ignored`; a run never fails on this metadata.
-3. The run's parameter record (what a finding's "computed with" shows) carries the
-   compression as part of the series metadata it already records.
+3. Every finding the compression shaped carries the settings it was judged with in
+   `evidence.compression`: the low findings and a `stuck` finding longer than CompMax.
+   *(Edited during implementation: this said the run's parameter record carries the
+   compression "as part of the series metadata it already records". A run records its check
+   configurations (`runs.checks`), not the series metadata, so there was nothing to add the
+   compression to; recording series metadata per run would be a new column and is not in
+   this spec. The finding's evidence is where a user sees what it was computed with.)*
 
 **`tby.flatline`** (after masking and the floor rule, before findings are made)
 
@@ -116,8 +121,9 @@ retrieves, linear between the kept points), for the tests.
 
 11. Without `compression`, or with one that does not compress, every output is byte for byte
     what it is today (a test compares).
-12. The catalogue's entries for checks 9 (flatline), 16 and 17 describe the rule and drop
-    "planned for R2".
+12. The catalogue's entries for checks 8 (flatline), 16 and 17 describe the rule and drop
+    "planned for R2". *(Edited during implementation: flatline is check 8 in the catalogue,
+    not 9.)*
 
 ## Decisions (ADR-0031)
 
@@ -137,29 +143,34 @@ retrieves, linear between the kept points), for the tests.
 
 ## Acceptance criteria
 
-- [ ] A synthetic pressure signal (1 s truth, noise below the dead band for long stretches,
-      a slow drift, one real freeze longer than CompMax), compressed with
+- [x] A synthetic pressure signal (1 s truth, noise below the dead band for long stretches,
+      a slow drift, one real freeze longer than CompMax; *edited during implementation:*
+      each steady stretch begins and ends with a step and its reading does not change at the
+      transmitter's resolution, because retrieval draws a flat run only between archived
+      points of the same value, see the implementation notes), compressed with
       `inject::compress` and retrieved with `inject::interpolate` at 1 minute, gives with
       the compression in its metadata: one `low` finding from each of the three checks at
       most, and one `stuck` finding for the freeze; without the metadata it gives more than
       five findings from `tby.interpolation_artifacts` or `tby.flatline` (the test asserts
       both counts).
-- [ ] Behaviour 11: the outputs of the three checks on the existing synthetic faults are
+- [x] Behaviour 11: the outputs of the three checks on the existing synthetic faults are
       unchanged without compression.
-- [ ] `validate` refuses each case of behaviour 1; the binding passes `compression` through
+- [x] `validate` refuses each case of behaviour 1; the binding passes `compression` through
       `meta_json`.
-- [ ] `compression_of`: the user's key wins; PI's attributes map as behaviour 2 says;
+- [x] `compression_of`: the user's key wins; PI's attributes map as behaviour 2 says;
       `compressing` 0 drops `comp_dev`; bad values are dropped with the log line; a database
       test runs a series with PI metadata through a run and finds the `compressed` finding.
-- [ ] Every new finding has evidence JSON and a plain-language summary; the catalogue is
+- [x] Every new finding has evidence JSON and a plain-language summary; the catalogue is
       updated; ADR-0031 exists.
-- [ ] `make lint` and `make test` pass.
+- [x] `make lint` and `make test` pass.
 
 ## Test cases
 
 Unit (`tabayyun-core`): `compress_keeps_the_points_a_swinging_door_keeps` (every dropped
 point is within `comp_dev` of the line between its kept neighbours; a point at least every
-`comp_max_ns`); the acceptance scenario; per check: explained, not explained, mixed;
+`comp_max_ns`); the acceptance scenario; per check: explained, not explained, mixed
+(*edited during implementation:* `tby.interpolation_artifacts` has no mixed case, its
+finding is one for all runs or none; its third test is the series below `max_share`);
 `a_run_longer_than_comp_max_is_still_stuck`; `without_comp_max_flatline_is_unchanged`;
 `exc_dev_alone_explains_a_resolution_step`; metadata validation; the unchanged-output test.
 
@@ -175,3 +186,57 @@ API: `compression_of` cases (unit); the database test of the acceptance list.
 - A form field for the compression in the web's series metadata editor (the key can be set
   through the metadata route).
 - Episodes of linear runs on series without compression: spec 074 (S16-3).
+
+## Implementation notes
+
+What was built:
+
+- `Compression` and `SeriesMeta.compression` in `frame.rs`, validated in
+  `SeriesMeta::validate`; `SeriesMeta::compression()` gives it only when it compresses;
+  `Compression::dead_band()` (the larger deviation above 0) and `swinging_door()` (`comp_dev`
+  above 0) are what the checks ask.
+- `tby.flatline`: `within_comp_max`, `longer_than_comp_max` and `HeldBack` (the low finding of
+  rule `compressed`). Held-back runs do not count in `flat_fraction`, as floor runs do not.
+  `compressed_runs` is reported whenever the rule applies (a compressed series with
+  `comp_max_ns` that reaches the run loop), also as 0.
+- `tby.interpolation_artifacts`: the check computes what it did; one block at the end
+  replaces the findings by `explained_by_compression`'s. The finding's affected share is the
+  linear share (what the per-run findings summed to), at low weight.
+- `tby.resolution_loss`: `within_dead_band` partitions the findings by their `evidence.step`
+  after the loop. A segment whose values do not change at all has step 0 and is explained.
+- `synth::inject::compress` returns the kept indices; `inject::interpolate` sets the frame's
+  expected interval to the grid's step and drops ingest timestamps.
+- API: `CompressionIn` in `core.py`, `compression_of(metadata, *, series_id=None)` in
+  `services/series.py` (the id is for the log line), used by `meta_for_core`. An empty
+  `"compression": {}` is the user's way to say "not compressed" over PI's attributes. A key
+  that is no number is ignored without a log line, as behaviour 2 says; the log line is for
+  numbers the core would refuse. `comp_max_s` must also fit in 64-bit nanoseconds.
+- The unchanged-output test (`tests/compression_unchanged.rs`) compares the three checks on
+  thirteen scenarios with `tests/data/checks_without_compression.json`, written by the code
+  before any rule existed. Its base signal avoids `sin` and `ln`, so the file does not
+  depend on the platform's maths library.
+
+What the checks' internals made different from the spec's picture:
+
+- **Flat runs within CompMax are rarer than "noise below the dead band" suggests.** The
+  swinging door keeps the sample before the one that closes the door, and CompMax forces a
+  point with the value the signal has then; retrieval draws a line between two archived
+  points, which is flat only when both have the same value. With noise below the dead band
+  but above the instrument's resolution the retrieved stretch is a shallow line, which is
+  `tby.interpolation_artifacts`' part of the rule, not `tby.flatline`'s (whose `atol` is half
+  the smallest step in the data, so a shallow line is not flat). The acceptance scenario
+  therefore holds its steady readings constant at the transmitter's resolution and moves
+  between them in steps.
+- **The frozen rule comes first.** A window that is entirely one value (shorter than
+  CompMax, on a compressed tag) is still reported as frozen, as behaviour 6 says.
+- **`tby.resolution_loss` in the scenario gives nothing either way** (the days look alike);
+  its rule is covered by its unit tests only.
+
+Not verified:
+
+- No real PI data: the attribute names and types are those of the connector's fixture
+  (`compressing` as 0 or 1). A PI server that answers `compressing` as text is read as
+  compressing.
+- The web shows low findings as any other; nothing was looked at there.
+- CI's clippy (Rust 1.100) was not available; the local one (1.97) flags only the existing
+  loop in `checks/clearsky.rs`.
