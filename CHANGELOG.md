@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Linear runs as episodes (spec 074):** `tby.interpolation_artifacts` keeps its run
+  detection and `max_share` gate and reports them per ADR-0011: linear runs that start
+  within `merge_gap` (`"auto"` = max(1 h, 10 × interval)) of an episode's end are one
+  finding (`samples`, `run_samples`, `runs`, `duration_ns`, `from`, `to`), and more episodes
+  than `max_findings` (5) collapse into one low summary finding with `summary_of`,
+  `largest_episodes` (at most `max_listed`, 10) and the linear share. `max_run_findings` is
+  dropped (a stored config that carries it still loads). Parameters are validated when the
+  check is built (`InvalidParams` naming the check). The 43 straight stretches of a 3W
+  P-TPT series become at most 5 findings. No new check id (catalogue stays 41).
 - **Turbine stoppages matched against the event log (spec 072):** a `turbine` group takes
   the optional member `event_log` (a sparse series of integer event codes at their own
   timestamps; no unit; at most one; API role `event_log`, migration 0036) and check 39

@@ -287,12 +287,19 @@ Profiles are versioned and stored; findings link to the profile they used.
 - **Params:** `min_distinct_ratio` 0.2; `step_factor` 5.
 
 ### 17. `tby.interpolation_artifacts` — Linear runs from compression/interpolation
-- **Dim:** validity. **Sev:** medium.
+- **Dim:** validity. **Sev:** medium (summary finding: low).
 - **Algorithm:** second difference ≈ 0 for ≥ `window` consecutive samples marks a linear
   run (pvanalytics `interpolation_diff`); share of samples in linear runs > `max_share`.
   Also compare IAT to scan rate for deadband-compressed sources (IAT ≫ scan rate with
-  perfectly linear segments = over-aggressive CompDev).
-- **Params:** `window` 6; `max_share` 20 % (daytime for PV).
+  perfectly linear segments = over-aggressive CompDev). **Episodes (spec 074, ADR-0011):**
+  runs whose windows start within `merge_gap` of an episode's end are one episode finding
+  (samples, run count, duration); more episodes than `max_findings` collapse into one
+  low summary finding (`summary_of`, `largest_episodes`).
+- **Params:** `window` 6; `max_share` 20 % (daytime for PV); `merge_gap` auto = max(1 h,
+  10 × interval); `max_findings` 5; `max_listed` 10.
+- **Evidence:** `samples` (`run_samples`), `runs`, `duration_ns`, `from`, `to`,
+  `linear_share`, `atol`, `window`, `merge_gap_ns`; the summary adds `summary_of`,
+  `largest_episodes`, `max_findings`, `max_listed`.
 - **Sources:** pvanalytics gaps.interpolation_diff; AVEVA exception/compression guidance.
 
 ### 18. `tby.level_drift` — Slow bias / trend

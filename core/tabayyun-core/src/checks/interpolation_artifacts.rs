@@ -1,11 +1,16 @@
 //! `tby.interpolation_artifacts` — perfectly linear runs that betray interpolation or
 //! over-aggressive historian compression (catalogue #17).
+//!
+//! Linear runs that sit close together are one episode finding (ADR-0011, spec 074); a series
+//! with more episodes than `max_findings` reports one low summary finding with the count and
+//! the largest episodes in evidence.
 
-use super::{expected_interval, metric, run_window, Check, CheckContext, CheckOutput};
-use crate::error::Result;
-use crate::finding::{Dimension, Finding, Severity};
+use super::{duration_param, expected_interval, metric, run_window, Check, CheckContext, CheckOutput};
+use crate::error::{Error, Result};
+use crate::finding::{Dimension, Finding, Severity, Window};
 use crate::frame::SeriesFrame;
 use crate::profile::{linear_runs, resolution};
+use crate::time::{format_duration, NS_PER_HOUR};
 use serde::{Deserialize, Serialize};
 
 pub const ID: &str = "tby.interpolation_artifacts";
@@ -19,13 +24,62 @@ pub struct InterpolationArtifacts {
     pub max_share: f64,
     /// Tolerance on the second difference; `None` = half the series resolution.
     pub atol: Option<f64>,
-    pub max_run_findings: usize,
+    /// Linear runs closer than this become one episode ("auto" = max(1 h, 10 × interval)).
+    pub merge_gap: String,
+    /// More episodes than this collapse into one summary finding for the whole window.
+    pub max_findings: usize,
+    /// Episodes listed in a summary finding (the largest first).
+    pub max_listed: usize,
     pub severity: Severity,
 }
 
 impl Default for InterpolationArtifacts {
     fn default() -> Self {
-        Self { window: 6, max_share: 0.20, atol: None, max_run_findings: 200, severity: Severity::Medium }
+        Self {
+            window: 6,
+            max_share: 0.20,
+            atol: None,
+            merge_gap: "auto".into(),
+            max_findings: 5,
+            max_listed: 10,
+            severity: Severity::Medium,
+        }
+    }
+}
+
+/// One episode of linear runs: the runs that sit within `merge_gap` of each other.
+#[derive(Debug, Clone)]
+struct Episode {
+    window: Window,
+    samples: usize,
+    runs: usize,
+}
+
+impl InterpolationArtifacts {
+    /// Parameters as the check is built (`Error::InvalidParams` naming the check otherwise).
+    pub(crate) fn validate(&self) -> Result<()> {
+        let invalid = |reason: &str| Error::InvalidParams { check: ID.into(), reason: reason.into() };
+        if self.window < 3 {
+            return Err(invalid("window must be at least 3"));
+        }
+        if !(self.max_share.is_finite() && self.max_share > 0.0 && self.max_share <= 1.0) {
+            return Err(invalid("max_share must be a finite number above 0 and at most 1"));
+        }
+        if let Some(atol) = self.atol {
+            if !(atol.is_finite() && atol > 0.0) {
+                return Err(invalid("atol must be a finite number above 0"));
+            }
+        }
+        if self.merge_gap != "auto" {
+            duration_param(ID, "merge_gap", &self.merge_gap)?;
+        }
+        if self.max_findings == 0 {
+            return Err(invalid("max_findings must be at least 1"));
+        }
+        if self.max_listed == 0 {
+            return Err(invalid("max_listed must be at least 1"));
+        }
+        Ok(())
     }
 }
 
@@ -48,6 +102,11 @@ impl Check for InterpolationArtifacts {
             return Ok(out);
         }
         let interval = expected_interval(&f, ctx).unwrap_or(1);
+        let merge_gap = if self.merge_gap == "auto" {
+            interval.saturating_mul(10).max(NS_PER_HOUR)
+        } else {
+            duration_param(ID, "merge_gap", &self.merge_gap)?
+        };
         let atol = self
             .atol
             .or(frame.meta.resolution.map(|r| r / 2.0))
@@ -60,16 +119,83 @@ impl Check for InterpolationArtifacts {
         if share <= self.max_share {
             return Ok(out);
         }
-        for (k, (s, e)) in runs.iter().enumerate() {
-            if k >= self.max_run_findings {
-                break;
+        // Runs in time order; a run joins the episode when it starts within `merge_gap` of the
+        // episode's end. `linear_runs` scans the samples in order, so the runs are sorted.
+        let mut episodes: Vec<Episode> = Vec::new();
+        for &(s, e) in &runs {
+            let w = run_window(&f, s, e, interval);
+            match episodes.last_mut() {
+                Some(last) if w.start <= last.window.end.saturating_add(merge_gap) => {
+                    last.window.end = last.window.end.max(w.end);
+                    last.samples += e - s;
+                    last.runs += 1;
+                }
+                _ => episodes.push(Episode { window: w, samples: e - s, runs: 1 }),
             }
-            let w = run_window(&f, *s, *e, interval);
+        }
+        if episodes.is_empty() {
+            return Ok(out);
+        }
+        if episodes.len() > self.max_findings {
+            let w = Window::new(episodes[0].window.start, episodes.last().unwrap().window.end);
+            let mut ranked: Vec<&Episode> = episodes.iter().collect();
+            ranked.sort_by(|a, b| b.samples.cmp(&a.samples).then(a.window.start.cmp(&b.window.start)));
+            let largest = ranked
+                .iter()
+                .take(self.max_listed)
+                .map(|ep| {
+                    serde_json::json!({"samples": ep.samples, "runs": ep.runs, "from": ep.window.start, "to": ep.window.end})
+                })
+                .collect::<Vec<_>>();
             out.findings.push(Finding::new(
-                ID, &f.meta.id, Dimension::Validity, self.severity, w,
-                (e - s) as f64 / n as f64,
-                format!("{} samples lie on a perfect straight line (interpolated or compressed, {:.0}% of the window is linear)", e - s, share * 100.0),
-                serde_json::json!({"run_samples": e - s, "linear_share": share, "atol": atol, "window": self.window}),
+                ID, &f.meta.id, Dimension::Validity, Severity::Low, w,
+                ctx.window.overlap_fraction(&w),
+                format!(
+                    "Interpolation or compression artifacts throughout: {} linear runs in {} episodes cover {:.0}% of the window (the largest {} samples on a straight line); episodes are not listed individually",
+                    runs.len(),
+                    episodes.len(),
+                    share * 100.0,
+                    ranked[0].samples
+                ),
+                serde_json::json!({
+                    "summary_of": episodes.len(), "runs": runs.len(), "samples": total,
+                    "linear_share": share, "merge_gap_ns": merge_gap, "max_findings": self.max_findings,
+                    "max_listed": self.max_listed, "atol": atol, "window": self.window,
+                    "largest_episodes": largest,
+                }),
+            ));
+            return Ok(out);
+        }
+        for ep in &episodes {
+            let summary = if ep.runs == 1 {
+                format!(
+                    "{} samples lie on a perfect straight line over {} (interpolated or compressed, {:.0}% of the window is linear)",
+                    ep.samples,
+                    format_duration(ep.window.duration()),
+                    share * 100.0
+                )
+            } else {
+                format!(
+                    "{} samples in {} linear runs lie on a perfect straight line over {} (interpolated or compressed, {:.0}% of the window is linear)",
+                    ep.samples,
+                    ep.runs,
+                    format_duration(ep.window.duration()),
+                    share * 100.0
+                )
+            };
+            out.findings.push(Finding::new(
+                ID,
+                &f.meta.id,
+                Dimension::Validity,
+                self.severity,
+                ep.window,
+                ctx.window.overlap_fraction(&ep.window),
+                summary,
+                serde_json::json!({
+                    "samples": ep.samples, "run_samples": ep.samples, "runs": ep.runs,
+                    "duration_ns": ep.window.duration(), "from": ep.window.start, "to": ep.window.end,
+                    "linear_share": share, "atol": atol, "window": self.window, "merge_gap_ns": merge_gap,
+                }),
             ));
         }
         Ok(out)
@@ -80,6 +206,14 @@ impl Check for InterpolationArtifacts {
 mod tests {
     use super::*;
     use crate::checks::testutil::*;
+
+    /// Replace `values[from..from + len]` by a straight line between its endpoints.
+    fn line(f: &mut SeriesFrame, from: usize, len: usize) {
+        let (a, b) = (f.values[from], f.values[from + len]);
+        for (k, v) in f.values[from..from + len].iter_mut().enumerate() {
+            *v = a + (b - a) * k as f64 / len as f64;
+        }
+    }
 
     #[test]
     fn interpolated_third_flagged() {
@@ -93,11 +227,109 @@ mod tests {
         let fs = ids(&out, ID);
         assert_eq!(fs.len(), 1, "{:?}", out.findings);
         assert!(fs[0].evidence["run_samples"].as_u64().unwrap() >= 495);
+        assert_eq!(fs[0].evidence["runs"], 1);
     }
 
     #[test]
     fn noisy_signal_passes() {
         let f = base(1500);
         assert!(ids(&InterpolationArtifacts::default().run(&f, &ctx(&f)).unwrap(), ID).is_empty());
+    }
+
+    #[test]
+    fn two_runs_in_one_episode_give_one_finding() {
+        let mut f = base(1440);
+        line(&mut f, 100, 200);
+        line(&mut f, 330, 200); // 30 samples (30 min) after the first run ends
+        let out = InterpolationArtifacts::default().run(&f, &ctx(&f)).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 1, "{:?}", out.findings);
+        assert_eq!(fs[0].evidence["runs"], 2);
+        assert_eq!(
+            fs[0].evidence["samples"].as_u64().unwrap(),
+            fs[0].evidence["run_samples"].as_u64().unwrap()
+        );
+        assert!(fs[0].evidence["samples"].as_u64().unwrap() >= 395);
+    }
+
+    #[test]
+    fn runs_a_day_apart_stay_two_findings() {
+        let mut f = base(3 * 1440);
+        line(&mut f, 100, 450);
+        line(&mut f, 1540, 450); // a day later
+        let out = InterpolationArtifacts::default().run(&f, &ctx(&f)).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 2, "{:?}", out.findings);
+        assert!(fs.iter().all(|x| x.evidence["runs"] == 1));
+    }
+
+    #[test]
+    fn merge_gap_zero_does_not_merge() {
+        let mut f = base(1440);
+        line(&mut f, 100, 200);
+        line(&mut f, 330, 200);
+        let c = InterpolationArtifacts { merge_gap: "0s".into(), ..InterpolationArtifacts::default() };
+        let out = c.run(&f, &ctx(&f)).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 2, "{:?}", out.findings);
+        assert!(fs.iter().all(|x| x.evidence["runs"] == 1));
+    }
+
+    #[test]
+    fn more_episodes_than_max_findings_give_one_summary() {
+        let mut f = base(12 * 1440);
+        for d in 0..6 {
+            line(&mut f, d * 1440 + 100, 600);
+        }
+        let out = InterpolationArtifacts::default().run(&f, &ctx(&f)).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 1, "{:?}", out.findings);
+        assert_eq!(fs[0].severity, Severity::Low);
+        assert_eq!(fs[0].evidence["summary_of"], 6);
+        assert_eq!(fs[0].evidence["runs"], 6);
+        let listed = fs[0].evidence["largest_episodes"].as_array().unwrap();
+        assert_eq!(listed.len(), 6);
+        assert!(listed.windows(2).all(|w| w[0]["samples"].as_u64() >= w[1]["samples"].as_u64()));
+        // A larger max_findings lists the episodes instead.
+        let c = InterpolationArtifacts { max_findings: 10, ..InterpolationArtifacts::default() };
+        let listing = c.run(&f, &ctx(&f)).unwrap();
+        let listed_eps = ids(&listing, ID);
+        assert_eq!(listed_eps.len(), 6, "{listed_eps:?}");
+    }
+
+    #[test]
+    fn max_listed_limits_the_summary() {
+        let mut f = base(12 * 1440);
+        for d in 0..6 {
+            line(&mut f, d * 1440 + 100, 600);
+        }
+        let c = InterpolationArtifacts { max_listed: 3, ..InterpolationArtifacts::default() };
+        let out = c.run(&f, &ctx(&f)).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 1, "{:?}", out.findings);
+        assert_eq!(fs[0].evidence["largest_episodes"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn forty_three_stretches_are_few_findings() {
+        let mut f = base(10 * 1440);
+        // 43 straight stretches: one per slot of 320 samples over the ten days.
+        for k in 0..43 {
+            line(&mut f, k * 320 + 20, 120);
+        }
+        let out = InterpolationArtifacts::default().run(&f, &ctx(&f)).unwrap();
+        let fs = ids(&out, ID);
+        assert!(!fs.is_empty());
+        assert!(fs.len() <= 5, "{} findings", fs.len());
+    }
+
+    #[test]
+    fn the_share_gate_still_holds() {
+        let mut f = base(1440);
+        line(&mut f, 100, 100); // 100 of 1440 samples: 7 %, under max_share
+        let out = InterpolationArtifacts::default().run(&f, &ctx(&f)).unwrap();
+        assert!(ids(&out, ID).is_empty(), "{:?}", out.findings);
+        let share = out.metrics.iter().find(|m| m.name == "linear_share").unwrap().value;
+        assert!(share < 0.2, "share {share}");
     }
 }
