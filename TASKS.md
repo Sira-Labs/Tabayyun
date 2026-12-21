@@ -1057,7 +1057,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       filtered before the bins — wind speed normalised to `ref_air_density` (1.225 kg/m³) by
       air density ρ = p / (287.058 × (t + 273.15)), a wake sector around `sector_centre` of
       half-width `sector_width` (wrap-around at north) and status codes outside `status_ok`
-      ([0]) excluded, and a day's `filtered_share` metric. Evidence names the filter and
+      ([0]) excluded (direction aligned circularly, status codes compared per bin), and a
+      day's `filtered_share` metric. Evidence names the filter and
       the normalised wind speeds; a missing member skips the group naming it, a wrong unit
       names the member and its unit. Roles `air_pressure`, `wind_direction` and `status` in
       the core, the bindings, the API and the database (migration 0033, which refuses to

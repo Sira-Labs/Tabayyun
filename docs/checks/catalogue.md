@@ -688,8 +688,10 @@ irradiance a W/m² series measures.
   of the six members, air density ρ = p / (287.058 × (t + 273.15)) with p in Pa and t in °C
   normalises the wind speed, v_n = v × (ρ / `ref_air_density`)^(1/3); a point whose density
   cannot be computed (t at or below −273.15 °C, p not above 0), whose wind direction is
-  within `sector_width` of `sector_centre` (degrees, mod 360, wrap-around) or whose status
-  code is not one of `status_ok` is excluded (not binned, not judged, in no off_curve_share
+  within `sector_width` of `sector_centre` (degrees, mod 360, wrap-around; the direction is
+  aligned circularly, a bin of 350° and 10° is 0°) or whose status code is not one of
+  `status_ok` (codes are compared per bin, never averaged: a bin whose samples disagree is
+  excluded) is excluded (not binned, not judged, in no off_curve_share
   or stopped_minutes); bins, `[cut_in, cut_out]`, evidence wind speeds and summaries use v_n.
 - **Params:** `k` 3, `bin_width` 0.5, `min_bin` 20, `zero_power` 0.01, `min_duration` `30m`,
   `severity` medium; `iec_filter` false, `ref_air_density` 1.225, `sector_centre` 0,

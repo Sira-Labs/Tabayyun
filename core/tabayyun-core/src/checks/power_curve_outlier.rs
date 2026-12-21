@@ -139,6 +139,26 @@ struct IecMembers<'a> {
     press_factor: f64,
 }
 
+/// The normalised IEC members on their own frames: the wind direction as its `sin` and `cos`
+/// (aligned circularly), the status as it is (read categorically from its own samples).
+struct IecFrames {
+    temp: SeriesFrame,
+    press: SeriesFrame,
+    sin: SeriesFrame,
+    cos: SeriesFrame,
+    status: SeriesFrame,
+}
+
+/// A direction series in degrees as the sine or cosine of each sample; NaN stays NaN.
+fn trig_frame(dir: &SeriesFrame, sin: bool) -> SeriesFrame {
+    let mut out = dir.clone();
+    for v in &mut out.values {
+        let a = v.to_radians();
+        *v = if sin { a.sin() } else { a.cos() };
+    }
+    out
+}
+
 /// Whether `unit` is metres per second (`m/s`, `m s-1`, any case).
 pub(crate) fn is_wind_speed_unit(unit: Option<&str>) -> bool {
     let Some(unit) = unit else { return false };
@@ -304,17 +324,50 @@ impl CrossCheck for PowerCurveOutlier {
         }
         // Normalised first: a sample repeated at one timestamp counts once in its bin's mean.
         let (power_n, wind_n) = (power.normalized().0, wind.normalized().0);
-        let iec_norm: Option<[SeriesFrame; 4]> = iec.as_ref().map(|m| {
-            [m.temp.normalized().0, m.press.normalized().0, m.dir.normalized().0, m.status.normalized().0]
+        // Spec 069: the wind direction is aligned as its unit vector (a bin holding 350° and
+        // 10° is 0°, not their arithmetic 180°); status codes are read per bin, not averaged
+        // (a bin holding 1 and -1 is mixed, not 0).
+        let iec_norm: Option<IecFrames> = iec.as_ref().map(|m| {
+            let dir = m.dir.normalized().0;
+            IecFrames {
+                temp: m.temp.normalized().0,
+                press: m.press.normalized().0,
+                sin: trig_frame(&dir, true),
+                cos: trig_frame(&dir, false),
+                status: m.status.normalized().0,
+            }
         });
         let aligned = match &iec_norm {
-            Some([t, ap, wd, s]) => align(&[&power_n, &wind_n, t, ap, wd, s], None),
+            Some(f) => align(&[&power_n, &wind_n, &f.temp, &f.press, &f.sin, &f.cos, &f.status], None),
             None => align(&[&power_n, &wind_n], None),
         };
         let grid = aligned.grid_ns;
         if grid <= 0 || aligned.is_empty() {
             return Ok(out);
         }
+        // Status code of each grid bin: finite when every usable status sample in it has the
+        // same code, NaN when they differ; a bin without one is not on the grid.
+        let status_by_bin: HashMap<i64, f64> = match &iec_norm {
+            Some(f) => {
+                let mut map: HashMap<i64, f64> = HashMap::new();
+                for i in 0..f.status.len() {
+                    let v = f.status.values[i];
+                    if !(v.is_finite() && f.status.quality[i].is_usable()) {
+                        continue;
+                    }
+                    let bin = f.status.ts[i].div_euclid(grid);
+                    match map.get_mut(&bin) {
+                        None => {
+                            map.insert(bin, v);
+                        }
+                        Some(existing) if existing.is_nan() || *existing == v => {}
+                        Some(existing) => *existing = f64::NAN,
+                    }
+                }
+                map
+            }
+            None => HashMap::new(),
+        };
         let usable = |f: &SeriesFrame, i: usize| f.values[i].is_finite() && f.quality[i].is_usable();
         let largest = (0..power_n.len()).filter(|&i| usable(&power_n, i)).map(|i| power_n.values[i]);
         let Some(rated) = turbine.rated_power.or_else(|| largest.reduce(f64::max)).filter(|r| *r > 0.0)
@@ -357,9 +410,16 @@ impl CrossCheck for PowerCurveOutlier {
                 else {
                     continue;
                 };
-                let angle = (aligned.columns[4][i] - centre).rem_euclid(360.0);
+                // Columns: power, wind, temperature, air pressure, sin, cos, status.
+                let (sin, cos) = (aligned.columns[4][i], aligned.columns[5][i]);
+                if sin.hypot(cos) < 1e-9 {
+                    continue; // opposite directions in one bin: no direction to judge
+                }
+                let direction = sin.atan2(cos).to_degrees().rem_euclid(360.0);
+                let angle = (direction - centre).rem_euclid(360.0);
                 let distance = angle.min(360.0 - angle);
-                let status_ok = p.status_ok.iter().any(|&code| aligned.columns[5][i] == code as f64);
+                let code = status_by_bin.get(&ts.div_euclid(grid)).copied().unwrap_or(f64::NAN);
+                let status_ok = code.is_finite() && p.status_ok.iter().any(|&c| code == c as f64);
                 if (sector_on && distance <= p.sector_width) || !status_ok {
                     continue;
                 }
@@ -1209,6 +1269,41 @@ mod tests {
         let ctx = CheckContext::from_frame(&k[0]);
         let off = PowerCurveOutlier::default().run(&refs, &iec_group(serde_json::Value::Null), &ctx).unwrap();
         assert!(off.skipped.is_empty());
+    }
+
+    #[test]
+    fn wind_direction_is_aligned_circularly_across_a_bin() {
+        // Every 10-minute bin holds two direction samples, 350° and 10°: circularly their
+        // direction is 0°, their arithmetic mean would be 180°.
+        let mut frames = iec_turbine();
+        frames[0].values[AT..AT + 12].fill(curve(10.0) / 2.0);
+        frames[1].values[AT..AT + 12].fill(10.0);
+        let ts: Vec<i64> = frames[0].ts.iter().flat_map(|&t| [t, t + STEP / 2]).collect();
+        let values: Vec<f64> = (0..ts.len()).map(|i| if i % 2 == 0 { 350.0 } else { 10.0 }).collect();
+        frames[4] = extra_frame("wd", "WT 1 wind direction", Some("°"), &ts, values);
+        // A sector of ±20° around 0° excludes every bin: no finding.
+        let wake = serde_json::json!({"iec_filter": true, "sector_centre": 0, "sector_width": 20});
+        let out = iec_run(&frames, wake).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert!(metric_values(&out, "filtered_share").iter().all(|s| *s == 1.0));
+        // Around 180°, where the arithmetic mean would have put them, the bins are judged.
+        let other = serde_json::json!({"iec_filter": true, "sector_centre": 180, "sector_width": 20});
+        assert_eq!(iec_run(&frames, other).unwrap().findings.len(), 1);
+    }
+
+    #[test]
+    fn status_codes_in_a_bin_are_not_averaged() {
+        // Every 10-minute bin holds status 1 and -1: mixed, so excluded, although their
+        // arithmetic mean would be 0 — the default approved code.
+        let mut frames = iec_turbine();
+        frames[0].values[AT..AT + 12].fill(curve(10.0) / 2.0);
+        frames[1].values[AT..AT + 12].fill(10.0);
+        let ts: Vec<i64> = frames[0].ts.iter().flat_map(|&t| [t, t + STEP / 2]).collect();
+        let values: Vec<f64> = (0..ts.len()).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+        frames[5] = extra_frame("s", "WT 1 status", None, &ts, values);
+        let out = iec_run(&frames, serde_json::json!({"iec_filter": true})).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert!(metric_values(&out, "filtered_share").iter().all(|s| *s == 1.0));
     }
 
     #[test]
