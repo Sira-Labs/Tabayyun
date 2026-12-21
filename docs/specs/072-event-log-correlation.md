@@ -72,9 +72,9 @@ Algorithm, on the aligned grid of the power and wind-speed members (spec 008):
   rated power, its wind speed is inside `[cut_in, cut_out]` and the centre of its wind-speed
   bin is above `zero_power` × rated power — a bin whose centre gives no power expects none
   there (a low-wind bin of an idling turbine), so a point in it is no stoppage. A point whose
-  power sample is `estimated` counts as flagged (ADR-0023): it stays on the grid and in the
-  metrics but gives no finding and ends a run (`cross::runs`); a power sample of quality
-  `uncertain` or `bad` is not usable and is not on the grid.
+  power sample is `estimated` counts as flagged (ADR-0023): it stays on the grid, gives no
+  finding, ends a run (`cross::runs`) and is in no episode's minutes; a power sample of
+  quality `uncertain` or `bad` is not usable and is not on the grid.
 - Consecutive stop points, unflagged, at the grid interval give an **episode** of at least
   `min_duration`, its window `[first point, last point + grid)`.
 - **Matching:** the log explains an episode when one of its usable samples (quality good or
@@ -121,7 +121,8 @@ group).
    non-empty list counts only those codes, and the other codes of the window are reported in
    `nearby_codes` for the reader.
 4. The check puts `ctx.window.overlap_fraction` into `score_impact` and uses the normalized
-   members (sorted, duplicates removed, NaN kept); the log is normalized the same way.
+   members (sorted, duplicates removed, NaN kept); the log is not normalized — two codes at
+   the same timestamp stay two events.
 5. An episode all of whose points lie in one UTC day counts to that day; an episode over a
    day boundary counts each point to its own day (the day is the point's timestamp).
 
@@ -136,7 +137,7 @@ group).
   `unlogged_minutes` on that day.
 - [x] The same stop with a log sample (code 12) 10 minutes before its start gives no finding
   and 180 `logged_minutes`; an event 20 minutes before gives the finding again with
-  `nearby_codes` `[12]`; a `match_before` of `30m` explains it.
+  `nearby_codes` `[]`; a `match_before` of `30m` explains it.
 - [x] With `codes` `[12]` an event of code 4 inside the episode explains nothing
   (`nearby_codes` `[4]`); with `codes` `[]` the same event explains it.
 - [x] With a temperature of −4 °C the episode is `unlogged_icing` with `temperature_mean`

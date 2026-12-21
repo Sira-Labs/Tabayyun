@@ -990,7 +990,7 @@ irradiance a W/m² series measures.
   below `zero_power` × rated power, its wind speed is inside `[cut_in, cut_out]` and its
   bin's centre is above `zero_power` × rated power (a bin whose centre gives no power expects
   none there). A point whose power sample is `estimated` counts as flagged (ADR-0023): it is
-  on the grid and in the metrics but gives no finding and ends a run; a power sample of
+  on the grid, gives no finding, ends a run and is in no episode's minutes; a power sample of
   `uncertain` or `bad` quality is not usable and not on the grid. Consecutive unflagged stop
   points of at least `min_duration` give an episode, its window `[first point, last point +
   grid)`. The **event log** is read as it is (never aligned or averaged): its usable samples

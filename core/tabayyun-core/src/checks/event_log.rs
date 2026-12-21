@@ -10,11 +10,14 @@
 //!    (default 1 %) × rated power and its wind speed is inside `[cut_in, cut_out]`.
 //! 2. Consecutive unflagged stop points at the grid interval give an episode of at least
 //!    `min_duration` (default 30m). A point whose power sample is `estimated` counts as
-//!    flagged by its source (ADR-0023): it stays on the grid but gives no finding and ends a
-//!    run; a power sample of quality `uncertain` or `bad` is not usable and not on the grid.
+//!    flagged by its source (ADR-0023): it gives no finding, ends a run and is in no
+//!    episode's minutes; a power sample of quality `uncertain` or `bad` is not usable and
+//!    not on the grid.
 //! 3. The log **explains** an episode when one of its usable samples has an integer code in
 //!    `codes` (any code when `codes` is empty) and a timestamp within
-//!    `[start − match_before, end + match_after]`. Explained episodes give no finding.
+//!    `[start − match_before, end + match_after]`. The log is read as it is: never aligned,
+//!    averaged or deduplicated, so two codes at the same timestamp stay two events.
+//!    Explained episodes give no finding.
 //! 4. An episode the log does not explain gives one finding on the power series: `unlogged_icing`
 //!    when the group has a temperature member with data and the mean of its usable samples in
 //!    the episode's window is at or below `temp_max` (default 0 °C), else `unlogged_stop`.
@@ -256,11 +259,12 @@ impl CrossCheck for WindEventLog {
             })
             .collect();
 
-        // The log's events: usable samples with an integer code, at their own timestamps.
-        let log_n = log.normalized().0;
-        let events: Vec<(i64, i64)> = (0..log_n.len())
-            .filter(|&i| log_n.values[i].is_finite() && log_n.quality[i].is_usable())
-            .filter_map(|i| code_int(log_n.values[i]).map(|code| (log_n.ts[i], code)))
+        // The log's events: usable samples with an integer code, at their own timestamps. The
+        // log is read as it is — never aligned, averaged or deduplicated — so two codes at
+        // the same timestamp stay two events.
+        let events: Vec<(i64, i64)> = (0..log.len())
+            .filter(|&i| log.values[i].is_finite() && log.quality[i].is_usable())
+            .filter_map(|i| code_int(log.values[i]).map(|code| (log.ts[i], code)))
             .collect();
 
         // Usable temperatures inside a window: their mean, if there are any.
@@ -564,6 +568,10 @@ mod tests {
         assert_eq!(out.findings[0].evidence["nearby_codes"], serde_json::json!([4]));
         // The code in the list explains it.
         let out = check(&frames, true, true, serde_json::json!({"codes": [4, 9]})).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        // Two codes at the same timestamp stay two events: code 12 still explains the episode.
+        set_log(&mut frames, &[(start + 6 * STEP, 4.0), (start + 6 * STEP, 12.0)]);
+        let out = check(&frames, true, true, serde_json::json!({"codes": [12]})).unwrap();
         assert!(out.findings.is_empty(), "{:?}", out.findings);
     }
 
