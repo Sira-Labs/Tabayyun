@@ -77,7 +77,9 @@ Registration: the id is in `cross_builtin_ids` after `energy.pv.performance_rati
    day among a flat run does not make a trend.
 5. Parameters: `min_irradiance` a number of 0 or more; `min_pairs` at least 1; `max_gap` a
    number above 0 and at most 1; `max_drop` a number above 0 and at most 1; `min_days` at
-   least 3; refused as `InvalidParams` when the check is saved or the group runs.
+   least 2 (the same minimum as check 36, which shares the `min_days` key in a group's
+   `params`: a group that sets it to 2 satisfies both checks); refused as `InvalidParams`
+   when the check is saved or the group runs.
 6. The check puts `ctx.window.overlap_fraction` into `score_impact` and uses the
    normalized members (sorted, duplicates removed, NaN kept).
 7. Checks 36 and 37 are separate checks on the same group: a plant below `pr_min` that also
@@ -93,7 +95,9 @@ Registration: the id is in `cross_builtin_ids` after `energy.pv.performance_rati
 - [x] A PR falling 0.04 over 30 days (under `max_drop` 0.05) and a PR rising from 0.6 to
       0.8 over 30 days give no finding.
 - [x] One low day (0.5) among 30 flat days at 0.8 gives no finding (Theil–Sen slope 0); the
-      same with `min_days` 31 gives no finding for 30 judged days.
+      same with `min_days` 31 gives no finding for 30 judged days; a group with `min_days` 2
+      (valid for check 36) runs this check too: a 2-day fall from 0.9 to 0.7 is one finding
+      with `days` 2.
 - [x] A step from 0.8 to 0.6 after fifteen days gives one finding over the whole span
       (`days` 30, `drop` at least 0.05); judged days with a gap above `max_gap` are left out
       and the remaining days keep the day offset on the x axis (25 of 30 judged, fall 0.2).

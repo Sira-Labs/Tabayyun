@@ -75,8 +75,8 @@ impl PerformanceTrend {
         if !(self.max_drop.is_finite() && self.max_drop > 0.0 && self.max_drop <= 1.0) {
             return Err(invalid("max_drop must be a number above 0 and at most 1"));
         }
-        if self.min_days < 3 {
-            return Err(invalid("min_days must be at least 3"));
+        if self.min_days < 2 {
+            return Err(invalid("min_days must be at least 2"));
         }
         Ok(())
     }
@@ -109,10 +109,11 @@ impl CrossCheck for PerformanceTrend {
             return Ok(out);
         }
         // The x axis is the day offset since the first judged day, so a day that was not
-        // judged leaves a gap in the axis and does not compress the slope.
+        // judged leaves a gap in the axis and does not compress the slope. The offset is taken
+        // in i128 so timestamps across the full range do not saturate.
         let xs: Vec<f64> = judged
             .iter()
-            .map(|d| (d.start.saturating_sub(judged[0].start) as f64) / NS_PER_DAY as f64)
+            .map(|d| ((d.start as i128 - judged[0].start as i128) as f64) / NS_PER_DAY as f64)
             .collect();
         let ys: Vec<f64> = judged.iter().map(|d| d.pr).collect();
         let Some(slope) = theil_sen(&xs, &ys) else {
@@ -485,6 +486,19 @@ mod tests {
     }
 
     #[test]
+    fn a_group_min_days_of_two_runs_both_reference_checks() {
+        // `min_days` is a parameter of checks 36 and 37 alike: a group that sets it to 2
+        // (valid for `low_pr`) must not fail the trend check, which takes the same minimum.
+        let (f, g) = group_frames(30, |d| 0.9 - 0.2 * d as f64 / 29.0, |_, _| true);
+        let out = check(&f, &g, serde_json::json!({"min_days": 2})).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let two = group_frames(2, |d| if d == 0 { 0.9 } else { 0.7 }, |_, _| true);
+        let out = check(&two.0, &two.1, serde_json::json!({"min_days": 2})).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].evidence["days"], 2);
+    }
+
+    #[test]
     fn bad_params_are_invalid() {
         let (frames, g) = group_frames(5, |_| 0.8, |_, _| true);
         let bad = |params: serde_json::Value| {
@@ -500,7 +514,7 @@ mod tests {
             ("max_gap", serde_json::json!(1.5)),
             ("max_drop", serde_json::json!(0.0)),
             ("max_drop", serde_json::json!(1.5)),
-            ("min_days", serde_json::json!(2)),
+            ("min_days", serde_json::json!(1)),
         ] {
             let err = bad(serde_json::json!({ key: value }));
             assert!(err.to_string().contains(key), "{key}: {err}");
