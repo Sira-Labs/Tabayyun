@@ -51,7 +51,8 @@ sum of its runs' samples, its `runs` the number of its runs.
 ### Findings
 
 - The metric `linear_share` per UTC day stays as it is; the gate is unchanged: when the share
-  of usable samples in linear runs is at or below `max_share` the check reports nothing.
+  of samples in the normalized frame that lie in linear runs is at or below `max_share` the
+  check reports nothing. The denominator is the normalized frame (`n`), `NaN` rows included.
 - **One finding per episode** with the check's `severity`: summary "<samples> samples lie on a
   perfect straight line over <duration> (interpolated or compressed, <share>% of the window is
   linear)" for an episode of one run; for an episode of several runs "<samples> samples in <runs>
@@ -59,7 +60,7 @@ sum of its runs' samples, its `runs` the number of its runs.
   or compressed, <share>% of the window is linear)" — the runs are merged by gap, not by slope,
   so only each run is linear, never the combined samples, and `<duration>` is the episode's
   span; window the episode's window; affected fraction the episode's `samples` divided by the
-  usable samples (the sum of its run shares), not the overlap of its window.
+  samples in the normalized frame (the sum of its run shares), not the overlap of its window.
   Evidence: `samples` (also as `run_samples`, the name earlier findings carried), `runs`,
   `duration_ns`, `from`, `to`, `linear_share`, `atol`, `window`, `merge_gap_ns`.
 - **More episodes than `max_findings`:** one finding of severity `low` over
@@ -84,7 +85,7 @@ sum of its runs' samples, its `runs` the number of its runs.
    `Error::InvalidParams` naming the check): `window` at least 3; `max_share` a finite number
    above 0 and at most 1; `atol` absent or a finite number above 0; `merge_gap` `"auto"` or a
    duration (`"15m"`); `max_findings` at least 1; `max_listed` at least 1.
-2. A frame shorter than `window` usable samples, and a series without resolution and without
+2. A normalized frame shorter than `window` samples, and a series without resolution and without
    `atol` that never leaves its resolution, gives no finding, as before.
 3. Runs separated by a gap of at most `merge_gap` are one episode: one interpolated stretch
    with a few real samples in the middle is one finding, not two.
