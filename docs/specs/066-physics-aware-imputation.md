@@ -122,8 +122,11 @@ Both need the series' sampling interval. "Usable", "hole" and "missing timestamp
     another one than was recorded ("the wind speed of the turbine group changed since this
     was proposed; propose it again"), so that the recorded series is always the one read.
     The approval looks it up once more and is refused with 409 `wind_speed_changed` in the
-    same two cases: a correction computed from series A cannot enter the corrected layer
-    after the group's wind speed became B. The preview route takes an operation, not a
+    same two cases: a correction computed from series A does not enter the corrected layer
+    when the group's wind speed is B at the time of the approval. That is a check at that
+    time, not a lock: editing a group does not take the lock the approval holds, so a change
+    of the group that lands between the lookup and the commit of the approval is not seen
+    (open in `TASKS.md`). The preview route takes an operation, not a
     stored correction, so the preview a reviewer sees of a stored power curve is computed
     with the group's wind speed as it is now and may differ from the stored rows after
     such a change; that is the case the approval refuses. A correction stored without a

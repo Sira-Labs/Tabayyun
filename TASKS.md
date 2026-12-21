@@ -1045,7 +1045,9 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         repair flow, the form against a running API, a wind-speed read above the row limit.
 - [ ] **Validate spec 066 on real data**: `impute.clear_sky` on a withheld PVDAQ day and
       `impute.power_curve` on a withheld Kelmarsh day; the repository holds neither.
-- [ ] **Follow-ups of spec 066**: interpolate the power curve across an empty bin; an
+- [ ] **Follow-ups of spec 066**: an approval and an edit of the turbine group can race (the
+      approval's check of the wind speed is not under a lock the group edit takes);
+      interpolate the power curve across an empty bin; an
       irradiance reference for the PV estimate; near the poles a night of a few minutes can
       count as unrepaired instead of zero.
 - [ ] **IEC 61400-12-1 filter presets** (rest of S15-2): air-density normalisation of wind
