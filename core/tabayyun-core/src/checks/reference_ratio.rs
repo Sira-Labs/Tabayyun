@@ -41,7 +41,8 @@ pub const ID: &str = "energy.pv.reference_ratio";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReferenceRatio {
-    /// W/m²; a pair with either side below this is not used.
+    /// W/m²; the reference of a pair must be at least this (and above 0); the plant value
+    /// must be above 0.
     pub min_irradiance: f64,
     /// Usable pairs a judged solar day needs.
     pub min_pairs: usize,
@@ -51,7 +52,8 @@ pub struct ReferenceRatio {
     pub recovery_gain: f64,
     /// Judged days a soiling episode needs.
     pub min_days: usize,
-    /// Relative change of the daily ratio over the window that counts as drift.
+    /// Absolute change of the daily ratio over the window that counts as drift, in ratio
+    /// points (0.02 = 2 % of the ratio).
     pub drift_change: f64,
     /// Judged days the drift rule needs.
     pub drift_min_days: usize,
@@ -189,7 +191,7 @@ impl CrossCheck for ReferenceRatio {
         let mut sums: Vec<(i64, f64, f64, usize)> = Vec::new(); // (day, plant, reference, pairs)
         for i in 0..aligned.len() {
             let (pv, rv) = (aligned.columns[0][i], aligned.columns[1][i]);
-            if !(pv.is_finite() && rv.is_finite() && rv >= p.min_irradiance && pv > 0.0) {
+            if !(pv.is_finite() && rv.is_finite() && rv >= p.min_irradiance && rv > 0.0 && pv > 0.0) {
                 continue;
             }
             let day = day_of(aligned.ts[i]);
@@ -204,7 +206,7 @@ impl CrossCheck for ReferenceRatio {
         }
         let judged: Vec<Day> = sums
             .iter()
-            .filter(|s| s.3 >= p.min_pairs)
+            .filter(|s| s.3 >= p.min_pairs && s.2 > 0.0 && (s.1 / s.2).is_finite())
             .map(|&(number, sum_p, sum_r, _)| Day { start: day_start(number), ratio: sum_p / sum_r })
             .collect();
         if judged.is_empty() {
@@ -599,6 +601,40 @@ mod tests {
         assert_eq!(starts(&a), 9);
         assert_eq!(starts(&b), 9);
         assert!(a.metrics.iter().all(|m| b.metrics.iter().all(|n| n.ts != m.ts)));
+    }
+
+    #[test]
+    fn a_zero_reference_and_an_overflowing_ratio_are_dropped() {
+        // A reference of 0 is not a pair even when `min_irradiance` is 0: the ratio of the
+        // day stays finite (the plant's daylight values against the reference's daylight).
+        let mut f = pair(10, |_| 0.98);
+        for i in 0..f[0].ts.len() {
+            if curve(f[1].ts[i]) == 0.0 {
+                f[0].values[i] = 1.0;
+            }
+        }
+        let out = check(&f, serde_json::json!({"min_irradiance": 0.0})).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert_eq!(out.metrics.len(), 10);
+        assert!(out.metrics.iter().all(|m| (m.value - 0.98).abs() < 1e-9));
+
+        // Samples near `f64::MAX` overflow the daily sums: the ratio is not finite and the
+        // day is dropped (no metric, no finding, no panic in the drift rule).
+        let f = pair(40, |_| 1.0);
+        let huge = [
+            {
+                let mut g = f[0].clone();
+                g.values.iter_mut().for_each(|v| *v = f64::MAX);
+                g
+            },
+            {
+                let mut g = f[1].clone();
+                g.values.iter_mut().for_each(|v| *v = f64::MAX);
+                g
+            },
+        ];
+        let out = run(&huge);
+        assert!(out.findings.is_empty() && out.metrics.is_empty(), "{:?}", out.findings);
     }
 
     #[test]

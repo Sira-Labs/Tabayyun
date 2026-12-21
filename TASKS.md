@@ -1015,7 +1015,11 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         skipped ("plant measures ghi, reference poa"); units, parameters and the group's
         roles are refused as in the other energy checks. 37 ids (28 series, 9 group) in the
         registry, the bindings and the catalogue.
-      - Review notes (filled in below as the reviews arrive).
+      - Review of #179 (CodeRabbit, 4 Minor): a pair needs its reference above 0 even when
+        `min_irradiance` is 0 (a zero reference made an infinite ratio); a day whose sums
+        overflow to a non-finite ratio is dropped (it could reach the drift rule's sort);
+        `drift_change` is documented as an absolute change in ratio points and the spec
+        table names `min_irradiance` as the reference's threshold as the code applies it.
       - Open: the performance ratio against the reference and its gap sensitivity (third
         spec of S15-1); no repair (triage decides); no public reference pair measured.
 - [ ] **Performance ratio against the reference and its gap sensitivity** (rest of S15-1):

@@ -868,7 +868,7 @@ irradiance a W/m² series measures.
   skipped: "plant measures ghi, reference poa").
 - **Algorithm:** the two members are aligned on the common grid (the coarsest expected
   interval). A bin is a pair when both sides are finite, the reference is at least
-  `min_irradiance` and the plant value is above 0. Per solar day the daily ratio is the sum
+  `min_irradiance` and above 0 and the plant value is above 0. Per solar day the daily ratio is the sum
   of the plant values over the sum of the reference values of the day's pairs; a day with at
   least `min_pairs` pairs is judged. A judged day at least `recovery_gain` above the previous
   judged day opens a new cycle (a cleaning); the clean level of a cycle is its largest daily

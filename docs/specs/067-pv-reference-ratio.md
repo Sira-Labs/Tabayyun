@@ -33,12 +33,12 @@ and the core as for the other kinds.
 
 | Param | Default | Meaning |
 |---|---|---|
-| `min_irradiance` | `100.0` | W/m²; a pair with either side below it is not used |
+| `min_irradiance` | `100.0` | W/m²; the reference of a pair must be at least this (and above 0); the plant value above 0 |
 | `min_pairs` | `6` | usable pairs a judged solar day needs |
 | `soiling_loss` | `0.03` | relative loss below the clean level of its cycle that flags a day |
 | `recovery_gain` | `0.01` | rise of the daily ratio over the previous judged day that counts as a cleaning |
 | `min_days` | `7` | judged days a soiling episode needs |
-| `drift_change` | `0.02` | relative change of the daily ratio over the window that counts as drift |
+| `drift_change` | `0.02` | absolute change of the daily ratio over the window that counts as drift, in ratio points (0.02 = 2 %) |
 | `drift_min_days` | `28` | judged days the drift rule needs |
 | `severity` | `medium` | |
 
@@ -50,12 +50,13 @@ poa". A missing component on one or both is not a mismatch.
 
 Pairs: the two members aligned on the common grid of spec 008 (the coarsest expected
 interval of the two); a bin counts as a pair when both sides are finite, the reference is
-at least `min_irradiance` and the plant value is above 0. The site's location is the plant
+at least `min_irradiance` and above 0 and the plant value is above 0. The site's location is the plant
 member's (else the reference's); days are solar days of the site (UTC days shifted by
 `longitude / 15` hours, as checks 28 and 29), or UTC days when neither member has one.
 
 Daily ratio `q_d`: the sum of the plant values over the sum of the reference values of the
-day's pairs. A solar day is judged when it has at least `min_pairs` pairs.
+day's pairs. A solar day is judged when it has at least `min_pairs` pairs and its ratio is
+finite (samples near the `f64` range overflow the sums; such a day is dropped).
 
 Rules:
 
