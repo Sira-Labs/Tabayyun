@@ -97,9 +97,11 @@ impl ShutIn {
         self.windows.is_empty()
     }
 
-    /// Whether `ts` lies in a shut-in window.
+    /// Whether `ts` lies in a shut-in window. The windows are sorted and disjoint, so the
+    /// last one starting at or before `ts` is the only candidate.
     pub fn contains(&self, ts: i64) -> bool {
-        self.windows.iter().any(|&(s, e)| ts >= s && ts < e)
+        let k = self.windows.partition_point(|&(s, _)| s <= ts);
+        k > 0 && ts < self.windows[k - 1].1
     }
 
     /// Add another set of windows (a series that is a signal of two well groups).

@@ -193,7 +193,8 @@ Profiles are versioned and stored; findings link to the profile they used.
   samples inside the run or a run longer than `CompMax`, and report the compression mode.
   **Shut-in masking (spec 073):** a signal of a `well` group skips samples inside a shut-in
   window (a masked sample is no part of a run and breaks it); the frozen rule counts only
-  unmasked samples, and `shut_in_fraction` reports the masked share.
+  unmasked samples, a frozen finding's window covers the unmasked usable samples only while
+  a mask is set, and `shut_in_fraction` reports the masked share.
 - **Params:** `min_run` 6 (pvanalytics) to 10; `min_duration` auto = max(1 h, 10 × interval);
   `atol` auto; `frozen_fraction` 0.99; `ignore_floor` true; `floor_fraction` 0.05;
   `min_floor_runs` 3; `floor_run_factor` 3.0; OpenOA uses 3 intervals for 10-min SCADA.

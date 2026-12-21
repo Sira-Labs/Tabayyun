@@ -703,13 +703,20 @@ impl Registry {
         for group in groups.iter().filter(|g| g.kind == crate::cross::GroupKind::Well) {
             group.validate()?;
             let params = crate::cross::well_params(crate::cross::WELL_CHECK_ID, group)?;
+            // A group is skipped as "members without data" when any of its members is absent
+            // or empty; it then masks nothing, so a skipped group's signals keep their findings.
+            let has_data = |m: &crate::cross::GroupMember| {
+                by_id.get(m.series_id.as_str()).is_some_and(|f| !f.is_empty())
+            };
+            if !group.members.iter().all(has_data) {
+                continue;
+            }
             let state_id = group
                 .members
                 .iter()
                 .find(|m| m.role == crate::cross::MemberRole::State)
                 .map(|m| m.series_id.as_str());
-            let state = state_id.and_then(|id| by_id.get(id)).filter(|f| !f.is_empty());
-            let Some(state) = state else {
+            let Some(state) = state_id.and_then(|id| by_id.get(id).copied()) else {
                 continue;
             };
             let mask = crate::checks::ShutIn::from_state(state, params.state_max, params.hold_ns);
@@ -1016,6 +1023,13 @@ mod tests {
         assert!((share - 7.0 / 48.0).abs() < 1e-9, "{share}");
         assert!(out.per_series["other"].metrics.iter().all(|m| m.name != "shut_in_fraction"));
         assert!(out.per_series["state"].metrics.iter().all(|m| m.name != "shut_in_fraction"));
+        // A well group with a member that has no data is skipped and masks nothing.
+        let mut incomplete = well.clone();
+        incomplete.members.push(GroupMember { series_id: "ghost".into(), role: MemberRole::Signal });
+        let out = Registry::run_multi(&configs, &frames, &none, &[incomplete], &ctx).unwrap();
+        assert_eq!(out.groups_skipped.len(), 1);
+        assert_eq!((negatives(&out, "sig"), negatives(&out, "other")), (1, 1));
+        assert!(out.per_series["sig"].metrics.iter().all(|m| m.name != "shut_in_fraction"));
         // state_max 0.5 keeps the closed zeros as closed, as 0 does; bad params are refused
         // before any check runs, naming the group.
         let mut loose = well.clone();

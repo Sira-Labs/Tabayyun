@@ -51,10 +51,11 @@ are merged. A sample of a `signal` series is **masked** when its timestamp lies 
 (`start <= ts < end`). A series that is a `signal` of two well groups gets the union of their
 windows; the state series itself and series outside the group are not masked.
 
-The registry builds the masks from the `well` groups whose members are all in the run, before
-any single-series check runs (`Registry::run_multi`, `run_multi_per_series`, `run_multi_with`).
-A run that does not include the state series (e.g. a dataset selecting only the signals) has no
-group and no mask.
+The registry builds the masks from the `well` groups whose members are all in the run and have
+data, before any single-series check runs (`Registry::run_multi`, `run_multi_per_series`,
+`run_multi_with`). A group with a member that has no data is skipped as "members without data"
+like any group and masks nothing. A run that does not include the state series (e.g. a dataset
+selecting only the signals) has no group and no mask.
 
 ### The masked checks
 
@@ -62,9 +63,13 @@ group and no mask.
 sample is no part of a run, breaks a run (like an unusable sample) and is never reported. A
 run that starts before a shut-in window is reported for its open part only. `tby.flatline`'s
 frozen-frame rule counts only unmasked usable samples (a frame frozen only inside a shut-in
-window is not frozen; a frame with fewer than `min_run` unmasked samples gives no finding).
+window is not frozen; a frame with fewer than `min_run` unmasked samples gives no finding), and
+its finding's window covers the unmasked usable samples (first to last) when a mask is set —
+without a mask it spans the frame as before.
 Each of the three adds one metric `shut_in_fraction` (masked samples over all samples of the
-frame) when the series has a mask, so the report says how much of it was masked; the other
+frame) when the series has a mask, so the report says how much of it was masked (`flatline`
+reports it before its `min_run` return, so a short frame says so too; an empty frame reports
+no metric); the other
 metrics (`flat_fraction`, `negative_ratio`, `out_of_range_ratio`) keep their meaning over all
 samples or the unmasked findings as before. The check parameters and evidence are unchanged.
 
@@ -97,7 +102,11 @@ samples or the unmasked findings as before. The check parameters and evidence ar
       reported.
 - [x] A stuck run that begins before the shut-in is reported for its open part (115 samples
       for a 4 h stuck run with the last 2 h 5 m closed), and the flat run inside the window is
-      left out; a frame frozen only inside a shut-in window is not frozen.
+      left out; a frame frozen only inside a shut-in window is not frozen, a frozen frame with
+      a mask has its finding window over the unmasked usable samples only, and a short frame
+      still reports its `shut_in_fraction` (no metric for an empty frame).
+- [x] A `well` group with a member that has no data is skipped and masks nothing; `ShutIn`
+      lookup is a binary search over the sorted windows.
 - [x] The windows: closed samples merge to the first closed timestamp through the open sample
       after the last closed one; `state_max` 0.5 also masks the half-open valve state; a hold
       shorter than the gap ends the window; quality bad or uncertain does not end a window and
@@ -122,7 +131,8 @@ Unit (`core/tabayyun-core`): `checks::shut_in_tests` (`closed_samples_mask_until
 `a_series_in_two_well_groups_gets_the_union_of_their_windows`); `flatline::tests`
 (`a_flat_run_inside_a_shut_in_window_is_left_out`,
 `a_flat_run_that_starts_before_the_shut_in_is_reported_for_its_open_part`,
-`a_frame_frozen_only_inside_the_shut_in_is_not_frozen`); `non_negative::tests`
+`a_frame_frozen_only_inside_the_shut_in_is_not_frozen`,
+`a_short_frame_still_reports_the_masked_share`); `non_negative::tests`
 (`a_negative_inside_a_shut_in_window_is_left_out`); `physical_range::tests`
 (`an_excursion_inside_a_shut_in_window_is_left_out`); `cross::tests`
 (`group_validation_counts_and_roles_of_well`, `well_params_defaults_and_validation`);
@@ -142,7 +152,9 @@ downgrade to 0036 after the rows are changed, unknown kind refused, back to head
   flatline, non-negative and range findings).
 - Selecting a companion series automatically (a dataset run must include the state series for
   the group to exist).
-- Shut-in state from several valves combined (master, wing, DHSV) or from a choke opening: one
-  `state` series per well group; a combined state series can be uploaded and used as the state.
+- Combining shut-in state from several valves (master, wing, DHSV) or deriving it from a choke
+  opening beyond thresholding the one `state` series directly: one `state` series per well
+  group (a valve state, or a choke opening in %, thresholded at `state_max`), so a combined
+  state is a derived series the uploader makes and uploads as the state.
 - Compression-aware linear runs (S16-2), event-shaped signatures from research 05 §1, and the
   console (no web change; the core and the API surface only).
