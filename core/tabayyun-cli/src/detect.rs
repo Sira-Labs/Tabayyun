@@ -527,6 +527,7 @@ fn reason(id: &str) -> &'static str {
         "energy.pv.capacity_shift" => "needs PV metadata (ac_capacity, power series); follow-up in TASKS.md",
         "energy.wind.speed_limits" => "needs a wind-speed series (m/s); follow-up in TASKS.md",
         "energy.wind.icing" => "needs a turbine group with a temperature series; follow-up in TASKS.md",
+        "energy.wind.event_log" => "needs a turbine group with an event log; follow-up in TASKS.md",
         "tby.statistics_channels" => {
             "needs a statistics group (a mean with a min, max or std channel); follow-up in TASKS.md"
         }

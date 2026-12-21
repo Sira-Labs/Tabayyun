@@ -85,7 +85,7 @@ async def _score(client, series_id: str, run_id: str) -> dict:
 async def test_catalogue_lists_plugin_checks_only_with_the_directory(admin_env, tmp_path):
     async with admin_env.client(ALICE, cache_url=str(tmp_path)) as plain:
         catalogue = (await plain.get("/api/checks/catalogue")).json()
-        assert len(catalogue) == 40 and {c["origin"] for c in catalogue} == {"builtin"}
+        assert len(catalogue) == 41 and {c["origin"] for c in catalogue} == {"builtin"}
         assert all(not c["id"].startswith("plugin.") for c in catalogue)
         assert (await plain.get("/api/plugins")).json() == {
             "dir_configured": False,
@@ -96,8 +96,8 @@ async def test_catalogue_lists_plugin_checks_only_with_the_directory(admin_env, 
 
     async with admin_env.client(ALICE, cache_url=str(tmp_path), plugin_dir=str(EXAMPLES)) as client:
         catalogue = (await client.get("/api/checks/catalogue")).json()
-        assert len(catalogue) == 41 and [c["origin"] for c in catalogue[:40]] == ["builtin"] * 40
-        assert catalogue[40] == {
+        assert len(catalogue) == 42 and [c["origin"] for c in catalogue[:41]] == ["builtin"] * 41
+        assert catalogue[41] == {
             "id": ROUND,
             "scope": "series",
             "defaults": {"step": 1.0, "max_share": 0.8, "severity": "medium"},
@@ -116,7 +116,7 @@ async def test_catalogue_lists_plugin_checks_only_with_the_directory(admin_env, 
         # Without `checks` a new suite gets the built-in checks; the plugin's is added by hand.
         dataset = await _dataset(client, [await _series(client, "PT-a")])
         r = await client.post("/api/suites", json={"name": "defaults", "dataset_id": dataset})
-        assert r.status_code == 201 and len(r.json()["checks"]) == 40
+        assert r.status_code == 201 and len(r.json()["checks"]) == 41
         assert all(c["origin"] == "builtin" and c["installed"] for c in r.json()["checks"])
 
 

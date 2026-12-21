@@ -81,6 +81,7 @@ MEMBER_ROLES = (
     "air_pressure",
     "wind_direction",
     "status",
+    "event_log",
     "plant",
     "reference",
     "mean",

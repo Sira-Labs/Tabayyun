@@ -291,6 +291,7 @@ def test_checks_across_series_are_left_out():
         "energy.pv.performance_ratio",
         "energy.pv.performance_trend",
         "energy.pv.reference_ratio",
+        "energy.wind.event_log",
         "energy.wind.icing",
         "energy.wind.power_curve_outlier",
         "tby.balance_residual",

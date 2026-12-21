@@ -190,6 +190,7 @@ fn plant_checks_survive_extreme_timestamps() {
         "energy.wind.power_curve_outlier",
         "energy.wind.speed_limits",
         "energy.wind.icing",
+        "energy.wind.event_log",
     ];
     let narrowest = serde_json::json!({
         "min_duration": "", "min_days": 1, "min_flat": "1ns", "power_min": 1e-9, "slope_max": 1e9,
@@ -205,6 +206,7 @@ fn plant_checks_survive_extreme_timestamps() {
             member("p", MemberRole::Power),
             member("w", MemberRole::WindSpeed),
             member("t", MemberRole::Temperature),
+            member("e", MemberRole::EventLog),
         ],
         params: serde_json::Value::Null,
     };
@@ -218,7 +220,8 @@ fn plant_checks_survive_extreme_timestamps() {
             wind.meta.unit = Some("m/s".into());
             let mut temp = frame("t", ts.clone(), 0.0);
             temp.meta.unit = Some("°C".into());
-            let frames = [power, wind, temp];
+            let log = frame("e", ts.clone(), 0.0);
+            let frames = [power, wind, temp, log];
             for params in [serde_json::Value::Null, narrowest.clone()] {
                 let configs: Vec<CheckConfig> = plant
                     .iter()

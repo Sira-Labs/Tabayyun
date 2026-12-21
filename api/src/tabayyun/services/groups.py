@@ -105,16 +105,24 @@ def validate_members(kind: str, members: Sequence[MemberIn]) -> None:
         if roles.count("dni") > 1 or roles.count("dhi") > 1:
             raise GroupError("members", "irradiance groups take at most one dni and one dhi series")
     if kind == "turbine":
-        allowed = ("power", "wind_speed", "temperature", "air_pressure", "wind_direction", "status")
+        allowed = (
+            "power",
+            "wind_speed",
+            "temperature",
+            "air_pressure",
+            "wind_direction",
+            "status",
+            "event_log",
+        )
         if any(r not in allowed for r in roles):
             raise GroupError(
                 "members",
                 "turbine groups take roles `power`, `wind_speed`, `temperature`, `air_pressure`, "
-                "`wind_direction` and `status` only",
+                "`wind_direction`, `status` and `event_log` only",
             )
         if roles.count("power") != 1 or roles.count("wind_speed") != 1:
             raise GroupError("members", "turbine groups need exactly one power and one wind_speed series")
-        for role in ("temperature", "air_pressure", "wind_direction", "status"):
+        for role in ("temperature", "air_pressure", "wind_direction", "status", "event_log"):
             if roles.count(role) > 1:
                 raise GroupError("members", f"turbine groups take at most one {role} series")
     if kind == "reference":

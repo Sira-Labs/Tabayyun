@@ -221,7 +221,7 @@ async def test_turbine_group_create_read_and_patch(client, ids):
         ("pt-c", "temperature"),
         ("pt-d", "air_pressure"),
     ]
-    for role in ("air_pressure", "wind_direction", "status"):
+    for role in ("air_pressure", "wind_direction", "status", "event_log"):
         dup = _members(
             (ids["pt-a"], "power"),
             (ids["pt-b"], "wind_speed"),
@@ -231,6 +231,19 @@ async def test_turbine_group_create_read_and_patch(client, ids):
         r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": dup})
         assert r.status_code == 422, r.text
         assert f"at most one {role} series" in r.json()["detail"][0]["msg"]
+    # Spec 072: the turbine's event log joins a turbine, at most one.
+    logged = _members(
+        (ids["pt-a"], "power"),
+        (ids["pt-b"], "wind_speed"),
+        (ids["pt-d"], "event_log"),
+    )
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": logged})
+    assert r.status_code == 200, r.text
+    assert [(m["external_id"], m["role"]) for m in r.json()["members"]] == [
+        ("pt-a", "power"),
+        ("pt-b", "wind_speed"),
+        ("pt-d", "event_log"),
+    ]
     # A role that no kind knows is refused by the body's schema.
     odd = {**body, "name": "WT 2", "members": _members((ids["pt-a"], "power"), (ids["pt-b"], "wind"))}
     assert (await client.post("/api/series-groups", json=odd)).status_code == 422
@@ -367,13 +380,19 @@ async def test_statistics_group_create_read_and_patch(client, ids):
             "turbine",
             ["power", "member"],
             "members",
-            "roles `power`, `wind_speed`, `temperature`, `air_pressure`, `wind_direction` and `status` only",
+            (
+                "roles `power`, `wind_speed`, `temperature`, `air_pressure`, `wind_direction`, "
+                "`status` and `event_log` only"
+            ),
         ),
         (
             "turbine",
             ["power", "ghi"],
             "members",
-            "roles `power`, `wind_speed`, `temperature`, `air_pressure`, `wind_direction` and `status` only",
+            (
+                "roles `power`, `wind_speed`, `temperature`, `air_pressure`, `wind_direction`, "
+                "`status` and `event_log` only"
+            ),
         ),
         ("turbine", ["power", "power"], "members", "exactly one power and one wind_speed series"),
         ("turbine", ["wind_speed", "wind_speed"], "members", "exactly one power and one wind_speed series"),
@@ -400,7 +419,10 @@ async def test_statistics_group_create_read_and_patch(client, ids):
             "turbine",
             ["power", "plant"],
             "members",
-            "roles `power`, `wind_speed`, `temperature`, `air_pressure`, `wind_direction` and `status` only",
+            (
+                "roles `power`, `wind_speed`, `temperature`, `air_pressure`, `wind_direction`, "
+                "`status` and `event_log` only"
+            ),
         ),
         # Spec 071: a statistics group has exactly one mean and at most one of each channel.
         ("statistics", ["mean"], "members", "needs 2 to 32 members, has 1"),
@@ -414,7 +436,10 @@ async def test_statistics_group_create_read_and_patch(client, ids):
             "turbine",
             ["power", "mean"],
             "members",
-            "roles `power`, `wind_speed`, `temperature`, `air_pressure`, `wind_direction` and `status` only",
+            (
+                "roles `power`, `wind_speed`, `temperature`, `air_pressure`, `wind_direction`, "
+                "`status` and `event_log` only"
+            ),
         ),
     ],
 )

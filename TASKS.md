@@ -1070,6 +1070,22 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       (0035), `test_suites_api` (bad params), `test_plugins_runs`/`test_rescoring`.
       Open: a repair (the statistics are unusable, not which channel is right); a channel
       finer than the mean is averaged into the grid's bin.
+- [x] **Spec 072, the turbine's event log against its stoppages** (rest of S15-2):
+      `docs/specs/072-event-log-correlation.md`, ADR-0029. A `turbine` group takes the
+      optional member `event_log` (migration 0036; a sparse series of integer event codes at
+      their own timestamps, no unit, never aligned) and check 39 `energy.wind.event_log`
+      matches every stoppage episode (power at or below `zero_power` × rated with wind inside
+      `[cut_in, cut_out]` and its wind-speed bin's centre above zero, at least
+      `min_duration`) against it: an event with a code in `codes` (any code when empty)
+      within `[start − match_before, end + match_after]` explains the episode (no finding,
+      `logged_minutes`); an unexplained episode is `unlogged_stop` (`unlogged_icing` when the
+      group's temperature member's mean in the window is at or below `temp_max`) with
+      `nearby_codes` in the evidence and `unlogged_minutes` per day. Catalogue 41 ids (28
+      series, 13 group). Tests: `checks::event_log::tests` (9), `cross.rs` role rules,
+      `registry.rs` counts, bindings catalogue and event-log run, api groups and migration
+      0036 (`test_0036_takes_the_turbine_event_log_role`), counts in the api tests. Open: the
+      event log does not read a `status` series and does not match check 34's derate or
+      check 30's off-curve points.
 - [ ] Seed scenarios in `deploy/examples/seed.py` for `energy.pv.clearsky` and
       `energy.pv.capacity_shift`.
 - [x] **Spec 065, wind-speed limits and the turbine icing signature** (S15-2, first part):
@@ -1144,10 +1160,10 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       tests and the 29 bindings tests green.
       - Open: event-log correlation, implausible min/max/std and the statistics rule of
         check 30 (rest of S15-2); the filter does not change check 34's bins.
-- [ ] **Event-log correlation** (rest of S15-2): matching an icing or stoppage episode
-      against a turbine's event log needs a log structure, not only a status series.
-- [ ] **Implausible min/max/std** (rest of S15-2): the statistics rule of check 30 needs a
-      signal's minimum, maximum and standard deviation as series of their own (ADR-0023).
+- [x] **Event-log correlation** (rest of S15-2): spec 072 — the role `event_log` on a
+      `turbine` group and check 39 `energy.wind.event_log` (see its entry above).
+- [x] **Implausible min/max/std** (rest of S15-2): spec 071 — the `statistics` group kind
+      and check 38 `tby.statistics_channels` (see its entry above).
 
 ## Later sprints
 

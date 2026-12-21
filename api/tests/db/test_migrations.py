@@ -2219,3 +2219,103 @@ def test_0035_takes_statistics_groups(db_url, fresh_schema):
     finally:
         engine.dispose()
         fresh_schema("auto")
+
+
+ROLES_0035 = ("mean", "min", "max", "std")
+
+
+def test_0036_takes_the_turbine_event_log_role(db_url, fresh_schema):
+    """Spec 072: 0036 lets a member's role be `event_log`, the optional event log of a
+    turbine group. Its downgrade refuses, naming what is in the way, while such a member
+    exists, and restores the role check of 0035 without it (the statistics roles stay); a
+    downgrade that ends below 0003 drops the tables anyway and is not refused."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
+    source, group_id = "00000000-0000-0000-0000-0000000036f1", "00000000-0000-0000-0000-0000000036f2"
+    series = [f"00000000-0000-0000-0000-00000036a{i:03d}" for i in range(3)]
+    group = text(
+        "INSERT INTO series_groups (id, org_id, workspace_id, name, kind) "
+        "VALUES (:id, :org, :ws, :name, :kind)"
+    )
+    member = text(
+        "INSERT INTO series_group_members (group_id, org_id, series_id, role, position) "
+        "VALUES (:group, :org, :series, :role, :position)"
+    )
+
+    def roles() -> str:
+        found = {
+            c["name"]: c["sqltext"] for c in inspect(engine).get_check_constraints("series_group_members")
+        }
+        return found["ck_series_group_members_role"]
+
+    try:
+        old_roles = (
+            *ROLES_0025,
+            *ROLES_0026,
+            *ROLES_0027,
+            "temperature",
+            "plant",
+            "reference",
+            *ROLES_0034,
+            *ROLES_0035,
+        )
+        assert _current_revision(db_url) == migrate.head_revision()
+        assert all(word in roles() for word in (*old_roles, "event_log"))
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO sources (id, org_id, workspace_id, type, name) "
+                    "VALUES (:id, :org, :ws, 'upload', 'turbines')"
+                ),
+                {"id": source, **tenant},
+            )
+            for i, sid in enumerate(series):
+                conn.execute(
+                    text(
+                        "INSERT INTO series (id, org_id, workspace_id, source_id, external_id, name) "
+                        "VALUES (:id, :org, :ws, :src, :name, :name)"
+                    ),
+                    {"id": sid, "src": source, "name": f"wt1-{i}", **tenant},
+                )
+            conn.execute(group, {"id": group_id, "name": "WT 1", "kind": "turbine", **tenant})
+            for position, role in enumerate(("power", "wind_speed", "event_log")):
+                conn.execute(
+                    member,
+                    {
+                        "group": group_id,
+                        "series": series[position],
+                        "role": role,
+                        "position": position,
+                        **tenant,
+                    },
+                )
+        # An unknown role is still refused.
+        with pytest.raises(IntegrityError, match="ck_series_group_members_role"), engine.begin() as conn:
+            conn.execute(
+                member,
+                {"group": group_id, "series": series[0], "role": "alarm", "position": 3, **tenant},
+            )
+        in_the_way = r"1 member\(s\) with role `event_log`"
+        with pytest.raises(RuntimeError, match=in_the_way):
+            migrate.downgrade(db_url, "0035")
+        assert _current_revision(db_url) == "0036"
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE series_group_members SET role = 'wind_speed' "
+                    "WHERE group_id = :g AND position >= 2"
+                ),
+                {"g": group_id},
+            )
+        migrate.downgrade(db_url, "0035")
+        assert _current_revision(db_url) == "0035"
+        assert "event_log" not in roles()
+        assert all(word in roles() for word in old_roles)
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        assert "event_log" in roles()
+        migrate.check(db_url)
+    finally:
+        engine.dispose()
+        fresh_schema("auto")

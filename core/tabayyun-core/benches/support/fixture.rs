@@ -195,6 +195,37 @@ pub fn case(id: &str) -> Option<Case> {
             });
             grouped(GroupKind::Turbine, vec![(power, Power), (wind, WindSpeed), (temp, Temperature)])
         }
+        "energy.wind.event_log" => {
+            // The same turbine with an event log (spec 072): one event a day at noon.
+            let wind = shaped("wind", 7, "m/s", |_, v| (v - 30.0).clamp(0.0, 25.0) / 2.0);
+            let mut power = wind.clone();
+            power.meta.id = "power".into();
+            power.meta.unit = Some("kW".into());
+            power.meta.ac_capacity = Some(2000.0);
+            for v in power.values.iter_mut() {
+                *v = (2000.0 * (*v / 12.0).powi(3)).min(2000.0);
+            }
+            let temp = shaped("temp", 8, "°C", |i, v| {
+                -1.0 + 0.05 * (v - 50.0) + 4.0 * (2.0 * std::f64::consts::PI * i as f64 / PER_DAY).sin()
+            });
+            let log =
+                shaped(
+                    "log",
+                    9,
+                    "",
+                    |i, _| {
+                        if (i as f64 % PER_DAY - 48.0).abs() < 1.0 {
+                            12.0
+                        } else {
+                            f64::NAN
+                        }
+                    },
+                );
+            grouped(
+                GroupKind::Turbine,
+                vec![(power, Power), (wind, WindSpeed), (temp, Temperature), (log, EventLog)],
+            )
+        }
         "energy.pv.reference_ratio" => {
             // The plant's sensor at 97 % of the reference, both on the fixtures' sun.
             let reference = ghi();
