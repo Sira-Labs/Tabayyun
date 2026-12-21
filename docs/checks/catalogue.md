@@ -20,8 +20,8 @@ Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned.
 have two rows and two ids each, one for a series and one for a group
 ([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md),
 [ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 39 ids are
-built for numbers 1 to 37 (28 for a series, 11 for a group). The statistics rule of the wind
-pack is check 37 ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md),
+built for numbers 1 to 38 (28 for a series, 11 for a group). The statistics rule of the wind
+pack is check 38 ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md),
 [ADR-0028](../adr/0028-statistics-channel-groups.md)).
 
 | # | id | Title | Dim | Needs | Sev | Status |
@@ -57,14 +57,14 @@ pack is check 37 ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine
 | 27b | `energy.pv.irradiance_consistency` | Global, direct and diffuse irradiance do not agree | consistency | series group (irradiance): GHI with DHI and/or DNI; location of the GHI series | medium | ✅ |
 | 28 | `energy.pv.time_shift` | Timezone/DST error via solar-noon offset | integrity | unit of power or W/m², latitude and longitude, interval ≤ 30 min | critical | ✅ |
 | 29 | `energy.pv.clipping` | Inverter clipping / curtailment not flagged | plausibility | unit of power, ac_capacity, interval ≤ 30 min; latitude and longitude (else UTC days) | low | ✅ |
-| 30 | `energy.wind.power_curve_outlier` | Power vs wind speed off the curve; stoppages | plausibility | series group (turbine): power and wind speed in m/s; rated_power, cut_in, cut_out optional | medium | ✅ (statistics rule: check 37) |
+| 30 | `energy.wind.power_curve_outlier` | Power vs wind speed off the curve; stoppages | plausibility | series group (turbine): power and wind speed in m/s; rated_power, cut_in, cut_out optional | medium | ✅ (statistics rule: check 38) |
 | 31 | `energy.pv.clearsky` | Clear-sky exceedance and daily insolation limits | validity | unit W/m² (GHI only: no DNI, DHI or POA), latitude and longitude, interval 1 s–60 min | high | ✅ |
 | 32 | `energy.pv.capacity_shift` | Lasting step in the daily peak vs capacity | consistency | unit of power, ac_capacity; latitude and longitude (else UTC days) | medium | ✅ |
 | 33 | `energy.wind.speed_limits` | Wind speed the anemometer cannot have shown | validity | unit m/s | high | ✅ |
 | 34 | `energy.wind.icing` | Icing signature: no power or a derated curve in the cold | plausibility | series group (turbine) with a temperature series in °C; power in a unit of power, wind speed in m/s | medium | ✅ |
 | 35 | `energy.pv.reference_ratio` | Plant irradiance sensor vs reference: soiling and drift | consistency | series group (reference): a `plant` and a `reference` series in W/m²; latitude and longitude (else UTC days) | medium | ✅ |
 | 36 | `energy.pv.performance_ratio` | Daily performance ratio vs the reference, with its gap bias | consistency | series group (reference): `plant`, `reference` in W/m² and a `power` series with `ac_capacity`; latitude and longitude (else UTC days) | medium | ✅ |
-| 37 | `tby.statistics_channels` | Implausible statistics: min above mean, max below mean, negative std | plausibility | series group (statistics): a `mean` and at least one of `min`, `max`, `std`, in the mean's unit | medium | ✅ |
+| 38 | `tby.statistics_channels` | Implausible statistics: min above mean, max below mean, negative std | plausibility | series group (statistics): a `mean` and at least one of `min`, `max`, `std`, in the mean's unit | medium | ✅ |
 
 ## Baseline profile
 
@@ -667,8 +667,12 @@ irradiance a W/m² series measures.
 - **Dim:** plausibility. **Sev:** medium. **Needs:** a turbine group: one `power` member in
   a unit of power and one `wind_speed` member in m/s (`m/s`, `m s-1`); otherwise the check
   is skipped for the group with the reason "<name> is in <unit>, not m/s" (or "not a unit of
-  power (W, kW, MW, GW)"), and nothing is converted. Group `params`: `rated_power` (above 0,
-  in the power series' unit; default: the largest usable power in the frame), `cut_in` (m/s,
+  power (W, kW, MW, GW)"), and nothing is converted. With `iec_filter` on (spec 069) also one
+  member each of `temperature` (°C), `air_pressure` (Pa, hPa, mbar or kPa), `wind_direction`
+  (°, deg) and `status` (a code, no unit): a missing one skips the group with "iec_filter
+  needs temperature, air_pressure, wind_direction and status in the group (missing: …)", a
+  wrong unit names the member and its unit. Group `params`: `rated_power` (above 0, in the
+  power series' unit; default: the largest usable power in the frame), `cut_in` (m/s,
   default 3), `cut_out` (m/s, default 25).
 - **Algorithm:** on the aligned grid of the two members (spec 008), wind speed is binned in
   `bin_width` steps; a bin with at least `min_bin` points has a centre (the median power)
@@ -684,20 +688,35 @@ irradiance a W/m² series measures.
   centre, are not judged. Points of one rule and
   direction that follow each other for at least `min_duration` give a finding on the power
   series; runs are not joined across a point on the curve, a point that is not judged or a
-  bin without both values.
+  bin without both values. (c) `iec_filter` (off by default, spec 069): on the aligned grid
+  of the six members, air density ρ = p / (287.058 × (t + 273.15)) with p in Pa and t in °C
+  normalises the wind speed, v_n = v × (ρ / `ref_air_density`)^(1/3); a point whose density
+  cannot be computed (t at or below −273.15 °C, p not above 0), whose wind direction is
+  within `sector_width` of `sector_centre` (degrees, mod 360, wrap-around; the direction is
+  aligned circularly, a bin of 350° and 10° is 0°) or whose status code is not one of
+  `status_ok` (codes are compared per bin, never averaged: a bin whose samples disagree is
+  excluded) is excluded (not binned, not judged, in no off_curve_share
+  or stopped_minutes); bins, `[cut_in, cut_out]`, evidence wind speeds and summaries use v_n.
 - **Params:** `k` 3, `bin_width` 0.5, `min_bin` 20, `zero_power` 0.01, `min_duration` `30m`,
-  `severity` medium; group `params` override them.
+  `severity` medium; `iec_filter` false, `ref_air_density` 1.225, `sector_centre` 0,
+  `sector_width` 0 (0 to 180; 0 excludes no direction), `status_ok` `[0]` (at least one
+  code with the filter on); group `params` override them.
 - **Evidence:** `group_id`, `group_name`, `members`, `rule` (`off_curve`, `stopped`),
   `samples`, `from`, `to`, `rated_power`; for `off_curve`: `direction` (`below`, `above`),
   `worst_power`, `worst_expected` (the bin's centre), `worst_wind_speed`, `worst_sigmas`,
-  `k`; for `stopped`: `wind_speed_mean`, `cut_in`, `cut_out`, `unflagged_samples`.
+  `k`; for `stopped`: `wind_speed_mean`, `cut_in`, `cut_out`, `unflagged_samples`; with
+  `iec_filter` on, `iec_filter` (`ref_air_density`, `sector_centre`, `sector_width`,
+  `status_ok`) and the wind speeds in it and in the summary are normalised (", normalised to
+  1.225 kg/m³").
 - **Metrics:** per UTC day on the power series, `off_curve_share` (points off the curve
   over points judged for it) and `stopped_minutes` (stopped points whose power is `good` or
   `estimated`, times the grid; bins whose power is `uncertain` or `bad` are not usable on the
-  grid, are not judged and count for no metric).
-- **Statistics rule:** built as check 37 (`tby.statistics_channels`, spec 071) on a
-  `statistics` group of the mean and its min, max and std channels (ADR-0028). Status-code
-  series as the flag, density correction and a manufacturer's curve are not used.
+  grid, are not judged and count for no metric); with `iec_filter` on also `filtered_share`
+  (excluded grid points over all grid points of the day).
+- **Statistics rule:** built as check 38 (`tby.statistics_channels`, spec 071) on a
+  `statistics` group of the mean and its min, max and std channels (ADR-0028). The IEC filter is
+  off by default and does not mark samples (the flag stays the sample's quality, ADR-0023);
+  a manufacturer's curve is not used, and event-log correlation is a follow-up of S15-2.
 - **Limits:** `k` 2, the first default, gave 183 `off_curve` findings in a year of one
   Kelmarsh turbine, most of them above the curve at 2 to 5 m/s, where a bin holds idling and
   producing points and its deviation is at the floor; `k` 3 gives 59. A turbine that stands
@@ -853,10 +872,9 @@ irradiance a W/m² series measures.
   `icing_derate`: `worst_power`, `worst_expected`, `worst_wind_speed`, `worst_temperature`,
   `derate`.
 - **Metrics:** per UTC day on the power series `icing_minutes` and `derated_minutes`.
-- **Not built:** the IEC 61400-12-1 filter presets (air-density normalisation needs
-  temperature and pressure together, sector exclusion needs wind direction, a status filter
-  needs a status series) and event-log correlation. The statistics rule is check 37 (spec
-  071, ADR-0028).
+- **Not built:** the IEC 61400-12-1 filter presets (check 30's `iec_filter`, spec 069, does
+  not filter this check's bins) and event-log correlation. The statistics rule is check 38
+  (spec 071, ADR-0028).
 - **Limits:** without a temperature series a turbine is not judged for icing; a cold stoppage
   is also reported by check 30 (`stopped`) beside this one; a derated curve in mild air (ice
   that formed overnight and stayed) is check 30's `off_curve`.
@@ -925,7 +943,7 @@ irradiance a W/m² series measures.
   insolation, not a bound on the PR difference, and a day with a larger gap than `max_gap`
   is not judged; a plant whose `ac_capacity` is not its real AC capacity gets a PR off by
   that ratio.
-### 37. `tby.statistics_channels` — Implausible statistics: min above mean, max below mean, negative std
+### 38. `tby.statistics_channels` — Implausible statistics: min above mean, max below mean, negative std
 - **Dim:** plausibility. **Sev:** medium. **Needs:** series group (`statistics`): one `mean`
   series and at least one of `min`, `max` and `std`, all in the mean's unit (trimmed,
   compared without regard to case); a channel without data is optional and its rule does
@@ -974,7 +992,7 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 | 24 balance_residual, 25 register_reconciliation | `reconcile.balance` (data reconciliation distributing the residual by measurement uncertainty), `replace.with_register_apportionment` |
 | 29 pv.clipping, 30 wind.power_curve_outlier | `mask.window` tagged as curtailment/clipping (excluded from performance KPIs, not treated as missing) |
 | 35 pv.reference_ratio, 36 pv.performance_ratio | no repair; triage decides (clean the sensor, recalibrate or accept) |
-| 37 statistics_channels | no repair; the statistics themselves are unusable, triage decides (mask the interval or fix the aggregation at the source) |
+| 38 statistics_channels | no repair; the statistics themselves are unusable, triage decides (mask the interval or fix the aggregation at the source) |
 
 Implemented in `core::repair` so far: `mask`, `clamp`, `dedupe`, `impute.linear`,
 `impute.like_day` (spec 034), `impute.seasonal` and `impute.kalman` (spec 061),

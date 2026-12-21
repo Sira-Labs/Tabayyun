@@ -2,17 +2,18 @@
 
 `series_groups.kind` takes `statistics` and `series_group_members.role` takes `mean`, `min`,
 `max` and `std`: the two check constraints are replaced, as 0026 did for irradiance groups,
-0027 for turbine groups and 0033 for reference groups. Which roles a kind takes, and how many
-of each, is checked by the service and the core.
+0027 for turbine groups, 0033 for reference groups and 0034 for the turbine IEC filter
+roles. Which roles a kind takes, and how many of each, is checked by the service and the
+core.
 
 The downgrade refuses while a statistics group or a member with one of the new roles exists:
 the old constraints cannot hold them, and deleting a user's groups is not a migration's call.
 A downgrade that goes on below 0003 drops both tables with every group in them, so there is
 nothing to hold and nothing to refuse: it leaves the checks as they are for 0003 to drop.
 
-Revision ID: 0034
-Revises: 0033
-Create Date: 2026-12-21 11:00:00+00:00
+Revision ID: 0035
+Revises: 0034
+Create Date: 2026-12-21 12:00:00+00:00
 """
 
 from __future__ import annotations
@@ -22,8 +23,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import context, op
 
-revision: str = "0034"
-down_revision: str | None = "0033"
+revision: str = "0035"
+down_revision: str | None = "0034"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -43,6 +44,9 @@ OLD_ROLES = (
     "power",
     "wind_speed",
     "temperature",
+    "air_pressure",
+    "wind_direction",
+    "status",
     "plant",
     "reference",
 )
@@ -98,7 +102,7 @@ def downgrade() -> None:
         if _tables_go():
             return
         raise RuntimeError(
-            f"cannot downgrade below 0034: {groups} statistics group(s) and {members} member(s) with "
+            f"cannot downgrade below 0035: {groups} statistics group(s) and {members} member(s) with "
             "a statistics role exist. Delete the statistics groups (DELETE /api/series-groups/{id}) "
             "and run the downgrade again."
         )

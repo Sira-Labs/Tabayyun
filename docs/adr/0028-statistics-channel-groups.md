@@ -16,9 +16,9 @@ model.
 
 - **A `statistics` group kind names a mean and its channels**: roles `mean` (exactly one)
   and at least one of `min`, `max`, `std` (at most one of each), no other role
-  (migration 0034). The channels are optional members: one without data leaves its rule
+  (migration 0035). The channels are optional members: one without data leaves its rule
   out, the mean is required.
-- **Check 37 `tby.statistics_channels`** (plausibility, medium) compares each channel with
+- **Check 38 `tby.statistics_channels`** (plausibility, medium) compares each channel with
   the mean on the aligned grid (spec 008): `min_above_mean`, `max_below_mean` and
   `negative_std`, with a relative `tolerance` (default 0.1 % of \|mean\|) and episodes of
   `min_duration` (default one bin). The finding goes to the channel's series.
@@ -40,7 +40,7 @@ model.
 
 - `series_groups.kind` and `series_group_members.role` take the new values (migration
   0034).
-- Checks 30, 33 and 34 keep their wording and gain the reference to check 37; their own
+- Checks 30, 33 and 34 keep their wording and gain the reference to check 38; their own
   rules do not change.
 - The catalogue lists 39 ids (28 series, 11 group).
 - A channel sampled finer than the mean is averaged into the grid's bin by the alignment of

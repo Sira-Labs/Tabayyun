@@ -10,12 +10,21 @@ All notable changes to this project are documented here. The format follows
 - **A signal's statistics against its mean (spec 071):** a new group kind `statistics` names
   a signal's mean and the minimum, maximum and standard deviation channels its source
   records beside it (`mean` and at least one of `min`, `max`, `std`, at most one each, in
-  the mean's unit; migration 0034), with the channels optional. Check 37
+  the mean's unit; migration 0035), with the channels optional. Check 38
   `tby.statistics_channels` aligns them on the common grid and reports `min_above_mean`,
   `max_below_mean` and `negative_std` as episodes on the channel's series (`tolerance`
   0.1 % of the mean, `min_duration` one bin), with an `implausible_samples` metric per UTC
-  day. The statistics rule that checks 30, 33 and 34 named as not built. The catalogue has
-  39 ids (28 series, 11 group).
+  day. The statistics rule that checks 30, 33 and 34 named as not built (migration 0035).
+- **IEC 61400-12-1 filter presets for the turbine power curve (spec 069):** check 30
+  (`energy.wind.power_curve_outlier`) gains an opt-in `iec_filter`. A turbine group may carry
+  the optional members `air_pressure` (Pa, hPa, mbar or kPa), `wind_direction` (°) and
+  `status` (a code, no unit) beside `temperature`; with the filter on, wind speed is
+  normalised to `ref_air_density` (1.225 kg/m³) by air density ρ = p / (287.058 × (t +
+  273.15)), a wake sector around `sector_centre` (half-width `sector_width`, wrapping at
+  north) and status codes outside `status_ok` are excluded before the bins, the day's
+  `filtered_share` metric counts them, and findings name the filter and the normalised wind
+  speed. A missing member skips the group naming it. The new roles are in the core, the
+  bindings, the API and migration 0034; the catalogue stays at 38 checks.
 - **Daily performance ratio against the reference and its gap bias (spec 068):** a
   `reference` group takes an optional `power` member (one series in a unit of power, with
   `ac_capacity` in its metadata) and check 36 `energy.pv.performance_ratio` compares the

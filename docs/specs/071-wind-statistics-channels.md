@@ -1,10 +1,10 @@
-# Spec 071 — Check 37: `tby.statistics_channels`, a signal's statistics against its mean
+# Spec 071 — Check 38: `tby.statistics_channels`, a signal's statistics against its mean
 
-Sprint 15, story S15-2 (fourth part, the statistics rule of the wind catalogue). Depends on:
-spec 008 (series groups, alignment), spec 065 (checks 33 and 34, which name the rule as not
-built) and ADR-0023. Packages: `core/tabayyun-core` (`checks/statistics_channels.rs`,
+Sprint 15, story S15-2 (the statistics rule of the wind catalogue, after spec 069 and
+the PR trend of spec 070). Depends on: spec 008 (series groups, alignment), spec 065 (checks
+33 and 34, which name the rule as not built) and ADR-0023. Packages: `core/tabayyun-core` (`checks/statistics_channels.rs`,
 `cross.rs`, `registry.rs`), `core/tabayyun-cli`, `core/tabayyun-py`, `api/` (group kind
-`statistics`, migration 0034), `docs/`.
+`statistics`, migration 0035), `docs/`.
 
 ## Goal
 
@@ -12,7 +12,7 @@ The catalogue's statistics rule: a 10-minute average whose minimum is above the 
 maximum is below it, or whose standard deviation is below zero cannot have come from a
 sound aggregation. Check 30 and check 33 name the rule and leave it out (ADR-0023), because a
 signal's channels are series of their own. This spec builds the channel model: a `statistics`
-group with the mean and its `min`, `max` and `std` channels, and check 37
+group with the mean and its `min`, `max` and `std` channels, and check 38
 `tby.statistics_channels` that judges each channel against the mean.
 
 ## User story
@@ -27,12 +27,12 @@ standard deviation is negative), so that I do not compute KPIs from a broken agg
 
 A `statistics` group names the mean of a signal and the channels its source records beside
 it: `mean` (exactly one), and at least one of `min`, `max`, `std` (at most one of each). No
-other role. API kind `statistics`, roles `mean`, `min`, `max` and `std` (migration 0034);
+other role. API kind `statistics`, roles `mean`, `min`, `max` and `std` (migration 0035);
 which roles a kind takes, and how many of each, is checked by the service and the core as
 for the other kinds. `min`, `max` and `std` are optional members: a channel without data is
 absent and its rule does not run; the mean is required.
 
-### `tby.statistics_channels` (check 37; cross check, kind `statistics`; plausibility, medium)
+### `tby.statistics_channels` (check 38; cross check, kind `statistics`; plausibility, medium)
 
 | Param | Default | Meaning |
 |---|---|---|
@@ -104,10 +104,10 @@ Registration: the id is in `cross_builtin_ids` after `energy.pv.performance_rati
       unit; the mean without a unit is named the same way.
 - [x] The group is validated in the core and the API (exactly one mean, at most one of each
       channel, no other role), the registry lists the id, the catalogue count is 39 (28
-      series, 11 group); migration 0034 adds the kind and the roles and its downgrade
+      series, 11 group); migration 0035 adds the kind and the roles and its downgrade
       refuses while a statistics group exists.
 - [x] Catalogue row 37 is ✅ with params, evidence and metrics; the "not built" lines of
-      checks 30, 33 and 34 name check 37; TASKS.md, CHANGELOG and `docs/roadmap` name the
+      checks 30, 33 and 34 name check 38; TASKS.md, CHANGELOG and `docs/roadmap` name the
       spec.
 
 ## Measurement
@@ -123,7 +123,7 @@ Core: `checks::statistics_channels::tests` (the criteria above and `bad_paramete
 `registry::tests::statistics_groups_run_only_the_statistics_channels_check`,
 `tests/extreme_timestamps.rs`. Bindings: `test_check_catalogue_and_validate_configs`
 (counts), `test_spec_071_statistics_channels_runs`. API: `test_groups_api` (a statistics
-group, its bad roles), `test_migrations` (0034), `test_suites_api` (bad parameters of the
+group, its bad roles), `test_migrations` (0035), `test_suites_api` (bad parameters of the
 id), `test_plugins_runs` and `test_rescoring` (counts, the cross check).
 
 ## Out of scope
