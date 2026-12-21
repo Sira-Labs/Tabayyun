@@ -5,8 +5,10 @@
 //! should close within a loss band), `metering` (the interval, register and reactive series
 //! of one meter; ADR-0021), `irradiance` (the global, direct and diffuse irradiance of one
 //! site; ADR-0022), `turbine` (the power of a wind turbine and the wind speed at it;
-//! ADR-0023) or `reference` (a plant's irradiance sensor and a reference measurement of the
-//! same quantity; spec 067). A [`CrossCheck`] runs on the frames of one group; the
+//! ADR-0023), `reference` (a plant's irradiance sensor and a reference measurement of the
+//! same quantity; spec 067) or `statistics` (the mean of a signal and its minimum, maximum
+//! and standard deviation channels; spec 071, ADR-0028). A [`CrossCheck`] runs on the frames
+//! of one group; the
 //! registry runs every cross check whose [`CrossCheck::kinds`] include the group's kind.
 //!
 //! Cross-series findings are attached to one member series (the suspect when the check can
@@ -35,6 +37,9 @@ pub enum GroupKind {
     Irradiance,
     Turbine,
     Reference,
+    /// The mean of a signal and its minimum, maximum and standard deviation channels
+    /// (spec 071, ADR-0028).
+    Statistics,
 }
 
 impl GroupKind {
@@ -47,6 +52,7 @@ impl GroupKind {
             GroupKind::Irradiance => "irradiance",
             GroupKind::Turbine => "turbine",
             GroupKind::Reference => "reference",
+            GroupKind::Statistics => "statistics",
         }
     }
 }
@@ -82,6 +88,14 @@ pub enum MemberRole {
     Plant,
     /// The reference irradiance measurement of the same quantity (`reference` groups).
     Reference,
+    /// The mean of a signal (`statistics` groups; spec 071).
+    Mean,
+    /// The minimum of each interval of the mean (`statistics` groups).
+    Min,
+    /// The maximum of each interval of the mean (`statistics` groups).
+    Max,
+    /// The standard deviation of each interval of the mean (`statistics` groups).
+    Std,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -115,7 +129,9 @@ impl SeriesGroup {
     /// group has exactly one `ghi`, at most one `dni` and at most one `dhi` and no other role;
     /// a `turbine` group has exactly one `power`, one `wind_speed` and at most one
     /// `temperature` and no other role; a `reference` group has exactly one `plant` and one
-    /// `reference` and at most one `power` and no other role; `params` is an object or null.
+    /// `reference` and at most one `power` and no other role; a `statistics` group has exactly
+    /// one `mean` and at most one each of `min`, `max` and `std`, at least one of them, and no
+    /// other role; `params` is an object or null.
     pub fn validate(&self) -> Result<()> {
         let bad = |reason: String| Err(Error::InvalidGroup { group: self.id.clone(), reason });
         let n = self.members.len();
@@ -188,6 +204,23 @@ impl SeriesGroup {
             GroupKind::Reference if count(MemberRole::Power) > 1 => {
                 return bad("reference groups take at most one power series".into());
             }
+            GroupKind::Statistics
+                if count(MemberRole::Mean)
+                    + count(MemberRole::Min)
+                    + count(MemberRole::Max)
+                    + count(MemberRole::Std)
+                    != n =>
+            {
+                return bad("statistics groups take roles `mean`, `min`, `max` and `std` only".into());
+            }
+            GroupKind::Statistics if count(MemberRole::Mean) != 1 => {
+                return bad("statistics groups need exactly one mean series".into());
+            }
+            GroupKind::Statistics
+                if count(MemberRole::Min) > 1 || count(MemberRole::Max) > 1 || count(MemberRole::Std) > 1 =>
+            {
+                return bad("statistics groups take at most one min, one max and one std series".into());
+            }
             _ => {}
         }
         if !(self.params.is_null() || self.params.is_object()) {
@@ -208,6 +241,7 @@ impl SeriesGroup {
                 | (GroupKind::Irradiance, MemberRole::Dni | MemberRole::Dhi)
                 | (GroupKind::Turbine, MemberRole::Temperature)
                 | (GroupKind::Reference, MemberRole::Power)
+                | (GroupKind::Statistics, MemberRole::Min | MemberRole::Max | MemberRole::Std)
         )
     }
 

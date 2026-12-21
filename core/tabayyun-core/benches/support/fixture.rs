@@ -227,6 +227,21 @@ pub fn case(id: &str) -> Option<Case> {
             }
             grouped(GroupKind::Reference, vec![(plant, Plant), (reference, Reference), (power, Power)])
         }
+        "tby.statistics_channels" => {
+            // Wind speed and its minimum channel; four 15-minute bins where the minimum is
+            // above the mean.
+            let mean = shaped("wind", 7, "m/s", |_, v| (v - 30.0).clamp(0.0, 25.0) / 2.0);
+            let mut min = mean.clone();
+            min.meta.id = "wind-min".into();
+            min.meta.name = Some("wind min".into());
+            for (k, v) in min.values.iter_mut().enumerate() {
+                *v -= 0.5;
+                if (4000..4004).contains(&k) {
+                    *v = mean.values[k] + 0.5;
+                }
+            }
+            grouped(GroupKind::Statistics, vec![(mean, Mean), (min, Min)])
+        }
         _ if Registry::builtin_ids().contains(&id) => single(series("bench", 42)),
         _ => None,
     }

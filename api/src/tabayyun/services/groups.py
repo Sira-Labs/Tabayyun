@@ -3,8 +3,9 @@
 A group is `related` (they usually move together), `redundant` (they measure the same
 quantity), a `balance` (inputs minus outputs closes within a loss band), `metering` (the
 interval, register and reactive series of one meter; spec 042), `irradiance` (the global,
-direct and diffuse irradiance of one site; spec 043) or `turbine` (the power of a wind turbine
-and the wind speed at it; spec 044). The structural
+direct and diffuse irradiance of one site; spec 043), `turbine` (the power of a wind turbine
+and the wind speed at it; spec 044), `reference` (a plant's sensor and a reference; spec 067)
+or `statistics` (the mean of a signal and its min, max and std channels; spec 071). The structural
 rules match `SeriesGroup::validate` in the core; this module checks them with field names for
 422 responses and also checks that every member exists in the workspace.
 """
@@ -119,6 +120,13 @@ def validate_members(kind: str, members: Sequence[MemberIn]) -> None:
             raise GroupError("members", "reference groups need exactly one plant and one reference series")
         if roles.count("power") > 1:
             raise GroupError("members", "reference groups take at most one power series")
+    if kind == "statistics":
+        if any(r not in ("mean", "min", "max", "std") for r in roles):
+            raise GroupError("members", "statistics groups take roles `mean`, `min`, `max` and `std` only")
+        if roles.count("mean") != 1:
+            raise GroupError("members", "statistics groups need exactly one mean series")
+        if roles.count("min") > 1 or roles.count("max") > 1 or roles.count("std") > 1:
+            raise GroupError("members", "statistics groups take at most one min, one max and one std series")
 
 
 def validate_params(params: dict[str, Any]) -> None:

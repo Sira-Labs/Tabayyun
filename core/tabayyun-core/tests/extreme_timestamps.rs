@@ -352,6 +352,55 @@ fn performance_ratio_survives_extreme_timestamps() {
     }
 }
 
+#[test]
+fn statistics_channels_survives_extreme_timestamps() {
+    // Spec 071: a mean with a min and a std channel on the layouts that overflow naive
+    // timestamp differences; the narrowest parameters too.
+    let narrowest = serde_json::json!({"tolerance": 0.0, "min_duration": "0s"});
+    let member = |id: &str, role| GroupMember { series_id: id.into(), role };
+    let group = SeriesGroup {
+        id: "stats".into(),
+        name: "Statistics".into(),
+        kind: GroupKind::Statistics,
+        members: vec![
+            member("a", MemberRole::Mean),
+            member("b", MemberRole::Min),
+            member("c", MemberRole::Std),
+        ],
+        params: serde_json::Value::Null,
+    };
+    let configs = |params: &serde_json::Value| {
+        vec![CheckConfig { id: "tby.statistics_channels".into(), params: params.clone(), enabled: true }]
+    };
+    for (name, ts) in layouts() {
+        let mut a = frame("a", ts.clone(), 0.0);
+        a.meta.unit = Some("m/s".into());
+        let mut b = frame("b", ts.clone(), -1.0);
+        b.meta.unit = Some("m/s".into());
+        let mut c = frame("c", ts.clone(), 0.5);
+        c.meta.unit = Some("m/s".into());
+        let frames = [a, b, c];
+        for params in [serde_json::Value::Null, narrowest.clone()] {
+            for ctx in [
+                CheckContext::from_frame(&frames[0]),
+                CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+            ] {
+                let out = Registry::run_multi(
+                    &configs(&params),
+                    &frames,
+                    &BTreeMap::new(),
+                    std::slice::from_ref(&group),
+                    &ctx,
+                )
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+                for (id, o) in &out.per_series {
+                    assert_windows(&format!("{name}: {id}"), &o.findings);
+                }
+            }
+        }
+    }
+}
+
 /// Checks that report findings on a series.
 fn firing(ts: Vec<i64>, values: Vec<f64>) -> std::collections::BTreeSet<String> {
     let f = SeriesFrame::with_default_quality(SeriesMeta::new("x"), ts, values).unwrap();

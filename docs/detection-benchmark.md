@@ -61,7 +61,7 @@ bench detect --format markdown`, 2.5 s):
 
 ## Not covered in this pass
 
-21 of the 38 built-in checks have a scenario. The rest need more than one series or domain
+21 of the 39 built-in checks have a scenario. The rest need more than one series or domain
 metadata, and are follow-ups in `TASKS.md`:
 
 - `energy.metering.usage_plausibility` — needs a metering series (energy unit, kind not

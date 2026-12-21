@@ -1038,6 +1038,25 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         power member is skipped ("no power series in the group"). 38 ids (28 series, 10
         group) in the registry, the bindings and the catalogue.
       - Open: a PR trend rule; measuring a public plant against a satellite reference (S15-1).
+- [x] **Spec 071, the statistics rule of the wind pack** (S15-2, fourth part):
+      `docs/specs/071-wind-statistics-channels.md`, ADR-0028. A new group kind `statistics`
+      names a signal's `mean` and at least one of `min`, `max` and `std` (at most one each,
+      optional; migration 0034) and check 37 `tby.statistics_channels` (plausibility,
+      medium) compares each channel with the mean on the aligned grid: `min_above_mean`
+      (min > mean + tolerance × |mean|), `max_below_mean` (max < mean − tolerance × |mean|)
+      and `negative_std` (std < −tolerance × |mean|), episodes of `min_duration` (default
+      one bin), one finding on the channel's series per episode with `rule`, `channel`,
+      `samples`, `worst_value`, `worst_mean`, `tolerance`, `worst_ts`, `from`, `to`, and
+      `implausible_samples` per UTC day. Members must share the mean's unit or the group is
+      skipped with the member and its unit. The statistics rule that checks 30, 33 and 34
+      named as not built (ADR-0023); 39 ids (28 series, 11 group) in the registry, the
+      bindings and the catalogue. Tests: 7 core cases in `checks::statistics_channels`,
+      `registry::tests::statistics_groups_run_only_the_statistics_channels_check`,
+      `tests/extreme_timestamps.rs`, bindings `test_spec_071_statistics_channels_runs`,
+      API `test_groups_api` (a statistics group and its bad roles), `test_migrations`
+      (0034), `test_suites_api` (bad params), `test_plugins_runs`/`test_rescoring`.
+      Open: a repair (the statistics are unusable, not which channel is right); a channel
+      finer than the mean is averaged into the grid's bin.
 - [ ] **A PR trend or degradation rule** (follow-up of spec 068): a declining PR over a
       window, beside the absolute `pr_min` limit.
 - [ ] Seed scenarios in `deploy/examples/seed.py` for `energy.pv.clearsky` and
