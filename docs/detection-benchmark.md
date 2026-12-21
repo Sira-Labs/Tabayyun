@@ -75,6 +75,7 @@ metadata, and are follow-ups in `TASKS.md`:
 - `energy.wind.icing` — needs a turbine group with a temperature series (°C)
 - `energy.pv.reference_ratio` — needs a reference group (plant and reference in W/m²)
 - `energy.pv.performance_ratio` — needs a reference group with a power series (`ac_capacity`)
+- `energy.pv.performance_trend` — needs a reference group with a power series (`ac_capacity`)
 - `tby.correlation_break`, `tby.redundant_disagreement`, `tby.balance_residual`,
   `energy.metering.register_reconciliation`, `energy.metering.reactive_without_active`,
   `energy.pv.irradiance_consistency`, `energy.wind.power_curve_outlier` — need a series
