@@ -419,7 +419,14 @@ impl CrossCheck for PowerCurveOutlier {
                 let angle = (direction - centre).rem_euclid(360.0);
                 let distance = angle.min(360.0 - angle);
                 let code = status_by_bin.get(&ts.div_euclid(grid)).copied().unwrap_or(f64::NAN);
-                let status_ok = code.is_finite() && p.status_ok.iter().any(|&c| code == c as f64);
+                // The status code is compared in the integer domain: an f64 cannot hold every
+                // i64 (2^53 + 1 rounds to 2^53), so a configured code must not be cast to f64.
+                let code_int = (code.is_finite()
+                    && code.fract() == 0.0
+                    && code >= i64::MIN as f64
+                    && code < 9_223_372_036_854_775_808.0)
+                    .then_some(code as i64);
+                let status_ok = code_int.is_some_and(|c| p.status_ok.contains(&c));
                 if (sector_on && distance <= p.sector_width) || !status_ok {
                     continue;
                 }
@@ -1180,6 +1187,33 @@ mod tests {
         let out = iec_run(&frac, serde_json::json!({"iec_filter": true})).unwrap();
         assert!(out.findings.is_empty());
         assert!(metric_values(&out, "filtered_share")[5] > 0.0);
+    }
+
+    #[test]
+    fn a_large_status_code_is_compared_in_the_integer_domain() {
+        // 2^53 + 1 is not representable as f64: casting the configured code rounds it to
+        // 2^53, the sample's value. The filter compares integer codes, so the sample is
+        // excluded when its configured neighbours differ by one.
+        let mut frames = iec_turbine();
+        frames[0].values[AT..AT + 12].fill(curve(10.0) / 2.0);
+        frames[1].values[AT..AT + 12].fill(10.0);
+        frames[5].values[AT..AT + 12].fill(9_007_199_254_740_992.0);
+        // The other days' status 0 stays accepted; day 5's code is 2^53, not 2^53 + 1.
+        let out = iec_run(
+            &frames,
+            serde_json::json!({"iec_filter": true, "status_ok": [0, 9_007_199_254_740_993i64]}),
+        )
+        .unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert!((metric_values(&out, "filtered_share")[5] - 12.0 / 144.0).abs() < 1e-9);
+        // With the sample's own code beside 0 the points are kept and the finding is back.
+        let out = iec_run(
+            &frames,
+            serde_json::json!({"iec_filter": true, "status_ok": [0, 9_007_199_254_740_992i64]}),
+        )
+        .unwrap();
+        assert_eq!(out.findings.len(), 1);
+        assert_eq!(metric_values(&out, "filtered_share"), vec![0.0; 14]);
     }
 
     #[test]
