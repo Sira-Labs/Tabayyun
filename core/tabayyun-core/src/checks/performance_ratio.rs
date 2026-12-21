@@ -18,9 +18,11 @@
 //! - **Gap bias.** `gap_d = 1 − H_p / H_a`: the share of the day's reference insolation whose
 //!   bin has no paired power value. A day is judged when it has at least `min_pairs` pairs
 //!   and `gap_d` is at most `max_gap`; a larger gap leaves the day out (no PR, no metric).
-//!   The PR itself is computed over the pairs, so a gap spread evenly does not shift it;
-//!   `gap_d` is reported per judged day as the `gap_pct` metric (and in a finding's evidence
-//!   as the mean over its days): the unpaired share is how far the whole-day PR could move.
+//!   The PR itself is computed over the pairs: a gap leaves it unchanged only when the
+//!   missing power would have been at the pairs' ratio, and an even spread does not make
+//!   the paired power representative. `gap_d` is reported per judged day as the `gap_pct`
+//!   metric (and in a finding's evidence as the mean over its days): it measures the
+//!   unpaired share of the reference insolation, not a bound on the PR difference.
 //! - `low_pr`: a judged day at or below `pr_min` is flagged; a run of at least `min_days`
 //!   flagged judged days is one finding with `days`, `mean_pr`, `worst_pr`, `worst_day`,
 //!   `limit`, `gap_pct`, `from`, `to`.

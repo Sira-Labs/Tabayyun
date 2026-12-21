@@ -66,9 +66,12 @@ Per solar day:
   has no paired power value. A gap at noon counts more than one at dawn.
 
 A day is judged when `n ≥ min_pairs`, `gap_d ≤ max_gap` and `PR_d` is finite. The PR is
-computed over the pairs, so a gap spread evenly does not shift it; `gap_d` says how far the
-whole-day PR could move, and is reported as the `gap_pct` metric (`100 × gap_d`) of the day.
-A day with a larger gap has no PR and no metric.
+computed over the pairs: a gap leaves it unchanged only when the missing power would have
+been at the pairs' ratio, and evenly spread gaps alone do not make the paired power
+representative. `gap_d` measures the share of the day's reference insolation without a
+paired power, not a bound on how far the reported PR can differ from the whole-day PR, is
+reported as the `gap_pct` metric (`100 × gap_d`) of the day. A day with a larger gap has no
+PR and no metric.
 
 Rule `low_pr`: a judged day with `PR_d ≤ pr_min` is flagged; a run of at least `min_days`
 flagged judged days in order is one finding with `rule` (`low_pr`), `days`, `mean_pr`,

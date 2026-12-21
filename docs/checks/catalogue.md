@@ -917,10 +917,12 @@ irradiance a W/m² series measures.
 - **Metrics:** per judged solar day on the power series `pr` (the daily performance ratio)
   and `gap_pct` (the unpaired share of the day's reference insolation, percent).
 - **Not built:** a PR trend or degradation rule; a repair (triage decides).
-- **Limits:** the PR is computed over the pairs, so a gap spread evenly does not shift it;
-  `gap_pct` is how far the whole-day PR could move, and a day with a larger gap than
-  `max_gap` is not judged; a plant whose `ac_capacity` is not its real AC capacity gets a
-  PR off by that ratio.
+- **Limits:** the PR is computed over the pairs, so a gap leaves it unchanged only when the
+  missing power would have been at the pairs' ratio, and evenly spread gaps alone do not
+  make the paired power representative; `gap_pct` measures the missing reference
+  insolation, not a bound on the PR difference, and a day with a larger gap than `max_gap`
+  is not judged; a plant whose `ac_capacity` is not its real AC capacity gets a PR off by
+  that ratio.
 - **Sources:** IEC 61724-1 performance ratio; research 02 §2 (performance ratio against the
   reference).
 
