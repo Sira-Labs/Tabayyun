@@ -152,7 +152,12 @@ mod tests {
     fn empty_frame_with_baseline_does_not_panic() {
         let profile = Profile::compute(&base(14 * 1440));
         let f = base(0);
-        let c = CheckContext { now_ns: 0, window: crate::finding::Window::new(0, 1), profile: Some(profile) };
+        let c = CheckContext {
+            now_ns: 0,
+            window: crate::finding::Window::new(0, 1),
+            profile: Some(profile),
+            shut_in: None,
+        };
         assert!(LevelDrift::default().run(&f, &c).unwrap().findings.is_empty());
     }
 

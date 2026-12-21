@@ -345,6 +345,48 @@ async def test_statistics_group_create_read_and_patch(client, ids):
     assert "at most one min, one max and one std series" in r.json()["detail"][0]["msg"]
 
 
+async def test_well_group_create_read_and_patch(client, ids):
+    """Spec 073: a well's signals and the state series that says when it is shut in."""
+    body = {
+        "name": "Well 3W-1",
+        "kind": "well",
+        "members": _members((ids["pt-a"], "signal"), (ids["pt-b"], "signal"), (ids["pt-c"], "state")),
+        "params": {"state_max": 0.5, "hold": "2m"},
+    }
+    r = await client.post("/api/series-groups", json=body)
+    assert r.status_code == 201, r.text
+    group = r.json()
+    assert group["kind"] == "well" and group["params"] == {"state_max": 0.5, "hold": "2m"}
+    assert [(m["external_id"], m["role"]) for m in group["members"]] == [
+        ("pt-a", "signal"),
+        ("pt-b", "signal"),
+        ("pt-c", "state"),
+    ]
+    read = (await client.get(f"/api/series-groups/{group['id']}")).json()
+    assert (read["id"], read["kind"], read["params"]) == (group["id"], "well", body["params"])
+    assert read["members"] == group["members"]
+    listed = (await client.get("/api/series-groups", params={"series_id": ids["pt-b"]})).json()
+    assert [g["kind"] for g in listed["items"]] == ["well"]
+    # The signal count is free; the state is exactly one and its role stays.
+    r = await client.patch(
+        f"/api/series-groups/{group['id']}",
+        json={"members": _members((ids["pt-a"], "signal"), (ids["pt-d"], "state"))},
+    )
+    assert r.status_code == 200, r.text
+    assert [(m["external_id"], m["role"]) for m in r.json()["members"]] == [
+        ("pt-a", "signal"),
+        ("pt-d", "state"),
+    ]
+    no_state = _members((ids["pt-a"], "signal"), (ids["pt-b"], "signal"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": no_state})
+    assert r.status_code == 422
+    assert "exactly one state series" in r.json()["detail"][0]["msg"]
+    two_states = _members((ids["pt-a"], "signal"), (ids["pt-b"], "state"), (ids["pt-c"], "state"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": two_states})
+    assert r.status_code == 422
+    assert "exactly one state series" in r.json()["detail"][0]["msg"]
+
+
 @pytest.mark.parametrize(
     ("kind", "roles", "field", "message"),
     [
@@ -431,6 +473,14 @@ async def test_statistics_group_create_read_and_patch(client, ids):
         ("statistics", ["min", "max"], "members", "exactly one mean series"),
         ("statistics", ["mean", "mean"], "members", "exactly one mean series"),
         ("statistics", ["mean", "std", "std"], "members", "at most one min, one max and one std series"),
+        # Spec 073: a well group has one state and at least one signal, and no other role.
+        ("well", ["signal"], "members", "needs 2 to 32 members, has 1"),
+        ("well", ["signal", "member"], "members", "roles `signal` and `state` only"),
+        ("well", ["signal", "power"], "members", "roles `signal` and `state` only"),
+        ("well", ["signal", "signal"], "members", "exactly one state series"),
+        ("well", ["state", "state"], "members", "exactly one state series"),
+        ("related", ["member", "state"], "members", "role `member` only"),
+        ("statistics", ["mean", "signal"], "members", "roles `mean`, `min`, `max` and `std` only"),
         ("related", ["member", "mean"], "members", "role `member` only"),
         (
             "turbine",

@@ -7,6 +7,18 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **A well's shut-in state masks flatline, negative and range findings (spec 073):** a new
+  group kind `well` names a well's measured `signal` series and the `state` series that says
+  whether it is shut in (exactly one state, at least one signal; migration 0037). A usable
+  state sample at or below the group's `state_max` (default 0; 0.5 also counts a half-open
+  valve) masks the signals from its timestamp to the next usable state sample, at most `hold`
+  (default 5m); a longer gap is unknown, not closed, and quality bad or uncertain does not
+  speak. `tby.flatline`, `tby.non_negative` and `tby.physical_range` skip masked samples, a
+  masked sample breaks a run (a stuck run that starts before the shut-in is reported for its
+  open part) and each reports a `shut_in_fraction` metric; the frozen-frame rule counts only
+  unmasked samples. No new check id (the catalogue stays at 41 ids). Bad `state_max` or
+  `hold` are refused naming the group before any check runs; a run that does not include the
+  state series has no mask.
 - **Turbine stoppages matched against the event log (spec 072):** a `turbine` group takes
   the optional member `event_log` (a sparse series of integer event codes at their own
   timestamps; no unit; at most one; API role `event_log`, migration 0036) and check 39

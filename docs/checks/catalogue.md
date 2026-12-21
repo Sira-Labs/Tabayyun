@@ -24,7 +24,10 @@ built for numbers 1 to 39 (28 for a series, 13 for a group). Check 30 is built w
 statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md));
 the statistics rule of the wind pack is check 38
 ([ADR-0028](../adr/0028-statistics-channel-groups.md)). Check 39 is the turbine event log
-of spec 072 ([ADR-0029](../adr/0029-event-log-role-and-check-39.md)).
+of spec 072 ([ADR-0029](../adr/0029-event-log-role-and-check-39.md)). A `well` group
+(spec 073, [ADR-0030](../adr/0030-well-state-group-and-shut-in-masking.md)) masks its `signal`
+series during shut-in for checks 8, 9 and 11 (`shut_in_fraction` metric; no check id of its
+own).
 
 | # | id | Title | Dim | Needs | Sev | Status |
 |---|---|---|---|---|---|---|
@@ -188,6 +191,10 @@ Profiles are versioned and stored; findings link to the profile they used.
   receive yet): compression awareness, i.e. if the source uses deadband/swinging-door
   compression, a flat run with no archived points is not evidence of stuck; require archived
   samples inside the run or a run longer than `CompMax`, and report the compression mode.
+  **Shut-in masking (spec 073):** a signal of a `well` group skips samples inside a shut-in
+  window (a masked sample is no part of a run and breaks it); the frozen rule counts only
+  unmasked samples, a frozen finding's window covers the unmasked usable samples only while
+  a mask is set, and `shut_in_fraction` reports the masked share.
 - **Params:** `min_run` 6 (pvanalytics) to 10; `min_duration` auto = max(1 h, 10 × interval);
   `atol` auto; `frozen_fraction` 0.99; `ignore_floor` true; `floor_fraction` 0.05;
   `min_floor_runs` 3; `floor_run_factor` 3.0; OpenOA uses 3 intervals for 10-min SCADA.
@@ -206,6 +213,8 @@ Profiles are versioned and stored; findings link to the profile they used.
   than `max_findings` (20) episodes collapse into one low-severity summary (ADR-0011).
 - **Params:** `min`/`max` (else `physical_min/max` from metadata, else the unit's defaults),
   `cluster_gap`, `max_findings`; `capacity_factor_max` 1.1 is designed, not implemented yet.
+  **Shut-in masking (spec 073):** values of a `well` group's signal inside a shut-in window
+  are left out (they break a run); `shut_in_fraction` reports the masked share.
 - **Evidence:** count, min/max observed, limits, `n_excursions`, `first_ts`, `last_ts`
   (summary: `n_episodes`, `share`, `largest`).
 - **Sources:** Timeseer "improbable limits"; Elexon CoP max kWh table; AEMO CT-ratio max; OpenOA `range_flag`.
@@ -222,6 +231,8 @@ Profiles are versioned and stored; findings link to the profile they used.
 - **Dim:** validity. **Sev:** high.
 - **Algorithm:** for kinds/units flagged non-negative (flow, level, concentration, energy
   import, irradiance with −4 W/m² tolerance), value < −`tolerance` → finding.
+  **Shut-in masking (spec 073):** negative values of a `well` group's signal inside a
+  shut-in window are left out (they break a run); `shut_in_fraction` reports the masked share.
 - **Params:** `tolerance` = resolution (irradiance: 4 W/m² per BSRN).
 - **Sources:** MHHS §2.25; Oracle Negative Consumption Check; BSRN min limits.
 

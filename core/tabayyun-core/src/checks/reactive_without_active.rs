@@ -359,7 +359,7 @@ mod tests {
         reactive.values[100..103].fill(5.0);
         let start = T0 + 101 * STEP;
         let window = Window::new(start, start + 6 * STEP);
-        let ctx = CheckContext { now_ns: window.end, window, profile: None };
+        let ctx = CheckContext { now_ns: window.end, window, profile: None, shut_in: None };
         let g = group(serde_json::Value::Null);
         let out = ReactiveWithoutActive::default().run(&[&active, &reactive], &g, &ctx).unwrap();
         assert_eq!(out.findings.len(), 1, "{:?}", out.findings);

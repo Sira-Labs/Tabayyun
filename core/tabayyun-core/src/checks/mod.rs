@@ -53,6 +53,76 @@ use crate::profile::Profile;
 use crate::time::parse_duration;
 use std::borrow::Cow;
 
+/// Shut-in windows of a series from its well-state companion group (spec 073): the intervals
+/// `[start, end)` in ns in which the well's state says it is closed in. A masked sample is no
+/// part of a run, breaks a run and is never reported by the checks that honour the mask
+/// (`tby.flatline`, `tby.non_negative` and `tby.physical_range`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShutIn {
+    windows: Vec<(i64, i64)>,
+}
+
+impl ShutIn {
+    /// The windows of a state series: a sample at or below `state_max` is closed in and holds
+    /// until the next usable state sample, at most `hold_ns`. Only usable (good or estimated)
+    /// finite samples speak for the state; a stretch without one is unknown, not closed.
+    pub fn from_state(state: &SeriesFrame, state_max: f64, hold_ns: i64) -> Self {
+        let (f, _) = state.normalized();
+        let usable: Vec<usize> =
+            (0..f.len()).filter(|&i| f.values[i].is_finite() && f.quality[i].is_usable()).collect();
+        let hold_ns = hold_ns.max(1);
+        let mut mask = Self::default();
+        for (k, &i) in usable.iter().enumerate() {
+            if f.values[i] > state_max {
+                continue;
+            }
+            let ts = f.ts[i];
+            let next = usable.get(k + 1).map(|&j| f.ts[j]);
+            let end = next.map_or(ts.saturating_add(hold_ns), |n| n.min(ts.saturating_add(hold_ns)));
+            if end > ts {
+                mask.windows.push((ts, end));
+            }
+        }
+        mask.normalize();
+        mask
+    }
+
+    /// The sorted, disjoint windows.
+    pub fn windows(&self) -> &[(i64, i64)] {
+        &self.windows
+    }
+
+    /// Whether there is no shut-in window at all.
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+    }
+
+    /// Whether `ts` lies in a shut-in window. The windows are sorted and disjoint, so the
+    /// last one starting at or before `ts` is the only candidate.
+    pub fn contains(&self, ts: i64) -> bool {
+        let k = self.windows.partition_point(|&(s, _)| s <= ts);
+        k > 0 && ts < self.windows[k - 1].1
+    }
+
+    /// Add another set of windows (a series that is a signal of two well groups).
+    pub fn merge(&mut self, other: &ShutIn) {
+        self.windows.extend_from_slice(&other.windows);
+        self.normalize();
+    }
+
+    fn normalize(&mut self) {
+        self.windows.sort_unstable();
+        let mut merged: Vec<(i64, i64)> = Vec::with_capacity(self.windows.len());
+        for &(s, e) in &self.windows {
+            match merged.last_mut() {
+                Some(last) if s <= last.1 => last.1 = last.1.max(e),
+                _ => merged.push((s, e)),
+            }
+        }
+        self.windows = merged;
+    }
+}
+
 /// Evaluation context shared by all checks in a run.
 #[derive(Debug, Clone)]
 pub struct CheckContext {
@@ -62,6 +132,9 @@ pub struct CheckContext {
     pub window: Window,
     /// Baseline profile, if one was computed (adaptive thresholds).
     pub profile: Option<Profile>,
+    /// Shut-in windows from a well-state companion group (spec 073); `None` when the series
+    /// is no signal of such a group.
+    pub shut_in: Option<ShutIn>,
 }
 
 impl CheckContext {
@@ -70,12 +143,29 @@ impl CheckContext {
     pub fn from_frame(frame: &SeriesFrame) -> Self {
         let start = frame.first_ts().unwrap_or(0);
         let last = frame.last_ts().unwrap_or(0);
-        Self { now_ns: last, window: Window::new(start, last.saturating_add(1)), profile: None }
+        Self {
+            now_ns: last,
+            window: Window::new(start, last.saturating_add(1)),
+            profile: None,
+            shut_in: None,
+        }
     }
 
     pub fn with_profile(mut self, profile: Profile) -> Self {
         self.profile = Some(profile);
         self
+    }
+
+    /// Evaluate with a shut-in mask (spec 073).
+    pub fn with_shut_in(mut self, shut_in: ShutIn) -> Self {
+        self.shut_in = Some(shut_in);
+        self
+    }
+
+    /// Whether a sample at `ts` lies in a shut-in window: it is then skipped by the checks
+    /// that honour the mask, breaks a run and is never reported.
+    pub fn is_shut_in(&self, ts: i64) -> bool {
+        self.shut_in.as_ref().is_some_and(|m| m.contains(ts))
     }
 
     pub fn with_now(mut self, now_ns: i64) -> Self {
@@ -339,5 +429,81 @@ pub(crate) mod testutil {
         assert_eq!(groups[0].1, vec![1, 2, 3]);
         assert_eq!(groups[1].1, vec![5]);
         assert_eq!(groups[2].1, vec![7]);
+    }
+}
+
+#[cfg(test)]
+mod shut_in_tests {
+    use super::*;
+    use crate::frame::SeriesMeta;
+    use crate::quality::Quality;
+
+    const MIN: i64 = 60_000_000_000;
+
+    fn state(samples: &[(i64, f64)]) -> SeriesFrame {
+        let (ts, vs): (Vec<i64>, Vec<f64>) = samples.iter().copied().unzip();
+        SeriesFrame::with_default_quality(SeriesMeta::new("s"), ts, vs).unwrap()
+    }
+
+    /// 1 open, 0 closed, 0.5 half open, every minute: closed from minute 1 to 3 and at 5.
+    fn week() -> SeriesFrame {
+        state(&[(0, 1.0), (MIN, 0.0), (2 * MIN, 0.0), (3 * MIN, 0.5), (4 * MIN, 1.0), (5 * MIN, 0.0)])
+    }
+
+    #[test]
+    fn closed_samples_mask_until_the_next_sample_or_the_hold() {
+        let s = week();
+        // A closed sample holds to the next usable one; an open sample ends the window, a
+        // half-open one at or below state_max 0.5 counts as closed too.
+        let mask = ShutIn::from_state(&s, 0.5, 10 * MIN);
+        assert_eq!(mask.windows(), [(MIN, 4 * MIN), (5 * MIN, 15 * MIN)]);
+        // state_max 0: only the closed samples mask (the half-open one at 3 does not).
+        let strict = ShutIn::from_state(&s, 0.0, 10 * MIN);
+        assert_eq!(strict.windows(), [(MIN, 3 * MIN), (5 * MIN, 15 * MIN)]);
+        // The hold ends a window when the state series stops reporting.
+        let short = ShutIn::from_state(&s, 0.0, 2 * MIN);
+        assert_eq!(short.windows(), [(MIN, 3 * MIN), (5 * MIN, 7 * MIN)]);
+        // An end is exclusive: the open sample at minute 4 is not in the window.
+        assert!(strict.contains(MIN) && strict.contains(3 * MIN - 1));
+        assert!(!strict.contains(3 * MIN) && !strict.contains(4 * MIN) && !strict.contains(5 * MIN - 1));
+        assert!(strict.contains(5 * MIN));
+    }
+
+    #[test]
+    fn unusable_state_samples_do_not_speak_and_gaps_are_unknown() {
+        // The closed sample at minute 1, a bad one at 2, an open one at 20: the window holds
+        // for 5 minutes, the gap after it is unknown, not closed.
+        let mut s = state(&[(0, 1.0), (MIN, 0.0), (2 * MIN, 1.0), (20 * MIN, 1.0)]);
+        s.quality[2] = Quality::Bad;
+        let mask = ShutIn::from_state(&s, 0.0, 5 * MIN);
+        // A bad sample speaks for nothing: the closed minute 1 holds to the next usable
+        // sample (minute 20), at most 5 minutes.
+        assert_eq!(mask.windows(), [(MIN, 6 * MIN)]);
+        assert!(mask.contains(5 * MIN + 30_000_000_000));
+        assert!(!mask.contains(6 * MIN));
+        // Quality uncertain is not usable either (as in the checks): the closed minute 1 holds
+        // to the next usable sample at minute 20, at most the 5 minute hold.
+        s.quality[2] = Quality::Uncertain;
+        assert_eq!(ShutIn::from_state(&s, 0.0, 5 * MIN).windows(), [(MIN, 6 * MIN)]);
+        // An estimated state sample counts: the open sample at minute 2 ends the window.
+        s.quality[2] = Quality::Estimated;
+        assert_eq!(ShutIn::from_state(&s, 0.0, 5 * MIN).windows(), [(MIN, 2 * MIN)]);
+        // No usable samples: no window.
+        let mut empty = week();
+        empty.quality.fill(Quality::Bad);
+        assert!(ShutIn::from_state(&empty, 1.0, 5 * MIN).is_empty());
+    }
+
+    #[test]
+    fn a_series_in_two_well_groups_gets_the_union_of_their_windows() {
+        let mut a = ShutIn::from_state(&week(), 0.0, 10 * MIN);
+        let b = ShutIn::from_state(&week(), 0.0, 10 * MIN);
+        a.merge(&b);
+        assert_eq!(a.windows(), [(MIN, 3 * MIN), (5 * MIN, 15 * MIN)]);
+        // Touching windows become one; a window inside another adds nothing.
+        let mut a = ShutIn { windows: vec![(0, 5), (10, 20)] };
+        let b = ShutIn { windows: vec![(5, 10), (12, 15)] };
+        a.merge(&b);
+        assert_eq!(a.windows(), [(0, 20)]);
     }
 }
