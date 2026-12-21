@@ -210,6 +210,109 @@ pub mod inject {
         true
     }
 
+    /// Keep the points a historian's archive would keep (spec 075): swinging-door compression
+    /// with deviation `comp_dev`, and a point at least every `comp_max_ns` (not above 0: no
+    /// such limit) wherever the samples themselves are that close. Every dropped
+    /// sample lies within `comp_dev` of the line between its kept neighbours. The first and
+    /// the last sample are kept, as is every sample that is not finite or not usable (the
+    /// archive stores a change of status). Expects a frame sorted by time; returns the indices
+    /// (into the frame as it was) of the kept samples.
+    pub fn compress(f: &mut SeriesFrame, comp_dev: f64, comp_max_ns: i64) -> Vec<usize> {
+        let n = f.len();
+        let comp_dev = if comp_dev.is_finite() { comp_dev.max(0.0) } else { 0.0 };
+        let plain = |i: usize| f.values[i].is_finite() && f.quality[i].is_usable();
+        // The elapsed time as a float; a span of the whole i64 range does not overflow.
+        let elapsed = |from: usize, to: usize| (i128::from(f.ts[to]) - i128::from(f.ts[from])) as f64;
+        let mut kept: Vec<usize> = Vec::new();
+        // The door: the slopes from the last kept point that stay within `comp_dev` of every
+        // sample since. A sample outside it closes the door: the sample before it is kept.
+        let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+        let mut i = 0usize;
+        while i < n {
+            let Some(&last) = kept.last() else {
+                kept.push(i);
+                i += 1;
+                continue;
+            };
+            let dt = elapsed(last, i);
+            if !plain(i) || !plain(last) || dt <= 0.0 {
+                // No line to or from a sample without a value, or between two at one instant.
+                if i - 1 > last && plain(i - 1) {
+                    kept.push(i - 1);
+                }
+                kept.push(i);
+                (low, high) = (f64::NEG_INFINITY, f64::INFINITY);
+                i += 1;
+                continue;
+            }
+            let slope = (f.values[i] - f.values[last]) / dt;
+            let overdue = comp_max_ns > 0 && dt > comp_max_ns as f64;
+            if (slope < low || slope > high || overdue) && i - 1 > last {
+                // Start again from the sample before, and judge this one from there.
+                kept.push(i - 1);
+                (low, high) = (f64::NEG_INFINITY, f64::INFINITY);
+                continue;
+            }
+            low = low.max((f.values[i] - comp_dev - f.values[last]) / dt);
+            high = high.min((f.values[i] + comp_dev - f.values[last]) / dt);
+            i += 1;
+        }
+        if kept.last().is_some_and(|&last| last + 1 < n) {
+            kept.push(n - 1);
+        }
+        let pick_ts = |xs: &[i64]| kept.iter().map(|&k| xs[k]).collect::<Vec<_>>();
+        let ingest_ts = f.ingest_ts.as_deref().map(pick_ts);
+        f.values = kept.iter().map(|&k| f.values[k]).collect();
+        f.quality = kept.iter().map(|&k| f.quality[k]).collect();
+        f.ts = pick_ts(&f.ts);
+        f.ingest_ts = ingest_ts;
+        kept
+    }
+
+    /// Replace the samples with the regular grid a client retrieves from an archive (spec
+    /// 075): one sample every `step_ns` from the first timestamp to the last, each on the line
+    /// between the stored points around it (a grid instant that is a stored point has its
+    /// value) and with the quality of the point before it. The expected interval becomes
+    /// `step_ns` and ingest timestamps are dropped: a retrieved sample has none. Expects a
+    /// frame sorted by time; changes nothing when `step_ns` is not above 0 or the frame is
+    /// empty.
+    pub fn interpolate(f: &mut SeriesFrame, step_ns: i64) {
+        let (Some(&first), Some(&last)) = (f.ts.first(), f.ts.last()) else {
+            return;
+        };
+        if step_ns <= 0 {
+            return;
+        }
+        // In i128: the span may be the whole i64 range.
+        let (start, step) = (i128::from(first), i128::from(step_ns));
+        let count = ((i128::from(last) - start) / step) as usize + 1;
+        let (mut ts, mut values, mut quality) =
+            (Vec::with_capacity(count), Vec::with_capacity(count), Vec::with_capacity(count));
+        // `after` is the first stored point later than the grid instant; `after - 1` is the
+        // stored point at or before it.
+        let mut after = 1usize;
+        for k in 0..count {
+            let t = (start + k as i128 * step) as i64;
+            while after < f.len() && f.ts[after] <= t {
+                after += 1;
+            }
+            let before = after - 1;
+            let value = if after < f.len() && f.ts[before] < t {
+                let span = (i128::from(f.ts[after]) - i128::from(f.ts[before])) as f64;
+                let done = (i128::from(t) - i128::from(f.ts[before])) as f64;
+                f.values[before] + (f.values[after] - f.values[before]) * (done / span)
+            } else {
+                f.values[before]
+            };
+            ts.push(t);
+            values.push(value);
+            quality.push(f.quality[before]);
+        }
+        (f.ts, f.values, f.quality) = (ts, values, quality);
+        f.ingest_ts = None;
+        f.meta.expected_interval_ns = Some(step_ns);
+    }
+
     /// Multiply values in `[from, from+len)` by `factor` (unit/scale error).
     pub fn scale(f: &mut SeriesFrame, from: usize, len: usize, factor: f64) -> (usize, usize) {
         let to = (from + len).min(f.len());
@@ -269,5 +372,111 @@ mod tests {
         let before = short.clone();
         assert!(!inject::typical(&mut short, &mut Rng::new(3), 80.0));
         assert_eq!(short, before);
+    }
+
+    #[test]
+    fn compress_keeps_the_points_a_swinging_door_keeps() {
+        // A day at 1 s: noisy for a third, then quieter than the deviation, then a slow curve.
+        let n = 86_400usize;
+        let mut rng = Rng::new(5);
+        let ts: Vec<i64> = (0..n as i64).map(|i| i * NS_PER_SEC).collect();
+        let values: Vec<f64> = (0..n)
+            .map(|i| match i {
+                0..28_800 => 100.0 + 0.5 * rng.normal(),
+                28_800..57_600 => 100.0 + 0.02 * rng.normal(),
+                _ => 100.0 + 3.0 * ((i - 57_600) as f64 / 28_800.0).powi(2) + 0.02 * rng.normal(),
+            })
+            .collect();
+        let truth = SeriesFrame::with_default_quality(SeriesMeta::new("p"), ts, values).unwrap();
+        let (comp_dev, comp_max_ns) = (0.2, 2 * 3600 * NS_PER_SEC);
+        let mut archive = truth.clone();
+        let kept = inject::compress(&mut archive, comp_dev, comp_max_ns);
+        assert_eq!((kept.first(), kept.last()), (Some(&0), Some(&(n - 1))));
+        assert!(kept.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(archive.len(), kept.len());
+        assert!(kept.iter().zip(&archive.ts).all(|(&k, &t)| t == truth.ts[k]));
+        assert!(kept.iter().zip(&archive.values).all(|(&k, &v)| v == truth.values[k]));
+        // It compresses: the noisy third keeps most of its samples, the rest few.
+        let in_first_third = kept.iter().filter(|&&k| k < 28_800).count();
+        assert!(in_first_third > 10_000, "{in_first_third}");
+        assert!(kept.len() - in_first_third < 200, "{}", kept.len() - in_first_third);
+        for pair in kept.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            // A point at least every CompMax.
+            assert!(truth.ts[b] - truth.ts[a] <= comp_max_ns, "{a}..{b}");
+            // Every dropped point is within the deviation of the line between its kept neighbours.
+            let slope = (truth.values[b] - truth.values[a]) / (truth.ts[b] - truth.ts[a]) as f64;
+            for (t, v) in truth.ts[a + 1..b].iter().zip(&truth.values[a + 1..b]) {
+                let line = truth.values[a] + slope * (t - truth.ts[a]) as f64;
+                assert!((v - line).abs() <= comp_dev + 1e-9, "sample at {t}: {v} against {line}");
+            }
+        }
+        // The quiet third is held by CompMax alone: a point every two hours.
+        let quiet: Vec<usize> = kept.iter().copied().filter(|k| (30_000..57_000).contains(k)).collect();
+        assert!((3..=4).contains(&quiet.len()), "{quiet:?}");
+        // Deterministic, and a deviation of 0 keeps every sample that is off a line.
+        let mut again = truth.clone();
+        assert_eq!(inject::compress(&mut again, comp_dev, comp_max_ns), kept);
+        let mut exact = truth.clone();
+        assert!(inject::compress(&mut exact, 0.0, comp_max_ns).len() > n / 2);
+    }
+
+    #[test]
+    fn compress_keeps_what_is_no_plain_sample_and_survives_the_edges() {
+        let meta = SeriesMeta::new("p");
+        let ts: Vec<i64> = (0..10).map(|i| i * NS_PER_SEC).collect();
+        let mut f = SeriesFrame::with_default_quality(meta.clone(), ts.clone(), vec![1.0; 10]).unwrap();
+        f.values[4] = f64::NAN;
+        f.quality[7] = Quality::Bad;
+        f.ingest_ts = Some(ts.iter().map(|t| t + 5).collect());
+        // Constant, so only the ends, the two samples without a plain value and their
+        // neighbours remain.
+        assert_eq!(inject::compress(&mut f, 0.1, 0), [0, 3, 4, 5, 6, 7, 8, 9]);
+        assert!(f.values[2].is_nan() && f.quality[5] == Quality::Bad);
+        assert_eq!(f.ingest_ts.as_ref().unwrap()[..3], [5, 3 * NS_PER_SEC + 5, 4 * NS_PER_SEC + 5]);
+        // Nothing, one sample, and a span of the whole i64 range.
+        let mut empty = SeriesFrame::with_default_quality(meta.clone(), Vec::new(), Vec::new()).unwrap();
+        assert!(inject::compress(&mut empty, 0.1, 1).is_empty());
+        let mut one = SeriesFrame::with_default_quality(meta.clone(), vec![7], vec![1.0]).unwrap();
+        assert_eq!(inject::compress(&mut one, 0.1, 1), [0]);
+        let mut wide =
+            SeriesFrame::with_default_quality(meta, vec![i64::MIN, 0, i64::MAX], vec![1.0, 1.0, 1.0])
+                .unwrap();
+        // The two halves of the range are each within the longest CompMax; the whole is not.
+        assert_eq!(inject::compress(&mut wide.clone(), 0.1, i64::MAX), [0, 1, 2]);
+        assert_eq!(inject::compress(&mut wide, 0.1, 0), [0, 2]);
+        inject::interpolate(&mut wide, i64::MAX);
+        assert_eq!(
+            (wide.ts.as_slice(), wide.values.as_slice()),
+            (&[i64::MIN, -1, i64::MAX - 1][..], &[1.0, 1.0, 1.0][..])
+        );
+    }
+
+    #[test]
+    fn interpolate_draws_lines_between_the_stored_points() {
+        let meta = SeriesMeta { expected_interval_ns: Some(1), ..SeriesMeta::new("p") };
+        let mut f = SeriesFrame::new(
+            meta,
+            vec![0, 40, 100, 130],
+            vec![0.0, 4.0, 4.0, 1.0],
+            vec![Quality::Good, Quality::Uncertain, Quality::Good, Quality::Good],
+        )
+        .unwrap();
+        f.ingest_ts = Some(vec![1, 41, 101, 131]);
+        inject::interpolate(&mut f, 20);
+        assert_eq!(f.ts, [0, 20, 40, 60, 80, 100, 120]);
+        // Between two equal points the line is exactly flat.
+        assert_eq!(f.values, [0.0, 2.0, 4.0, 4.0, 4.0, 4.0, 2.0]);
+        use Quality::{Good, Uncertain};
+        assert_eq!(f.quality, [Good, Good, Uncertain, Uncertain, Uncertain, Good, Good]);
+        assert_eq!((f.ingest_ts.as_ref(), f.meta.expected_interval_ns), (None, Some(20)));
+        // A step that is not above 0 changes nothing; a value that is not finite stays so.
+        let before = f.clone();
+        inject::interpolate(&mut f, 0);
+        assert_eq!(f, before);
+        f.values[1] = f64::NAN;
+        inject::interpolate(&mut f, 10);
+        assert_eq!(f.len(), 13);
+        assert!(f.values[1].is_nan() && f.values[2].is_nan() && f.values[3].is_nan() && f.values[4] == 4.0);
     }
 }

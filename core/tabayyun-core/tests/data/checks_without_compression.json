@@ -1,0 +1,1443 @@
+{
+  "clean": {
+    "tby.flatline": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.flatline",
+          "name": "flat_fraction",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        },
+        {
+          "check_id": "tby.flatline",
+          "name": "floor_runs",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.interpolation_artifacts": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "name": "linear_share",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.resolution_loss": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700172740000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 1.0
+        }
+      ]
+    }
+  },
+  "clean_with_profile": {
+    "tby.flatline": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.flatline",
+          "name": "flat_fraction",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        },
+        {
+          "check_id": "tby.flatline",
+          "name": "floor_runs",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.interpolation_artifacts": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "name": "linear_share",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.resolution_loss": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700172740000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 1.0
+        }
+      ]
+    }
+  },
+  "flatline": {
+    "tby.flatline": {
+      "findings": [
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 7200000000000,
+            "run_samples": 120,
+            "value": 48.4143896737895
+          },
+          "score_impact": 0.016670525584626006,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 48.4143896737895 for 2h (120 samples)",
+          "window": {
+            "end": 1700025200000000000,
+            "start": 1700018000000000000
+          }
+        }
+      ],
+      "metrics": [
+        {
+          "check_id": "tby.flatline",
+          "name": "flat_fraction",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.027777777777777776
+        },
+        {
+          "check_id": "tby.flatline",
+          "name": "floor_runs",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.interpolation_artifacts": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "name": "linear_share",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.resolution_loss": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 0.9173611111111111
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700172740000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 1.0
+        }
+      ]
+    }
+  },
+  "flatline_with_profile": {
+    "tby.flatline": {
+      "findings": [
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 7200000000000,
+            "run_samples": 120,
+            "value": 48.4143896737895
+          },
+          "score_impact": 0.016670525584626006,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 48.4143896737895 for 2h (120 samples)",
+          "window": {
+            "end": 1700025200000000000,
+            "start": 1700018000000000000
+          }
+        }
+      ],
+      "metrics": [
+        {
+          "check_id": "tby.flatline",
+          "name": "flat_fraction",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.027777777777777776
+        },
+        {
+          "check_id": "tby.flatline",
+          "name": "floor_runs",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.interpolation_artifacts": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "name": "linear_share",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.resolution_loss": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 0.9173611111111111
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700172740000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 1.0
+        }
+      ]
+    }
+  },
+  "frozen": {
+    "tby.flatline": {
+      "findings": [
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.0,
+            "frozen_fraction": 0.99,
+            "run_duration_ns": 86400000000000,
+            "run_samples": 1440,
+            "usable_samples": 1440,
+            "value": 39.83908526400192
+          },
+          "score_impact": 0.6,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Series frozen at 39.83908526400192 for the whole window (1d, 1440 of 1440 samples)",
+          "window": {
+            "end": 1700086400000000000,
+            "start": 1700000000000000000
+          }
+        }
+      ],
+      "metrics": [
+        {
+          "check_id": "tby.flatline",
+          "name": "flat_fraction",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 1.0
+        }
+      ]
+    },
+    "tby.interpolation_artifacts": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "name": "linear_share",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.resolution_loss": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 0.0006944444444444445
+        }
+      ]
+    }
+  },
+  "interpolated": {
+    "tby.flatline": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.flatline",
+          "name": "flat_fraction",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        },
+        {
+          "check_id": "tby.flatline",
+          "name": "floor_runs",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.interpolation_artifacts": {
+      "findings": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "dimension": "validity",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "linear_share": 0.3474537037037037,
+            "run_samples": 1501,
+            "window": 6
+          },
+          "score_impact": 0.10423611111111111,
+          "series_id": "s",
+          "severity": "medium",
+          "summary": "1501 samples lie on a perfect straight line (interpolated or compressed, 35% of the window is linear)",
+          "window": {
+            "end": 1700120060000000000,
+            "start": 1700030000000000000
+          }
+        }
+      ],
+      "metrics": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "name": "linear_share",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.3474537037037037
+        }
+      ]
+    },
+    "tby.resolution_loss": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700172740000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 1.0
+        }
+      ]
+    }
+  },
+  "interpolated_with_profile": {
+    "tby.flatline": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.flatline",
+          "name": "flat_fraction",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        },
+        {
+          "check_id": "tby.flatline",
+          "name": "floor_runs",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.interpolation_artifacts": {
+      "findings": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "dimension": "validity",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "linear_share": 0.3474537037037037,
+            "run_samples": 1501,
+            "window": 6
+          },
+          "score_impact": 0.10423611111111111,
+          "series_id": "s",
+          "severity": "medium",
+          "summary": "1501 samples lie on a perfect straight line (interpolated or compressed, 35% of the window is linear)",
+          "window": {
+            "end": 1700120060000000000,
+            "start": 1700030000000000000
+          }
+        }
+      ],
+      "metrics": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "name": "linear_share",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.3474537037037037
+        }
+      ]
+    },
+    "tby.resolution_loss": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700172740000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 1.0
+        }
+      ]
+    }
+  },
+  "long_floor_run": {
+    "tby.flatline": {
+      "findings": [
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.5,
+            "floor": 0.0,
+            "max_floor_run_ns": 130860000000000,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": true,
+            "run_duration_ns": 303420000000000,
+            "run_samples": 5057,
+            "value": 0.0
+          },
+          "score_impact": 0.3010417700168662,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck on the floor 0 for 3d12h (5057 samples), far longer than the usual resting run",
+          "window": {
+            "end": 1700540540000000000,
+            "start": 1700237120000000000
+          }
+        }
+      ],
+      "metrics": [
+        {
+          "check_id": "tby.flatline",
+          "name": "flat_fraction",
+          "series_id": "s",
+          "ts": 1700604740000000001,
+          "value": 0.5016865079365079
+        },
+        {
+          "check_id": "tby.flatline",
+          "name": "floor_runs",
+          "series_id": "s",
+          "ts": 1700604740000000001,
+          "value": 4.0
+        }
+      ]
+    },
+    "tby.interpolation_artifacts": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "name": "linear_share",
+          "series_id": "s",
+          "ts": 1700604740000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.resolution_loss": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 0.007638888888888889
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700172740000000001,
+          "value": 0.007638888888888889
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.007638888888888889
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700345540000000001,
+          "value": 0.0006944444444444445
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700431940000000001,
+          "value": 0.0006944444444444445
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700518340000000001,
+          "value": 0.0006944444444444445
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700604740000000001,
+          "value": 0.007638888888888889
+        }
+      ]
+    }
+  },
+  "nans_and_flatline": {
+    "tby.flatline": {
+      "findings": [
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 24000000000000,
+            "run_samples": 400,
+            "value": 55.8549834152229
+          },
+          "score_impact": 0.05556841861542002,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 55.8549834152229 for 6h40m (400 samples)",
+          "window": {
+            "end": 1700144000000000000,
+            "start": 1700120000000000000
+          }
+        }
+      ],
+      "metrics": [
+        {
+          "check_id": "tby.flatline",
+          "name": "flat_fraction",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.09259259259259259
+        },
+        {
+          "check_id": "tby.flatline",
+          "name": "floor_runs",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.interpolation_artifacts": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "name": "linear_share",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.resolution_loss": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700172740000000001,
+          "value": 0.7229166666666667
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 1.0
+        }
+      ]
+    }
+  },
+  "resting_floor": {
+    "tby.flatline": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.flatline",
+          "name": "flat_fraction",
+          "series_id": "s",
+          "ts": 1700604740000000001,
+          "value": 0.0
+        },
+        {
+          "check_id": "tby.flatline",
+          "name": "floor_runs",
+          "series_id": "s",
+          "ts": 1700604740000000001,
+          "value": 8.0
+        }
+      ]
+    },
+    "tby.interpolation_artifacts": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "name": "linear_share",
+          "series_id": "s",
+          "ts": 1700604740000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.resolution_loss": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 0.007638888888888889
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700172740000000001,
+          "value": 0.007638888888888889
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.007638888888888889
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700345540000000001,
+          "value": 0.007638888888888889
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700431940000000001,
+          "value": 0.007638888888888889
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700518340000000001,
+          "value": 0.007638888888888889
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700604740000000001,
+          "value": 0.007638888888888889
+        }
+      ]
+    }
+  },
+  "rounded_day": {
+    "tby.flatline": {
+      "findings": [
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.00015902703740522384,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 4740000000000,
+            "run_samples": 79,
+            "value": 40.0
+          },
+          "score_impact": 0.010974762676545454,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 40 for 1h19m (79 samples)",
+          "window": {
+            "end": 1700177540000000000,
+            "start": 1700172800000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.00015902703740522384,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 9180000000000,
+            "run_samples": 153,
+            "value": 45.0
+          },
+          "score_impact": 0.021254920120398157,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 45 for 2h33m (153 samples)",
+          "window": {
+            "end": 1700188220000000000,
+            "start": 1700179040000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.00015902703740522384,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 9300000000000,
+            "run_samples": 155,
+            "value": 50.0
+          },
+          "score_impact": 0.02153276221347526,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 50 for 2h35m (155 samples)",
+          "window": {
+            "end": 1700199200000000000,
+            "start": 1700189900000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.00015902703740522384,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 9000000000000,
+            "run_samples": 150,
+            "value": 55.0
+          },
+          "score_impact": 0.020838156980782507,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 55 for 2h30m (150 samples)",
+          "window": {
+            "end": 1700209700000000000,
+            "start": 1700200700000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.00015902703740522384,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 9300000000000,
+            "run_samples": 155,
+            "value": 60.0
+          },
+          "score_impact": 0.02153276221347526,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 60 for 2h35m (155 samples)",
+          "window": {
+            "end": 1700220860000000000,
+            "start": 1700211560000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.00015902703740522384,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 9240000000000,
+            "run_samples": 154,
+            "value": 55.0
+          },
+          "score_impact": 0.021393841166936708,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 55 for 2h34m (154 samples)",
+          "window": {
+            "end": 1700231360000000000,
+            "start": 1700222120000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.00015902703740522384,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 10140000000000,
+            "run_samples": 169,
+            "value": 50.0
+          },
+          "score_impact": 0.02347765686501496,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 50 for 2h49m (169 samples)",
+          "window": {
+            "end": 1700242760000000000,
+            "start": 1700232620000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.00015902703740522384,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 8880000000000,
+            "run_samples": 148,
+            "value": 45.0
+          },
+          "score_impact": 0.020560314887705405,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 45 for 2h28m (148 samples)",
+          "window": {
+            "end": 1700252960000000000,
+            "start": 1700244080000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.00015902703740522384,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 4440000000000,
+            "run_samples": 74,
+            "value": 40.0
+          },
+          "score_impact": 0.01014123639731647,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 40 for 1h14m (74 samples)",
+          "window": {
+            "end": 1700259200000000000,
+            "start": 1700254760000000000
+          }
+        }
+      ],
+      "metrics": [
+        {
+          "check_id": "tby.flatline",
+          "name": "flat_fraction",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.2863425925925926
+        },
+        {
+          "check_id": "tby.flatline",
+          "name": "floor_runs",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.interpolation_artifacts": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "name": "linear_share",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.resolution_loss": {
+      "findings": [
+        {
+          "check_id": "tby.resolution_loss",
+          "dimension": "validity",
+          "evidence": {
+            "baseline": "self",
+            "baseline_density": 0.6678240740740741,
+            "baseline_step": 0.0003180540748104477,
+            "density": 0.003472222222222222,
+            "distinct": 5,
+            "samples": 1440,
+            "step": 5.0
+          },
+          "score_impact": 0.09995369298448793,
+          "series_id": "s",
+          "severity": "medium",
+          "summary": "Only 5 distinct values in 1440 samples (1% of the usual variety)",
+          "window": {
+            "end": 1700259140000000001,
+            "start": 1700172800000000000
+          }
+        }
+      ],
+      "metrics": [
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700172740000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.003472222222222222
+        }
+      ]
+    }
+  },
+  "rounded_day_with_profile": {
+    "tby.flatline": {
+      "findings": [
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 4740000000000,
+            "run_samples": 79,
+            "value": 40.0
+          },
+          "score_impact": 0.010974762676545454,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 40 for 1h19m (79 samples)",
+          "window": {
+            "end": 1700177540000000000,
+            "start": 1700172800000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 9180000000000,
+            "run_samples": 153,
+            "value": 45.0
+          },
+          "score_impact": 0.021254920120398157,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 45 for 2h33m (153 samples)",
+          "window": {
+            "end": 1700188220000000000,
+            "start": 1700179040000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 9300000000000,
+            "run_samples": 155,
+            "value": 50.0
+          },
+          "score_impact": 0.02153276221347526,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 50 for 2h35m (155 samples)",
+          "window": {
+            "end": 1700199200000000000,
+            "start": 1700189900000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 9000000000000,
+            "run_samples": 150,
+            "value": 55.0
+          },
+          "score_impact": 0.020838156980782507,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 55 for 2h30m (150 samples)",
+          "window": {
+            "end": 1700209700000000000,
+            "start": 1700200700000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 9300000000000,
+            "run_samples": 155,
+            "value": 60.0
+          },
+          "score_impact": 0.02153276221347526,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 60 for 2h35m (155 samples)",
+          "window": {
+            "end": 1700220860000000000,
+            "start": 1700211560000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 9240000000000,
+            "run_samples": 154,
+            "value": 55.0
+          },
+          "score_impact": 0.021393841166936708,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 55 for 2h34m (154 samples)",
+          "window": {
+            "end": 1700231360000000000,
+            "start": 1700222120000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 10140000000000,
+            "run_samples": 169,
+            "value": 50.0
+          },
+          "score_impact": 0.02347765686501496,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 50 for 2h49m (169 samples)",
+          "window": {
+            "end": 1700242760000000000,
+            "start": 1700232620000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 8880000000000,
+            "run_samples": 148,
+            "value": 45.0
+          },
+          "score_impact": 0.020560314887705405,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 45 for 2h28m (148 samples)",
+          "window": {
+            "end": 1700252960000000000,
+            "start": 1700244080000000000
+          }
+        },
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 4440000000000,
+            "run_samples": 74,
+            "value": 40.0
+          },
+          "score_impact": 0.01014123639731647,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 40 for 1h14m (74 samples)",
+          "window": {
+            "end": 1700259200000000000,
+            "start": 1700254760000000000
+          }
+        }
+      ],
+      "metrics": [
+        {
+          "check_id": "tby.flatline",
+          "name": "flat_fraction",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.2863425925925926
+        },
+        {
+          "check_id": "tby.flatline",
+          "name": "floor_runs",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.interpolation_artifacts": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "name": "linear_share",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.resolution_loss": {
+      "findings": [
+        {
+          "check_id": "tby.resolution_loss",
+          "dimension": "validity",
+          "evidence": {
+            "baseline": "baseline",
+            "baseline_density": 1.0,
+            "baseline_step": 0.000043307231898381815,
+            "density": 0.003472222222222222,
+            "distinct": 5,
+            "samples": 1440,
+            "step": 5.0
+          },
+          "score_impact": 0.09995369298448793,
+          "series_id": "s",
+          "severity": "medium",
+          "summary": "Only 5 distinct values in 1440 samples (0% of the usual variety)",
+          "window": {
+            "end": 1700259140000000001,
+            "start": 1700172800000000000
+          }
+        }
+      ],
+      "metrics": [
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700172740000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.003472222222222222
+        }
+      ]
+    }
+  },
+  "typical": {
+    "tby.flatline": {
+      "findings": [
+        {
+          "check_id": "tby.flatline",
+          "dimension": "plausibility",
+          "evidence": {
+            "atol": 0.000021653615949190907,
+            "floor": null,
+            "max_floor_run_ns": null,
+            "min_duration_ns": 3600000000000,
+            "min_run": 10,
+            "on_floor": false,
+            "run_duration_ns": 12960000000000,
+            "run_samples": 216,
+            "value": 59.9196273176273
+          },
+          "score_impact": 0.03000694605232681,
+          "series_id": "s",
+          "severity": "high",
+          "summary": "Value stuck at 59.9196273176273 for 3h36m (216 samples)",
+          "window": {
+            "end": 1700142560000000000,
+            "start": 1700129600000000000
+          }
+        }
+      ],
+      "metrics": [
+        {
+          "check_id": "tby.flatline",
+          "name": "flat_fraction",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.05101558809636278
+        },
+        {
+          "check_id": "tby.flatline",
+          "name": "floor_runs",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.interpolation_artifacts": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.interpolation_artifacts",
+          "name": "linear_share",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 0.0
+        }
+      ]
+    },
+    "tby.resolution_loss": {
+      "findings": [],
+      "metrics": [
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700086340000000001,
+          "value": 1.0
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700172740000000001,
+          "value": 0.8506944444444444
+        },
+        {
+          "check_id": "tby.resolution_loss",
+          "name": "distinct_density",
+          "series_id": "s",
+          "ts": 1700259140000000001,
+          "value": 1.0
+        }
+      ]
+    }
+  }
+}
