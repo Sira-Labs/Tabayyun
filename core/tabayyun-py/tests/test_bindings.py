@@ -651,7 +651,7 @@ def test_run_checks_multi_with_a_capacity_and_a_turbine_group():
     with pytest.raises(ValueError, match="exactly one power and one wind_speed"):
         members = [{"series_id": "p", "role": "power"}, {"series_id": "pv", "role": "power"}]
         tc.run_checks_multi(tables, metas, [dict(group, members=members)], configs=configs)
-    with pytest.raises(ValueError, match="`power`, `wind_speed` and `temperature` only"):
+    with pytest.raises(ValueError, match="`power`, `wind_speed`, `temperature`, `air_pressure`"):
         members = [{"series_id": "p", "role": "power"}, {"series_id": "w", "role": "member"}]
         tc.run_checks_multi(tables, metas, [dict(group, members=members)], configs=configs)
 
@@ -746,6 +746,11 @@ def test_check_catalogue_and_validate_configs():
         "zero_power": 0.01,
         "min_duration": "30m",
         "severity": "medium",
+        "iec_filter": False,
+        "ref_air_density": 1.225,
+        "sector_centre": 0.0,
+        "sector_width": 0.0,
+        "status_ok": [0],
     }
     assert catalogue[24]["id"] == "energy.pv.clipping"
     assert catalogue[-4]["id"] == "energy.wind.icing"

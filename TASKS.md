@@ -1101,11 +1101,31 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       interpolate the power curve across an empty bin; an
       irradiance reference for the PV estimate; near the poles a night of a few minutes can
       count as unrepaired instead of zero.
-- [ ] **IEC 61400-12-1 filter presets** (rest of S15-2): air-density normalisation of wind
-      speed (temperature and pressure together), sector exclusion (wind direction) and a
-      status filter need members a turbine group does not have yet.
+- [x] **Spec 069, IEC 61400-12-1 filter presets for the turbine power curve** (S15-2, rest
+      first part): `docs/specs/069-iec-wind-filters.md`. Check 30 gains `iec_filter` (off by
+      default): a turbine group with the optional members `temperature` (°C), `air_pressure`
+      (Pa, hPa, mbar, kPa), `wind_direction` (°, deg) and `status` (a code, no unit) is
+      filtered before the bins — wind speed normalised to `ref_air_density` (1.225 kg/m³) by
+      air density ρ = p / (287.058 × (t + 273.15)), a wake sector around `sector_centre` of
+      half-width `sector_width` (wrap-around at north) and status codes outside `status_ok`
+      ([0]) excluded (direction aligned circularly, status codes compared per bin), and a
+      day's `filtered_share` metric. Evidence names the filter and
+      the normalised wind speeds; a missing member skips the group naming it, a wrong unit
+      names the member and its unit. Roles `air_pressure`, `wind_direction` and `status` in
+      the core, the bindings, the API and the database (migration 0034, after the reference
+      groups of 0033, which refuses to downgrade while one of the roles exists): at most one
+      each. No new check id (catalogue stays 38).
+      Tests: new cases in `power_curve_outlier.rs` (filter identity at 15 °C and 1013.25 hPa,
+      wake sector wrapping north, status codes exact, kPa/mbar/Pa, skips, bad params),
+      `cross.rs` role validation, `test_bindings.py` defaults and roles message,
+      `test_groups_api.py` (patch with `air_pressure`, at most one of each role),
+      `test_migrations.py` (0034 up and down to 0033, which keeps `plant` and `reference`). Local api
+      suite on PostgreSQL 16: the group, migration and catalogue tests green; core 522
+      tests and the 29 bindings tests green.
+      - Open: event-log correlation, implausible min/max/std and the statistics rule of
+        check 30 (rest of S15-2); the filter does not change check 34's bins.
 - [ ] **Event-log correlation** (rest of S15-2): matching an icing or stoppage episode
-      against a turbine's event or status log needs a status member in the group.
+      against a turbine's event log needs a log structure, not only a status series.
 - [ ] **Implausible min/max/std** (rest of S15-2): the statistics rule of check 30 needs a
       signal's minimum, maximum and standard deviation as series of their own (ADR-0023).
 

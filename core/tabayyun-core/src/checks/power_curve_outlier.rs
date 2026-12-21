@@ -21,12 +21,22 @@
 //!    whose power sample is not of quality `good`, under `off_curve` as under `stopped`: it
 //!    is counted in the day's metrics and in its bin's centre, and gives no finding.
 //!
+//! With `iec_filter` on (spec 069) the IEC 61400-12-1 filter runs before the bins: the
+//! group's optional `temperature` (°C), `air_pressure` (Pa, hPa, mbar, kPa),
+//! `wind_direction` (degrees) and `status` (code, no unit) members join the grid; wind speed
+//! is normalised to `ref_air_density` (ρ = p / (287.058 × (t + 273.15)),
+//! v_n = v × (ρ / ref_air_density)^(1/3)); points in the wake sector around `sector_centre`
+//! of half-width `sector_width`, points whose status code is not in `status_ok` and points
+//! whose air density cannot be computed are excluded from the bins, the judgements and the
+//! metrics and counted in the day's `filtered_share`.
+//!
 //! `rated_power`, `cut_in` and `cut_out` are the group's params. Power must be in a unit of
 //! power and wind speed in m/s (nothing is converted): otherwise the check is skipped for
 //! the group, naming the member and its unit. The statistics rule of the catalogue (minimum
 //! above mean, negative standard deviation) is not built (ADR-0023).
 
 use super::pv_clipping::is_power_unit;
+use super::wind_icing::is_celsius_unit;
 use super::{duration_param, metric, CheckContext, CheckOutput};
 use crate::align::align;
 use crate::cross::{
@@ -45,6 +55,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub const ID: &str = "energy.wind.power_curve_outlier";
 /// Smallest robust standard deviation of a bin, as a share of the rated power.
 const SIGMA_FLOOR: f64 = 0.01;
+/// Specific gas constant of dry air, J/(kg·K): ρ = p / (R × T).
+const AIR_GAS_CONSTANT: f64 = 287.058;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -61,6 +73,16 @@ pub struct PowerCurveOutlier {
     /// Shortest episode of either rule; empty: one point.
     pub min_duration: String,
     pub severity: Severity,
+    /// Run the IEC 61400-12-1 filter before binning (spec 069).
+    pub iec_filter: bool,
+    /// Reference air density of the filter, kg/m³.
+    pub ref_air_density: f64,
+    /// Centre of the excluded wind-direction sector, degrees (taken mod 360).
+    pub sector_centre: f64,
+    /// Half-width of the excluded sector, degrees; 0 excludes no direction.
+    pub sector_width: f64,
+    /// Status codes of normal operation.
+    pub status_ok: Vec<i64>,
 }
 
 impl Default for PowerCurveOutlier {
@@ -72,6 +94,11 @@ impl Default for PowerCurveOutlier {
             zero_power: 0.01,
             min_duration: "30m".into(),
             severity: Severity::Medium,
+            iec_filter: false,
+            ref_air_density: 1.225,
+            sector_centre: 0.0,
+            sector_width: 0.0,
+            status_ok: vec![0],
         }
     }
 }
@@ -103,6 +130,35 @@ struct Point {
     sigmas: f64,
 }
 
+/// The four members of the IEC filter (spec 069) and the pressure factor to Pa.
+struct IecMembers<'a> {
+    temp: &'a SeriesFrame,
+    press: &'a SeriesFrame,
+    dir: &'a SeriesFrame,
+    status: &'a SeriesFrame,
+    press_factor: f64,
+}
+
+/// The normalised IEC members on their own frames: the wind direction as its `sin` and `cos`
+/// (aligned circularly), the status as it is (read categorically from its own samples).
+struct IecFrames {
+    temp: SeriesFrame,
+    press: SeriesFrame,
+    sin: SeriesFrame,
+    cos: SeriesFrame,
+    status: SeriesFrame,
+}
+
+/// A direction series in degrees as the sine or cosine of each sample; NaN stays NaN.
+fn trig_frame(dir: &SeriesFrame, sin: bool) -> SeriesFrame {
+    let mut out = dir.clone();
+    for v in &mut out.values {
+        let a = v.to_radians();
+        *v = if sin { a.sin() } else { a.cos() };
+    }
+    out
+}
+
 /// Whether `unit` is metres per second (`m/s`, `m s-1`, any case).
 pub(crate) fn is_wind_speed_unit(unit: Option<&str>) -> bool {
     let Some(unit) = unit else { return false };
@@ -113,6 +169,38 @@ pub(crate) fn is_wind_speed_unit(unit: Option<&str>) -> bool {
         .filter(|c| !(c.is_whitespace() || matches!(c, '·' | '*' | '.' | '^')))
         .collect();
     matches!(u.as_str(), "m/s" | "ms-1")
+}
+
+/// The factor from `unit` to Pa, when `unit` is a pressure (Pa, hPa, mbar, kPa).
+fn pressure_factor(unit: Option<&str>) -> Option<f64> {
+    let unit = unit?;
+    let u: String = unit.trim().to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    match u.as_str() {
+        "pa" => Some(1.0),
+        "hpa" | "mbar" => Some(100.0),
+        "kpa" => Some(1_000.0),
+        _ => None,
+    }
+}
+
+/// Whether `unit` is degrees (`°`, `deg`, `degree`, `degrees`, any case).
+fn is_direction_unit(unit: Option<&str>) -> bool {
+    let Some(unit) = unit else { return false };
+    let u: String = unit.trim().to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    matches!(u.as_str(), "°" | "deg" | "degree" | "degrees")
+}
+
+/// Whether `unit` says nothing: a status code has no unit.
+fn is_unitless_unit(unit: Option<&str>) -> bool {
+    unit.is_none_or(|u| u.trim().is_empty())
+}
+
+/// Why a member is skipped: its name and unit, and the unit the check wants.
+fn unit_reason(member: &SeriesFrame, wanted: &str) -> String {
+    match member.meta.unit.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        Some(unit) => format!("{} is in {unit}, not {wanted}", name(member)),
+        None => format!("{} has no unit, not {wanted}", name(member)),
+    }
 }
 
 impl PowerCurveOutlier {
@@ -132,6 +220,18 @@ impl PowerCurveOutlier {
         }
         if !(self.zero_power >= 0.0 && self.zero_power < 1.0) {
             return Err(invalid("zero_power must be 0 or more and below 1"));
+        }
+        if !(self.ref_air_density.is_finite() && self.ref_air_density > 0.0) {
+            return Err(invalid("ref_air_density must be a number above 0"));
+        }
+        if !self.sector_centre.is_finite() {
+            return Err(invalid("sector_centre must be a finite number of degrees"));
+        }
+        if !(self.sector_width.is_finite() && (0.0..=180.0).contains(&self.sector_width)) {
+            return Err(invalid("sector_width must be a number from 0 to 180"));
+        }
+        if self.iec_filter && self.status_ok.is_empty() {
+            return Err(invalid("status_ok must name at least one status code"));
         }
         if self.min_duration.trim().is_empty() {
             return Ok(0);
@@ -172,21 +272,102 @@ impl CrossCheck for PowerCurveOutlier {
         ];
         for (member, fits, wanted) in units {
             if !fits {
-                let reason = match member.meta.unit.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-                    Some(unit) => format!("{} is in {unit}, not {wanted}", name(member)),
-                    None => format!("{} has no unit, not {wanted}", name(member)),
-                };
-                out.skipped.push((ID.into(), reason));
+                out.skipped.push((ID.into(), unit_reason(member, wanted)));
                 return Ok(out);
             }
         }
+        // Spec 069: the four members of the IEC filter, then their units.
+        let mut iec: Option<IecMembers> = None;
+        if p.iec_filter {
+            let roles = [
+                MemberRole::Temperature,
+                MemberRole::AirPressure,
+                MemberRole::WindDirection,
+                MemberRole::Status,
+            ];
+            let found: Vec<Option<&SeriesFrame>> =
+                roles.iter().map(|&r| member_with_role(frames, group, r)).collect();
+            let missing: Vec<&str> =
+                roles.iter().zip(&found).filter(|(_, f)| f.is_none()).map(|(r, _)| r.as_str()).collect();
+            if !missing.is_empty() {
+                out.skipped.push((
+                    ID.into(),
+                    format!(
+                        "iec_filter needs temperature, air_pressure, wind_direction and status in the \
+                         group (missing: {})",
+                        missing.join(", ")
+                    ),
+                ));
+                return Ok(out);
+            }
+            let (Some(temp), Some(press), Some(dir), Some(status)) = (found[0], found[1], found[2], found[3])
+            else {
+                return Ok(out);
+            };
+            if !is_celsius_unit(temp.meta.unit.as_deref()) {
+                out.skipped.push((ID.into(), unit_reason(temp, "°C")));
+                return Ok(out);
+            }
+            let Some(press_factor) = pressure_factor(press.meta.unit.as_deref()) else {
+                out.skipped.push((ID.into(), unit_reason(press, "Pa, hPa, mbar or kPa")));
+                return Ok(out);
+            };
+            if !is_direction_unit(dir.meta.unit.as_deref()) {
+                out.skipped.push((ID.into(), unit_reason(dir, "°")));
+                return Ok(out);
+            }
+            if !is_unitless_unit(status.meta.unit.as_deref()) {
+                out.skipped.push((ID.into(), unit_reason(status, "a status code (no unit)")));
+                return Ok(out);
+            }
+            iec = Some(IecMembers { temp, press, dir, status, press_factor });
+        }
         // Normalised first: a sample repeated at one timestamp counts once in its bin's mean.
         let (power_n, wind_n) = (power.normalized().0, wind.normalized().0);
-        let aligned = align(&[&power_n, &wind_n], None);
+        // Spec 069: the wind direction is aligned as its unit vector (a bin holding 350° and
+        // 10° is 0°, not their arithmetic 180°); status codes are read per bin, not averaged
+        // (a bin holding 1 and -1 is mixed, not 0).
+        let iec_norm: Option<IecFrames> = iec.as_ref().map(|m| {
+            let dir = m.dir.normalized().0;
+            IecFrames {
+                temp: m.temp.normalized().0,
+                press: m.press.normalized().0,
+                sin: trig_frame(&dir, true),
+                cos: trig_frame(&dir, false),
+                status: m.status.normalized().0,
+            }
+        });
+        let aligned = match &iec_norm {
+            Some(f) => align(&[&power_n, &wind_n, &f.temp, &f.press, &f.sin, &f.cos, &f.status], None),
+            None => align(&[&power_n, &wind_n], None),
+        };
         let grid = aligned.grid_ns;
         if grid <= 0 || aligned.is_empty() {
             return Ok(out);
         }
+        // Status code of each grid bin: finite when every usable status sample in it has the
+        // same code, NaN when they differ; a bin without one is not on the grid.
+        let status_by_bin: HashMap<i64, f64> = match &iec_norm {
+            Some(f) => {
+                let mut map: HashMap<i64, f64> = HashMap::new();
+                for i in 0..f.status.len() {
+                    let v = f.status.values[i];
+                    if !(v.is_finite() && f.status.quality[i].is_usable()) {
+                        continue;
+                    }
+                    let bin = f.status.ts[i].div_euclid(grid);
+                    match map.get_mut(&bin) {
+                        None => {
+                            map.insert(bin, v);
+                        }
+                        Some(existing) if existing.is_nan() || *existing == v => {}
+                        Some(existing) => *existing = f64::NAN,
+                    }
+                }
+                map
+            }
+            None => HashMap::new(),
+        };
         let usable = |f: &SeriesFrame, i: usize| f.values[i].is_finite() && f.quality[i].is_usable();
         let largest = (0..power_n.len()).filter(|&i| usable(&power_n, i)).map(|i| power_n.values[i]);
         let Some(rated) = turbine.rated_power.or_else(|| largest.reduce(f64::max)).filter(|r| *r > 0.0)
@@ -203,19 +384,65 @@ impl CrossCheck for PowerCurveOutlier {
             .map(|i| power_n.ts[i].div_euclid(grid))
             .collect();
 
-        let wind_bin = |w: f64| (w / p.bin_width).floor() as i64;
-        let mut points: Vec<Point> = (0..aligned.len())
-            .filter(|&i| aligned.complete(i))
-            .map(|i| Point {
-                ts: aligned.ts[i],
+        // Spec 069: excluded grid points per UTC day (all six members present); 0 without filter.
+        let centre = p.sector_centre.rem_euclid(360.0);
+        let sector_on = p.sector_width > 0.0;
+        let density_factor = |t: f64, press_pa: f64| -> Option<f64> {
+            let kelvin = t + 273.15;
+            if !(kelvin.is_finite() && press_pa.is_finite() && kelvin > 0.0 && press_pa > 0.0) {
+                return None;
+            }
+            let ratio = press_pa / (AIR_GAS_CONSTANT * kelvin) / p.ref_air_density;
+            (ratio > 0.0).then(|| ratio.cbrt())
+        };
+        let mut totals: BTreeMap<i64, usize> = BTreeMap::new();
+        let mut points: Vec<Point> = Vec::new();
+        for i in 0..aligned.len() {
+            if !aligned.complete(i) {
+                continue;
+            }
+            let ts = aligned.ts[i];
+            let mut wind_speed = aligned.columns[1][i];
+            if let Some(m) = &iec {
+                *totals.entry(ts.div_euclid(NS_PER_DAY)).or_default() += 1;
+                let Some(factor) =
+                    density_factor(aligned.columns[2][i], aligned.columns[3][i] * m.press_factor)
+                else {
+                    continue;
+                };
+                // Columns: power, wind, temperature, air pressure, sin, cos, status.
+                let (sin, cos) = (aligned.columns[4][i], aligned.columns[5][i]);
+                if sin.hypot(cos) < 1e-9 {
+                    continue; // opposite directions in one bin: no direction to judge
+                }
+                let direction = sin.atan2(cos).to_degrees().rem_euclid(360.0);
+                let angle = (direction - centre).rem_euclid(360.0);
+                let distance = angle.min(360.0 - angle);
+                let code = status_by_bin.get(&ts.div_euclid(grid)).copied().unwrap_or(f64::NAN);
+                // The status code is compared in the integer domain: an f64 cannot hold every
+                // i64 (2^53 + 1 rounds to 2^53), so a configured code must not be cast to f64.
+                let code_int = (code.is_finite()
+                    && code.fract() == 0.0
+                    && code >= i64::MIN as f64
+                    && code < 9_223_372_036_854_775_808.0)
+                    .then_some(code as i64);
+                let status_ok = code_int.is_some_and(|c| p.status_ok.contains(&c));
+                if (sector_on && distance <= p.sector_width) || !status_ok {
+                    continue;
+                }
+                wind_speed *= factor;
+            }
+            points.push(Point {
+                ts,
                 power: aligned.columns[0][i],
-                wind: aligned.columns[1][i],
+                wind: wind_speed,
                 mark: Mark::NotJudged,
-                marked: marked.contains(&aligned.ts[i].div_euclid(grid)),
+                marked: marked.contains(&ts.div_euclid(grid)),
                 expected: 0.0,
                 sigmas: 0.0,
-            })
-            .collect();
+            });
+        }
+        let wind_bin = |w: f64| (w / p.bin_width).floor() as i64;
         let mut by_bin: HashMap<i64, Vec<f64>> = HashMap::new();
         for point in &points {
             by_bin.entry(wind_bin(point.wind)).or_default().push(point.power);
@@ -250,7 +477,13 @@ impl CrossCheck for PowerCurveOutlier {
         }
 
         // Per UTC day: (points judged for the curve, of them off it, points without power).
-        let mut days: BTreeMap<i64, (usize, usize, usize)> = BTreeMap::new();
+        // With the filter on a day with a grid point keeps its rows even when every point is
+        // excluded; without it every grid point is a point, as before.
+        let mut days: BTreeMap<i64, (usize, usize, usize)> = if iec.is_some() {
+            totals.keys().map(|&day| (day, (0, 0, 0))).collect()
+        } else {
+            BTreeMap::new()
+        };
         for point in &points {
             let day = days.entry(point.ts.div_euclid(NS_PER_DAY)).or_default();
             match point.mark {
@@ -267,7 +500,32 @@ impl CrossCheck for PowerCurveOutlier {
             out.metrics.push(metric(ID, &power_n, "off_curve_share", ts, share));
             out.metrics.push(metric(ID, &power_n, "stopped_minutes", ts, *stopped as f64 * grid_minutes));
         }
+        if iec.is_some() {
+            let mut kept: BTreeMap<i64, usize> = BTreeMap::new();
+            for point in &points {
+                *kept.entry(point.ts.div_euclid(NS_PER_DAY)).or_default() += 1;
+            }
+            for (day, total) in &totals {
+                let kept = kept.get(day).copied().unwrap_or(0);
+                let share = if *total == 0 { 0.0 } else { (*total - kept) as f64 / *total as f64 };
+                let ts = day.saturating_mul(NS_PER_DAY);
+                out.metrics.push(metric(ID, &power_n, "filtered_share", ts, share));
+            }
+        }
 
+        let iec_evidence = iec.as_ref().map(|_| {
+            serde_json::json!({
+                "ref_air_density": p.ref_air_density,
+                "sector_centre": centre,
+                "sector_width": p.sector_width,
+                "status_ok": p.status_ok,
+            })
+        });
+        let basis = if iec.is_some() {
+            format!(" (normalised to {} kg/m³)", num(p.ref_air_density))
+        } else {
+            String::new()
+        };
         let ts: Vec<i64> = points.iter().map(|x| x.ts).collect();
         let unit = power_n.meta.unit.as_deref().map_or("", str::trim);
         for (rule, direction, wanted) in [
@@ -301,6 +559,9 @@ impl CrossCheck for PowerCurveOutlier {
                     "rule": rule, "samples": ep.bins.len(), "from": ep.window.start, "to": ep.window.end,
                     "rated_power": rated,
                 }));
+                if let Some(filter) = &iec_evidence {
+                    add(serde_json::json!({ "iec_filter": filter }));
+                }
                 let summary = if let Some(direction) = direction {
                     add(serde_json::json!({
                         "direction": direction, "worst_power": worst.power,
@@ -308,8 +569,9 @@ impl CrossCheck for PowerCurveOutlier {
                         "worst_sigmas": worst.sigmas.abs(), "k": p.k,
                     }));
                     format!(
-                        "{} is {direction} its power curve {span}: at {} it gives {} {unit} at {} m/s, where \
-                         the turbine's own data has {} {unit} ({} robust standard deviations away, allowed {})",
+                        "{} is {direction} its power curve {span}: at {} it gives {} {unit} at {} m/s{basis}, \
+                         where the turbine's own data has {} {unit} ({} robust standard deviations away, \
+                         allowed {})",
                         name(power),
                         format_utc(worst.ts),
                         num(worst.power),
@@ -325,7 +587,7 @@ impl CrossCheck for PowerCurveOutlier {
                         "unflagged_samples": ep.bins.len(),
                     }));
                     format!(
-                        "{} gives no power {span} at a wind speed of {} m/s on average, inside the \
+                        "{} gives no power {span} at a wind speed of {} m/s on average{basis}, inside the \
                          turbine's range of {} to {} m/s, and the samples are not flagged",
                         name(power),
                         num(mean),
@@ -779,5 +1041,329 @@ mod tests {
             let out = check(&frames, params.clone()).unwrap();
             assert!(!nothing || out.findings.is_empty(), "{params}: {:?}", out.findings);
         }
+    }
+
+    // ---- spec 069: IEC 61400-12-1 filter presets ----
+
+    fn extra_frame(id: &str, name: &str, unit: Option<&str>, ts: &[i64], values: Vec<f64>) -> SeriesFrame {
+        let mut meta = SeriesMeta::new(id);
+        meta.name = Some(name.into());
+        meta.unit = unit.map(str::to_string);
+        SeriesFrame::with_default_quality(meta, ts.to_vec(), values).unwrap()
+    }
+
+    /// The turbine's two members plus temperature 15 °C, air pressure 1013.25 hPa, wind
+    /// direction 180° and status 0: air density 1.225 kg/m³, so the filter is the identity.
+    fn iec_turbine() -> Vec<SeriesFrame> {
+        let base = turbine();
+        let mut frames: Vec<SeriesFrame> = base.into_iter().collect();
+        let ts = frames[0].ts.clone();
+        let n = ts.len();
+        frames.push(extra_frame("t", "WT 1 temperature", Some("°C"), &ts, vec![15.0; n]));
+        frames.push(extra_frame("ap", "WT 1 air pressure", Some("hPa"), &ts, vec![1013.25; n]));
+        frames.push(extra_frame("wd", "WT 1 wind direction", Some("°"), &ts, vec![180.0; n]));
+        frames.push(extra_frame("s", "WT 1 status", None, &ts, vec![0.0; n]));
+        frames
+    }
+
+    fn group_of(params: serde_json::Value, members: &[(&str, &str)]) -> SeriesGroup {
+        let members: Vec<serde_json::Value> =
+            members.iter().map(|(id, role)| serde_json::json!({"series_id": id, "role": role})).collect();
+        serde_json::from_value(serde_json::json!({
+            "id": "g-wt1", "name": "WT 1", "kind": "turbine", "params": params, "members": members
+        }))
+        .unwrap()
+    }
+
+    fn iec_members() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("p", "power"),
+            ("w", "wind_speed"),
+            ("t", "temperature"),
+            ("ap", "air_pressure"),
+            ("wd", "wind_direction"),
+            ("s", "status"),
+        ]
+    }
+
+    fn iec_group(params: serde_json::Value) -> SeriesGroup {
+        group_of(params, &iec_members())
+    }
+
+    fn iec_run(frames: &[SeriesFrame], params: serde_json::Value) -> Result<CheckOutput> {
+        let refs: Vec<&SeriesFrame> = frames.iter().collect();
+        let ctx = CheckContext::from_frame(&frames[0]);
+        PowerCurveOutlier::default().run(&refs, &iec_group(params), &ctx)
+    }
+
+    #[test]
+    fn iec_filter_on_a_clean_turbine_passes_with_no_filtered_points() {
+        let frames = iec_turbine();
+        let out = iec_run(&frames, serde_json::json!({"iec_filter": true})).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+        assert_eq!(metric_values(&out, "filtered_share"), vec![0.0; 14]);
+        assert_eq!(metric_values(&out, "stopped_minutes"), vec![0.0; 14]);
+        assert_eq!(metric_values(&out, "off_curve_share").len(), 14);
+        // With the filter off the members are ignored and no filtered_share is emitted.
+        let out = iec_run(&frames, serde_json::Value::Null).unwrap();
+        assert!(out.findings.is_empty());
+        assert!(metric_values(&out, "filtered_share").is_empty());
+        assert_eq!(metric_values(&out, "off_curve_share").len(), 14);
+    }
+
+    #[test]
+    fn iec_filter_keeps_the_finding_and_names_the_filter() {
+        let mut frames = iec_turbine();
+        frames[0].values[AT..AT + 12].fill(curve(10.0) / 2.0);
+        frames[1].values[AT..AT + 12].fill(10.0);
+        let out = iec_run(&frames, serde_json::json!({"iec_filter": true})).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let f = &out.findings[0];
+        assert_eq!(
+            f.evidence["iec_filter"],
+            serde_json::json!({
+                "ref_air_density": 1.225, "sector_centre": 0.0, "sector_width": 0.0, "status_ok": [0]
+            })
+        );
+        let wind = f.evidence["worst_wind_speed"].as_f64().unwrap();
+        assert!((wind - 10.0).abs() < 1e-3, "{wind}");
+        assert!(f.summary.contains("normalised to 1.23 kg/m³"), "{}", f.summary);
+        // Without the filter the evidence has no iec_filter key and the summary no basis.
+        let out = iec_run(&frames, serde_json::Value::Null).unwrap();
+        assert_eq!(out.findings.len(), 1);
+        assert!(out.findings[0].evidence.get("iec_filter").is_none());
+        assert!(!out.findings[0].summary.contains("normalised"));
+    }
+
+    #[test]
+    fn a_wake_sector_excludes_off_curve_points_and_wraps_around_north() {
+        let mut frames = iec_turbine();
+        frames[0].values[AT..AT + 12].fill(curve(10.0) / 2.0);
+        frames[1].values[AT..AT + 12].fill(10.0);
+        frames[4].values[AT..AT + 12].fill(90.0);
+        assert_eq!(iec_run(&frames, serde_json::json!({"iec_filter": true})).unwrap().findings.len(), 1);
+        // A sector of ±20° around 90° leaves them out: no finding, and they are counted.
+        let params = serde_json::json!({"iec_filter": true, "sector_centre": 90, "sector_width": 20});
+        let out = iec_run(&frames, params).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        let shares = metric_values(&out, "filtered_share");
+        assert_eq!(shares.len(), 14);
+        assert!((shares[5] - 12.0 / 144.0).abs() < 1e-9, "{shares:?}");
+        assert!(shares.iter().enumerate().all(|(i, s)| i == 5 || *s == 0.0));
+        // A sector wraps around north: 350 ± 20 excludes 330 to 10, not 30 or 329.
+        for (direction, excluded) in
+            [(355.0, true), (5.0, true), (330.0, true), (10.0, true), (30.0, false), (329.0, false)]
+        {
+            let mut d = frames.clone();
+            d[4].values[AT..AT + 12].fill(direction);
+            let out = iec_run(
+                &d,
+                serde_json::json!({"iec_filter": true, "sector_centre": 350, "sector_width": 20}),
+            )
+            .unwrap();
+            assert_eq!(out.findings.is_empty(), excluded, "{direction}");
+        }
+    }
+
+    #[test]
+    fn a_status_code_outside_status_ok_excludes_the_point() {
+        let mut frames = iec_turbine();
+        frames[0].values[AT..AT + 12].fill(curve(10.0) / 2.0);
+        frames[1].values[AT..AT + 12].fill(10.0);
+        frames[5].values[AT..AT + 12].fill(2.0);
+        let out = iec_run(&frames, serde_json::json!({"iec_filter": true})).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert!((metric_values(&out, "filtered_share")[5] - 12.0 / 144.0).abs() < 1e-9);
+        // Status 2 is normal when the filter says so beside status 0.
+        let out = iec_run(&frames, serde_json::json!({"iec_filter": true, "status_ok": [0, 2]})).unwrap();
+        assert_eq!(out.findings.len(), 1);
+        assert_eq!(metric_values(&out, "filtered_share"), vec![0.0; 14]);
+        // The comparison is exact: 0.4 is not status 0, and such points are excluded.
+        let mut frac = iec_turbine();
+        frac[0].values[AT..AT + 12].fill(curve(10.0) / 2.0);
+        frac[1].values[AT..AT + 12].fill(10.0);
+        frac[5].values[AT..AT + 12].fill(0.4);
+        let out = iec_run(&frac, serde_json::json!({"iec_filter": true})).unwrap();
+        assert!(out.findings.is_empty());
+        assert!(metric_values(&out, "filtered_share")[5] > 0.0);
+    }
+
+    #[test]
+    fn a_large_status_code_is_compared_in_the_integer_domain() {
+        // 2^53 + 1 is not representable as f64: casting the configured code rounds it to
+        // 2^53, the sample's value. The filter compares integer codes, so the sample is
+        // excluded when its configured neighbours differ by one.
+        let mut frames = iec_turbine();
+        frames[0].values[AT..AT + 12].fill(curve(10.0) / 2.0);
+        frames[1].values[AT..AT + 12].fill(10.0);
+        frames[5].values[AT..AT + 12].fill(9_007_199_254_740_992.0);
+        // The other days' status 0 stays accepted; day 5's code is 2^53, not 2^53 + 1.
+        let out = iec_run(
+            &frames,
+            serde_json::json!({"iec_filter": true, "status_ok": [0, 9_007_199_254_740_993i64]}),
+        )
+        .unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert!((metric_values(&out, "filtered_share")[5] - 12.0 / 144.0).abs() < 1e-9);
+        // With the sample's own code beside 0 the points are kept and the finding is back.
+        let out = iec_run(
+            &frames,
+            serde_json::json!({"iec_filter": true, "status_ok": [0, 9_007_199_254_740_992i64]}),
+        )
+        .unwrap();
+        assert_eq!(out.findings.len(), 1);
+        assert_eq!(metric_values(&out, "filtered_share"), vec![0.0; 14]);
+    }
+
+    #[test]
+    fn air_density_normalises_the_wind_speed() {
+        // At 900 hPa and 30 °C air density is 1.034 kg/m³ and 10 m/s is 9.45 m/s at 1.225.
+        let mut frames = iec_turbine();
+        frames[2].values.fill(30.0);
+        frames[3].values.fill(900.0);
+        frames[0].values[AT..AT + 12].fill(curve(10.0) / 2.0);
+        frames[1].values[AT..AT + 12].fill(10.0);
+        let out = iec_run(&frames, serde_json::json!({"iec_filter": true})).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let wind = out.findings[0].evidence["worst_wind_speed"].as_f64().unwrap();
+        assert!((wind - 9.45).abs() < 0.01, "{wind}");
+        // kPa, mbar and Pa are the same pressure as hPa.
+        for (unit, value) in [("kPa", 90.0), ("mbar", 900.0), ("Pa", 90000.0)] {
+            let mut other = frames.clone();
+            other[3].meta.unit = Some(unit.into());
+            other[3].values.fill(value);
+            let got = iec_run(&other, serde_json::json!({"iec_filter": true})).unwrap();
+            assert_eq!(
+                got.findings[0].evidence["worst_wind_speed"], out.findings[0].evidence["worst_wind_speed"],
+                "{unit}"
+            );
+        }
+        // At 1013.25 hPa and 20 °C (1.204 kg/m³) 10 m/s is 9.94 m/s.
+        let mut mild = iec_turbine();
+        mild[2].values.fill(20.0);
+        mild[0].values[AT..AT + 12].fill(curve(10.0) / 2.0);
+        mild[1].values[AT..AT + 12].fill(10.0);
+        let out = iec_run(&mild, serde_json::json!({"iec_filter": true})).unwrap();
+        let wind = out.findings[0].evidence["worst_wind_speed"].as_f64().unwrap();
+        assert!((wind - 9.94).abs() < 0.01, "{wind}");
+    }
+
+    #[test]
+    fn iec_filter_skips_a_group_without_the_members_or_with_wrong_units() {
+        let mut frames = iec_turbine();
+        frames[0].values[AT..AT + 12].fill(curve(10.0) / 2.0);
+        frames[1].values[AT..AT + 12].fill(10.0);
+        let full = iec_members();
+        let run_with = |members: &[(&str, &str)], frames: &[SeriesFrame]| -> CheckOutput {
+            let refs: Vec<&SeriesFrame> = frames.iter().collect();
+            let ctx = CheckContext::from_frame(&frames[0]);
+            let params = serde_json::json!({"iec_filter": true});
+            PowerCurveOutlier::default().run(&refs, &group_of(params, members), &ctx).unwrap()
+        };
+        assert_eq!(run_with(&full, &frames).findings.len(), 1);
+        // Without the air pressure member the group is skipped, naming what is missing.
+        let without: Vec<(&str, &str)> = full.iter().copied().filter(|(_, r)| *r != "air_pressure").collect();
+        let out = run_with(&without, &frames);
+        assert!(out.findings.is_empty());
+        assert_eq!(
+            out.skipped,
+            vec![(
+                ID.to_string(),
+                "iec_filter needs temperature, air_pressure, wind_direction and status in the group \
+                 (missing: air_pressure)"
+                    .to_string()
+            )]
+        );
+        // An optional member without data counts as missing.
+        let mut nan = frames.clone();
+        nan[3].values.fill(f64::NAN);
+        assert_eq!(run_with(&full, &nan).skipped, out.skipped);
+        // The units name the member and what the filter wants.
+        let mut k = frames.clone();
+        k[2].meta.unit = Some("K".into());
+        assert_eq!(run_with(&full, &k).skipped[0].1, "WT 1 temperature is in K, not °C");
+        let mut c = frames.clone();
+        c[3].meta.unit = Some("°C".into());
+        assert_eq!(run_with(&full, &c).skipped[0].1, "WT 1 air pressure is in °C, not Pa, hPa, mbar or kPa");
+        let mut c2 = frames.clone();
+        c2[3].meta.unit = None;
+        assert_eq!(
+            run_with(&full, &c2).skipped[0].1,
+            "WT 1 air pressure has no unit, not Pa, hPa, mbar or kPa"
+        );
+        let mut m = frames.clone();
+        m[4].meta.unit = Some("m/s".into());
+        assert_eq!(run_with(&full, &m).skipped[0].1, "WT 1 wind direction is in m/s, not °");
+        let mut u = frames.clone();
+        u[5].meta.unit = Some("kW".into());
+        assert_eq!(run_with(&full, &u).skipped[0].1, "WT 1 status is in kW, not a status code (no unit)");
+        // With the filter off the members are not looked at, whatever their units.
+        let refs: Vec<&SeriesFrame> = k.iter().collect();
+        let ctx = CheckContext::from_frame(&k[0]);
+        let off = PowerCurveOutlier::default().run(&refs, &iec_group(serde_json::Value::Null), &ctx).unwrap();
+        assert!(off.skipped.is_empty());
+    }
+
+    #[test]
+    fn wind_direction_is_aligned_circularly_across_a_bin() {
+        // Every 10-minute bin holds two direction samples, 350° and 10°: circularly their
+        // direction is 0°, their arithmetic mean would be 180°.
+        let mut frames = iec_turbine();
+        frames[0].values[AT..AT + 12].fill(curve(10.0) / 2.0);
+        frames[1].values[AT..AT + 12].fill(10.0);
+        let ts: Vec<i64> = frames[0].ts.iter().flat_map(|&t| [t, t + STEP / 2]).collect();
+        let values: Vec<f64> = (0..ts.len()).map(|i| if i % 2 == 0 { 350.0 } else { 10.0 }).collect();
+        frames[4] = extra_frame("wd", "WT 1 wind direction", Some("°"), &ts, values);
+        // A sector of ±20° around 0° excludes every bin: no finding.
+        let wake = serde_json::json!({"iec_filter": true, "sector_centre": 0, "sector_width": 20});
+        let out = iec_run(&frames, wake).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert!(metric_values(&out, "filtered_share").iter().all(|s| *s == 1.0));
+        // Around 180°, where the arithmetic mean would have put them, the bins are judged.
+        let other = serde_json::json!({"iec_filter": true, "sector_centre": 180, "sector_width": 20});
+        assert_eq!(iec_run(&frames, other).unwrap().findings.len(), 1);
+    }
+
+    #[test]
+    fn status_codes_in_a_bin_are_not_averaged() {
+        // Every 10-minute bin holds status 1 and -1: mixed, so excluded, although their
+        // arithmetic mean would be 0 — the default approved code.
+        let mut frames = iec_turbine();
+        frames[0].values[AT..AT + 12].fill(curve(10.0) / 2.0);
+        frames[1].values[AT..AT + 12].fill(10.0);
+        let ts: Vec<i64> = frames[0].ts.iter().flat_map(|&t| [t, t + STEP / 2]).collect();
+        let values: Vec<f64> = (0..ts.len()).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+        frames[5] = extra_frame("s", "WT 1 status", None, &ts, values);
+        let out = iec_run(&frames, serde_json::json!({"iec_filter": true})).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert!(metric_values(&out, "filtered_share").iter().all(|s| *s == 1.0));
+    }
+
+    #[test]
+    fn iec_filter_params_are_validated() {
+        let frames = iec_turbine();
+        for (params, message) in [
+            (serde_json::json!({"iec_filter": true, "ref_air_density": 0}), "ref_air_density must be"),
+            (serde_json::json!({"iec_filter": true, "ref_air_density": -1.2}), "ref_air_density must be"),
+            (serde_json::json!({"iec_filter": true, "sector_width": -1}), "sector_width must be"),
+            (serde_json::json!({"iec_filter": true, "sector_width": 181}), "sector_width must be"),
+            (serde_json::json!({"iec_filter": true, "status_ok": []}), "status_ok must name at least one"),
+        ] {
+            let err = iec_run(&frames, params).unwrap_err();
+            assert!(matches!(err, Error::InvalidParams { .. }) && err.to_string().contains(message), "{err}");
+        }
+        // A non-finite sector centre is refused by validate itself.
+        let bad = PowerCurveOutlier { sector_centre: f64::INFINITY, ..Default::default() };
+        assert!(bad.validate().unwrap_err().to_string().contains("sector_centre must be"));
+        // Accepted: a list of status codes, a zero-width sector, a centre outside 0..360.
+        let out = iec_run(
+            &frames,
+            serde_json::json!({
+                "iec_filter": true, "status_ok": [1, 2], "sector_width": 0, "sector_centre": 370
+            }),
+        )
+        .unwrap();
+        assert!(out.skipped.is_empty() && out.findings.is_empty());
     }
 }

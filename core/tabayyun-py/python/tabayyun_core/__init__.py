@@ -111,8 +111,10 @@ def run_checks_multi(
     :func:`run_checks`. ``groups`` is a list of ``{"id", "name", "kind", "members":
     [{"series_id", "role"}], "params"}`` with kind ``related``, ``redundant``, ``balance``, ``metering`` (roles
     ``interval``, ``register`` and ``reactive``; spec 042), ``irradiance`` (roles ``ghi``, ``dni`` and ``dhi``;
-    spec 043) or ``turbine`` (roles ``power`` and ``wind_speed``, one each, and optionally ``temperature``
-    in °C; params ``rated_power``, ``cut_in`` and ``cut_out``; spec 044, spec 065). A series' metadata may carry ``latitude`` and ``longitude`` (degrees, both or
+    spec 043) or ``turbine`` (roles ``power`` and ``wind_speed``, one each, and optionally
+    ``temperature`` (°C), ``air_pressure`` (Pa, hPa, mbar or kPa), ``wind_direction``
+    (degrees) and ``status`` (a code, no unit); params ``rated_power``, ``cut_in`` and
+    ``cut_out``; spec 044, spec 065, spec 069). A series' metadata may carry ``latitude`` and ``longitude`` (degrees, both or
     neither): the PV checks need them. ``irradiance_component`` (``ghi``, ``dni``, ``dhi`` or ``poa``) says
     which irradiance a W/m² series measures. ``ac_capacity`` (a number above 0, in the series' unit) is the
     AC capacity of the PV plant a power series belongs to: the clipping check runs on series that have it.

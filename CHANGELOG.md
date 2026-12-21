@@ -16,6 +16,16 @@ All notable changes to this project are documented here. The format follows
   drop, first and last PR, limit and interval. A constant or rising PR gives no finding and
   one bad day does not move the median slope. No metric (the daily PR is check 36's `pr`
   metric); the catalogue has 39 ids (28 series, 11 group).
+- **IEC 61400-12-1 filter presets for the turbine power curve (spec 069):** check 30
+  (`energy.wind.power_curve_outlier`) gains an opt-in `iec_filter`. A turbine group may carry
+  the optional members `air_pressure` (Pa, hPa, mbar or kPa), `wind_direction` (°) and
+  `status` (a code, no unit) beside `temperature`; with the filter on, wind speed is
+  normalised to `ref_air_density` (1.225 kg/m³) by air density ρ = p / (287.058 × (t +
+  273.15)), a wake sector around `sector_centre` (half-width `sector_width`, wrapping at
+  north) and status codes outside `status_ok` are excluded before the bins, the day's
+  `filtered_share` metric counts them, and findings name the filter and the normalised wind
+  speed. A missing member skips the group naming it. The new roles are in the core, the
+  bindings, the API and migration 0034; the catalogue stays at 38 checks.
 - **Daily performance ratio against the reference and its gap bias (spec 068):** a
   `reference` group takes an optional `power` member (one series in a unit of power, with
   `ac_capacity` in its metadata) and check 36 `energy.pv.performance_ratio` compares the

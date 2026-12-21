@@ -1841,6 +1841,99 @@ def test_0029_lets_a_share_name_a_report_and_downgrades_without_them(db_url, fre
         engine.dispose()
 
 
+ROLES_0034 = ("air_pressure", "wind_direction", "status")
+
+
+def test_0034_takes_the_turbine_iec_filter_roles(db_url, fresh_schema):
+    """Spec 069: 0034 lets a member's role be `air_pressure`, `wind_direction` or `status`,
+    the optional members of the IEC 61400-12-1 filter. Its downgrade refuses, naming what is
+    in the way, while such a member exists, and restores the role check of 0033 without them
+    (the roles `plant` and `reference` stay); a downgrade that ends below 0003 drops the
+    tables anyway and is not refused."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
+    source, group_id = "00000000-0000-0000-0000-0000000033f1", "00000000-0000-0000-0000-0000000033f2"
+    series = [f"00000000-0000-0000-0000-00000033a{i:03d}" for i in range(5)]
+    group = text(
+        "INSERT INTO series_groups (id, org_id, workspace_id, name, kind) "
+        "VALUES (:id, :org, :ws, :name, :kind)"
+    )
+    member = text(
+        "INSERT INTO series_group_members (group_id, org_id, series_id, role, position) "
+        "VALUES (:group, :org, :series, :role, :position)"
+    )
+
+    def roles() -> str:
+        found = {
+            c["name"]: c["sqltext"] for c in inspect(engine).get_check_constraints("series_group_members")
+        }
+        return found["ck_series_group_members_role"]
+
+    try:
+        assert _current_revision(db_url) == migrate.head_revision()
+        assert all(
+            word in roles() for word in (*ROLES_0027, "temperature", "plant", "reference", *ROLES_0034)
+        )
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO sources (id, org_id, workspace_id, type, name) "
+                    "VALUES (:id, :org, :ws, 'upload', 'turbines')"
+                ),
+                {"id": source, **tenant},
+            )
+            for i, sid in enumerate(series):
+                conn.execute(
+                    text(
+                        "INSERT INTO series (id, org_id, workspace_id, source_id, external_id, name) "
+                        "VALUES (:id, :org, :ws, :src, :name, :name)"
+                    ),
+                    {"id": sid, "src": source, "name": f"wt1-{i}", **tenant},
+                )
+            conn.execute(group, {"id": group_id, "name": "WT 1", "kind": "turbine", **tenant})
+            for position, role in enumerate(("power", "wind_speed", *ROLES_0034)):
+                conn.execute(
+                    member,
+                    {
+                        "group": group_id,
+                        "series": series[position],
+                        "role": role,
+                        "position": position,
+                        **tenant,
+                    },
+                )
+        # An unknown role is still refused.
+        with pytest.raises(IntegrityError, match="ck_series_group_members_role"), engine.begin() as conn:
+            conn.execute(
+                member,
+                {"group": group_id, "series": series[0], "role": "rotor", "position": 5, **tenant},
+            )
+        in_the_way = r"3 member\(s\) with role `air_pressure`, `wind_direction` or `status`"
+        with pytest.raises(RuntimeError, match=in_the_way):
+            migrate.downgrade(db_url, "0033")
+        assert _current_revision(db_url) == "0034"
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE series_group_members SET role = 'wind_speed' "
+                    "WHERE group_id = :g AND position >= 2"
+                ),
+                {"g": group_id},
+            )
+        migrate.downgrade(db_url, "0033")
+        assert _current_revision(db_url) == "0033"
+        assert all(word not in roles() for word in ROLES_0034)
+        assert all(word in roles() for word in (*ROLES_0027, "temperature", "plant", "reference"))
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        assert all(word in roles() for word in (*ROLES_0034, "plant", "reference"))
+        migrate.check(db_url)
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
 def test_0032_takes_the_turbine_temperature_role(db_url, fresh_schema):
     """Spec 065: 0032 lets a member's role be `temperature`, the optional ambient temperature
     of a turbine group. Its downgrade refuses, naming what is in the way, while such a member
@@ -1904,6 +1997,8 @@ def test_0032_takes_the_turbine_temperature_role(db_url, fresh_schema):
                 {"group": group_id, "series": series[0], "role": "rotor", "position": 3, **tenant},
             )
         in_the_way = r"1 member\(s\) with role `temperature`"
+        migrate.downgrade(db_url, "0032")
+        assert _current_revision(db_url) == "0032"
         with pytest.raises(RuntimeError, match=in_the_way):
             migrate.downgrade(db_url, "0031")
         assert _current_revision(db_url) == "0032"

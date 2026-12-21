@@ -666,8 +666,12 @@ irradiance a W/m² series measures.
 - **Dim:** plausibility. **Sev:** medium. **Needs:** a turbine group: one `power` member in
   a unit of power and one `wind_speed` member in m/s (`m/s`, `m s-1`); otherwise the check
   is skipped for the group with the reason "<name> is in <unit>, not m/s" (or "not a unit of
-  power (W, kW, MW, GW)"), and nothing is converted. Group `params`: `rated_power` (above 0,
-  in the power series' unit; default: the largest usable power in the frame), `cut_in` (m/s,
+  power (W, kW, MW, GW)"), and nothing is converted. With `iec_filter` on (spec 069) also one
+  member each of `temperature` (°C), `air_pressure` (Pa, hPa, mbar or kPa), `wind_direction`
+  (°, deg) and `status` (a code, no unit): a missing one skips the group with "iec_filter
+  needs temperature, air_pressure, wind_direction and status in the group (missing: …)", a
+  wrong unit names the member and its unit. Group `params`: `rated_power` (above 0, in the
+  power series' unit; default: the largest usable power in the frame), `cut_in` (m/s,
   default 3), `cut_out` (m/s, default 25).
 - **Algorithm:** on the aligned grid of the two members (spec 008), wind speed is binned in
   `bin_width` steps; a bin with at least `min_bin` points has a centre (the median power)
@@ -683,21 +687,36 @@ irradiance a W/m² series measures.
   centre, are not judged. Points of one rule and
   direction that follow each other for at least `min_duration` give a finding on the power
   series; runs are not joined across a point on the curve, a point that is not judged or a
-  bin without both values.
+  bin without both values. (c) `iec_filter` (off by default, spec 069): on the aligned grid
+  of the six members, air density ρ = p / (287.058 × (t + 273.15)) with p in Pa and t in °C
+  normalises the wind speed, v_n = v × (ρ / `ref_air_density`)^(1/3); a point whose density
+  cannot be computed (t at or below −273.15 °C, p not above 0), whose wind direction is
+  within `sector_width` of `sector_centre` (degrees, mod 360, wrap-around; the direction is
+  aligned circularly, a bin of 350° and 10° is 0°) or whose status code is not one of
+  `status_ok` (codes are compared per bin, never averaged: a bin whose samples disagree is
+  excluded) is excluded (not binned, not judged, in no off_curve_share
+  or stopped_minutes); bins, `[cut_in, cut_out]`, evidence wind speeds and summaries use v_n.
 - **Params:** `k` 3, `bin_width` 0.5, `min_bin` 20, `zero_power` 0.01, `min_duration` `30m`,
-  `severity` medium; group `params` override them.
+  `severity` medium; `iec_filter` false, `ref_air_density` 1.225, `sector_centre` 0,
+  `sector_width` 0 (0 to 180; 0 excludes no direction), `status_ok` `[0]` (at least one
+  code with the filter on); group `params` override them.
 - **Evidence:** `group_id`, `group_name`, `members`, `rule` (`off_curve`, `stopped`),
   `samples`, `from`, `to`, `rated_power`; for `off_curve`: `direction` (`below`, `above`),
   `worst_power`, `worst_expected` (the bin's centre), `worst_wind_speed`, `worst_sigmas`,
-  `k`; for `stopped`: `wind_speed_mean`, `cut_in`, `cut_out`, `unflagged_samples`.
+  `k`; for `stopped`: `wind_speed_mean`, `cut_in`, `cut_out`, `unflagged_samples`; with
+  `iec_filter` on, `iec_filter` (`ref_air_density`, `sector_centre`, `sector_width`,
+  `status_ok`) and the wind speeds in it and in the summary are normalised (", normalised to
+  1.225 kg/m³").
 - **Metrics:** per UTC day on the power series, `off_curve_share` (points off the curve
   over points judged for it) and `stopped_minutes` (stopped points whose power is `good` or
   `estimated`, times the grid; bins whose power is `uncertain` or `bad` are not usable on the
-  grid, are not judged and count for no metric).
+  grid, are not judged and count for no metric); with `iec_filter` on also `filtered_share`
+  (excluded grid points over all grid points of the day).
 - **Not built:** the statistics rule (10-minute minimum above the mean, standard deviation
   below 0): it needs a signal's minimum and standard-deviation channels as series with a
-  known relation to the mean, which comes with the asset model (ADR-0023). Status-code
-  series as the flag, density correction and a manufacturer's curve are not used either.
+  known relation to the mean, which comes with the asset model (ADR-0023). The IEC filter is
+  off by default and does not mark samples (the flag stays the sample's quality, ADR-0023);
+  a manufacturer's curve is not used, and event-log correlation is a follow-up of S15-2.
 - **Limits:** `k` 2, the first default, gave 183 `off_curve` findings in a year of one
   Kelmarsh turbine, most of them above the curve at 2 to 5 m/s, where a bin holds idling and
   producing points and its deviation is at the floor; `k` 3 gives 59. A turbine that stands
@@ -853,9 +872,8 @@ irradiance a W/m² series measures.
   `icing_derate`: `worst_power`, `worst_expected`, `worst_wind_speed`, `worst_temperature`,
   `derate`.
 - **Metrics:** per UTC day on the power series `icing_minutes` and `derated_minutes`.
-- **Not built:** the IEC 61400-12-1 filter presets (air-density normalisation needs
-  temperature and pressure together, sector exclusion needs wind direction, a status filter
-  needs a status series), event-log correlation and the statistics rule (ADR-0023).
+- **Not built:** the IEC 61400-12-1 filter presets (check 30's `iec_filter`, spec 069, does
+  not filter this check's bins), event-log correlation and the statistics rule (ADR-0023).
 - **Limits:** without a temperature series a turbine is not judged for icing; a cold stoppage
   is also reported by check 30 (`stopped`) beside this one; a derated curve in mild air (ice
   that formed overnight and stayed) is check 30's `off_curve`.
