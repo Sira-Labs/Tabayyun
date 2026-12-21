@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Declining performance ratio over the window (spec 070):** check 37
+  `energy.pv.performance_trend` runs on a `reference` group with a `power` member (the
+  judged solar days of check 36, shared in `performance_ratio::judged_days`). With at least
+  14 judged days the Theil–Sen slope of the daily PR against the day offset since the first
+  judged day gives the fitted drop (`−slope × span`); a drop of at least 0.05 (`max_drop`)
+  is one `declining_pr` finding on the power series with the judged days, slope per day,
+  drop, first and last PR, limit and interval. A constant or rising PR gives no finding and
+  one bad day does not move the median slope. No metric (the daily PR is check 36's `pr`
+  metric); the catalogue has 39 ids (28 series, 11 group).
 - **IEC 61400-12-1 filter presets for the turbine power curve (spec 069):** check 30
   (`energy.wind.power_curve_outlier`) gains an opt-in `iec_filter`. A turbine group may carry
   the optional members `air_pressure` (Pa, hPa, mbar or kPa), `wind_direction` (°) and

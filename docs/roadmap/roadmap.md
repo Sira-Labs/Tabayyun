@@ -104,7 +104,9 @@ Progress log:
   group: `plant` and `reference` in W/m²) and check 35 `energy.pv.reference_ratio` — soiling
   loss with its cleaning, and pyranometer drift that never recovers (spec 067); the daily
   performance ratio against the reference and its gap bias as check 36
-  `energy.pv.performance_ratio` over an optional `power` member of the group (spec 068).
+  `energy.pv.performance_ratio` over an optional `power` member of the group (spec 068); a
+  declining daily PR over the judged days of the window as check 37
+  `energy.pv.performance_trend` (spec 070).
 - **2026-12-20** sprint 15: wind-speed limits (`energy.wind.speed_limits`, check 33) and the
   turbine icing signature (`energy.wind.icing`, check 34, over a `turbine` group with an
   optional `temperature` member in °C) — spec 065; IEC 61400-12-1 filter presets, event-log

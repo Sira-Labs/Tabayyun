@@ -1037,9 +1037,19 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Metrics per judged day on the power series: `pr` and `gap_pct`. A group without a
         power member is skipped ("no power series in the group"). 38 ids (28 series, 10
         group) in the registry, the bindings and the catalogue.
-      - Open: a PR trend rule; measuring a public plant against a satellite reference (S15-1).
-- [ ] **A PR trend or degradation rule** (follow-up of spec 068): a declining PR over a
-      window, beside the absolute `pr_min` limit.
+      - Open: measuring a public plant against a satellite reference (S15-1).
+- [x] **Spec 070, the declining performance ratio over the window** (rest of S15-2,
+      follow-up of spec 068): `docs/specs/070-pv-performance-trend.md`. Check 37
+      `energy.pv.performance_trend` runs on a `reference` group with a `power` member (the
+      judged days of check 36, shared in `performance_ratio::judged_days`): with at least
+      `min_days` (14) judged days the Theil–Sen slope of the daily PR against the day offset
+      since the first judged day gives the fitted drop (`−slope × span`); `drop ≥ max_drop`
+      (0.05) is one `declining_pr` finding on the power series with `days`, `slope_per_day`,
+      `drop`, `first_pr`, `last_pr`, `limit`, `from`, `to`. No metric (the daily PR is check
+      36's `pr`); no schema change, no new group kind. Catalogue 39 ids (28 series, 11 group).
+      Tests: `checks::performance_trend::tests`, `performance_trend_survives_extreme_timestamps`,
+      bindings `test_spec_070_performance_trend_runs`, api counts and across list. Open: the
+      rest of S15-2 (spec 069 in review, event-log correlation, min/max/std).
 - [ ] Seed scenarios in `deploy/examples/seed.py` for `energy.pv.clearsky` and
       `energy.pv.capacity_shift`.
 - [x] **Spec 065, wind-speed limits and the turbine icing signature** (S15-2, first part):

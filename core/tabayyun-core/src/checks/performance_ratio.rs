@@ -81,10 +81,133 @@ impl Default for PerformanceRatio {
 
 /// A judged solar day: its start, its performance ratio and its gap share (0..1).
 #[derive(Debug, Clone, Copy)]
-struct Day {
-    start: i64,
-    pr: f64,
-    gap: f64,
+pub(crate) struct Day {
+    pub start: i64,
+    pub pr: f64,
+    pub gap: f64,
+}
+
+/// The judged solar days of a `reference` group: its optional `power` member, the name of
+/// its `reference` member for summaries and the days in order (spec 068, 070).
+pub(crate) struct PrDays<'a> {
+    pub power: &'a SeriesFrame,
+    pub reference_name: String,
+    pub days: Vec<Day>,
+}
+
+/// The judged solar days of a `reference` group, shared by checks 36 and 37 (spec 070).
+/// Units, the power member and its `ac_capacity` are checked before any day is built.
+/// `out.skipped` receives the reason when the group cannot be judged; `None` comes back
+/// then, or when no day is judged. `check_id` names the check in `MissingMetadata` and in
+/// its skip reasons.
+pub(crate) fn judged_days<'a>(
+    check_id: &str,
+    frames: &[&'a SeriesFrame],
+    group: &SeriesGroup,
+    min_irradiance: f64,
+    min_pairs: usize,
+    max_gap: f64,
+    out: &mut CheckOutput,
+) -> Result<Option<PrDays<'a>>> {
+    // The power member is optional in the kind: a reference group without one (or with
+    // one that has no data) is judged for soiling only.
+    let Some(power) = member_with_role(frames, group, MemberRole::Power) else {
+        out.skipped.push((check_id.into(), NO_POWER.into()));
+        return Ok(None);
+    };
+    let Some(reference) = member_with_role(frames, group, MemberRole::Reference) else {
+        return Ok(None);
+    };
+    let ref_unit = reference.meta.unit.as_deref().map(str::trim).filter(|u| !u.is_empty());
+    if !is_irradiance_unit(ref_unit) {
+        let reason = match ref_unit {
+            Some(unit) => format!("{} is in {unit}, not W/m²", name(reference)),
+            None => format!("{} has no unit, not W/m²", name(reference)),
+        };
+        out.skipped.push((check_id.into(), reason));
+        return Ok(None);
+    }
+    if !is_power_unit(power.meta.unit.as_deref()) {
+        let unit = power.meta.unit.as_deref().map(str::trim).filter(|u| !u.is_empty());
+        let reason = match unit {
+            Some(unit) => format!("{} is in {unit}, not a unit of power", name(power)),
+            None => format!("{} has no unit, not a unit of power", name(power)),
+        };
+        out.skipped.push((check_id.into(), reason));
+        return Ok(None);
+    }
+    let Some(capacity) = power.meta.capacity() else {
+        return Err(Error::MissingMetadata { check: check_id.into(), field: "ac_capacity" });
+    };
+    let plant_location =
+        member_with_role(frames, group, MemberRole::Plant).and_then(|plant| plant.meta.location());
+    let location = plant_location.or_else(|| reference.meta.location()).or_else(|| power.meta.location());
+    let day_of = |ts: i64| -> i64 {
+        match location {
+            Some((_, lon)) => solar::solar_day(ts, lon),
+            None => ts.div_euclid(NS_PER_DAY),
+        }
+    };
+    let day_start = |day: i64| -> i64 {
+        match location {
+            Some((_, lon)) => solar::solar_day_start(day, lon),
+            None => day.saturating_mul(NS_PER_DAY),
+        }
+    };
+    // Normalised first: a sample repeated at one timestamp counts once in its bin's mean.
+    let (power_n, reference_n) = (power.normalized().0, reference.normalized().0);
+    let aligned = align(&[&reference_n, &power_n], None);
+    if aligned.grid_ns <= 0 {
+        return Ok(None);
+    }
+
+    // Per solar day: sum of the reference over all its usable bins, over the pairs, the
+    // paired power and the pair count.
+    let mut sums: Vec<(i64, f64, f64, f64, usize)> = Vec::new(); // (day, H_all, H_pairs, E, pairs)
+    for i in 0..aligned.len() {
+        let (rv, pv) = (aligned.columns[0][i], aligned.columns[1][i]);
+        if !(rv.is_finite() && rv >= min_irradiance && rv > 0.0) {
+            continue;
+        }
+        let day = day_of(aligned.ts[i]);
+        match sums.last_mut() {
+            Some(last) if last.0 == day => {
+                last.1 += rv;
+                if pv.is_finite() {
+                    last.2 += rv;
+                    last.3 += pv;
+                    last.4 += 1;
+                }
+            }
+            _ => {
+                let (hp, e, n) = if pv.is_finite() { (rv, pv, 1) } else { (0.0, 0.0, 0) };
+                sums.push((day, rv, hp, e, n));
+            }
+        }
+    }
+    // A day is judged when enough of it is paired and its gap is at most `max_gap`; the
+    // PR is computed over the pairs (capacity and power in the same unit, interval cancels).
+    let judged: Vec<Day> = sums
+        .iter()
+        .filter_map(|&(number, h_all, h_pairs, energy, pairs)| {
+            if pairs < min_pairs
+                || !(h_all.is_finite() && h_all > 0.0)
+                || !(h_pairs.is_finite() && h_pairs > 0.0)
+            {
+                return None;
+            }
+            let gap = (1.0 - h_pairs / h_all).clamp(0.0, 1.0);
+            if gap > max_gap {
+                return None;
+            }
+            let pr = 1000.0 * energy / (capacity * h_pairs);
+            pr.is_finite().then(|| Day { start: day_start(number), pr, gap })
+        })
+        .collect();
+    if judged.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(PrDays { power, reference_name: name(reference).to_string(), days: judged }))
 }
 
 impl PerformanceRatio {
@@ -129,104 +252,13 @@ impl CrossCheck for PerformanceRatio {
         let p = with_group_params(self, ID, group)?;
         p.validate().map_err(in_group(group))?;
         let mut out = CheckOutput::default();
-        // The power member is optional in the kind: a reference group without one (or with
-        // one that has no data) is judged for soiling only.
-        let Some(power) = member_with_role(frames, group, MemberRole::Power) else {
-            out.skipped.push((ID.into(), NO_POWER.into()));
+        let Some(judged) =
+            judged_days(ID, frames, group, p.min_irradiance, p.min_pairs, p.max_gap, &mut out)?
+        else {
             return Ok(out);
         };
-        let Some(reference) = member_with_role(frames, group, MemberRole::Reference) else {
-            return Ok(out);
-        };
-        let ref_unit = reference.meta.unit.as_deref().map(str::trim).filter(|u| !u.is_empty());
-        if !is_irradiance_unit(ref_unit) {
-            let reason = match ref_unit {
-                Some(unit) => format!("{} is in {unit}, not W/m²", name(reference)),
-                None => format!("{} has no unit, not W/m²", name(reference)),
-            };
-            out.skipped.push((ID.into(), reason));
-            return Ok(out);
-        }
-        if !is_power_unit(power.meta.unit.as_deref()) {
-            let unit = power.meta.unit.as_deref().map(str::trim).filter(|u| !u.is_empty());
-            let reason = match unit {
-                Some(unit) => format!("{} is in {unit}, not a unit of power", name(power)),
-                None => format!("{} has no unit, not a unit of power", name(power)),
-            };
-            out.skipped.push((ID.into(), reason));
-            return Ok(out);
-        }
-        let Some(capacity) = power.meta.capacity() else {
-            return Err(Error::MissingMetadata { check: ID.into(), field: "ac_capacity" });
-        };
-        let plant_location =
-            member_with_role(frames, group, MemberRole::Plant).and_then(|plant| plant.meta.location());
-        let location = plant_location.or_else(|| reference.meta.location()).or_else(|| power.meta.location());
-        let day_of = |ts: i64| -> i64 {
-            match location {
-                Some((_, lon)) => solar::solar_day(ts, lon),
-                None => ts.div_euclid(NS_PER_DAY),
-            }
-        };
-        let day_start = |day: i64| -> i64 {
-            match location {
-                Some((_, lon)) => solar::solar_day_start(day, lon),
-                None => day.saturating_mul(NS_PER_DAY),
-            }
-        };
-        // Normalised first: a sample repeated at one timestamp counts once in its bin's mean.
-        let (power_n, reference_n) = (power.normalized().0, reference.normalized().0);
-        let aligned = align(&[&reference_n, &power_n], None);
-        if aligned.grid_ns <= 0 {
-            return Ok(out);
-        }
-
-        // Per solar day: sum of the reference over all its usable bins, over the pairs, the
-        // paired power and the pair count.
-        let mut sums: Vec<(i64, f64, f64, f64, usize)> = Vec::new(); // (day, H_all, H_pairs, E, pairs)
-        for i in 0..aligned.len() {
-            let (rv, pv) = (aligned.columns[0][i], aligned.columns[1][i]);
-            if !(rv.is_finite() && rv >= p.min_irradiance && rv > 0.0) {
-                continue;
-            }
-            let day = day_of(aligned.ts[i]);
-            match sums.last_mut() {
-                Some(last) if last.0 == day => {
-                    last.1 += rv;
-                    if pv.is_finite() {
-                        last.2 += rv;
-                        last.3 += pv;
-                        last.4 += 1;
-                    }
-                }
-                _ => {
-                    let (hp, e, n) = if pv.is_finite() { (rv, pv, 1) } else { (0.0, 0.0, 0) };
-                    sums.push((day, rv, hp, e, n));
-                }
-            }
-        }
-        // A day is judged when enough of it is paired and its gap is at most `max_gap`; the
-        // PR is computed over the pairs (capacity and power in the same unit, interval cancels).
-        let judged: Vec<Day> = sums
-            .iter()
-            .filter_map(|&(number, h_all, h_pairs, energy, pairs)| {
-                if pairs < p.min_pairs
-                    || !(h_all.is_finite() && h_all > 0.0)
-                    || !(h_pairs.is_finite() && h_pairs > 0.0)
-                {
-                    return None;
-                }
-                let gap = (1.0 - h_pairs / h_all).clamp(0.0, 1.0);
-                if gap > p.max_gap {
-                    return None;
-                }
-                let pr = 1000.0 * energy / (capacity * h_pairs);
-                pr.is_finite().then(|| Day { start: day_start(number), pr, gap })
-            })
-            .collect();
-        if judged.is_empty() {
-            return Ok(out);
-        }
+        let PrDays { power, reference_name, days: judged } = judged;
+        let reference = reference_name.as_str();
         for d in &judged {
             out.metrics.push(metric(ID, power, "pr", d.start, d.pr));
             out.metrics.push(metric(ID, power, "gap_pct", d.start, d.gap * 100.0));
@@ -266,7 +298,7 @@ impl CrossCheck for PerformanceRatio {
                      worst {} on {}, limit {} ({} % of the insolation unpaired)",
                     name(power),
                     num(mean_pr),
-                    name(reference),
+                    reference,
                     e - s,
                     format_utc(w.start),
                     num(judged[worst].pr),
