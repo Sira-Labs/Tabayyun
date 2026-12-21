@@ -53,9 +53,12 @@ sum of its runs' samples, its `runs` the number of its runs.
 - The metric `linear_share` per UTC day stays as it is; the gate is unchanged: when the share
   of usable samples in linear runs is at or below `max_share` the check reports nothing.
 - **One finding per episode** with the check's `severity`: summary "<samples> samples lie on a
-  perfect straight line over <duration> (<runs> linear runs; interpolated or compressed,
-  <share>% of the window is linear)" — for an episode of one run without the run count; window
-  the episode's window; affected fraction the episode's overlap with the checked window.
+  perfect straight line over <duration> (interpolated or compressed, <share>% of the window is
+  linear)" for an episode of one run; for an episode of several runs "<samples> samples in <runs>
+  linear runs; each run lies on its own perfect straight line over <duration> (interpolated or
+  compressed, <share>% of the window is linear)" — the runs are merged by gap, not by slope, so
+  only each run is linear, never the combined samples; window the episode's window; affected
+  fraction the episode's overlap with the checked window.
   Evidence: `samples` (also as `run_samples`, the name earlier findings carried), `runs`,
   `duration_ns`, `from`, `to`, `linear_share`, `atol`, `window`, `merge_gap_ns`.
 - **More episodes than `max_findings`:** one finding of severity `low` over

@@ -184,7 +184,7 @@ impl Check for InterpolationArtifacts {
                 )
             } else {
                 format!(
-                    "{} samples in {} linear runs lie on a perfect straight line over {} (interpolated or compressed, {:.0}% of the window is linear)",
+                    "{} samples in {} linear runs; each run lies on its own perfect straight line over {} (interpolated or compressed, {:.0}% of the window is linear)",
                     ep.samples,
                     ep.runs,
                     format_duration(ep.window.duration()),
@@ -258,6 +258,12 @@ mod tests {
             fs[0].evidence["run_samples"].as_u64().unwrap()
         );
         assert!(fs[0].evidence["samples"].as_u64().unwrap() >= 395);
+        // Runs are merged by gap, not by slope: the summary says each run is linear on its own.
+        assert!(
+            fs[0].summary.contains("in 2 linear runs; each run lies on its own perfect straight line over"),
+            "{}",
+            fs[0].summary
+        );
     }
 
     #[test]
