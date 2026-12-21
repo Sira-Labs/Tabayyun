@@ -69,6 +69,9 @@ MEMBER_ROLES = (
     "power",
     "wind_speed",
     "temperature",
+    "air_pressure",
+    "wind_direction",
+    "status",
 )
 ORG_ROLES = ("owner", "admin", "member")
 WORKSPACE_ROLES = ("admin", "editor", "viewer")

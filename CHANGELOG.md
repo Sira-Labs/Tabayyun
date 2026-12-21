@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **IEC 61400-12-1 filter presets for the turbine power curve (spec 069):** check 30
+  (`energy.wind.power_curve_outlier`) gains an opt-in `iec_filter`. A turbine group may carry
+  the optional members `air_pressure` (Pa, hPa, mbar or kPa), `wind_direction` (°) and
+  `status` (a code, no unit) beside `temperature`; with the filter on, wind speed is
+  normalised to `ref_air_density` (1.225 kg/m³) by air density ρ = p / (287.058 × (t +
+  273.15)), a wake sector around `sector_centre` (half-width `sector_width`, wrapping at
+  north) and status codes outside `status_ok` are excluded before the bins, the day's
+  `filtered_share` metric counts them, and findings name the filter and the normalised wind
+  speed. A missing member skips the group naming it. The new roles are in the core, the
+  bindings, the API and migration 0033; the catalogue stays at 36 checks.
 - **Physics-aware imputation (spec 066):** two more repair operations. `impute.clear_sky`
   fills a gap in a PV plant's power or in an irradiance series with the site's clear-sky
   curve, scaled by what the neighbouring days gave at the same solar time and by the level

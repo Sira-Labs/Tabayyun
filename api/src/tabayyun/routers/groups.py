@@ -32,6 +32,9 @@ MemberRole = Literal[
     "power",
     "wind_speed",
     "temperature",
+    "air_pressure",
+    "wind_direction",
+    "status",
 ]
 Name = Annotated[str, Field(min_length=1, max_length=256)]
 
