@@ -297,9 +297,11 @@ Profiles are versioned and stored; findings link to the profile they used.
   low summary finding (`summary_of`, `largest_episodes`).
 - **Params:** `window` 6; `max_share` 20 % (daytime for PV); `merge_gap` auto = max(1 h,
   10 × interval); `max_findings` 5; `max_listed` 10.
-- **Evidence:** `samples` (`run_samples`), `runs`, `duration_ns`, `from`, `to`,
-  `linear_share`, `atol`, `window`, `merge_gap_ns`; the summary adds `summary_of`,
-  `largest_episodes`, `max_findings`, `max_listed`.
+- **Evidence (episode):** `samples` (`run_samples`), `runs`, `duration_ns`, `from`, `to`,
+  `linear_share`, `atol`, `window`, `merge_gap_ns`. **Evidence (summary, a separate shape):**
+  `summary_of`, `runs`, `samples`, `linear_share`, `merge_gap_ns`, `max_findings`,
+  `max_listed`, `atol`, `window`, `largest_episodes` (no `run_samples`, `duration_ns`, `from`
+  or `to` at the top level; each listed episode carries `samples`, `runs`, `from`, `to`).
 - **Sources:** pvanalytics gaps.interpolation_diff; AVEVA exception/compression guidance.
 
 ### 18. `tby.level_drift` — Slow bias / trend

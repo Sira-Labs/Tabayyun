@@ -61,10 +61,13 @@ sum of its runs' samples, its `runs` the number of its runs.
 - **More episodes than `max_findings`:** one finding of severity `low` over
   `[first episode's start, last episode's end)`, summary "Interpolation or compression
   artifacts throughout: <runs> linear runs in <episodes> episodes cover <share>% of the window
-  (the largest <n> samples on a straight line); episodes are not listed individually".
+  (the largest episode holds <n> linear samples in <r> runs); episodes are not listed
+  individually" ("holds <n> linear samples" without the run count when it is one run).
   Evidence: `summary_of` (the number of episodes), `runs`, `samples`, `linear_share`,
   `merge_gap_ns`, `max_findings`, `max_listed`, `atol`, `window`, and `largest_episodes` — the
-  `max_listed` largest episodes by samples, each `{samples, runs, from, to}`.
+  `max_listed` largest episodes by samples, each `{samples, runs, from, to}`. The summary is
+  its own evidence shape: it has no `run_samples`, `duration_ns`, `from` or `to` at the top
+  level.
 - The score impact follows the window of the finding emitted (an episode's overlap, or the
   summary's), as ADR-0011 states for summary findings.
 

@@ -147,15 +147,23 @@ impl Check for InterpolationArtifacts {
                     serde_json::json!({"samples": ep.samples, "runs": ep.runs, "from": ep.window.start, "to": ep.window.end})
                 })
                 .collect::<Vec<_>>();
+            let top_episode = ranked[0];
+            let holds = if top_episode.runs == 1 {
+                format!("the largest episode holds {} linear samples", top_episode.samples)
+            } else {
+                format!(
+                    "the largest episode holds {} linear samples in {} runs",
+                    top_episode.samples, top_episode.runs
+                )
+            };
             out.findings.push(Finding::new(
                 ID, &f.meta.id, Dimension::Validity, Severity::Low, w,
                 ctx.window.overlap_fraction(&w),
                 format!(
-                    "Interpolation or compression artifacts throughout: {} linear runs in {} episodes cover {:.0}% of the window (the largest {} samples on a straight line); episodes are not listed individually",
+                    "Interpolation or compression artifacts throughout: {} linear runs in {} episodes cover {:.0}% of the window ({holds}); episodes are not listed individually",
                     runs.len(),
                     episodes.len(),
                     share * 100.0,
-                    ranked[0].samples
                 ),
                 serde_json::json!({
                     "summary_of": episodes.len(), "runs": runs.len(), "samples": total,
@@ -287,6 +295,8 @@ mod tests {
         assert_eq!(fs[0].severity, Severity::Low);
         assert_eq!(fs[0].evidence["summary_of"], 6);
         assert_eq!(fs[0].evidence["runs"], 6);
+        assert!(fs[0].summary.contains("the largest episode holds "), "{}", fs[0].summary);
+        assert!(fs[0].summary.contains(" linear samples)"), "{}", fs[0].summary);
         let listed = fs[0].evidence["largest_episodes"].as_array().unwrap();
         assert_eq!(listed.len(), 6);
         assert!(listed.windows(2).all(|w| w[0]["samples"].as_u64() >= w[1]["samples"].as_u64()));
