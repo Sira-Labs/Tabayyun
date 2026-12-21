@@ -3,10 +3,13 @@ what an operation reads around its window, and `*_ns` parameters."""
 
 from __future__ import annotations
 
+import uuid
+
 import pyarrow as pa
 import pytest
+import tabayyun_core
 
-from tabayyun.services import corrections
+from tabayyun.services import corrections, turbine_wind
 
 HOUR = 3600 * 10**9
 DAY = 24 * HOUR
@@ -104,6 +107,73 @@ def test_context_margin_per_operation():
     assert margin("impute.kalman", {}, None) == DAY
     for method in ("mask", "clamp", "dedupe", "align.resample", "transform.affine"):
         assert margin(method, {"grid_ns": HOUR, "min": 0}, HOUR) == 0
+
+
+def test_context_margin_of_the_physics_operations():
+    """Spec 066, behaviour 13: clear_sky reads `days` days, the gap's own day and one interval;
+    power_curve reads thirty days each way, whatever its parameters."""
+    margin = corrections.context_margin_ns
+    assert margin("impute.clear_sky", {}, HOUR) == 5 * DAY + HOUR
+    assert margin("impute.clear_sky", {"days": 2}, 900 * 10**9) == 3 * DAY + 900 * 10**9
+    assert margin("impute.clear_sky", {"days": 60}, None) == 61 * DAY
+    assert margin("impute.clear_sky", {"days": None}, HOUR) == 5 * DAY + HOUR
+    assert corrections.POWER_CURVE_HISTORY_NS == 30 * DAY
+    assert margin("impute.power_curve", {}, HOUR) == 30 * DAY
+    assert margin("impute.power_curve", {"bin_width": 1.0, "min_bin": 20}, None) == 30 * DAY
+    recorded = {"wind_speed_series_id": "00000000-0000-0000-0000-000000000001"}
+    assert margin("impute.power_curve", recorded, HOUR) == 30 * DAY
+    # As steps of a precedence the widest wins.
+    steps = [{"method": "impute.clear_sky", "days": 3}, {"method": "impute.linear"}]
+    assert margin("impute.precedence", {"steps": steps}, HOUR) == 4 * DAY + HOUR
+    steps.append({"method": "impute.power_curve", **recorded})
+    assert margin("impute.precedence", {"steps": steps}, HOUR) == 30 * DAY
+
+
+def test_the_wind_speed_series_is_recorded_and_never_sent():
+    """Spec 066, behaviour 14: a client may not send `wind_speed_series_id`; the server
+    records it beside every `impute.power_curve` and takes it out again for the core."""
+    wind = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
+    for sent in (
+        {"wind_speed_series_id": str(wind)},
+        {"bin_width": 0.5, "wind_speed_series_id": None},
+        {"steps": [{"method": "impute.power_curve", "wind_speed_series_id": str(wind)}]},
+        {"steps": [{"method": "impute.linear"}, {"method": "impute.zero", "wind_speed_series_id": "x"}]},
+    ):
+        with pytest.raises(corrections.InvalidCorrectionError, match="set by the server"):
+            corrections.params_in(sent)
+    assert corrections.params_in({"bin_width": 0.5, "min_bin": 5}) == {"bin_width": 0.5, "min_bin": 5}
+
+    assert turbine_wind.needs_wind_speed("impute.power_curve", {})
+    assert not turbine_wind.needs_wind_speed("impute.clear_sky", {})
+    assert not turbine_wind.needs_wind_speed("impute.linear", {"steps": [{"method": "impute.power_curve"}]})
+    steps = [{"method": "impute.linear"}, {"method": "impute.power_curve", "min_bin": 3}]
+    assert turbine_wind.needs_wind_speed("impute.precedence", {"steps": steps})
+    assert not turbine_wind.needs_wind_speed("impute.precedence", {"steps": steps[:1]})
+    assert not turbine_wind.needs_wind_speed("impute.precedence", {"steps": "impute.power_curve"})
+
+    stored = turbine_wind.recorded("impute.power_curve", {"min_bin": 3}, wind)
+    assert stored == {"min_bin": 3, "wind_speed_series_id": str(wind)}
+    assert turbine_wind.recorded_id("impute.power_curve", stored) == str(wind)
+    assert turbine_wind.for_core(stored) == {"min_bin": 3}
+    assert corrections.params_out(stored) == stored
+    nested = turbine_wind.recorded("impute.precedence", {"steps": steps}, wind)
+    assert nested == {
+        "steps": [
+            {"method": "impute.linear"},
+            {"method": "impute.power_curve", "min_bin": 3, "wind_speed_series_id": str(wind)},
+        ]
+    }
+    assert steps[1] == {"method": "impute.power_curve", "min_bin": 3}  # the proposal's own are untouched
+    assert turbine_wind.recorded_id("impute.precedence", nested) == str(wind)
+    assert turbine_wind.for_core(nested) == {"steps": steps}
+    assert turbine_wind.recorded_id("impute.power_curve", {"min_bin": 3}) is None
+    assert turbine_wind.recorded_id("impute.precedence", {"steps": steps}) is None
+    # What the core is asked to validate has no such key: it would refuse it as unknown.
+    tabayyun_core.validate_repair(
+        {"id": "s"}, corrections.operation("impute.power_curve", turbine_wind.for_core(stored))
+    )
+    with pytest.raises(ValueError, match="unknown field"):
+        tabayyun_core.validate_repair({"id": "s"}, corrections.operation("impute.power_curve", stored))
 
 
 def test_params_ns_as_strings():

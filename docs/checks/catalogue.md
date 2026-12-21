@@ -868,7 +868,7 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 
 | Finding from | Offered operations (default first) |
 |---|---|
-| 1 completeness, 4 timestamp_integrity | `impute.linear` (gaps ≤ 2 h), `impute.like_day` (longer gaps, metering), `impute.seasonal` (strong seasonality), `impute.kalman`; duplicates: `dedupe.keep_first` / `dedupe.mean` |
+| 1 completeness, 4 timestamp_integrity | `impute.linear` (gaps ≤ 2 h), `impute.like_day` (longer gaps, metering), `impute.seasonal` (strong seasonality), `impute.kalman`; a PV plant's power or an irradiance: `impute.clear_sky`; a turbine's power with a wind speed at it: `impute.power_curve`; duplicates: `dedupe.keep_first` / `dedupe.mean` |
 | 5 sampling_regularity, 28 pv.time_shift | `align.resample` to expected interval; `align.shift` by detected offset; `align.timezone` reassign |
 | 6 quality_flags | `mask.by_quality` (drop bad/uncertain), then imputation as above |
 | 7 value_type, 9 physical_range, 11 non_negative, 27 pv.irradiance_limits, 31 pv.clearsky, 33 wind.speed_limits | `mask.window` (drop), `clamp` to limits, `impute.*` |
@@ -883,11 +883,18 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 
 Implemented in `core::repair` so far: `mask`, `clamp`, `dedupe`, `impute.linear`,
 `impute.like_day` (spec 034), `impute.seasonal` and `impute.kalman` (spec 061),
-`impute.zero`, `impute.previous_year` and `impute.precedence` (spec 057), `align.resample` and
+`impute.clear_sky` and `impute.power_curve` (spec 066), `impute.zero`,
+`impute.previous_year` and `impute.precedence` (spec 057), `align.resample` and
 `transform.affine`. `impute.seasonal` takes the period as a parameter (a
 day by default) and shifts the rhythm to the level at the edges of the gap; `impute.kalman`
 smooths a local level between the samples around the gap, with the rhythm added when a period
-is given, and does not extrapolate. The other names in the table are planned.
+is given, and does not extrapolate. `impute.clear_sky` fills a series that has a location
+with the site's clear-sky curve: zero at night, by day the curve times the ratio the series
+had to it at the same time on the neighbouring days, at the level of the rest of the same
+day when enough of that day is there. `impute.power_curve` fills a turbine's power from the
+wind speed of its `turbine` group, on the median power per wind-speed bin of the turbine's
+own data, and does not extend that curve beyond its bins. The other names in the table are
+planned.
 
 ## Implementation order (R1)
 

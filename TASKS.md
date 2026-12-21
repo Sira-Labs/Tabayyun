@@ -1012,6 +1012,44 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         optional); a group without one still runs check 30, and check 34 is skipped with
         "no temperature series in the group".
       - Open: the rest of S15-2.
+- [x] **Spec 066, physics-aware imputation** (S15-3): `impute.clear_sky` and
+      `impute.power_curve`. Done 21 Dec 2026.
+      - Clear-sky is the horizontal Haurwitz curve; the plant's tilt and size come from the
+        ratio to it at the same solar time on the neighbouring days. The day's level comes
+        from the day itself when at least 20 % of it is there; a whole missing day gets the
+        neighbours' level.
+      - The power curve is the turbine's own (median power per wind-speed bin); a speed
+        whose own bin has no centre gets no estimate, also between two bins that have one,
+        and the curve is not extended.
+      - The wind speed is never a parameter: the API takes the `wind_speed` member of the
+        one `turbine` group in which the series is the `power` member, filtered on the org
+        and workspace of the series the caller read, and reads it from the raw layer as a
+        dataset run does. Its id is stored with the correction (`wind_speed_series_id`); a
+        client that sends the key gets 422.
+      - The worker looks the group up again and fails the correction when the wind speed is
+        gone or another one than recorded, so the recorded series is the one that was read.
+      - Approval looks the group up once more (review of #178): a correction computed from a
+        wind speed the group no longer has answers 409 `wind_speed_changed` and is not
+        applied. The preview of a stored correction takes the operation, not the correction,
+        so it shows the group's current wind speed; approval is what refuses a mismatch. A
+        group change racing the approval in the same instant is not excluded.
+      - The wind speed's coverage is checked against the row limit before it is read.
+      - `repair_with` takes a `Context` with the reference by role; `repair` is the same
+        with an empty one.
+      - Clear-sky refuses a sampling interval above half a day.
+      - A repair flow's steps are checked against a series with a location when the flow is
+        saved, so that a clear-sky step can be saved; a member without one fails that step
+        when the flow runs.
+      - Not verified: PVDAQ or Kelmarsh data (the roadmap's "within 10 % of the withheld
+        PVDAQ actual" is shown on synthetic series only), either method through a running
+        repair flow, the form against a running API, a wind-speed read above the row limit.
+- [ ] **Validate spec 066 on real data**: `impute.clear_sky` on a withheld PVDAQ day and
+      `impute.power_curve` on a withheld Kelmarsh day; the repository holds neither.
+- [ ] **Follow-ups of spec 066**: an approval and an edit of the turbine group can race (the
+      approval's check of the wind speed is not under a lock the group edit takes);
+      interpolate the power curve across an empty bin; an
+      irradiance reference for the PV estimate; near the poles a night of a few minutes can
+      count as unrepaired instead of zero.
 - [ ] **IEC 61400-12-1 filter presets** (rest of S15-2): air-density normalisation of wind
       speed (temperature and pressure together), sector exclusion (wind direction) and a
       status filter need members a turbine group does not have yet.

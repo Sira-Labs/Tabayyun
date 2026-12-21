@@ -362,11 +362,17 @@ def repair(
     value_col: str = "value",
     quality_col: str | None = None,
     max_ranges: int = 1000,
+    wind_speed: Any | None = None,
+    wind_speed_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Apply one repair operation to ``[start_ns, end_ns)`` of a series (specs 034, 035, 057).
 
     ``op`` names the method and its parameters, for example
     ``{"method": "impute.linear", "max_gap_ns": 3_600_000_000_000}``. The table is only read.
+
+    ``wind_speed`` is the wind speed at the turbine, which ``impute.power_curve`` needs
+    (spec 066): a table with the columns of ``table`` (``ts_col``, ``value_col`` and, when
+    given, ``quality_col``), with ``wind_speed_meta`` as its metadata.
 
     Returns ``method``, ``unrepaired`` (holes and missing timestamps left as they were),
     ``changed``, ``added`` and ``removed`` (samples that differ from the input), ``rows`` and
@@ -379,7 +385,17 @@ def repair(
     """
     out = dict(
         _native.repair(
-            table, json.dumps(meta), start_ns, end_ns, json.dumps(op), ts_col, value_col, quality_col, max_ranges
+            table,
+            json.dumps(meta),
+            start_ns,
+            end_ns,
+            json.dumps(op),
+            ts_col,
+            value_col,
+            quality_col,
+            max_ranges,
+            wind_speed,
+            None if wind_speed_meta is None else json.dumps(wind_speed_meta),
         )
     )
     out["ranges"] = json.loads(out["ranges"])
