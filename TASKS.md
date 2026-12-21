@@ -992,13 +992,39 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         (`a_cloudy_week_at_the_edge_of_the_record_and_a_short_plateau_there_are_no_step`).
         `tabayyun detect` now names the two new checks' reasons as `docs/detection-benchmark.md`
         does, and the clear-sky module doc describes the measured insolation as the code sums it.
-      - Open: the rest of S15-1 (soiling and pyranometer drift vs a reference irradiance
-        series, PR sensitivity to gaps) needs a reference beside the plant's own and
-        becomes a second spec; seed scenarios in `deploy/examples/seed.py`; no PVDAQ
-        measurement from the build environment.
-- [ ] **Soiling and pyranometer drift vs reference, PR sensitivity to gaps** (rest of S15-1,
-      spec 064 out of scope): needs a reference irradiance series beside the plant's own
-      (a reference group kind) and a performance ratio whose gap bias is reported.
+      - Open: the rest of S15-1 (the performance ratio against the reference and its gap
+        sensitivity) needs a `power` member and a daily PR; seed scenarios in
+        `deploy/examples/seed.py`; no PVDAQ measurement from the build environment.
+- [x] **Spec 067, soiling and pyranometer drift vs a reference** (S15-1, second part):
+      `docs/specs/067-pv-reference-ratio.md`. Group kind `reference` (`plant` and `reference`
+      roles, in W/m², migration 0033) and check 35 `energy.pv.reference_ratio` on the members
+      aligned on the coarser expected interval: a bin is a pair with both finite, the
+      reference at least `min_irradiance` (100 W/m²) and the plant value above 0; per solar
+      day (UTC days without a location) the daily ratio is the sum of the plant over the sum
+      of the reference of the day's pairs, judged with at least `min_pairs` (6) pairs. A day
+      at least `recovery_gain` (1 %) above the previous judged day opens a cycle (a cleaning)
+      and the clean level of a cycle is its largest daily ratio so far.
+      - `soiling`: a day at or below `clean_level × (1 − soiling_loss)` (3 %); a run of at
+        least `min_days` (7) flagged judged days is one finding with `clean_ratio`,
+        `worst_ratio`, `worst_day`, `loss_pct`, `limit_pct`, `days`, `from`, `to`.
+      - `pyranometer_drift`: over all judged days, with at least `drift_min_days` (28), no
+        cleaning and no soiling episode, the Theil–Sen slope of the daily ratio gives the
+        change over the window; at least `drift_change` (2 %) is one finding with
+        `slope_per_day`, `change_pct`, `first_ratio`, `last_ratio`, `limit_pct`, `days`.
+      - Metric per judged day: `ratio` (plant series). A GHI plant against a POA reference is
+        skipped ("plant measures ghi, reference poa"); units, parameters and the group's
+        roles are refused as in the other energy checks. 37 ids (28 series, 9 group) in the
+        registry, the bindings and the catalogue.
+      - Review of #179 (CodeRabbit, 4 Minor): a pair needs its reference above 0 even when
+        `min_irradiance` is 0 (a zero reference made an infinite ratio); a day whose sums
+        overflow to a non-finite ratio is dropped (it could reach the drift rule's sort);
+        `drift_change` is documented as an absolute change in ratio points and the spec
+        table names `min_irradiance` as the reference's threshold as the code applies it.
+      - Open: the performance ratio against the reference and its gap sensitivity (third
+        spec of S15-1); no repair (triage decides); no public reference pair measured.
+- [ ] **Performance ratio against the reference and its gap sensitivity** (rest of S15-1):
+      needs a `power` member (and `ac_capacity`) in a `reference` group and a daily PR whose
+      gap bias is reported.
 - [ ] Seed scenarios in `deploy/examples/seed.py` for `energy.pv.clearsky` and
       `energy.pv.capacity_shift`.
 - [x] **Spec 065, wind-speed limits and the turbine icing signature** (S15-2, first part):

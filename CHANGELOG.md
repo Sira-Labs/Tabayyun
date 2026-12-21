@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Soiling and pyranometer drift against a reference (spec 067):** a new group kind
+  `reference` pairs a plant's irradiance sensor (`plant`) with a reference measurement of
+  the same quantity (`reference`, both in W/m²; migration 0033) and check 35
+  `energy.pv.reference_ratio` compares them. Per solar day the daily ratio of the plant's
+  sum to the reference's sum is judged (at least 6 pairs above 100 W/m²); a day 1 % above the
+  previous judged day is a cleaning cycle. `soiling` reports a run of at least 7 judged days
+  at or below 3 % under the cycle's clean level; `pyranometer_drift` reports a Theil–Sen
+  change of at least 2 % over at least 28 judged days that never recovered. A `ratio`
+  metric is written per judged day; the catalogue has 37 ids (28 series, 9 group).
 - **Physics-aware imputation (spec 066):** two more repair operations. `impute.clear_sky`
   fills a gap in a PV plant's power or in an irradiance series with the site's clear-sky
   curve, scaled by what the neighbouring days gave at the same solar time and by the level

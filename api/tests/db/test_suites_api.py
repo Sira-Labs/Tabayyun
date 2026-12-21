@@ -53,7 +53,7 @@ def _field(response) -> str:
 async def test_crud_and_defaults(admin_env, tmp_path):
     async with admin_env.client(ALICE, cache_url=str(tmp_path)) as alice:
         catalogue = (await alice.get("/api/checks/catalogue")).json()
-        assert len(catalogue) == 36
+        assert len(catalogue) == 37
         for check in catalogue:
             assert check["scope"] in ("series", "group")
             assert {p for p, v in check["defaults"].items() if v is None} == set(check["auto"]), check["id"]
@@ -133,6 +133,8 @@ async def test_validation_422_409(admin_env, tmp_path):
             # Spec 065: the wind-speed limits and the icing signature.
             ({"checks": [{"id": "energy.wind.speed_limits", "params": {"min": 70, "max": 60}}]}, "checks"),
             ({"checks": [{"id": "energy.wind.icing", "params": {"derate": 1}}]}, "checks"),
+            # Spec 067: the reference ratio of a plant's sensor.
+            ({"checks": [{"id": "energy.pv.reference_ratio", "params": {"soiling_loss": 1.5}}]}, "checks"),
             (
                 {
                     "checks": [
@@ -228,7 +230,7 @@ async def test_roles_and_audit(admin_env, tmp_path):
     async with admin_env.client(MIA, **settings) as mia:
         assert (await mia.get(f"/api/suites/{sid}")).json()["name"] == "renamed"
         assert [s["id"] for s in (await mia.get("/api/suites")).json()["items"]] == [sid]
-        assert len((await mia.get("/api/checks/catalogue")).json()) == 36
+        assert len((await mia.get("/api/checks/catalogue")).json()) == 37
         body = {"name": "mine", "dataset_id": dataset}
         assert (await mia.post("/api/suites", json=body)).status_code == 403
         assert (await mia.patch(f"/api/suites/{sid}", json={"enabled": False})).status_code == 403

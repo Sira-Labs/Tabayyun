@@ -363,6 +363,7 @@ impl Registry {
             checks::capacity_shift::ID => d::<checks::capacity_shift::CapacityShift>(),
             checks::wind_speed_limits::ID => d::<checks::wind_speed_limits::WindSpeedLimits>(),
             checks::wind_icing::ID => d::<checks::wind_icing::WindIcing>(),
+            checks::reference_ratio::ID => d::<checks::reference_ratio::ReferenceRatio>(),
             _ => None,
         }
     }
@@ -434,6 +435,7 @@ impl Registry {
             checks::irradiance_consistency::ID,
             checks::power_curve_outlier::ID,
             checks::wind_icing::ID,
+            checks::reference_ratio::ID,
         ]
     }
 
@@ -492,6 +494,10 @@ impl Registry {
             checks::wind_icing::ID => {
                 type T = checks::wind_icing::WindIcing;
                 checked(id, params, |c: &T| c.validate().map(drop))
+            }
+            checks::reference_ratio::ID => {
+                type T = checks::reference_ratio::ReferenceRatio;
+                checked(id, params, |c: &T| c.validate())
             }
             other => Err(Error::UnknownCheck(other.to_string())),
         }
@@ -703,8 +709,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 36);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 8));
+        assert_eq!(catalogue.len(), 37);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 9));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);

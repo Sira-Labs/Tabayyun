@@ -4,8 +4,9 @@
 //! together), `redundant` (they measure the same quantity), `balance` (inputs minus outputs
 //! should close within a loss band), `metering` (the interval, register and reactive series
 //! of one meter; ADR-0021), `irradiance` (the global, direct and diffuse irradiance of one
-//! site; ADR-0022) or `turbine` (the power of a wind turbine and the wind speed at it;
-//! ADR-0023). A [`CrossCheck`] runs on the frames of one group; the
+//! site; ADR-0022), `turbine` (the power of a wind turbine and the wind speed at it;
+//! ADR-0023) or `reference` (a plant's irradiance sensor and a reference measurement of the
+//! same quantity; spec 067). A [`CrossCheck`] runs on the frames of one group; the
 //! registry runs every cross check whose [`CrossCheck::kinds`] include the group's kind.
 //!
 //! Cross-series findings are attached to one member series (the suspect when the check can
@@ -33,6 +34,7 @@ pub enum GroupKind {
     Metering,
     Irradiance,
     Turbine,
+    Reference,
 }
 
 impl GroupKind {
@@ -44,6 +46,7 @@ impl GroupKind {
             GroupKind::Metering => "metering",
             GroupKind::Irradiance => "irradiance",
             GroupKind::Turbine => "turbine",
+            GroupKind::Reference => "reference",
         }
     }
 }
@@ -74,6 +77,10 @@ pub enum MemberRole {
     WindSpeed,
     /// Ambient temperature at the turbine, in °C (optional, spec 065).
     Temperature,
+    /// The plant's own irradiance sensor (`reference` groups, spec 067).
+    Plant,
+    /// The reference irradiance measurement of the same quantity (`reference` groups).
+    Reference,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,7 +113,8 @@ impl SeriesGroup {
     /// at most one `register` and at most one `reactive` and no other role; an `irradiance`
     /// group has exactly one `ghi`, at most one `dni` and at most one `dhi` and no other role;
     /// a `turbine` group has exactly one `power`, one `wind_speed` and at most one
-    /// `temperature` and no other role; `params` is an object or null.
+    /// `temperature` and no other role; a `reference` group has exactly one `plant` and one
+    /// `reference` and no other role; `params` is an object or null.
     pub fn validate(&self) -> Result<()> {
         let bad = |reason: String| Err(Error::InvalidGroup { group: self.id.clone(), reason });
         let n = self.members.len();
@@ -166,6 +174,12 @@ impl SeriesGroup {
             }
             GroupKind::Turbine if count(MemberRole::Temperature) > 1 => {
                 return bad("turbine groups take at most one temperature series".into());
+            }
+            GroupKind::Reference if count(MemberRole::Plant) + count(MemberRole::Reference) != n => {
+                return bad("reference groups take roles `plant` and `reference` only".into());
+            }
+            GroupKind::Reference if count(MemberRole::Plant) != 1 || count(MemberRole::Reference) != 1 => {
+                return bad("reference groups need exactly one plant and one reference series".into());
             }
             _ => {}
         }
@@ -607,6 +621,43 @@ mod tests {
             let err = turbine_params("x", &g).unwrap_err();
             assert!(matches!(err, Error::InvalidParams { .. }) && err.to_string().contains(message), "{err}");
         }
+    }
+
+    #[test]
+    fn group_validation_counts_and_roles_of_reference() {
+        use MemberRole::*;
+        let ok = |members: &[(&str, MemberRole)]| group(GroupKind::Reference, members).validate().is_ok();
+        assert!(ok(&[("p", Plant), ("r", Reference)]));
+        assert!(ok(&[("r", Reference), ("p", Plant)]));
+        let err = |members: &[(&str, MemberRole)]| {
+            group(GroupKind::Reference, members).validate().unwrap_err().to_string()
+        };
+        assert!(err(&[("p", Plant)]).contains("2 to 32"));
+        assert!(err(&[("p", Plant), ("m", Member)]).contains("`plant` and `reference` only"));
+        assert!(err(&[("p", Plant), ("q", Plant)]).contains("exactly one plant and one reference"));
+        assert!(err(&[("r", Reference), ("s", Reference)]).contains("exactly one plant and one reference"));
+        // The other kinds do not take the reference roles.
+        let other = |kind, members: &[(&str, MemberRole)]| group(kind, members).validate().is_err();
+        assert!(other(GroupKind::Related, &[("a", Member), ("p", Plant)]));
+        assert!(other(GroupKind::Irradiance, &[("a", Ghi), ("p", Plant)]));
+        assert!(other(GroupKind::Turbine, &[("a", Power), ("r", Reference)]));
+        assert!(other(GroupKind::Reference, &[("a", Ghi), ("r", Reference)]));
+        // The kind and the roles read and write as lower-case words.
+        let g: SeriesGroup = serde_json::from_value(json!({
+            "id": "ref", "name": "Plant vs reference", "kind": "reference",
+            "members": [{"series_id": "p", "role": "plant"}, {"series_id": "r", "role": "reference"}]
+        }))
+        .unwrap();
+        g.validate().unwrap();
+        assert_eq!(g.kind.as_str(), "reference");
+        assert_eq!(serde_json::to_value(g.kind).unwrap(), json!("reference"));
+        assert_eq!(serde_json::to_value(&g.members[0]).unwrap(), json!({"series_id": "p", "role": "plant"}));
+        assert_eq!(
+            serde_json::to_value(&g.members[1]).unwrap(),
+            json!({"series_id": "r", "role": "reference"})
+        );
+        // Both are required: neither is optional by kind.
+        assert!(!g.is_optional(MemberRole::Plant) && !g.is_optional(MemberRole::Reference));
     }
 
     #[test]
