@@ -78,10 +78,42 @@ pub enum MemberRole {
     WindSpeed,
     /// Ambient temperature at the turbine, in °C (optional, spec 065).
     Temperature,
+    /// Air pressure at the turbine, optional (`turbine` groups, spec 069).
+    #[serde(rename = "air_pressure")]
+    AirPressure,
+    /// Wind direction at the turbine, degrees from north, optional (spec 069).
+    #[serde(rename = "wind_direction")]
+    WindDirection,
+    /// Status code of the turbine's samples, optional (spec 069).
+    Status,
     /// The plant's own irradiance sensor (`reference` groups, spec 067).
     Plant,
     /// The reference irradiance measurement of the same quantity (`reference` groups).
     Reference,
+}
+
+impl MemberRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MemberRole::Member => "member",
+            MemberRole::Input => "input",
+            MemberRole::Output => "output",
+            MemberRole::Interval => "interval",
+            MemberRole::Register => "register",
+            MemberRole::Reactive => "reactive",
+            MemberRole::Ghi => "ghi",
+            MemberRole::Dni => "dni",
+            MemberRole::Dhi => "dhi",
+            MemberRole::Power => "power",
+            MemberRole::WindSpeed => "wind_speed",
+            MemberRole::Temperature => "temperature",
+            MemberRole::AirPressure => "air_pressure",
+            MemberRole::WindDirection => "wind_direction",
+            MemberRole::Status => "status",
+            MemberRole::Plant => "plant",
+            MemberRole::Reference => "reference",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -113,9 +145,10 @@ impl SeriesGroup {
     /// input and one output and no other role; a `metering` group has exactly one `interval`,
     /// at most one `register` and at most one `reactive` and no other role; an `irradiance`
     /// group has exactly one `ghi`, at most one `dni` and at most one `dhi` and no other role;
-    /// a `turbine` group has exactly one `power`, one `wind_speed` and at most one
-    /// `temperature` and no other role; a `reference` group has exactly one `plant` and one
-    /// `reference` and at most one `power` and no other role; `params` is an object or null.
+    /// a `turbine` group has exactly one `power`, one `wind_speed` and at most one each of
+    /// `temperature`, `air_pressure`, `wind_direction` and `status` and no other role; a
+    /// `reference` group has exactly one `plant` and one `reference` and at most one `power`
+    /// and no other role; `params` is an object or null.
     pub fn validate(&self) -> Result<()> {
         let bad = |reason: String| Err(Error::InvalidGroup { group: self.id.clone(), reason });
         let n = self.members.len();
@@ -166,15 +199,31 @@ impl SeriesGroup {
                 if count(MemberRole::Power)
                     + count(MemberRole::WindSpeed)
                     + count(MemberRole::Temperature)
+                    + count(MemberRole::AirPressure)
+                    + count(MemberRole::WindDirection)
+                    + count(MemberRole::Status)
                     != n =>
             {
-                return bad("turbine groups take roles `power`, `wind_speed` and `temperature` only".into());
+                return bad(
+                    "turbine groups take roles `power`, `wind_speed`, `temperature`, `air_pressure`, \
+                     `wind_direction` and `status` only"
+                        .into(),
+                );
             }
             GroupKind::Turbine if count(MemberRole::Power) != 1 || count(MemberRole::WindSpeed) != 1 => {
                 return bad("turbine groups need exactly one power and one wind_speed series".into());
             }
-            GroupKind::Turbine if count(MemberRole::Temperature) > 1 => {
-                return bad("turbine groups take at most one temperature series".into());
+            GroupKind::Turbine => {
+                for role in [
+                    MemberRole::Temperature,
+                    MemberRole::AirPressure,
+                    MemberRole::WindDirection,
+                    MemberRole::Status,
+                ] {
+                    if count(role) > 1 {
+                        return bad(format!("turbine groups take at most one {} series", role.as_str()));
+                    }
+                }
             }
             GroupKind::Reference
                 if count(MemberRole::Plant) + count(MemberRole::Reference) + count(MemberRole::Power)
@@ -198,15 +247,22 @@ impl SeriesGroup {
 
     /// Whether a member with `role` is optional in this kind of group: the group is judged
     /// also when such a member has no data, by the rules that do not need it. A meter's
-    /// register and reactive series are, a site's direct and diffuse irradiance, and a
-    /// turbine's ambient temperature; every member of the other kinds is required, a
-    /// turbine's power and wind speed among them.
+    /// register and reactive series are, a site's direct and diffuse irradiance, a turbine's
+    /// ambient temperature, air pressure, wind direction and status, and a reference group's
+    /// power; every member of the other kinds is required, a turbine's power and wind speed
+    /// among them.
     pub fn is_optional(&self, role: MemberRole) -> bool {
         matches!(
             (self.kind, role),
             (GroupKind::Metering, MemberRole::Register | MemberRole::Reactive)
                 | (GroupKind::Irradiance, MemberRole::Dni | MemberRole::Dhi)
-                | (GroupKind::Turbine, MemberRole::Temperature)
+                | (
+                    GroupKind::Turbine,
+                    MemberRole::Temperature
+                        | MemberRole::AirPressure
+                        | MemberRole::WindDirection
+                        | MemberRole::Status
+                )
                 | (GroupKind::Reference, MemberRole::Power)
         )
     }
@@ -568,17 +624,34 @@ mod tests {
         assert!(ok(&[("p", Power), ("w", WindSpeed)]));
         assert!(ok(&[("w", WindSpeed), ("p", Power)]));
         assert!(ok(&[("p", Power), ("w", WindSpeed), ("t", Temperature)]));
+        assert!(ok(&[
+            ("p", Power),
+            ("w", WindSpeed),
+            ("t", Temperature),
+            ("a", AirPressure),
+            ("d", WindDirection),
+            ("s", Status)
+        ]));
         let err = |members: &[(&str, MemberRole)]| {
             group(GroupKind::Turbine, members).validate().unwrap_err().to_string()
         };
         assert!(err(&[("p", Power)]).contains("2 to 32"));
-        assert!(err(&[("p", Power), ("m", Member)]).contains("`power`, `wind_speed` and `temperature`"));
-        assert!(err(&[("p", Power), ("g", Ghi)]).contains("`power`, `wind_speed` and `temperature`"));
+        assert!(err(&[("p", Power), ("m", Member)])
+            .contains("`power`, `wind_speed`, `temperature`, `air_pressure`"));
+        assert!(
+            err(&[("p", Power), ("g", Ghi)]).contains("`power`, `wind_speed`, `temperature`, `air_pressure`")
+        );
         assert!(err(&[("p", Power), ("q", Power)]).contains("exactly one power and one wind_speed"));
         assert!(err(&[("w", WindSpeed), ("v", WindSpeed)]).contains("exactly one power and one wind_speed"));
         assert!(err(&[("p", Power), ("w", WindSpeed), ("v", WindSpeed)]).contains("exactly one power"));
         assert!(err(&[("p", Power), ("w", WindSpeed), ("t", Temperature), ("u", Temperature)])
             .contains("at most one temperature"));
+        for (role, name) in
+            [(AirPressure, "air_pressure"), (WindDirection, "wind_direction"), (Status, "status")]
+        {
+            let e = err(&[("p", Power), ("w", WindSpeed), ("a", role), ("b", role)]);
+            assert!(e.contains(&format!("at most one {name}")), "{e}");
+        }
         // The other kinds do not take the turbine roles.
         let other = |kind, members: &[(&str, MemberRole)]| group(kind, members).validate().is_err();
         assert!(other(GroupKind::Related, &[("a", Member), ("p", Power)]));
@@ -587,6 +660,9 @@ mod tests {
         assert!(other(GroupKind::Metering, &[("a", Interval), ("w", WindSpeed)]));
         assert!(other(GroupKind::Irradiance, &[("a", Ghi), ("p", Power)]));
         assert!(other(GroupKind::Related, &[("a", Member), ("t", Temperature)]));
+        assert!(other(GroupKind::Related, &[("a", Member), ("a", AirPressure)]));
+        assert!(other(GroupKind::Related, &[("a", Member), ("d", WindDirection)]));
+        assert!(other(GroupKind::Related, &[("a", Member), ("s", Status)]));
         // The kind and the roles read and write as lower-case words, `wind_speed` with its
         // underscore.
         let g: SeriesGroup = serde_json::from_value(json!({
@@ -679,6 +755,7 @@ mod tests {
         for (kind, roles) in [
             (GroupKind::Metering, vec![Register, Reactive]),
             (GroupKind::Irradiance, vec![Dni, Dhi]),
+            (GroupKind::Turbine, vec![Temperature, AirPressure, WindDirection, Status]),
             (GroupKind::Related, vec![]),
             (GroupKind::Redundant, vec![]),
             (GroupKind::Balance, vec![]),

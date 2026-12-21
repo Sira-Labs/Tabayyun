@@ -1157,7 +1157,8 @@ mod tests {
             Registry::defaults(curve).unwrap(),
             serde_json::json!({
                 "k": 3.0, "bin_width": 0.5, "min_bin": 20, "zero_power": 0.01, "min_duration": "30m",
-                "severity": "medium",
+                "severity": "medium", "iec_filter": false, "ref_air_density": 1.225,
+                "sector_centre": 0.0, "sector_width": 0.0, "status_ok": [0],
             })
         );
         // Spec 065: the wind-speed limits and the icing signature.
