@@ -1185,6 +1185,24 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       timezone rendering, unrelated). Open: the rest of S16-1 (a 3W instance measured on real
       data), the console, masking other checks.
 
+- [x] **Spec 076, quality-code sub-findings for OPC UA status codes** (S16-4):
+      `docs/specs/076-quality-code-subfindings.md`. The `opc_ua` connector writes the raw
+      OPC UA `StatusCode` of each row as an optional `quality_code` (uint32) column beside
+      `(ts, value, quality)`; the fetch engine keeps it, the Parquet cache stores it as a
+      nullable column (old objects and sources without codes read as none), and
+      `SeriesFrame.quality_code` carries it into the checks (found by column name, no
+      binding signature change). `tby.quality_flags` adds one sub-finding per run of samples
+      whose code is `Good_LocalOverride` (`manual_override`), `Good_Clamped`
+      (`clamped_at_limit`) or an `Uncertain_*` code other than `SubstituteValue`
+      (`uncertain`, label the OPC UA name), severity medium, independent of the share
+      limits, with `sub`, `label`, `status_code`, `run_samples`, `runs` and `share` in
+      evidence; frames without codes give exactly the findings they gave before. Tests: core
+      `opc_status_flags`, `quality_code_round_trip` (frame and cache), four `quality_flags`
+      sub-finding cases; api `test_a_day_with_quality` (raw codes) and
+      `test_overridden_node_yields_quality_flags_sub_findings` (connector → core), the db
+      `test_opc_ua_source` run. Open: sub-code tables for other sources, codes through
+      corrected layers.
+
 ## Later sprints
 
 - [ ] **Scores that barely move** (26 Sep, owner: backlog for S10-6): on staging, `flow-a` had

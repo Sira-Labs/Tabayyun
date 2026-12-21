@@ -506,15 +506,22 @@ async def _run_call(
 
 
 def _checked(table: pa.Table) -> pa.Table:
-    """A connector's table in `BATCH_SCHEMA` with known qualities, else a non-retryable stop."""
+    """A connector's table in `BATCH_SCHEMA` with known qualities, else a non-retryable stop.
+
+    An optional `quality_code` column (raw source status codes, spec 076) is kept as uint32.
+    """
+    names = table.schema.names
+    has_code = "quality_code" in names
     try:
-        table = table.select(["ts", "value", "quality"]).cast(BATCH_SCHEMA)
+        base = table.select(["ts", "value", "quality"]).cast(BATCH_SCHEMA)
+        if has_code:
+            base = base.append_column("quality_code", table.column("quality_code").cast(pa.uint32()))
     except (KeyError, pa.ArrowInvalid, pa.ArrowNotImplementedError, ValueError):
         raise StopError("connector returned a malformed batch", retryable=False) from None
-    unknown = set(table.column("quality").unique().to_pylist()) - set(QUALITIES)
+    unknown = set(base.column("quality").unique().to_pylist()) - set(QUALITIES)
     if unknown:
         raise StopError("connector returned an unknown quality", retryable=False)
-    return table
+    return base
 
 
 async def finish(

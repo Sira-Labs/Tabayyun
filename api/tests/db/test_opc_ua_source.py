@@ -93,10 +93,19 @@ async def test_set_up_pin_search_fetch_run_and_import(env):
     result = (await client.get(f"/api/runs/{run.json()['id']}")).json()
     assert result["status"] == "succeeded", result
     assert result["stats"]["fetched"] == {source_id: 2 * MINUTES} and "fetch_errors" not in result["stats"]
-    findings = (await client.get("/api/findings", params={"series_id": series["FIC101.PV"]["id"]})).json()[
-        "items"
-    ]
+    findings = (
+        await client.get("/api/findings", params={"series_id": series["FIC101.PV"]["id"], "limit": 500})
+    ).json()["items"]
     assert any(f["check_id"] == "tby.flatline" for f in findings)
+    # The overridden, clamped and last-usable-value samples of the fixture are quality_flags
+    # sub-findings, with their raw OPC UA codes (spec 076).
+    subs = {f["evidence"].get("sub"): f for f in findings if "sub" in f["evidence"]}
+    assert set(subs) == {"manual_override", "clamped_at_limit", "uncertain"}, subs.keys()
+    assert subs["manual_override"]["check_id"] == "tby.quality_flags"
+    assert subs["manual_override"]["evidence"]["status_code"] == 0x00960000
+    assert subs["manual_override"]["evidence"]["label"] == "manual override"
+    assert subs["clamped_at_limit"]["evidence"]["status_code"] == 0x00300000
+    assert subs["uncertain"]["evidence"]["status_code"] == 0x40900000
 
     imported = await job(client, source_id, "metadata", {})
     assert (imported["status"], imported["result"]["updated"]) == ("succeeded", 2), imported

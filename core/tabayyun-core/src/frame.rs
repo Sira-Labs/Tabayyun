@@ -6,7 +6,7 @@ use crate::time::snap_to_nice;
 use arrow::array::{
     Array, ArrayRef, Float32Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray,
     TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray,
-    UInt16Array, UInt8Array,
+    UInt16Array, UInt32Array, UInt64Array, UInt8Array,
 };
 use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use serde::{Deserialize, Serialize};
@@ -168,6 +168,9 @@ pub struct SeriesFrame {
     /// When each sample reached the historian / Tabayyun (ns since epoch), if known.
     /// Enables the latency check.
     pub ingest_ts: Option<Vec<i64>>,
+    /// The source's raw status code per sample when the connector keeps one (OPC UA
+    /// `StatusCode`, spec 076); 0 is "no code". `None` = the source has no codes.
+    pub quality_code: Option<Vec<u32>>,
 }
 
 /// What [`SeriesFrame::normalized`] changed.
@@ -189,7 +192,20 @@ impl SeriesFrame {
             )));
         }
         meta.validate()?;
-        Ok(Self { meta, ts, values, quality, ingest_ts: None })
+        Ok(Self { meta, ts, values, quality, ingest_ts: None, quality_code: None })
+    }
+
+    /// Attach the source's raw status codes (same length as `ts`, spec 076).
+    pub fn with_quality_code(mut self, quality_code: Vec<u32>) -> Result<Self> {
+        if quality_code.len() != self.ts.len() {
+            return Err(Error::InvalidFrame(format!(
+                "quality_code length {} != ts length {}",
+                quality_code.len(),
+                self.ts.len()
+            )));
+        }
+        self.quality_code = Some(quality_code);
+        Ok(self)
     }
 
     /// Attach ingest timestamps (same length as `ts`).
@@ -258,13 +274,19 @@ impl SeriesFrame {
         let mut values = Vec::with_capacity(self.len());
         let mut quality = Vec::with_capacity(self.len());
         let mut ingest: Vec<i64> = Vec::with_capacity(if self.ingest_ts.is_some() { self.len() } else { 0 });
+        let mut codes: Vec<u32> =
+            Vec::with_capacity(if self.quality_code.is_some() { self.len() } else { 0 });
         let mut report = Normalization { was_sorted, ..Default::default() };
         for &i in &idx {
             if let Some(&last_ts) = ts.last() {
                 if last_ts == self.ts[i] {
                     let last_v: f64 = *values.last().unwrap();
                     let same_value = (last_v.is_nan() && self.values[i].is_nan()) || last_v == self.values[i];
-                    if same_value && *quality.last().unwrap() == self.quality[i] {
+                    let same_code = match &self.quality_code {
+                        Some(c) => *codes.last().unwrap() == c[i],
+                        None => true,
+                    };
+                    if same_value && *quality.last().unwrap() == self.quality[i] && same_code {
                         report.exact_duplicates_removed += 1;
                     } else {
                         report.conflicting_duplicates += 1;
@@ -278,9 +300,13 @@ impl SeriesFrame {
             if let Some(ing) = &self.ingest_ts {
                 ingest.push(ing[i]);
             }
+            if let Some(c) = &self.quality_code {
+                codes.push(c[i]);
+            }
         }
         let ingest_ts = self.ingest_ts.as_ref().map(|_| ingest);
-        (SeriesFrame { meta: self.meta.clone(), ts, values, quality, ingest_ts }, report)
+        let quality_code = self.quality_code.as_ref().map(|_| codes);
+        (SeriesFrame { meta: self.meta.clone(), ts, values, quality, ingest_ts, quality_code }, report)
     }
 
     /// Expected interval: metadata first, else the snapped mode of inter-arrival times.
@@ -305,7 +331,8 @@ impl SeriesFrame {
         Self::from_record_batch_ext(meta, batch, ts_col, value_col, quality_col, None)
     }
 
-    /// As [`SeriesFrame::from_record_batch`], plus an optional ingest-timestamp column.
+    /// As [`SeriesFrame::from_record_batch`], plus an optional ingest-timestamp column and an
+    /// optional `quality_code` column (raw source status codes, found by name; spec 076).
     pub fn from_record_batch_ext(
         meta: SeriesMeta,
         batch: &RecordBatch,
@@ -320,15 +347,23 @@ impl SeriesFrame {
             Some(c) => quality_from_column(column(batch, c)?)?,
             None => vec![Quality::Good; ts.len()],
         };
-        let frame = Self::new(meta, ts, values, quality)?;
-        match ingest_col {
-            Some(c) => frame.with_ingest_ts(timestamps_from_column(column(batch, c)?)?),
-            None => Ok(frame),
+        let mut frame = Self::new(meta, ts, values, quality)?;
+        if let Some(c) = ingest_col {
+            frame = frame.with_ingest_ts(timestamps_from_column(column(batch, c)?)?)?;
         }
+        if let Some(col) = batch.column_by_name("quality_code") {
+            let codes = quality_codes_from_column(col)?;
+            // All-zero codes (or none at all) mean the source kept no codes.
+            if codes.iter().any(|c| *c != 0) {
+                frame = frame.with_quality_code(codes)?;
+            }
+        }
+        Ok(frame)
     }
 
     /// Standard batch: `ts: Timestamp(ns, UTC)`, `value: Float64`, `quality: UInt8`, plus
-    /// `ingest_ts: Timestamp(ns, UTC)` when the frame carries ingest times.
+    /// `ingest_ts: Timestamp(ns, UTC)` when the frame carries ingest times and
+    /// `quality_code: UInt32` when it carries raw source status codes.
     pub fn to_record_batch(&self) -> Result<RecordBatch> {
         let ts_type = DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()));
         let mut fields = vec![
@@ -345,6 +380,10 @@ impl SeriesFrame {
         if let Some(ingest) = &self.ingest_ts {
             fields.push(Field::new("ingest_ts", ts_type, false));
             columns.push(Arc::new(TimestampNanosecondArray::from(ingest.clone()).with_timezone("UTC")));
+        }
+        if let Some(codes) = &self.quality_code {
+            fields.push(Field::new("quality_code", DataType::UInt32, false));
+            columns.push(Arc::new(UInt32Array::from(codes.clone())));
         }
         Ok(RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?)
     }
@@ -417,6 +456,27 @@ fn quality_from_column(col: &ArrayRef) -> Result<Vec<Quality>> {
                 .collect())
         }
         other => Err(Error::InvalidFrame(format!("unsupported quality type {other}"))),
+    }
+}
+
+/// Raw status codes of a `quality_code` column (spec 076); null is 0.
+fn quality_codes_from_column(col: &ArrayRef) -> Result<Vec<u32>> {
+    let n = col.len();
+    let get = |i: usize| col.is_null(i);
+    macro_rules! conv {
+        ($arr:ty) => {{
+            let a = col.as_any().downcast_ref::<$arr>().unwrap();
+            Ok((0..n).map(|i| if get(i) { 0 } else { a.value(i) as u32 }).collect())
+        }};
+    }
+    match col.data_type() {
+        DataType::UInt32 => conv!(UInt32Array),
+        DataType::UInt64 => conv!(UInt64Array),
+        DataType::Int64 => conv!(Int64Array),
+        DataType::Int32 => conv!(Int32Array),
+        DataType::UInt16 => conv!(UInt16Array),
+        DataType::UInt8 => conv!(UInt8Array),
+        other => Err(Error::InvalidFrame(format!("unsupported quality_code type {other}"))),
     }
 }
 
@@ -526,6 +586,55 @@ mod tests {
         assert_eq!(g.ts, f.ts);
         assert!(g.values[1].is_nan());
         assert_eq!(g.quality, f.quality);
+    }
+
+    #[test]
+    fn quality_code_round_trip() {
+        let meta = SeriesMeta::new("t");
+        let f = SeriesFrame::with_default_quality(meta.clone(), vec![1, 2, 3], vec![1.0, 2.0, 3.0])
+            .unwrap()
+            .with_quality_code(vec![0, 0x0096_0000, 0x4090_0000])
+            .unwrap();
+        let b = f.to_record_batch().unwrap();
+        assert_eq!(b.schema().field_with_name("quality_code").unwrap().data_type(), &DataType::UInt32);
+        let g = SeriesFrame::from_record_batch(meta.clone(), &b, "ts", "value", Some("quality")).unwrap();
+        assert_eq!(g.quality_code, f.quality_code);
+        // No column (a batch of another source) and all-zero codes mean no codes at all.
+        let plain =
+            SeriesFrame::with_default_quality(meta.clone(), vec![1, 2, 3], vec![1.0, 2.0, 3.0]).unwrap();
+        let pb = plain.to_record_batch().unwrap();
+        assert!(pb.schema().field_with_name("quality_code").is_err());
+        assert_eq!(
+            SeriesFrame::from_record_batch(meta.clone(), &pb, "ts", "value", Some("quality"))
+                .unwrap()
+                .quality_code,
+            None
+        );
+        let zeros = plain.clone().with_quality_code(vec![0; 3]).unwrap();
+        let zb = zeros.to_record_batch().unwrap();
+        assert_eq!(
+            SeriesFrame::from_record_batch(meta, &zb, "ts", "value", Some("quality")).unwrap().quality_code,
+            None
+        );
+        // Normalizing keeps the codes with their rows; a differing code is not an exact duplicate.
+        let shuffled =
+            SeriesFrame::with_default_quality(SeriesMeta::new("t"), vec![3, 1, 2], vec![3.0, 1.0, 2.0])
+                .unwrap()
+                .with_quality_code(vec![0x4090_0000, 0, 0x0096_0000])
+                .unwrap();
+        let (n, _) = shuffled.normalized();
+        assert_eq!(n.quality_code, Some(vec![0, 0x0096_0000, 0x4090_0000]));
+        let dup = SeriesFrame::with_default_quality(SeriesMeta::new("t"), vec![1, 1], vec![2.0, 2.0])
+            .unwrap()
+            .with_quality_code(vec![0x0096_0000, 0x0030_0000])
+            .unwrap();
+        let (n, r) = dup.normalized();
+        assert_eq!((n.len(), r.exact_duplicates_removed, r.conflicting_duplicates), (1, 0, 1));
+        assert_eq!(n.quality_code, Some(vec![0x0096_0000]));
+        assert!(SeriesFrame::with_default_quality(SeriesMeta::new("t"), vec![1], vec![1.0])
+            .unwrap()
+            .with_quality_code(vec![])
+            .is_err());
     }
 
     #[test]

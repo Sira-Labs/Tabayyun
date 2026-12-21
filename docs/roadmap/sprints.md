@@ -306,7 +306,7 @@ Goal: a pilot site can install and trust it.
 | S16-1 | Companion state series: shut-in and valve-state masking for flatline, non-negative and range findings | M | 3W DHSV-closure instance no longer reports the closed-in period as stuck — ✅ spec 073: group kind `well` (`signal` + `state`, migration 0037) masks `tby.flatline`, `tby.non_negative` and `tby.physical_range` during shut-in (`state_max`, `hold`); the run on a real 3W instance stays open |
 | S16-2 | PI `ExcDev`/`CompDev`/`CompMax` from the connector into series metadata; compression-aware `flatline`, `interpolation_artifacts`, `resolution_loss` | M | compressed 3W tags produce one informational finding per window |
 | S16-3 | `interpolation_artifacts` aggregated into episodes per ADR-0011 | M | ≤ 5 findings per 3W series |
-| S16-4 | Quality-code sub-findings for OPC `Good_LocalOverride`, `Good_Clamped`, `Uncertain_*` | S | asyncua fixture with overridden node yields a `quality_flags` sub-finding |
+| S16-4 | Quality-code sub-findings for OPC `Good_LocalOverride`, `Good_Clamped`, `Uncertain_*` | S | asyncua fixture with overridden node yields a `quality_flags` sub-finding — ✅ spec 076: the raw OPC UA status code rides beside the quality (`quality_code` through connector, cache and frame); `tby.quality_flags` emits `manual_override`, `clamped_at_limit` and `uncertain` sub-findings with the code in evidence |
 | S16-5 | Choke-vs-flow consistency rule; P/T consistency pairs as `correlation_break` presets | C | 3W instance with choke open and zero gas-lift flow is flagged |
 
 ## Sprint 17 — oil and gas pack 2
