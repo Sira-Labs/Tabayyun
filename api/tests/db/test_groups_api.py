@@ -354,7 +354,12 @@ async def test_reference_group_create_read_and_patch(client, ids):
         ),
         ("related", ["member", "plant"], "members", "role `member` only"),
         ("irradiance", ["ghi", "reference"], "members", "roles `ghi`, `dni` and `dhi` only"),
-        ("turbine", ["power", "plant"], "members", "roles `power`, `wind_speed` and `temperature` only"),
+        (
+            "turbine",
+            ["power", "plant"],
+            "members",
+            "roles `power`, `wind_speed`, `temperature`, `air_pressure`, `wind_direction` and `status` only",
+        ),
     ],
 )
 async def test_member_rules_422(client, ids, kind, roles, field, message):
