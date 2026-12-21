@@ -527,6 +527,7 @@ fn reason(id: &str) -> &'static str {
         "energy.pv.capacity_shift" => "needs PV metadata (ac_capacity, power series); follow-up in TASKS.md",
         "energy.wind.speed_limits" => "needs a wind-speed series (m/s); follow-up in TASKS.md",
         "energy.wind.icing" => "needs a turbine group with a temperature series; follow-up in TASKS.md",
+        "energy.wind.event_log" => "needs a turbine group with an event log; follow-up in TASKS.md",
         _ if Registry::cross_builtin_ids().contains(&id) => {
             "needs a series group (two or more series); group scenarios are a follow-up in TASKS.md"
         }

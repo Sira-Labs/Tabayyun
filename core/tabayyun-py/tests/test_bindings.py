@@ -654,12 +654,31 @@ def test_run_checks_multi_with_a_capacity_and_a_turbine_group():
     with pytest.raises(ValueError, match="`power`, `wind_speed`, `temperature`, `air_pressure`"):
         members = [{"series_id": "p", "role": "power"}, {"series_id": "w", "role": "member"}]
         tc.run_checks_multi(tables, metas, [dict(group, members=members)], configs=configs)
+    # Spec 072: the turbine's event log (role `event_log`) explains the stoppage; without an
+    # entry in its window the hour is reported.
+    log_group = dict(group, members=[*group["members"], {"series_id": "e", "role": "event_log"}])
+    log_metas = dict(metas, e={"id": "e", "name": "WT 1 event log"})
+    log_configs = [{"id": "energy.wind.event_log"}]
+    logged = dict(tables, e=_ns_table([t0 + (at + 2) * step], [12.0]))
+    out = tc.run_checks_multi(logged, log_metas, [log_group], configs=log_configs)
+    assert out["groups_skipped"] == []
+    assert out["reports"]["p"]["findings"] == []
+    values = [m["value"] for m in out["reports"]["p"]["metrics"] if m["name"] == "logged_minutes"]
+    assert sum(values) == 60.0
+    unlogged = dict(tables, e=_ns_table([t0], [12.0]))
+    out = tc.run_checks_multi(unlogged, log_metas, [log_group], configs=log_configs)
+    (finding,) = out["reports"]["p"]["findings"]
+    assert finding["check_id"] == "energy.wind.event_log"
+    assert (finding["severity"], finding["evidence"]["rule"]) == ("low", "unlogged_stop")
+    assert finding["evidence"]["samples"] == 6
+    values = [m["value"] for m in out["reports"]["p"]["metrics"] if m["name"] == "unlogged_minutes"]
+    assert sum(values) == 60.0
 
 
 def test_check_catalogue_and_validate_configs():
     catalogue = tc.check_catalogue()
     assert [c["id"] for c in catalogue][:28] == tc.builtin_checks()
-    assert len(catalogue) == 39 and {c["scope"] for c in catalogue[28:]} == {"group"}
+    assert len(catalogue) == 40 and {c["scope"] for c in catalogue[28:]} == {"group"}
     assert {c["scope"] for c in catalogue[:28]} == {"series"}
     by_id = {c["id"]: c for c in catalogue}
     spikes = by_id["tby.spikes"]
@@ -723,7 +742,7 @@ def test_check_catalogue_and_validate_configs():
         "severity": "medium",
     }
     assert [c["id"] for c in catalogue][22:24] == ["energy.pv.irradiance_limits", "energy.pv.time_shift"]
-    assert catalogue[-6]["id"] == "energy.pv.irradiance_consistency"
+    assert catalogue[-7]["id"] == "energy.pv.irradiance_consistency"
     # Spec 044: clipping for a series with a capacity, the power curve for a turbine group.
     clipping = by_id["energy.pv.clipping"]
     assert clipping["scope"] == "series" and clipping["auto"] == {}
@@ -753,7 +772,7 @@ def test_check_catalogue_and_validate_configs():
         "status_ok": [0],
     }
     assert catalogue[24]["id"] == "energy.pv.clipping"
-    assert catalogue[-4]["id"] == "energy.wind.icing"
+    assert catalogue[-5]["id"] == "energy.wind.icing"
     # Spec 064: clear-sky and daily insolation limits for GHI, and capacity data shifts.
     clearsky = by_id["energy.pv.clearsky"]
     assert clearsky["scope"] == "series" and clearsky["auto"] == {}
@@ -807,7 +826,7 @@ def test_check_catalogue_and_validate_configs():
         "drift_min_days": 28,
         "severity": "medium",
     }
-    assert catalogue[-3]["id"] == "energy.pv.reference_ratio"
+    assert catalogue[-4]["id"] == "energy.pv.reference_ratio"
     # Spec 068: the daily performance ratio of a plant against the reference and its gap.
     performance = by_id["energy.pv.performance_ratio"]
     assert performance["scope"] == "group" and performance["auto"] == {}
@@ -819,7 +838,7 @@ def test_check_catalogue_and_validate_configs():
         "min_days": 7,
         "severity": "medium",
     }
-    assert catalogue[-2]["id"] == "energy.pv.performance_ratio"
+    assert catalogue[-3]["id"] == "energy.pv.performance_ratio"
     # Spec 070: the falling performance ratio over the judged days of the window.
     trend = by_id["energy.pv.performance_trend"]
     assert trend["scope"] == "group" and trend["auto"] == {}
@@ -831,7 +850,22 @@ def test_check_catalogue_and_validate_configs():
         "min_days": 14,
         "severity": "medium",
     }
-    assert catalogue[-1]["id"] == "energy.pv.performance_trend"
+    assert catalogue[-1]["id"] == "energy.wind.event_log"
+    # Spec 072: the turbine's stoppages matched against its event log.
+    log = by_id["energy.wind.event_log"]
+    assert log["scope"] == "group" and log["auto"] == {}
+    assert log["defaults"] == {
+        "temp_max": 0.0,
+        "zero_power": 0.01,
+        "bin_width": 0.5,
+        "min_bin": 20,
+        "min_duration": "30m",
+        "match_before": "15m",
+        "match_after": "15m",
+        "codes": [],
+        "severity": "low",
+    }
+    assert catalogue[-2]["id"] == "energy.pv.performance_trend"
 
     tc.validate_configs([{"id": "tby.spikes", "params": {"window": 21}}, {"id": "tby.balance_residual"}])
     with pytest.raises(ValueError, match="unknown check id: tby.nope"):

@@ -1,4 +1,4 @@
-# Check catalogue — the first 37
+# Check catalogue — the first 39
 
 The R1 catalogue. Selection criteria: frequency in real energy/historian data × downstream
 damage × implementability in Rust without ML infrastructure. 24 generic checks that run on
@@ -19,9 +19,10 @@ key set of one kind of finding stable.
 Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned. Checks 26 and 27
 have two rows and two ids each, one for a series and one for a group
 ([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md),
-[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 39 ids are
-built for numbers 1 to 37 (28 for a series, 11 for a group). Check 30 is built without its
+[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 41 ids are
+built for numbers 1 to 39 (28 for a series, 13 for a group). Check 30 is built without its
 statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md)).
+Check 39 is the turbine event log of spec 072.
 
 | # | id | Title | Dim | Needs | Sev | Status |
 |---|---|---|---|---|---|---|
@@ -64,6 +65,7 @@ statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-
 | 35 | `energy.pv.reference_ratio` | Plant irradiance sensor vs reference: soiling and drift | consistency | series group (reference): a `plant` and a `reference` series in W/m²; latitude and longitude (else UTC days) | medium | ✅ |
 | 36 | `energy.pv.performance_ratio` | Daily performance ratio vs the reference, with its gap bias | consistency | series group (reference): `plant`, `reference` in W/m² and a `power` series with `ac_capacity`; latitude and longitude (else UTC days) | medium | ✅ |
 | 37 | `energy.pv.performance_trend` | Declining daily performance ratio over the window | consistency | series group (reference): `plant`, `reference` in W/m² and a `power` series with `ac_capacity`; latitude and longitude (else UTC days) | medium | ✅ |
+| 39 | `energy.wind.event_log` | Turbine stoppages matched against the controller's event log | plausibility | series group (turbine): power, wind speed in m/s, an `event_log` member (codes, no unit); temperature in °C optional | low | ✅ |
 
 ## Baseline profile
 
@@ -716,7 +718,8 @@ irradiance a W/m² series measures.
   below 0): it needs a signal's minimum and standard-deviation channels as series with a
   known relation to the mean, which comes with the asset model (ADR-0023). The IEC filter is
   off by default and does not mark samples (the flag stays the sample's quality, ADR-0023);
-  a manufacturer's curve is not used, and event-log correlation is a follow-up of S15-2.
+  a manufacturer's curve is not used, and event-log correlation is check 39
+  (`energy.wind.event_log`, spec 072).
 - **Limits:** `k` 2, the first default, gave 183 `off_curve` findings in a year of one
   Kelmarsh turbine, most of them above the curve at 2 to 5 m/s, where a bin holds idling and
   producing points and its deviation is at the floor; `k` 3 gives 59. A turbine that stands
@@ -873,7 +876,8 @@ irradiance a W/m² series measures.
   `derate`.
 - **Metrics:** per UTC day on the power series `icing_minutes` and `derated_minutes`.
 - **Not built:** the IEC 61400-12-1 filter presets (check 30's `iec_filter`, spec 069, does
-  not filter this check's bins), event-log correlation and the statistics rule (ADR-0023).
+  not filter this check's bins) and the statistics rule (ADR-0023); the stop event log is
+  check 39 (`energy.wind.event_log`, spec 072).
 - **Limits:** without a temperature series a turbine is not judged for icing; a cold stoppage
   is also reported by check 30 (`stopped`) beside this one; a derated curve in mild air (ice
   that formed overnight and stayed) is check 30's `off_curve`.
@@ -972,6 +976,48 @@ irradiance a W/m² series measures.
 - **Sources:** IEC 61724-1 performance ratio; research 02 §2 (performance ratio against the
   reference).
 
+### 39. `energy.wind.event_log` — Turbine stoppages matched against the controller's event log
+- **Dim:** plausibility. **Sev:** low. **Needs:** series group (turbine): one `power` series
+  (a unit of power), one `wind_speed` series (m/s) and an `event_log` member with data (a
+  series of event codes at their own timestamps; no unit — a unit skips the group naming the
+  member and its unit, a missing or empty log skips with "no event log in the group");
+  optionally a `temperature` series (°C).
+- **Algorithm:** on the aligned grid of power and wind speed, the turbine's own curve gives
+  every wind-speed bin (`bin_width` 0.5 m/s) with at least `min_bin` points a centre (the
+  median power of its points). A point is a **stop point** when its power is usable and at or
+  below `zero_power` × rated power, its wind speed is inside `[cut_in, cut_out]` and its
+  bin's centre is above `zero_power` × rated power (a bin whose centre gives no power expects
+  none there). A point whose power sample is `estimated` counts as flagged (ADR-0023): it is
+  on the grid and in the metrics but gives no finding and ends a run; a power sample of
+  `uncertain` or `bad` quality is not usable and not on the grid. Consecutive unflagged stop
+  points of at least `min_duration` give an episode, its window `[first point, last point +
+  grid)`. The **event log** is read as it is (never aligned or averaged): its usable samples
+  with an integer code are the events. The log explains an episode when an event with a code
+  in `codes` (any code when `codes` is empty) lies within `[start − match_before, end +
+  match_after]`, both ends inclusive. An explained episode gives no finding. An episode the
+  log does not explain gives one finding on the power series: `unlogged_icing` when the group
+  has a `temperature` series with data and the mean of its usable samples inside the
+  episode's window is at or below `temp_max` (default 0 °C), else `unlogged_stop`.
+- **Params:** `temp_max` 0, `zero_power` 0.01, `bin_width` 0.5, `min_bin` 20, `min_duration`
+  `30m`, `match_before` `15m`, `match_after` `15m`, `codes` `[]`, `severity` low; group
+  params `rated_power`, `cut_in` (3), `cut_out` (25) as check 30.
+- **Evidence:** the group's base keys, `rule` (`unlogged_stop`, `unlogged_icing`), `samples`,
+  `from`, `to`, `rated_power`, `cut_in`, `cut_out`, `wind_speed_mean`, `match_before`,
+  `match_after`, `codes`, `nearby_codes` (the distinct codes of the log's usable events
+  inside the match window, sorted; empty when none); for `unlogged_icing` also
+  `temperature_mean` and `temp_max`.
+- **Metrics:** per UTC day on the power series `logged_minutes` (stop points of episodes the
+  log explains, times the grid) and `unlogged_minutes` (stop points of episodes it does not).
+- **Not built:** matching a `status` series instead of a log (the role `status` stays the
+  IEC filter's, spec 069), a text message per code, and check 34's `icing_derate` episodes
+  or check 30's `off_curve` points (S15-2 is closed with the stoppage correlation).
+- **Limits:** a cold stop is still check 34's `icing_stop` as well (this check asks only
+  whether the log has an entry); a stoppage whose wind-speed bin the turbine mostly stood
+  still in has a centre of no power and is not judged (as check 30); `match_before` and
+  `match_after` are the whole allowance — an event a moment further out is no near miss.
+- **Sources:** turbine controller event and alarm logs (SCADA); IEC 61400-12-1 §8.1
+  (non-operational data and filtering).
+
 ---
 
 ## Suggested repair per check
@@ -993,7 +1039,7 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 | 20 changepoint, 32 pv.capacity_shift | no repair; triage decides "accept and re-baseline" or "mask segment" |
 | 24 balance_residual, 25 register_reconciliation | `reconcile.balance` (data reconciliation distributing the residual by measurement uncertainty), `replace.with_register_apportionment` |
 | 29 pv.clipping, 30 wind.power_curve_outlier | `mask.window` tagged as curtailment/clipping (excluded from performance KPIs, not treated as missing) |
-| 35 pv.reference_ratio, 36 pv.performance_ratio, 37 pv.performance_trend | no repair; triage decides (clean the sensor, recalibrate or accept) |
+| 35 pv.reference_ratio, 36 pv.performance_ratio, 37 pv.performance_trend, 39 wind.event_log | no repair; triage decides (clean the sensor, recalibrate or accept) |
 
 Implemented in `core::repair` so far: `mask`, `clamp`, `dedupe`, `impute.linear`,
 `impute.like_day` (spec 034), `impute.seasonal` and `impute.kalman` (spec 061),

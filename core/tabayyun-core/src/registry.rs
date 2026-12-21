@@ -366,6 +366,7 @@ impl Registry {
             checks::reference_ratio::ID => d::<checks::reference_ratio::ReferenceRatio>(),
             checks::performance_ratio::ID => d::<checks::performance_ratio::PerformanceRatio>(),
             checks::performance_trend::ID => d::<checks::performance_trend::PerformanceTrend>(),
+            checks::event_log::ID => d::<checks::event_log::WindEventLog>(),
             _ => None,
         }
     }
@@ -440,6 +441,7 @@ impl Registry {
             checks::reference_ratio::ID,
             checks::performance_ratio::ID,
             checks::performance_trend::ID,
+            checks::event_log::ID,
         ]
     }
 
@@ -510,6 +512,10 @@ impl Registry {
             checks::performance_trend::ID => {
                 type T = checks::performance_trend::PerformanceTrend;
                 checked(id, params, |c: &T| c.validate())
+            }
+            checks::event_log::ID => {
+                type T = checks::event_log::WindEventLog;
+                checked(id, params, |c: &T| c.validate().map(drop))
             }
             other => Err(Error::UnknownCheck(other.to_string())),
         }
@@ -721,8 +727,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 39);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 11));
+        assert_eq!(catalogue.len(), 40);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 12));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);
@@ -1091,6 +1097,7 @@ mod tests {
         // The power-curve check runs on the turbine group only, and finds the stop.
         let curve = checks::power_curve_outlier::ID;
         let icing = checks::wind_icing::ID;
+        let log = checks::event_log::ID;
         let out = Registry::run_multi(&only(&[curve]), &frames, &none(), &groups, &ctx).unwrap();
         let found: Vec<(&str, &serde_json::Value, &serde_json::Value)> = out
             .per_series
@@ -1103,12 +1110,15 @@ mod tests {
         // Its metrics are filed under the power series.
         assert!(out.per_series["p"].metrics.iter().any(|m| m.name == "stopped_minutes" && m.value == 60.0));
         assert!(out.per_series["w"].metrics.is_empty());
-        // No other cross check takes the kind, and these two take no other.
-        let others: Vec<&str> =
-            Registry::cross_builtin_ids().iter().copied().filter(|id| *id != curve && *id != icing).collect();
+        // No other cross check takes the kind, and these three take no other.
+        let others: Vec<&str> = Registry::cross_builtin_ids()
+            .iter()
+            .copied()
+            .filter(|id| *id != curve && *id != icing && *id != log)
+            .collect();
         for id in Registry::cross_builtin_ids() {
             let check = Registry::build_cross(id, &serde_json::Value::Null).unwrap();
-            assert_eq!(check.kinds().contains(&GroupKind::Turbine), [curve, icing].contains(id), "{id}");
+            assert_eq!(check.kinds().contains(&GroupKind::Turbine), [curve, icing, log].contains(id), "{id}");
         }
         let check = Registry::build_cross(curve, &serde_json::Value::Null).unwrap();
         assert_eq!(check.kinds(), &[GroupKind::Turbine]);

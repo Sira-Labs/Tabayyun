@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Turbine stoppages matched against the event log (spec 072):** a `turbine` group takes
+  the optional member `event_log` (a sparse series of integer event codes at their own
+  timestamps; no unit; at most one; API role `event_log`, migration 0035) and check 39
+  `energy.wind.event_log` matches every stoppage episode (power at or below 1 % of rated
+  with wind inside `[cut_in, cut_out]` and its wind-speed bin's centre above zero, at least
+  `min_duration`) against it. An event with a code in `codes` (any code when empty) within
+  `[start − match_before, end + match_after]` explains the episode (no finding,
+  `logged_minutes`); an episode the log does not explain is one `unlogged_stop` finding on
+  the power series — `unlogged_icing` when the group's temperature member's mean in the
+  window is at or below `temp_max` — with `nearby_codes` in the evidence and
+  `unlogged_minutes` per day. The catalogue has 40 ids (28 series, 12 group).
 - **Declining performance ratio over the window (spec 070):** check 37
   `energy.pv.performance_trend` runs on a `reference` group with a `power` member (the
   judged solar days of check 36, shared in `performance_ratio::judged_days`). With at least

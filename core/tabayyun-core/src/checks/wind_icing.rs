@@ -24,7 +24,8 @@
 //! converted); otherwise the check is skipped for the group, naming the member and its
 //! unit. Without a temperature member with data the check is skipped for the group. The
 //! IEC 61400-12-1 filter presets (air-density correction, sector exclusion, a status filter)
-//! and event-log correlation are follow-ups of spec 065.
+//! are a follow-up of spec 065; the turbine's event log is check 39
+//! (`energy.wind.event_log`, spec 072).
 
 use super::power_curve_outlier::is_wind_speed_unit;
 use super::pv_clipping::is_power_unit;
