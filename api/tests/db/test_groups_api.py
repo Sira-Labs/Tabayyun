@@ -245,6 +245,24 @@ async def test_reference_group_create_read_and_patch(client, ids):
     r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": twins})
     assert r.status_code == 422
     assert "exactly one plant and one reference series" in r.json()["detail"][0]["msg"]
+    # Spec 068: a power member may join, one only.
+    with_power = _members((ids["pt-a"], "plant"), (ids["pt-c"], "reference"), (ids["pt-d"], "power"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": with_power})
+    assert r.status_code == 200, r.text
+    assert [(m["external_id"], m["role"]) for m in r.json()["members"]] == [
+        ("pt-a", "plant"),
+        ("pt-c", "reference"),
+        ("pt-d", "power"),
+    ]
+    two_power = _members(
+        (ids["pt-a"], "plant"),
+        (ids["pt-b"], "reference"),
+        (ids["pt-c"], "power"),
+        (ids["pt-d"], "power"),
+    )
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": two_power})
+    assert r.status_code == 422
+    assert "at most one power series" in r.json()["detail"][0]["msg"]
 
 
 @pytest.mark.parametrize(
@@ -297,18 +315,25 @@ async def test_reference_group_create_read_and_patch(client, ids):
         ("balance", ["input", "wind_speed"], "members", "roles `input` and `output` only"),
         ("metering", ["interval", "power"], "members", "roles `interval`, `register` and `reactive` only"),
         ("irradiance", ["ghi", "wind_speed"], "members", "roles `ghi`, `dni` and `dhi` only"),
-        # Spec 067: a reference group has exactly one plant and one reference series.
+        # Spec 067: a reference group has exactly one plant and one reference series; spec 068
+        # allows one optional power series beside them.
         ("reference", ["plant"], "members", "needs 2 to 32 members, has 1"),
-        ("reference", ["plant", "member"], "members", "roles `plant` and `reference` only"),
+        ("reference", ["plant", "member"], "members", "roles `plant`, `reference` and `power` only"),
         ("reference", ["plant", "plant"], "members", "exactly one plant and one reference series"),
         ("reference", ["reference", "reference"], "members", "exactly one plant and one reference"),
+        (
+            "reference",
+            ["plant", "reference", "power", "power"],
+            "members",
+            "at most one power series",
+        ),
         ("related", ["member", "plant"], "members", "role `member` only"),
         ("irradiance", ["ghi", "reference"], "members", "roles `ghi`, `dni` and `dhi` only"),
         ("turbine", ["power", "plant"], "members", "roles `power`, `wind_speed` and `temperature` only"),
     ],
 )
 async def test_member_rules_422(client, ids, kind, roles, field, message):
-    names = ["pt-a", "pt-b", "pt-c"][: len(roles)]
+    names = ["pt-a", "pt-b", "pt-c", "pt-d"][: len(roles)]
     body = {
         "name": "G",
         "kind": kind,

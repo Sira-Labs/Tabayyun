@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Daily performance ratio against the reference and its gap bias (spec 068):** a
+  `reference` group takes an optional `power` member (one series in a unit of power, with
+  `ac_capacity` in its metadata) and check 36 `energy.pv.performance_ratio` compares the
+  reference with the power aligned on the coarser interval. Per solar day
+  `PR = 1000 × energy / (ac_capacity × reference insolation of the pairs)`, judged with at
+  least 6 pairs; the gap bias — the share of the day's reference insolation whose bin has no
+  power — is reported per day as `gap_pct` and a day with more than 10 % unpaired is not
+  judged. `low_pr` reports a run of at least 7 judged days at or below 0.70 as one finding
+  on the power series (with `gap_pct`); every judged day gets a `pr` and a `gap_pct` metric.
+  The catalogue has 38 ids (28 series, 10 group).
 - **Soiling and pyranometer drift against a reference (spec 067):** a new group kind
   `reference` pairs a plant's irradiance sensor (`plant`) with a reference measurement of
   the same quantity (`reference`, both in W/m²; migration 0033) and check 35

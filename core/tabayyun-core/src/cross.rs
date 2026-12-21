@@ -70,7 +70,8 @@ pub enum MemberRole {
     Dni,
     /// Diffuse horizontal irradiance of a site.
     Dhi,
-    /// Active power of a wind turbine (`turbine` groups).
+    /// Active power of a wind turbine (`turbine` groups), or of a PV plant (`reference`
+    /// groups, optional, spec 068).
     Power,
     /// Wind speed at the turbine.
     #[serde(rename = "wind_speed")]
@@ -114,7 +115,7 @@ impl SeriesGroup {
     /// group has exactly one `ghi`, at most one `dni` and at most one `dhi` and no other role;
     /// a `turbine` group has exactly one `power`, one `wind_speed` and at most one
     /// `temperature` and no other role; a `reference` group has exactly one `plant` and one
-    /// `reference` and no other role; `params` is an object or null.
+    /// `reference` and at most one `power` and no other role; `params` is an object or null.
     pub fn validate(&self) -> Result<()> {
         let bad = |reason: String| Err(Error::InvalidGroup { group: self.id.clone(), reason });
         let n = self.members.len();
@@ -175,11 +176,17 @@ impl SeriesGroup {
             GroupKind::Turbine if count(MemberRole::Temperature) > 1 => {
                 return bad("turbine groups take at most one temperature series".into());
             }
-            GroupKind::Reference if count(MemberRole::Plant) + count(MemberRole::Reference) != n => {
-                return bad("reference groups take roles `plant` and `reference` only".into());
+            GroupKind::Reference
+                if count(MemberRole::Plant) + count(MemberRole::Reference) + count(MemberRole::Power)
+                    != n =>
+            {
+                return bad("reference groups take roles `plant`, `reference` and `power` only".into());
             }
             GroupKind::Reference if count(MemberRole::Plant) != 1 || count(MemberRole::Reference) != 1 => {
                 return bad("reference groups need exactly one plant and one reference series".into());
+            }
+            GroupKind::Reference if count(MemberRole::Power) > 1 => {
+                return bad("reference groups take at most one power series".into());
             }
             _ => {}
         }
@@ -200,6 +207,7 @@ impl SeriesGroup {
             (GroupKind::Metering, MemberRole::Register | MemberRole::Reactive)
                 | (GroupKind::Irradiance, MemberRole::Dni | MemberRole::Dhi)
                 | (GroupKind::Turbine, MemberRole::Temperature)
+                | (GroupKind::Reference, MemberRole::Power)
         )
     }
 
@@ -629,13 +637,16 @@ mod tests {
         let ok = |members: &[(&str, MemberRole)]| group(GroupKind::Reference, members).validate().is_ok();
         assert!(ok(&[("p", Plant), ("r", Reference)]));
         assert!(ok(&[("r", Reference), ("p", Plant)]));
+        assert!(ok(&[("p", Plant), ("r", Reference), ("w", Power)]));
         let err = |members: &[(&str, MemberRole)]| {
             group(GroupKind::Reference, members).validate().unwrap_err().to_string()
         };
         assert!(err(&[("p", Plant)]).contains("2 to 32"));
-        assert!(err(&[("p", Plant), ("m", Member)]).contains("`plant` and `reference` only"));
+        assert!(err(&[("p", Plant), ("m", Member)]).contains("`plant`, `reference` and `power` only"));
         assert!(err(&[("p", Plant), ("q", Plant)]).contains("exactly one plant and one reference"));
         assert!(err(&[("r", Reference), ("s", Reference)]).contains("exactly one plant and one reference"));
+        assert!(err(&[("p", Plant), ("r", Reference), ("w", Power), ("x", Power)])
+            .contains("at most one power series"));
         // The other kinds do not take the reference roles.
         let other = |kind, members: &[(&str, MemberRole)]| group(kind, members).validate().is_err();
         assert!(other(GroupKind::Related, &[("a", Member), ("p", Plant)]));
@@ -656,8 +667,9 @@ mod tests {
             serde_json::to_value(&g.members[1]).unwrap(),
             json!({"series_id": "r", "role": "reference"})
         );
-        // Both are required: neither is optional by kind.
+        // `plant` and `reference` are required; `power` is optional by kind (spec 068).
         assert!(!g.is_optional(MemberRole::Plant) && !g.is_optional(MemberRole::Reference));
+        assert!(g.is_optional(MemberRole::Power));
     }
 
     #[test]

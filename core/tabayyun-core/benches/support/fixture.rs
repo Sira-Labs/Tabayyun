@@ -207,6 +207,26 @@ pub fn case(id: &str) -> Option<Case> {
             reference.meta.id = "reference".into();
             grouped(GroupKind::Reference, vec![(plant, Plant), (reference, Reference)])
         }
+        "energy.pv.performance_ratio" => {
+            // The plant's sensor at 98 % of the reference and its power at PR 0.8 of it.
+            let reference = ghi();
+            let mut plant = reference.clone();
+            plant.meta.id = "plant".into();
+            for v in plant.values.iter_mut() {
+                *v *= 0.98;
+            }
+            let mut reference = reference;
+            reference.meta.id = "reference".into();
+            let mut power = reference.clone();
+            power.meta.id = "power".into();
+            power.meta.name = Some("Plant power".into());
+            power.meta.unit = Some("kW".into());
+            power.meta.ac_capacity = Some(1000.0);
+            for v in power.values.iter_mut() {
+                *v *= 0.8;
+            }
+            grouped(GroupKind::Reference, vec![(plant, Plant), (reference, Reference), (power, Power)])
+        }
         _ if Registry::builtin_ids().contains(&id) => single(series("bench", 42)),
         _ => None,
     }
