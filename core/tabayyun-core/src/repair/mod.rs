@@ -6,13 +6,16 @@
 //! usable (bad or uncertain); the imputing operations fill holes and missing timestamps and
 //! mark what they fill as estimated.
 
+mod clear_sky;
 mod fill;
 mod kalman;
 mod lineage;
 mod ops;
+mod power_curve;
 mod reference;
 mod seasonal;
 
+pub use clear_sky::{MAX_LEVEL, MIN_CLEAR_SKY, MIN_DAY_SHARE};
 pub use kalman::CONTEXT_STEPS;
 pub use lineage::{Action, Lineage, LineageRange};
 
@@ -61,6 +64,22 @@ fn default_periods() -> usize {
 
 fn default_period() -> i64 {
     NS_PER_DAY
+}
+
+fn default_bin_width() -> f64 {
+    0.5
+}
+
+fn default_min_bin() -> usize {
+    5
+}
+
+/// What an operation may need beyond the series itself. The default holds nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Context<'a> {
+    /// The wind speed at the turbine whose power is repaired, sorted by time
+    /// (`impute.power_curve`).
+    pub wind_speed: Option<&'a SeriesFrame>,
 }
 
 /// A repair operation with its parameters. In JSON the method is the tag:
@@ -127,6 +146,25 @@ pub enum Op {
         #[serde(default)]
         max_gap_ns: Option<i64>,
     },
+    /// Holes and missing timestamps of a PV plant's power (or of an irradiance) get the
+    /// clear-sky curve of the site, scaled by what the series gave at the same solar time on
+    /// up to `days` days before and after and by what it gave on the rest of the same day
+    /// (spec 066). The series needs a location.
+    #[serde(rename = "impute.clear_sky")]
+    ImputeClearSky {
+        #[serde(default = "default_days")]
+        days: usize,
+    },
+    /// Holes and missing timestamps of a turbine's power get the turbine's own power curve at
+    /// the wind speed there: the median power per wind-speed bin of `bin_width` m/s that has
+    /// at least `min_bin` pairs (spec 066). Needs [`Context::wind_speed`].
+    #[serde(rename = "impute.power_curve")]
+    ImputePowerCurve {
+        #[serde(default = "default_bin_width")]
+        bin_width: f64,
+        #[serde(default = "default_min_bin")]
+        min_bin: usize,
+    },
     /// Holes and missing timestamps become zero.
     #[serde(rename = "impute.zero")]
     ImputeZero {},
@@ -171,6 +209,8 @@ impl Op {
             Op::ImputeLikeDay { .. } => "impute.like_day",
             Op::ImputeSeasonal { .. } => "impute.seasonal",
             Op::ImputeKalman { .. } => "impute.kalman",
+            Op::ImputeClearSky { .. } => "impute.clear_sky",
+            Op::ImputePowerCurve { .. } => "impute.power_curve",
             Op::ImputeZero {} => "impute.zero",
             Op::ImputePreviousYear { .. } => "impute.previous_year",
             Op::ImputePrecedence { .. } => "impute.precedence",
@@ -188,6 +228,8 @@ impl Op {
                 | Op::ImputeLikeDay { .. }
                 | Op::ImputeSeasonal { .. }
                 | Op::ImputeKalman { .. }
+                | Op::ImputeClearSky { .. }
+                | Op::ImputePowerCurve { .. }
                 | Op::ImputeZero {}
                 | Op::ImputePreviousYear { .. }
         )
@@ -195,7 +237,7 @@ impl Op {
 }
 
 /// The names of all methods, in the order of ADR-0010.
-pub const METHODS: [&str; 12] = [
+pub const METHODS: [&str; 14] = [
     "mask",
     "clamp",
     "dedupe",
@@ -203,6 +245,8 @@ pub const METHODS: [&str; 12] = [
     "impute.like_day",
     "impute.seasonal",
     "impute.kalman",
+    "impute.clear_sky",
+    "impute.power_curve",
     "impute.zero",
     "impute.previous_year",
     "impute.precedence",
@@ -265,14 +309,22 @@ pub(crate) fn usable(value: f64, quality: Quality) -> bool {
     value.is_finite() && quality.is_usable()
 }
 
-/// Apply `op` to the samples of `raw` inside `window`.
+/// Apply `op` to the samples of `raw` inside `window`, with nothing but the series itself:
+/// [`repair_with`] and an empty [`Context`].
+pub fn repair(raw: &SeriesFrame, window: Window, op: &Op) -> Result<Repaired> {
+    repair_with(raw, window, op, &Context::default())
+}
+
+/// Apply `op` to the samples of `raw` inside `window`; `context` holds what the operation
+/// needs beyond the series.
 ///
 /// `raw` must be sorted by time (samples that share a timestamp keep their order) and is not
 /// changed. The repaired frame carries no ingest times.
 ///
 /// Errors: an unsorted frame, a window that does not end after its start, parameters the
-/// operation cannot use, or an operation that would add more than [`MAX_ADDED`] samples.
-pub fn repair(raw: &SeriesFrame, window: Window, op: &Op) -> Result<Repaired> {
+/// operation cannot use, a context the operation needs and does not find, or an operation
+/// that would add more than [`MAX_ADDED`] samples.
+pub fn repair_with(raw: &SeriesFrame, window: Window, op: &Op, context: &Context) -> Result<Repaired> {
     if !raw.is_sorted() {
         return Err(invalid("the frame must be sorted by time"));
     }
@@ -280,7 +332,7 @@ pub fn repair(raw: &SeriesFrame, window: Window, op: &Op) -> Result<Repaired> {
         return Err(invalid("the window must end after it starts"));
     }
     if let Op::ImputePrecedence { steps } = op {
-        return precedence(raw, window, steps);
+        return precedence(raw, window, steps, context);
     }
     let lo = raw.ts.partition_point(|&t| t < window.start);
     let hi = raw.ts.partition_point(|&t| t < window.end);
@@ -291,7 +343,7 @@ pub fn repair(raw: &SeriesFrame, window: Window, op: &Op) -> Result<Repaired> {
         Op::Dedupe { keep } => ops::dedupe(raw, lo, hi, *keep),
         Op::TransformAffine { scale, offset } => ops::affine(raw, lo, hi, *scale, *offset)?,
         Op::AlignResample { grid_ns } => ops::resample(raw, lo, hi, window, *grid_ns)?,
-        imputing => step(raw, lo, hi, window, imputing, &known)?,
+        imputing => step(raw, lo, hi, window, imputing, &known, context)?,
     };
     joined(raw, lo, hi, op.method(), patch, Vec::new())
 }
@@ -305,6 +357,7 @@ fn step(
     window: Window,
     op: &Op,
     known: &fill::Usable,
+    context: &Context,
 ) -> Result<Patch> {
     match op {
         Op::ImputeLinear { max_gap_ns } => fill::linear(raw, lo, hi, window, *max_gap_ns, known),
@@ -317,6 +370,11 @@ fn step(
         Op::ImputeKalman { period_ns, periods, max_gap_ns } => {
             let params = kalman::Params { period_ns: *period_ns, periods: *periods, max_gap_ns: *max_gap_ns };
             kalman::kalman(raw, lo, hi, window, params, known)
+        }
+        Op::ImputeClearSky { days } => clear_sky::clear_sky(raw, lo, hi, window, *days, known),
+        Op::ImputePowerCurve { bin_width, min_bin } => {
+            let params = power_curve::Params { bin_width: *bin_width, min_bin: *min_bin };
+            power_curve::power_curve(raw, lo, hi, window, params, known, context.wind_speed)
         }
         Op::ImputeZero {} => fill::zero(raw, lo, hi, window),
         Op::ImputePreviousYear { years } => fill::previous_year(raw, lo, hi, window, *years, known),
@@ -344,7 +402,7 @@ fn joined(
 /// The steps in order: each fills the holes and missing timestamps the earlier ones left.
 /// What a step may build on is the usable samples of the frame as it came in, never what an
 /// earlier step wrote ("never estimate from estimates").
-fn precedence(raw: &SeriesFrame, window: Window, steps: &[Op]) -> Result<Repaired> {
+fn precedence(raw: &SeriesFrame, window: Window, steps: &[Op], context: &Context) -> Result<Repaired> {
     if steps.is_empty() {
         return Err(invalid("impute.precedence: at least one step is required"));
     }
@@ -361,7 +419,7 @@ fn precedence(raw: &SeriesFrame, window: Window, steps: &[Op]) -> Result<Repaire
     for op in steps {
         let lo = current.ts.partition_point(|&t| t < window.start);
         let hi = current.ts.partition_point(|&t| t < window.end);
-        let patch = step(&current, lo, hi, window, op, &known)?;
+        let patch = step(&current, lo, hi, window, op, &known, context)?;
         let next = joined(&current, lo, hi, op.method(), patch, Vec::new())?;
         // `MAX_ADDED` bounds the samples one operation adds, not one step of a precedence.
         added = added.saturating_add(next.lineage.count(Action::Added));

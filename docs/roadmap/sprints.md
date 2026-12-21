@@ -297,7 +297,7 @@ Goal: a pilot site can install and trust it.
 |---|---|---|---|
 | S15-1 | PV: clear-sky and daily insolation limits, capacity data shifts, soiling and pyranometer drift vs reference, PR sensitivity to gaps | M | PVDAQ-based tests — ✅ spec 064: clear-sky/insolation (`energy.pv.clearsky`) and capacity shifts (`energy.pv.capacity_shift`); ✅ spec 067: soiling and drift vs a reference (`energy.pv.reference_ratio`); PR gaps open |
 | S15-2 | Wind: IEC 61400-12-1 filtering presets, icing signature, implausible min/max/std, event-log correlation | M | Kelmarsh/Penmanshiel tests — ✅ spec 065: wind-speed limits (`energy.wind.speed_limits`) and the icing signature (`energy.wind.icing`, turbine `temperature` role); IEC filter presets, event-log correlation and min/max/std open |
-| S15-3 | Physics-aware imputation for PV (clear-sky scaled) and wind (power-curve) | S | imputed day within 10 % of the withheld PVDAQ actual |
+| S15-3 | Physics-aware imputation for PV (clear-sky scaled) and wind (power-curve) | S | imputed day within 10 % of the withheld PVDAQ actual — ✅ spec 066: `impute.clear_sky` and `impute.power_curve`, within 10 % on synthetic series; the run on PVDAQ and Kelmarsh data is open |
 
 ## Sprint 16 — oil and gas pack 1 (research 05)
 

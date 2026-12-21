@@ -1,4 +1,4 @@
-// Corrections on the series page (spec 037): the API's types and calls, the eleven repair
+// Corrections on the series page (spec 037): the API's types and calls, the thirteen repair
 // operations the form offers in plain words with their fields, the estimation presets of
 // spec 057 with their substitution codes (spec 063), and the form's model. Pure functions,
 // so the page and its tests share them.
@@ -16,6 +16,8 @@ export const METHODS = [
   "impute.like_day",
   "impute.seasonal",
   "impute.kalman",
+  "impute.clear_sky",
+  "impute.power_curve",
   "impute.zero",
   "impute.previous_year",
   "align.resample",
@@ -199,7 +201,21 @@ export function durationText(ns: number | string): string {
 // ---- the operations ----
 
 /** The form's fields besides the window and the reason. */
-export type OperationField = "min" | "max" | "keep" | "maxGap" | "days" | "sameWeekday" | "period" | "periods" | "years" | "grid" | "scale" | "offset";
+export type OperationField =
+  | "min"
+  | "max"
+  | "keep"
+  | "maxGap"
+  | "days"
+  | "sameWeekday"
+  | "period"
+  | "periods"
+  | "binWidth"
+  | "minBin"
+  | "years"
+  | "grid"
+  | "scale"
+  | "offset";
 
 export type Operation = {
   method: Method;
@@ -249,6 +265,18 @@ export const OPERATIONS: readonly Operation[] = [
     fields: ["period", "periods", "maxGap"],
   },
   {
+    method: "impute.clear_sky",
+    label: "Fill gaps with the clear-sky curve (PV)",
+    help: "Missing samples of a PV plant's power, or of an irradiance, follow the sun at the site: zero at night, by day the clear-sky curve at the level of the same time on the days before and after and of the rest of the day. The series needs a location.",
+    fields: ["days"],
+  },
+  {
+    method: "impute.power_curve",
+    label: "Fill gaps from the wind speed (turbine)",
+    help: "Missing samples of a turbine's power are estimated from the wind speed at it, on the turbine's own power curve. The series must be the power of a turbine group that has a wind speed.",
+    fields: ["binWidth", "minBin"],
+  },
+  {
     method: "impute.zero",
     label: "Fill gaps with zero",
     help: "Missing samples and holes are set to zero.",
@@ -286,6 +314,12 @@ export const LIKE_DAY_MAX_DAYS = 60;
 /** `periods` of `impute.seasonal` and `impute.kalman` (spec 061). */
 export const DEFAULT_PERIODS = 4;
 export const MAX_PERIODS = 60;
+/** `bin_width` (m/s) and `min_bin` of `impute.power_curve` (spec 066). */
+export const POWER_CURVE_BIN_WIDTH = 0.5;
+export const POWER_CURVE_MIN_BIN = 5;
+/** The parameter in which the API says which wind-speed series a power curve was made
+ * from (spec 066). The server sets it; it is never sent. */
+export const WIND_SPEED_KEY = "wind_speed_series_id";
 /** `years` of `impute.previous_year` (spec 057). */
 export const PREVIOUS_YEAR_DEFAULT = 1;
 export const PREVIOUS_YEAR_MAX = 4;
@@ -317,6 +351,9 @@ export type CorrectionForm = {
    * rhythm for `impute.kalman`. */
   period: string;
   periods: string;
+  /** The width of a wind-speed bin in m/s and the pairs a bin needs (`impute.power_curve`). */
+  binWidth: string;
+  minBin: string;
   years: string;
   grid: string;
   scale: string;
@@ -340,6 +377,8 @@ export function emptyForm(): CorrectionForm {
     sameWeekday: false,
     period: "",
     periods: String(DEFAULT_PERIODS),
+    binWidth: String(POWER_CURVE_BIN_WIDTH),
+    minBin: String(POWER_CURVE_MIN_BIN),
     years: String(PREVIOUS_YEAR_DEFAULT),
     grid: "",
     scale: "1",
@@ -421,9 +460,17 @@ export function operationErrors(form: CorrectionForm): FormErrors {
     case "impute.linear":
       if (form.maxGap.trim() && parseDurationNs(form.maxGap) === null) out.maxGap = DURATION_HINT;
       break;
-    case "impute.like_day": {
+    case "impute.like_day":
+    case "impute.clear_sky": {
       const days = number(form.days);
       if (days === null || !Number.isInteger(days) || days < 1 || days > LIKE_DAY_MAX_DAYS) out.days = `Enter a whole number from 1 to ${LIKE_DAY_MAX_DAYS}.`;
+      break;
+    }
+    case "impute.power_curve": {
+      const width = number(form.binWidth);
+      const pairs = number(form.minBin);
+      if (width === null || width <= 0) out.binWidth = "Enter a number above 0.";
+      if (pairs === null || !Number.isInteger(pairs) || pairs < 1) out.minBin = "Enter a whole number, 1 or more.";
       break;
     }
     case "impute.seasonal":
@@ -488,6 +535,10 @@ export function paramsOf(form: CorrectionForm): Params {
       const gap = parseDurationNs(form.maxGap);
       return gap === null ? periodParams(form) : { ...periodParams(form), max_gap_ns: gap };
     }
+    case "impute.clear_sky":
+      return { days: Number(form.days) };
+    case "impute.power_curve":
+      return { bin_width: Number(form.binWidth), min_bin: Number(form.minBin) };
     case "impute.zero":
       return {};
     case "impute.previous_year":
@@ -542,6 +593,8 @@ export function formOfCorrection(
     sameWeekday: p.same_weekday === true,
     period: duration(p.period_ns),
     periods: text(p.periods, base.periods),
+    binWidth: text(p.bin_width, base.binWidth),
+    minBin: text(p.min_bin, base.minBin),
     years: text(p.years, base.years),
     grid: duration(p.grid_ns),
     scale: text(p.scale, base.scale),
@@ -551,12 +604,15 @@ export function formOfCorrection(
 }
 
 /** The preview's body of a stored correction, or null for a method this page does not know.
- * A correction proposed with a preset previews with that preset (spec 063). */
+ * A correction proposed with a preset previews with that preset (spec 063). The wind-speed
+ * series the server recorded is left out: the API looks it up again and takes none. */
 export function bodyOfCorrection(
   c: Pick<Correction, "method" | "params" | "window"> & { substitution?: Substitution | null },
 ): OperationBody | null {
   if (c.substitution?.preset) return { preset: c.substitution.preset, from: c.window.from, to: c.window.to };
-  return isMethod(c.method) ? { method: c.method, params: c.params, from: c.window.from, to: c.window.to } : null;
+  if (!isMethod(c.method)) return null;
+  const params = Object.fromEntries(Object.entries(c.params).filter(([key]) => key !== WIND_SPEED_KEY));
+  return { method: c.method, params, from: c.window.from, to: c.window.to };
 }
 
 // ---- words ----
@@ -600,6 +656,17 @@ export function operationWords(method: string, params: Params): string {
       if (has("period_ns")) notes.push(`period ${durationText(String(params.period_ns)) || `${String(params.period_ns)} ns`}, ${around}`);
       else if (method === "impute.seasonal") notes.push(`period 1d, ${around}`);
       if (has("max_gap_ns")) notes.push(`gaps up to ${durationText(String(params.max_gap_ns)) || `${String(params.max_gap_ns)} ns`}`);
+      break;
+    }
+    case "impute.clear_sky": {
+      const days = typeof params.days === "number" ? params.days : LIKE_DAY_DEFAULT_DAYS;
+      notes.push(`${plural(days, "day")} before and after`);
+      break;
+    }
+    case "impute.power_curve": {
+      const width = typeof params.bin_width === "number" ? params.bin_width : POWER_CURVE_BIN_WIDTH;
+      const pairs = typeof params.min_bin === "number" ? params.min_bin : POWER_CURVE_MIN_BIN;
+      notes.push(`bins of ${num(width)} m/s with ${plural(pairs, "pair")} or more`);
       break;
     }
     case "impute.previous_year": {
@@ -649,6 +716,7 @@ const DECISION_TEXT: Record<string, string> = {
   stale: STALE_TEXT,
   not_computed: "This correction is no longer waiting for a decision.",
   already_decided: "This correction was already decided.",
+  wind_speed_changed: "The turbine group no longer has the wind-speed series this correction was computed from. Reject it and propose it again.",
 };
 
 export function isStale(error: unknown): boolean {
@@ -676,6 +744,8 @@ const FIELD_HINTS: readonly [RegExp, FormField][] = [
   [/\bsame_weekday\b/, "sameWeekday"],
   [/\bperiod_ns\b/, "period"],
   [/\bperiods\b/, "periods"],
+  [/\bbin_width\b/, "binWidth"],
+  [/\bmin_bin\b/, "minBin"],
   [/\byears\b/, "years"],
   [/\bdays\b/, "days"],
   [/\bkeep\b|unknown variant .*`first`/, "keep"],

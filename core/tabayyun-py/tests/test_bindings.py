@@ -876,6 +876,90 @@ def test_repair_seasonal_and_kalman_from_json():
     assert (short["added"], short["unrepaired"]) == (0, 3)
 
 
+def test_repair_clear_sky_and_power_curve_from_json():
+    """Spec 066: both operations run from JSON; the power curve takes a wind-speed table."""
+    hour = 3600 * 10**9
+    day = 24 * hour
+    start = 19_875 * day  # 2024-06-01
+    # Seven days every hour at 48° N, 11° E: a bell around 11:00 UTC, nothing at night; the
+    # third day is at 40 % of the others. Hours 10 to 12 of that day are missing.
+    gap = [2 * 24 + h for h in (10, 11, 12)]
+    hours = [h for h in range(7 * 24) if h not in gap]
+
+    def bell(h: int) -> float:
+        level = 0.4 if h // 24 == 2 else 1.0
+        return level * max(0.0, 100.0 - 3.0 * (h % 24 - 11) ** 2)
+
+    table = pa.table(
+        {
+            "ts": pa.array([start + h * hour for h in hours], pa.timestamp("ns", tz="UTC")),
+            "value": [bell(h) for h in hours],
+        }
+    )
+    meta = {"id": "pv", "expected_interval_ns": hour, "latitude": 48.0, "longitude": 11.0, "ac_capacity": 120.0}
+    window = (start + 2 * day, start + 3 * day)
+    for op in ({"method": "impute.clear_sky"}, {"method": "impute.clear_sky", "days": 2}):
+        out = tc.repair(table, meta, *window, op)
+        assert (out["method"], out["added"], out["changed"], out["unrepaired"]) == ("impute.clear_sky", 3, 0, 0)
+        at = out["window"].column("ts").cast(pa.int64()).to_pylist()
+        filled = [out["window"].column("value")[at.index(start + h * hour)].as_py() for h in gap]
+        # The shape of the other days at the level of this one, not at theirs.
+        assert filled == pytest.approx([bell(h) for h in gap], rel=0.05), op
+    # A series without a location is refused, here and when the operation is validated.
+    nowhere = {"id": "pv", "expected_interval_ns": hour}
+    with pytest.raises(ValueError, match="needs the series' location"):
+        tc.repair(table, nowhere, *window, {"method": "impute.clear_sky"})
+    with pytest.raises(ValueError, match="needs the series' location"):
+        tc.validate_repair(nowhere, {"method": "impute.clear_sky"})
+    tc.validate_repair(meta, {"method": "impute.clear_sky", "days": 60})
+    with pytest.raises(ValueError, match="days must be 1 to 60"):
+        tc.validate_repair(meta, {"method": "impute.clear_sky", "days": 61})
+
+    # A turbine every minute for two hours: the wind speed steps through 4 to 13 m/s and the
+    # power is 10 times it. Minutes 60 to 64 of the power are missing.
+    minute = 60 * 10**9
+    minutes = list(range(120))
+    speeds = [4.0 + m % 10 for m in minutes]
+    kept = [m for m in minutes if not 60 <= m < 65]
+    power = pa.table(
+        {
+            "ts": pa.array([m * minute for m in kept], pa.timestamp("ns", tz="UTC")),
+            "value": [10.0 * speeds[m] for m in kept],
+        }
+    )
+    wind = pa.table({"ts": pa.array([m * minute for m in minutes], pa.timestamp("ns", tz="UTC")), "value": speeds})
+    turbine = {"id": "p", "expected_interval_ns": minute}
+    op = {"method": "impute.power_curve", "bin_width": 0.5, "min_bin": 5}
+    out = tc.repair(power, turbine, 0, 120 * minute, op, wind_speed=wind, wind_speed_meta={"id": "w", "unit": "m/s"})
+    assert (out["method"], out["added"], out["unrepaired"]) == ("impute.power_curve", 5, 0)
+    assert out["window"].column("value").to_pylist() == [10.0 * s for s in speeds]
+    assert out["ranges"] == [
+        {"start_ns": 60 * minute, "end_ns": 64 * minute + 1, "changed": 0, "added": 5, "removed": 0}
+    ]
+    # The wind speed's rows in any order, and without metadata, give the same answer.
+    again = tc.repair(power, turbine, 0, 120 * minute, {"method": "impute.power_curve"}, wind_speed=wind.take(minutes[::-1]))
+    assert again["window"].equals(out["window"])
+    # Where the wind speed is missing the power stays missing, and is counted.
+    part = tc.repair(power, turbine, 0, 120 * minute, op, wind_speed=wind.take([m for m in minutes if m != 62]))
+    assert (part["added"], part["unrepaired"]) == (4, 1)
+    # As a step of a precedence the curve gets the table too.
+    steps = {"method": "impute.precedence", "steps": [op, {"method": "impute.linear"}]}
+    both = tc.repair(power, turbine, 0, 120 * minute, steps, wind_speed=wind.take([m for m in minutes if m != 62]))
+    assert both["steps"] == [{"method": "impute.power_curve", "filled": 4}, {"method": "impute.linear", "filled": 1}]
+    # Without the table the operation is refused; whether it could run is not what
+    # validate_repair asks, which takes the operation and its parameters.
+    with pytest.raises(ValueError, match="needs the wind speed of the turbine"):
+        tc.repair(power, turbine, 0, 120 * minute, op)
+    with pytest.raises(ValueError, match="needs the wind speed of the turbine"):
+        tc.repair(power, turbine, 0, 120 * minute, steps)
+    tc.validate_repair(turbine, op)
+    tc.validate_repair(turbine, {"method": "impute.power_curve"})
+    tc.validate_repair(turbine, steps)
+    for bad, message in [({"bin_width": 0}, "bin_width"), ({"min_bin": 0}, "min_bin"), ({"series": "w"}, "unknown field")]:
+        with pytest.raises(ValueError, match=message):
+            tc.validate_repair(turbine, {"method": "impute.power_curve", **bad})
+
+
 def test_repair_refuses_a_bad_operation():
     minute = 60 * 10**9
     table = pa.table({"ts": pa.array([0, minute], pa.timestamp("ns", tz="UTC")), "value": [1.0, 2.0]})

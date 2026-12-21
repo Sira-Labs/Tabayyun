@@ -16,6 +16,17 @@ All notable changes to this project are documented here. The format follows
   at or below 3 % under the cycle's clean level; `pyranometer_drift` reports a Theil–Sen
   change of at least 2 % over at least 28 judged days that never recovered. A `ratio`
   metric is written per judged day; the catalogue has 37 ids (28 series, 9 group).
+- **Physics-aware imputation (spec 066):** two more repair operations. `impute.clear_sky`
+  fills a gap in a PV plant's power or in an irradiance series with the site's clear-sky
+  curve, scaled by what the neighbouring days gave at the same solar time and by the level
+  of the rest of the day (the series needs a location). `impute.power_curve` fills a gap in
+  a turbine's power from the wind speed at it through the turbine's own power curve; the
+  wind speed is the `wind_speed` member of the series' `turbine` group, and the correction
+  records which series it was. On synthetic data a three-hour gap on an overcast day comes
+  back within 1 % of the day's energy (like-day: 29 to 36 %), a whole day among days of
+  like weather within 4 %, a turbine's withheld day within 2 %; not yet run on PVDAQ or
+  Kelmarsh data. Both are corrections in the API and the web form, steps of
+  `impute.precedence` and steps of a repair flow.
 - **Clear-sky and daily insolation limits, capacity data shifts (spec 064):** two PV checks.
   `energy.pv.clearsky` (check 31) compares global horizontal irradiance with the Haurwitz
   clear-sky model, averaged over the sample's interval (so 15-minute or hourly interval means

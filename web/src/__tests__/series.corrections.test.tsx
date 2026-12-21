@@ -191,7 +191,7 @@ describe("series.corrections", () => {
     const { user, section } = await page(fake);
     const form = await openForm(user, section);
     const repair = within(form).getByLabelText("Repair");
-    expect(within(repair).getAllByRole("option")).toHaveLength(11);
+    expect(within(repair).getAllByRole("option")).toHaveLength(13);
     await user.selectOptions(repair, "Clamp to limits");
     expect(within(form).getByLabelText("Minimum (kW)")).toBeTruthy();
     expect(within(form).getByLabelText("Maximum (kW)")).toBeTruthy();
@@ -284,6 +284,89 @@ describe("series.corrections", () => {
     await waitFor(() => expect(within(section).queryByRole("form")).toBeNull());
     expect(fake.proposals[2]).toMatchObject({ method: "impute.kalman", params: { period_ns: String(24 * H), periods: 4, max_gap_ns: String(6 * H) } });
     expect(within(section).getByText("Fill gaps with a smoothed level (period 1d, 4 periods before and after, gaps up to 6h)")).toBeTruthy();
+  });
+
+  it("proposes a clear-sky fill and a power-curve fill, and shows a stored one of each (spec 066)", async () => {
+    const WIND = "5e7a1c2b-0000-4000-8000-0000000000aa";
+    const stored = [
+      correction({ id: "c0000000-0000-4000-8000-000000000002", version: 2, method: "impute.clear_sky", params: { days: 7 } }),
+      correction({ method: "impute.power_curve", params: { bin_width: 1, min_bin: 20, wind_speed_series_id: WIND } }),
+    ];
+    const fake = backend({ corrections: stored });
+    const { user, section } = await page(fake);
+    // The stored ones are listed in words.
+    expect(await within(section).findByText("Fill gaps with the clear-sky curve (PV) (7 days before and after)")).toBeTruthy();
+    expect(within(section).getByText("Fill gaps from the wind speed (turbine) (bins of 1 m/s with 20 pairs or more)")).toBeTruthy();
+    // Opened, the power curve names where its wind speed came from, and its preview is
+    // asked without that series: the API finds it again.
+    await user.click(within(section).getByRole("button", { name: /Version 1/ }));
+    const link = await within(section).findByRole("link", { name: "the turbine's wind-speed series" });
+    expect(link.getAttribute("href")).toBe(`/series/${WIND}`);
+    await waitFor(() => expect(fake.previews.length).toBe(1));
+    expect(fake.previews[0]).toMatchObject({ method: "impute.power_curve", params: { bin_width: 1, min_bin: 20 } });
+    expect(fake.previews[0]!.params).not.toHaveProperty("wind_speed_series_id");
+    await user.click(within(section).getByRole("button", { name: /Version 2/ }));
+    await waitFor(() => expect(fake.previews.length).toBe(2));
+    expect(fake.previews[1]).toMatchObject({ method: "impute.clear_sky", params: { days: 7 } });
+    // The clear-sky fill has no such line.
+    expect(within(section).queryByRole("link", { name: "the turbine's wind-speed series" })).toBeNull();
+
+    let form = await openForm(user, section);
+    await user.selectOptions(within(form).getByLabelText("Repair"), "Fill gaps with the clear-sky curve (PV)");
+    expect(within(form).getByText(/The series needs a location/)).toBeTruthy();
+    const days = within(form).getByLabelText("Days before and after");
+    expect((days as HTMLInputElement).value).toBe("4");
+    expect(within(form).queryByLabelText("Same weekday only")).toBeNull();
+    setWindow(form, T0, T0 + 4 * H);
+    await user.type(within(form).getByLabelText("Reason"), "inverter offline");
+    await user.clear(days);
+    await user.type(days, "61");
+    fireEvent.blur(days);
+    expect(within(form).getByRole("alert").textContent).toBe("Enter a whole number from 1 to 60.");
+    expect(within(form).getByRole("button", { name: "Propose" })).toHaveProperty("disabled", true);
+    await user.clear(days);
+    await user.type(days, "2");
+    // A series without a location is refused by the API: the message shows at the repair.
+    fake.onPropose = () => json({ detail: "impute.clear_sky needs the series' location (latitude and longitude)" }, 422);
+    await user.click(within(form).getByRole("button", { name: "Propose" }));
+    expect((await within(form).findByRole("alert")).textContent).toBe("impute.clear_sky needs the series' location (latitude and longitude)");
+    fake.onPropose = undefined;
+    await user.type(within(form).getByLabelText("Reason"), "!");
+    await user.click(within(form).getByRole("button", { name: "Propose" }));
+    await waitFor(() => expect(within(section).queryByRole("form")).toBeNull());
+    expect(fake.proposals.at(-1)).toMatchObject({ method: "impute.clear_sky", params: { days: 2 }, from: String(T0), to: String(T0 + 4 * H) });
+    expect(within(section).getByText("Fill gaps with the clear-sky curve (PV) (2 days before and after)")).toBeTruthy();
+
+    form = await openForm(user, section);
+    await user.selectOptions(within(form).getByLabelText("Repair"), "Fill gaps from the wind speed (turbine)");
+    expect(within(form).getByText(/must be the power of a turbine group/)).toBeTruthy();
+    const width = within(form).getByLabelText("Wind-speed bin (m/s)");
+    const pairs = within(form).getByLabelText("Pairs a bin needs");
+    expect([(width as HTMLInputElement).value, (pairs as HTMLInputElement).value]).toEqual(["0.5", "5"]);
+    setWindow(form, T0, T0 + 4 * H);
+    await user.type(within(form).getByLabelText("Reason"), "scada gap");
+    await user.clear(width);
+    await user.type(width, "0");
+    fireEvent.blur(width);
+    expect(within(form).getByRole("alert").textContent).toBe("Enter a number above 0.");
+    expect(within(form).getByRole("button", { name: "Preview" })).toHaveProperty("disabled", true);
+    await user.clear(width);
+    await user.type(width, "1");
+    await user.clear(pairs);
+    await user.type(pairs, "20");
+    // A series outside a turbine group: the API's refusal of the preview shows at the repair.
+    fake.onPreview = () => json({ detail: "the series is not the power member of a turbine group with a wind speed" }, 422);
+    await user.click(within(form).getByRole("button", { name: "Preview" }));
+    expect((await within(form).findByRole("alert")).textContent).toBe("the series is not the power member of a turbine group with a wind speed");
+    fake.onPreview = undefined;
+    await user.type(within(form).getByLabelText("Reason"), "!");
+    await user.click(within(form).getByRole("button", { name: "Preview" }));
+    await within(form).findByTestId("correction-preview");
+    expect(fake.previews.at(-1)).toMatchObject({ method: "impute.power_curve", params: { bin_width: 1, min_bin: 20 } });
+    await user.click(within(form).getByRole("button", { name: "Propose" }));
+    await waitFor(() => expect(within(section).queryByRole("form")).toBeNull());
+    expect(fake.proposals.at(-1)).toMatchObject({ method: "impute.power_curve", params: { bin_width: 1, min_bin: 20 } });
+    expect(fake.proposals.at(-1)!.params).not.toHaveProperty("wind_speed_series_id");
   });
 
   it("keeps a form that was changed while its proposal was on the way", async () => {

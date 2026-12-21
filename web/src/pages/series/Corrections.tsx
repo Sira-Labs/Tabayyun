@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { buttonClass } from "../../components/Brand";
 import {
   STALE_TEXT,
   STATUS_WORDS,
+  WIND_SPEED_KEY,
   bodyOfCorrection,
   correctionKeys,
   correctionPolling,
@@ -295,6 +297,8 @@ function CorrectionDetail({ correction: c, canWrite, label, unit, width, presets
   });
   const stale = isStale(decide.error);
   const ranges = detail.data?.ranges;
+  // The wind-speed series a power curve was made from, as the server recorded it (spec 066).
+  const windSpeed = c.params[WIND_SPEED_KEY];
   const noteId = `correction-note-${c.id}`;
 
   return (
@@ -306,6 +310,17 @@ function CorrectionDetail({ correction: c, canWrite, label, unit, width, presets
           <>
             <dt className={mutedClass}>Substitution</dt>
             <dd>{substitutionWords(c.substitution, presetNameOf(c.substitution.preset, presets))}</dd>
+          </>
+        )}
+        {typeof windSpeed === "string" && (
+          <>
+            <dt className={mutedClass}>Wind speed</dt>
+            <dd>
+              from{" "}
+              <Link to="/series/$seriesId" params={{ seriesId: windSpeed }} className="text-sky-800 underline underline-offset-2 dark:text-sky-300">
+                the turbine's wind-speed series
+              </Link>
+            </dd>
           </>
         )}
         <dt className={mutedClass}>Proposed</dt>
