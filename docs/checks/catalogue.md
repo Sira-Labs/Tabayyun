@@ -1,4 +1,4 @@
-# Check catalogue — the first 34
+# Check catalogue — the first 36
 
 The R1 catalogue. Selection criteria: frequency in real energy/historian data × downstream
 damage × implementability in Rust without ML infrastructure. 24 generic checks that run on
@@ -19,8 +19,8 @@ key set of one kind of finding stable.
 Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned. Checks 26 and 27
 have two rows and two ids each, one for a series and one for a group
 ([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md),
-[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 36 ids are
-built for numbers 1 to 34 (28 for a series, 8 for a group). Check 30 is built without its
+[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 38 ids are
+built for numbers 1 to 36 (28 for a series, 10 for a group). Check 30 is built without its
 statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md)).
 
 | # | id | Title | Dim | Needs | Sev | Status |
@@ -61,6 +61,8 @@ statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-
 | 32 | `energy.pv.capacity_shift` | Lasting step in the daily peak vs capacity | consistency | unit of power, ac_capacity; latitude and longitude (else UTC days) | medium | ✅ |
 | 33 | `energy.wind.speed_limits` | Wind speed the anemometer cannot have shown | validity | unit m/s | high | ✅ |
 | 34 | `energy.wind.icing` | Icing signature: no power or a derated curve in the cold | plausibility | series group (turbine) with a temperature series in °C; power in a unit of power, wind speed in m/s | medium | ✅ |
+| 35 | `energy.pv.reference_ratio` | Plant irradiance sensor vs reference: soiling and drift | consistency | series group (reference): a `plant` and a `reference` series in W/m²; latitude and longitude (else UTC days) | medium | ✅ |
+| 36 | `energy.pv.performance_ratio` | Daily performance ratio vs the reference, with its gap bias | consistency | series group (reference): `plant`, `reference` in W/m² and a `power` series with `ac_capacity`; latitude and longitude (else UTC days) | medium | ✅ |
 
 ## Baseline profile
 
@@ -765,9 +767,9 @@ irradiance a W/m² series measures.
   pvanalytics defaults. A sample is compared with the model averaged over the expected
   interval that holds it; a series whose timestamps sit in the middle of their interval (a
   centred average) is compared with the brighter of the two neighbouring interval means and
-  is therefore judged a little leniently near sunrise and sunset. Soiling, pyranometer drift
-  vs a reference series and the sensitivity of a performance ratio to gaps are follow-ups
-  (spec 064, out of scope).
+  is therefore judged a little leniently near sunrise and sunset. Soiling and pyranometer
+  drift against a reference series are check 35 (spec 067); the sensitivity of a performance
+  ratio to gaps is a follow-up (spec 064, out of scope).
 - **Sources:** pvanalytics `clearsky_limits(csi_max=1.1)`, `daily_insolation_limits(0.4, 1.25)`;
   Haurwitz (1945); research 02 §2.
 
@@ -877,6 +879,71 @@ irradiance a W/m² series measures.
 - **Sources:** Pandit 2024 icing review (deviation from the power curve); research 02 §5
   (wind).
 
+### 35. `energy.pv.reference_ratio` — Plant irradiance sensor vs reference: soiling and drift
+- **Dim:** consistency. **Sev:** medium. **Needs:** series group (`reference`): one `plant`
+  series (the plant's own irradiance sensor) and one `reference` series (a reference
+  measurement of the same quantity), both in W/m²; a location (else UTC days). Both in the
+  same `irradiance_component` when both say one (a GHI sensor against a POA reference is
+  skipped: "plant measures ghi, reference poa").
+- **Algorithm:** the two members are aligned on the common grid (the coarsest expected
+  interval). A bin is a pair when both sides are finite, the reference is at least
+  `min_irradiance` and above 0 and the plant value is above 0. Per solar day the daily ratio is the sum
+  of the plant values over the sum of the reference values of the day's pairs; a day with at
+  least `min_pairs` pairs is judged. A judged day at least `recovery_gain` above the previous
+  judged day opens a new cycle (a cleaning); the clean level of a cycle is its largest daily
+  ratio so far. (a) `soiling`: a judged day at or below `clean_level × (1 − soiling_loss)`;
+  a run of at least `min_days` flagged judged days in order is one finding with the worst day.
+  (b) `pyranometer_drift`: over all judged days of the window, with at least
+  `drift_min_days` of them and when no day opened a new cycle and no `soiling` episode was
+  reported, the Theil–Sen slope of the daily ratio over time gives the change over the
+  window; at least `drift_change` is one finding.
+- **Params:** `min_irradiance` 100, `min_pairs` 6, `soiling_loss` 0.03, `recovery_gain` 0.01,
+  `min_days` 7, `drift_change` 0.02, `drift_min_days` 28, `severity` medium.
+- **Evidence:** the group's base keys, `rule` (`soiling`, `pyranometer_drift`), `days`, `from`,
+  `to`, `limit_pct`; for `soiling`: `clean_ratio`, `worst_ratio`, `worst_day`, `loss_pct`;
+  for `pyranometer_drift`: `slope_per_day`, `change_pct`, `first_ratio`, `last_ratio`.
+- **Metrics:** per judged solar day on the plant series `ratio` (the daily ratio).
+- **Not built:** a repair (triage decides: clean the sensor, recalibrate or accept). The
+  performance ratio against the reference is check 36 (spec 068).
+- **Limits:** a loss of `soiling_loss` or more that lasts `min_days` is soiling, a slower
+  monotone change that never recovers is drift, a change that recovers is soiling; a step
+  below `soiling_loss` that is not a trend is neither; without rain data a cleaning is only
+  seen as the rise of the ratio.
+- **Sources:** pvanalytics soiling defaults (a 3 % loss over a week); research 02 §2
+  (pyranometer soiling/drift against a reference).
+
+---
+
+### 36. `energy.pv.performance_ratio` — Daily performance ratio vs the reference, with its gap bias
+- **Dim:** consistency. **Sev:** medium. **Needs:** series group (`reference`): one `plant`
+  series, one `reference` series in W/m² and an optional `power` series in a unit of power
+  with `ac_capacity` in its metadata; a location (else UTC days). A group without a `power`
+  series is skipped ("no power series in the group").
+- **Algorithm:** the reference and the power member are aligned on the common grid (the
+  coarsest expected interval). A bin is usable when the reference is finite, at least
+  `min_irradiance` and above 0; a bin is a pair when the power is finite too. Per solar day:
+  `H_a` the sum of the reference over all usable bins, `H_p` over the pairs, `E` the sum of
+  the paired power, `n` the pairs. `PR_d = 1000 × E / (ac_capacity × H_p)`; the gap bias is
+  `gap_d = 1 − H_p / H_a`, the share of the day's reference insolation left unpaired. A day
+  is judged with `n ≥ min_pairs` and `gap_d ≤ max_gap`. `low_pr`: a judged day at or below
+  `pr_min` is flagged; a run of at least `min_days` flagged judged days is one finding with
+  the worst day.
+- **Params:** `min_irradiance` 100, `min_pairs` 6, `max_gap` 0.1, `pr_min` 0.7,
+  `min_days` 7, `severity` medium.
+- **Evidence:** the group's base keys, `rule` (`low_pr`), `days`, `mean_pr`, `worst_pr`,
+  `worst_day`, `limit`, `gap_pct` (mean gap of the episode, percent), `from`, `to`.
+- **Metrics:** per judged solar day on the power series `pr` (the daily performance ratio)
+  and `gap_pct` (the unpaired share of the day's reference insolation, percent).
+- **Not built:** a PR trend or degradation rule; a repair (triage decides).
+- **Limits:** the PR is computed over the pairs, so a gap leaves it unchanged only when the
+  missing power would have been at the pairs' ratio, and evenly spread gaps alone do not
+  make the paired power representative; `gap_pct` measures the missing reference
+  insolation, not a bound on the PR difference, and a day with a larger gap than `max_gap`
+  is not judged; a plant whose `ac_capacity` is not its real AC capacity gets a PR off by
+  that ratio.
+- **Sources:** IEC 61724-1 performance ratio; research 02 §2 (performance ratio against the
+  reference).
+
 ---
 
 ## Suggested repair per check
@@ -898,6 +965,7 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 | 20 changepoint, 32 pv.capacity_shift | no repair; triage decides "accept and re-baseline" or "mask segment" |
 | 24 balance_residual, 25 register_reconciliation | `reconcile.balance` (data reconciliation distributing the residual by measurement uncertainty), `replace.with_register_apportionment` |
 | 29 pv.clipping, 30 wind.power_curve_outlier | `mask.window` tagged as curtailment/clipping (excluded from performance KPIs, not treated as missing) |
+| 35 pv.reference_ratio, 36 pv.performance_ratio | no repair; triage decides (clean the sensor, recalibrate or accept) |
 
 Implemented in `core::repair` so far: `mask`, `clamp`, `dedupe`, `impute.linear`,
 `impute.like_day` (spec 034), `impute.seasonal` and `impute.kalman` (spec 061),

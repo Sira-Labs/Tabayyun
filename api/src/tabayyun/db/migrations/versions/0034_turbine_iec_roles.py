@@ -3,15 +3,15 @@
 `series_group_members.role` takes `air_pressure`, `wind_direction` and `status`: the optional
 members of a `turbine` group the IEC 61400-12-1 filter of check 30 reads (at most one each,
 checked by the service and the core). Only the role check constraint is replaced; the kinds
-are those of 0027.
+are those of 0027, and the roles `plant` and `reference` of 0033 stay in the check.
 
 The downgrade refuses while a member with one of the new roles exists: the old constraint
 cannot hold it, and deleting a user's group is not a migration's call. A downgrade that goes
 on below 0003 drops both tables with every group in them, so there is nothing to hold and
 nothing to refuse: it leaves the check as it is for 0003 to drop.
 
-Revision ID: 0033
-Revises: 0032
+Revision ID: 0034
+Revises: 0033
 Create Date: 2026-12-21 06:00:00+00:00
 """
 
@@ -22,8 +22,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import context, op
 
-revision: str = "0033"
-down_revision: str | None = "0032"
+revision: str = "0034"
+down_revision: str | None = "0033"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -41,6 +41,8 @@ OLD_ROLES = (
     "power",
     "wind_speed",
     "temperature",
+    "plant",
+    "reference",
 )
 NEW_ROLES = ("air_pressure", "wind_direction", "status")
 
@@ -69,7 +71,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Back to the role check of 0032, unless a member has one of the new roles.
+    """Back to the role check of 0033, unless a member has one of the new roles.
 
     Raises:
         RuntimeError: a member with role `air_pressure`, `wind_direction` or `status` exists.
@@ -82,7 +84,7 @@ def downgrade() -> None:
         if _tables_go():
             return
         raise RuntimeError(
-            f"cannot downgrade below 0033: {members} member(s) with role `air_pressure`, "
+            f"cannot downgrade below 0034: {members} member(s) with role `air_pressure`, "
             "`wind_direction` or `status` exist. Remove those series from the turbine groups "
             "(PATCH /api/series-groups/{id}) and run the downgrade again."
         )

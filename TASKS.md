@@ -992,13 +992,54 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         (`a_cloudy_week_at_the_edge_of_the_record_and_a_short_plateau_there_are_no_step`).
         `tabayyun detect` now names the two new checks' reasons as `docs/detection-benchmark.md`
         does, and the clear-sky module doc describes the measured insolation as the code sums it.
-      - Open: the rest of S15-1 (soiling and pyranometer drift vs a reference irradiance
-        series, PR sensitivity to gaps) needs a reference beside the plant's own and
-        becomes a second spec; seed scenarios in `deploy/examples/seed.py`; no PVDAQ
-        measurement from the build environment.
-- [ ] **Soiling and pyranometer drift vs reference, PR sensitivity to gaps** (rest of S15-1,
-      spec 064 out of scope): needs a reference irradiance series beside the plant's own
-      (a reference group kind) and a performance ratio whose gap bias is reported.
+      - Open: the rest of S15-1 (the performance ratio against the reference and its gap
+        sensitivity) needs a `power` member and a daily PR; seed scenarios in
+        `deploy/examples/seed.py`; no PVDAQ measurement from the build environment.
+- [x] **Spec 067, soiling and pyranometer drift vs a reference** (S15-1, second part):
+      `docs/specs/067-pv-reference-ratio.md`. Group kind `reference` (`plant` and `reference`
+      roles, in W/m², migration 0033) and check 35 `energy.pv.reference_ratio` on the members
+      aligned on the coarser expected interval: a bin is a pair with both finite, the
+      reference at least `min_irradiance` (100 W/m²) and the plant value above 0; per solar
+      day (UTC days without a location) the daily ratio is the sum of the plant over the sum
+      of the reference of the day's pairs, judged with at least `min_pairs` (6) pairs. A day
+      at least `recovery_gain` (1 %) above the previous judged day opens a cycle (a cleaning)
+      and the clean level of a cycle is its largest daily ratio so far.
+      - `soiling`: a day at or below `clean_level × (1 − soiling_loss)` (3 %); a run of at
+        least `min_days` (7) flagged judged days is one finding with `clean_ratio`,
+        `worst_ratio`, `worst_day`, `loss_pct`, `limit_pct`, `days`, `from`, `to`.
+      - `pyranometer_drift`: over all judged days, with at least `drift_min_days` (28), no
+        cleaning and no soiling episode, the Theil–Sen slope of the daily ratio gives the
+        change over the window; at least `drift_change` (2 %) is one finding with
+        `slope_per_day`, `change_pct`, `first_ratio`, `last_ratio`, `limit_pct`, `days`.
+      - Metric per judged day: `ratio` (plant series). A GHI plant against a POA reference is
+        skipped ("plant measures ghi, reference poa"); units, parameters and the group's
+        roles are refused as in the other energy checks. 37 ids (28 series, 9 group) in the
+        registry, the bindings and the catalogue.
+      - Review of #179 (CodeRabbit, 4 Minor): a pair needs its reference above 0 even when
+        `min_irradiance` is 0 (a zero reference made an infinite ratio); a day whose sums
+        overflow to a non-finite ratio is dropped (it could reach the drift rule's sort);
+        `drift_change` is documented as an absolute change in ratio points and the spec
+        table names `min_irradiance` as the reference's threshold as the code applies it.
+      - Open: no repair (triage decides); no public reference pair measured.
+- [x] **Spec 068, performance ratio against the reference and its gap bias** (S15-1, third
+      part): `docs/specs/068-pv-performance-ratio.md`. A `reference` group takes an optional
+      `power` member (at most one, in a unit of power, with `ac_capacity`; the 0033 role
+      check already allows `power`, so no migration) and check 36
+      `energy.pv.performance_ratio` compares the reference and the power aligned on the
+      coarser expected interval.
+      - Per solar day: `PR_d = 1000 × E / (ac_capacity × H_p)` over the pairs (reference
+        usable at `min_irradiance` 100 W/m² and above 0, power finite), judged with at least
+        `min_pairs` (6) pairs. Gap bias `gap_d = 1 − H_p / H_a` (the share of the day's
+        reference insolation whose bin has no paired power); a day with `gap_d` above
+        `max_gap` (0.1) is not judged. `low_pr`: a run of at least `min_days` (7) judged
+        days at or below `pr_min` (0.7) is one finding with `days`, `mean_pr`, `worst_pr`,
+        `worst_day`, `limit`, `gap_pct`, `from`, `to`; the finding goes to the power series.
+      - Metrics per judged day on the power series: `pr` and `gap_pct`. A group without a
+        power member is skipped ("no power series in the group"). 38 ids (28 series, 10
+        group) in the registry, the bindings and the catalogue.
+      - Open: a PR trend rule; measuring a public plant against a satellite reference (S15-1).
+- [ ] **A PR trend or degradation rule** (follow-up of spec 068): a declining PR over a
+      window, beside the absolute `pr_min` limit.
 - [ ] Seed scenarios in `deploy/examples/seed.py` for `energy.pv.clearsky` and
       `energy.pv.capacity_shift`.
 - [x] **Spec 065, wind-speed limits and the turbine icing signature** (S15-2, first part):
@@ -1061,13 +1102,14 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       day's `filtered_share` metric. Evidence names the filter and
       the normalised wind speeds; a missing member skips the group naming it, a wrong unit
       names the member and its unit. Roles `air_pressure`, `wind_direction` and `status` in
-      the core, the bindings, the API and the database (migration 0033, which refuses to
-      downgrade while one exists): at most one each. No new check id (catalogue stays 36).
+      the core, the bindings, the API and the database (migration 0034, after the reference
+      groups of 0033, which refuses to downgrade while one of the roles exists): at most one
+      each. No new check id (catalogue stays 38).
       Tests: new cases in `power_curve_outlier.rs` (filter identity at 15 °C and 1013.25 hPa,
       wake sector wrapping north, status codes exact, kPa/mbar/Pa, skips, bad params),
       `cross.rs` role validation, `test_bindings.py` defaults and roles message,
       `test_groups_api.py` (patch with `air_pressure`, at most one of each role),
-      `test_migrations.py` (0033 up and down, 0032's test steps to 0032 first). Local api
+      `test_migrations.py` (0034 up and down to 0033, which keeps `plant` and `reference`). Local api
       suite on PostgreSQL 16: the group, migration and catalogue tests green; core 522
       tests and the 29 bindings tests green.
       - Open: event-log correlation, implausible min/max/std and the statistics rule of

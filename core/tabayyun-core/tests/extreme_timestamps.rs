@@ -247,6 +247,111 @@ fn plant_checks_survive_extreme_timestamps() {
     }
 }
 
+#[test]
+fn reference_ratio_survives_extreme_timestamps() {
+    // Spec 067: the plant and reference members in W/m², with and without a location, on the
+    // layouts that overflow naive timestamp differences; the narrowest parameters too.
+    let narrowest = serde_json::json!({
+        "min_pairs": 1, "soiling_loss": 1e-9, "recovery_gain": 1e-9, "min_days": 2,
+        "drift_change": 1e-9, "drift_min_days": 2, "min_irradiance": 0.0,
+    });
+    let member = |id: &str, role| GroupMember { series_id: id.into(), role };
+    let group = SeriesGroup {
+        id: "ref".into(),
+        name: "Plant vs reference".into(),
+        kind: GroupKind::Reference,
+        members: vec![member("a", MemberRole::Plant), member("b", MemberRole::Reference)],
+        params: serde_json::Value::Null,
+    };
+    let configs = |params: &serde_json::Value| {
+        vec![CheckConfig { id: "energy.pv.reference_ratio".into(), params: params.clone(), enabled: true }]
+    };
+    for (name, ts) in layouts() {
+        for location in [None, Some((48.1, 11.6)), Some((-90.0, 180.0)), Some((90.0, -180.0))] {
+            let mut a = frame("a", ts.clone(), 0.0);
+            a.meta.unit = Some("W/m2".into());
+            (a.meta.latitude, a.meta.longitude) = (location.map(|l| l.0), location.map(|l| l.1));
+            let mut b = frame("b", ts.clone(), 0.5);
+            b.meta.unit = Some("W/m2".into());
+            let frames = [a, b];
+            for params in [serde_json::Value::Null, narrowest.clone()] {
+                for ctx in [
+                    CheckContext::from_frame(&frames[0]),
+                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                ] {
+                    let out = Registry::run_multi(
+                        &configs(&params),
+                        &frames,
+                        &BTreeMap::new(),
+                        std::slice::from_ref(&group),
+                        &ctx,
+                    )
+                    .unwrap_or_else(|e| panic!("{name} at {location:?}: {e}"));
+                    for (id, o) in &out.per_series {
+                        assert_windows(&format!("{name}: {id}"), &o.findings);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn performance_ratio_survives_extreme_timestamps() {
+    // Spec 068: the plant, reference and power members of a reference group, with and without
+    // a location, on the layouts that overflow naive timestamp differences; the narrowest
+    // parameters too.
+    let narrowest = serde_json::json!({
+        "min_pairs": 1, "max_gap": 1.0, "pr_min": 1e-9, "min_days": 2, "min_irradiance": 0.0,
+    });
+    let member = |id: &str, role| GroupMember { series_id: id.into(), role };
+    let group = SeriesGroup {
+        id: "ref".into(),
+        name: "Plant vs reference".into(),
+        kind: GroupKind::Reference,
+        members: vec![
+            member("a", MemberRole::Plant),
+            member("b", MemberRole::Reference),
+            member("p", MemberRole::Power),
+        ],
+        params: serde_json::Value::Null,
+    };
+    let configs = |params: &serde_json::Value| {
+        vec![CheckConfig { id: "energy.pv.performance_ratio".into(), params: params.clone(), enabled: true }]
+    };
+    for (name, ts) in layouts() {
+        for location in [None, Some((48.1, 11.6)), Some((-90.0, 180.0)), Some((90.0, -180.0))] {
+            let mut a = frame("a", ts.clone(), 0.0);
+            a.meta.unit = Some("W/m2".into());
+            let mut b = frame("b", ts.clone(), 0.5);
+            b.meta.unit = Some("W/m2".into());
+            (a.meta.latitude, a.meta.longitude) = (location.map(|l| l.0), location.map(|l| l.1));
+            let mut p = frame("p", ts.clone(), 0.0);
+            p.meta.unit = Some("kW".into());
+            p.meta.ac_capacity = Some(60.0);
+            let frames = [a, b, p];
+            for params in [serde_json::Value::Null, narrowest.clone()] {
+                for ctx in [
+                    CheckContext::from_frame(&frames[0]),
+                    CheckContext { now_ns: i64::MAX, window: Window::new(i64::MIN, i64::MAX), profile: None },
+                ] {
+                    let out = Registry::run_multi(
+                        &configs(&params),
+                        &frames,
+                        &BTreeMap::new(),
+                        std::slice::from_ref(&group),
+                        &ctx,
+                    )
+                    .unwrap_or_else(|e| panic!("{name} at {location:?}: {e}"));
+                    for (id, o) in &out.per_series {
+                        assert_windows(&format!("{name}: {id}"), &o.findings);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Checks that report findings on a series.
 fn firing(ts: Vec<i64>, values: Vec<f64>) -> std::collections::BTreeSet<String> {
     let f = SeriesFrame::with_default_quality(SeriesMeta::new("x"), ts, values).unwrap();

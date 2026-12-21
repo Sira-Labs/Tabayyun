@@ -3,7 +3,7 @@
 Sprint 15, story S15-2 (rest, first part). Depends on: spec 044 (turbine groups, ADR-0023),
 spec 065 (the optional `temperature` role) and the power-curve bins of check 30. Packages:
 `core/tabayyun-core` (`checks/power_curve_outlier.rs`, `cross.rs`), `core/tabayyun-py`,
-`api/` (roles `air_pressure`, `wind_direction`, `status`, migration 0033), `docs/`.
+`api/` (roles `air_pressure`, `wind_direction`, `status`, migration 0034), `docs/`.
 
 ## Goal
 
@@ -33,8 +33,9 @@ off-curve reading in the wake sector is not a finding.
 
 A `turbine` group keeps exactly one `power` and one `wind_speed`; `temperature` (°C),
 `air_pressure`, `wind_direction` and `status` are optional and ignored by the checks that do
-not use them. The API accepts the three new roles (migration 0033 replaces the role check
-constraint and refuses to downgrade while a member has one of them).
+not use them. The API accepts the three new roles (migration 0034 replaces the role check
+constraint, keeping the `plant` and `reference` roles of 0033, and refuses to downgrade while
+a member has one of them).
 
 ### `energy.wind.power_curve_outlier` — new params (check 30)
 
@@ -123,10 +124,10 @@ summaries add `, normalised to 1.225 kg/m³` after the wind speed.
   `sector_centre`, an empty `status_ok` with `iec_filter` on are refused with the check's
   `InvalidParams`; `status_ok` `[1, 2]` and `sector_width` 0 are accepted.
 - [x] The API stores, reads and patches a turbine group with the three new roles, refuses
-  two `air_pressure`/`wind_direction`/`status` members, and migration 0033 lets the roles
+  two `air_pressure`/`wind_direction`/`status` members, and migration 0034 lets the roles
   through and refuses to downgrade while one exists.
 - [x] `cargo test -p tabayyun-core`, the Python bindings' turbine group test (roles message)
-  and the API's group tests are green; the catalogue stays at 34 ids.
+  and the API's group tests are green; the catalogue stays at 38 ids.
 
 ## Out of scope (rest of S15-2, follow-ups in TASKS.md)
 

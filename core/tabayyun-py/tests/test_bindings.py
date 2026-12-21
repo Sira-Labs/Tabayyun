@@ -659,7 +659,7 @@ def test_run_checks_multi_with_a_capacity_and_a_turbine_group():
 def test_check_catalogue_and_validate_configs():
     catalogue = tc.check_catalogue()
     assert [c["id"] for c in catalogue][:28] == tc.builtin_checks()
-    assert len(catalogue) == 36 and {c["scope"] for c in catalogue[28:]} == {"group"}
+    assert len(catalogue) == 38 and {c["scope"] for c in catalogue[28:]} == {"group"}
     assert {c["scope"] for c in catalogue[:28]} == {"series"}
     by_id = {c["id"]: c for c in catalogue}
     spikes = by_id["tby.spikes"]
@@ -723,7 +723,7 @@ def test_check_catalogue_and_validate_configs():
         "severity": "medium",
     }
     assert [c["id"] for c in catalogue][22:24] == ["energy.pv.irradiance_limits", "energy.pv.time_shift"]
-    assert catalogue[-3]["id"] == "energy.pv.irradiance_consistency"
+    assert catalogue[-5]["id"] == "energy.pv.irradiance_consistency"
     # Spec 044: clipping for a series with a capacity, the power curve for a turbine group.
     clipping = by_id["energy.pv.clipping"]
     assert clipping["scope"] == "series" and clipping["auto"] == {}
@@ -753,7 +753,7 @@ def test_check_catalogue_and_validate_configs():
         "status_ok": [0],
     }
     assert catalogue[24]["id"] == "energy.pv.clipping"
-    assert catalogue[-1]["id"] == "energy.wind.icing"
+    assert catalogue[-3]["id"] == "energy.wind.icing"
     # Spec 064: clear-sky and daily insolation limits for GHI, and capacity data shifts.
     clearsky = by_id["energy.pv.clearsky"]
     assert clearsky["scope"] == "series" and clearsky["auto"] == {}
@@ -794,6 +794,32 @@ def test_check_catalogue_and_validate_configs():
         "min_duration": "2h",
         "severity": "medium",
     }
+    # Spec 067: the plant's irradiance sensor against a reference, soiling and drift.
+    reference = by_id["energy.pv.reference_ratio"]
+    assert reference["scope"] == "group" and reference["auto"] == {}
+    assert reference["defaults"] == {
+        "min_irradiance": 100.0,
+        "min_pairs": 6,
+        "soiling_loss": 0.03,
+        "recovery_gain": 0.01,
+        "min_days": 7,
+        "drift_change": 0.02,
+        "drift_min_days": 28,
+        "severity": "medium",
+    }
+    assert catalogue[-2]["id"] == "energy.pv.reference_ratio"
+    # Spec 068: the daily performance ratio of a plant against the reference and its gap.
+    performance = by_id["energy.pv.performance_ratio"]
+    assert performance["scope"] == "group" and performance["auto"] == {}
+    assert performance["defaults"] == {
+        "min_irradiance": 100.0,
+        "min_pairs": 6,
+        "max_gap": 0.10,
+        "pr_min": 0.70,
+        "min_days": 7,
+        "severity": "medium",
+    }
+    assert catalogue[-1]["id"] == "energy.pv.performance_ratio"
 
     tc.validate_configs([{"id": "tby.spikes", "params": {"window": 21}}, {"id": "tby.balance_residual"}])
     with pytest.raises(ValueError, match="unknown check id: tby.nope"):
@@ -1057,3 +1083,115 @@ def test_spec_064_clearsky_and_capacity_shift_runs():
         tc.run_checks(table, meta, configs=[{"id": "energy.pv.capacity_shift", "params": {"min_change": 2}}])
     with pytest.raises(ValueError, match="invalid parameters for energy.pv.clearsky"):
         tc.run_checks(table, meta, configs=[{"id": "energy.pv.clearsky", "params": {"csi_max": -1}}])
+
+
+def test_spec_067_reference_ratio_runs():
+    """Spec 067 through the bindings: a plant sensor at 95 % of its reference for ten days
+    gives one `soiling` finding and a `ratio` metric per judged day; a bad parameter and a
+    bad reference group are refused."""
+    t0 = 1_717_200_000 * 10**9  # 2024-06-01T00:00Z
+    day = 86400 * 10**9
+    ts, reference = _daily_curve(t0, 14, 720, 800.0)
+    plant = [v * (0.95 if 2 <= i // 144 <= 11 else 1.0) for i, v in enumerate(reference)]
+    tables = {"plant": _ns_table(ts, plant), "ref": _ns_table(ts, reference)}
+    metas = {
+        "plant": {"id": "plant", "name": "Plant GHI", "unit": "W/m2"},
+        "ref": {"id": "ref", "name": "Reference GHI", "unit": "W/m2"},
+    }
+    group = {
+        "id": "g-ref",
+        "name": "Plant reference",
+        "kind": "reference",
+        "members": [
+            {"series_id": "plant", "role": "plant"},
+            {"series_id": "ref", "role": "reference"},
+        ],
+    }
+    configs = [{"id": "energy.pv.reference_ratio"}]
+    out = tc.run_checks_multi(tables, metas, [group], configs=configs)
+    assert out["groups_skipped"] == []
+    [finding] = out["reports"]["plant"]["findings"]
+    assert finding["check_id"] == "energy.pv.reference_ratio"
+    assert (finding["dimension"], finding["severity"]) == ("consistency", "medium")
+    ev = finding["evidence"]
+    assert ev["rule"] == "soiling" and ev["days"] == 10
+    assert ev["loss_pct"] == pytest.approx(5.0) and ev["limit_pct"] == pytest.approx(3.0)
+    assert ev["worst_ratio"] == pytest.approx(0.95) and ev["clean_ratio"] == pytest.approx(1.0)
+    assert ev["worst_day"] == t0 + 2 * day
+    assert (finding["window"]["start"], finding["window"]["end"]) == (t0 + 2 * day, t0 + 12 * day)
+    assert ev["group_id"] == "g-ref" and ev["members"] == ["plant", "ref"]
+    ratios = [m for m in out["reports"]["plant"]["metrics"] if m["name"] == "ratio"]
+    assert len(ratios) == 14 and ratios[0]["value"] == pytest.approx(1.0)
+    assert ratios[2]["value"] == pytest.approx(0.95)
+
+    with pytest.raises(ValueError, match="invalid parameters for energy.pv.reference_ratio"):
+        tc.run_checks_multi(
+            tables, metas, [group], configs=[{"id": "energy.pv.reference_ratio", "params": {"soiling_loss": 2}}]
+        )
+    same_role = [{"series_id": "plant", "role": "plant"}, {"series_id": "ref", "role": "plant"}]
+    with pytest.raises(ValueError, match="exactly one plant and one reference"):
+        tc.run_checks_multi(tables, metas, [dict(group, members=same_role)], configs=configs)
+    wrong_role = [{"series_id": "plant", "role": "plant"}, {"series_id": "ref", "role": "ghi"}]
+    with pytest.raises(ValueError, match="`plant`, `reference` and `power` only"):
+        tc.run_checks_multi(tables, metas, [dict(group, members=wrong_role)], configs=configs)
+
+
+def test_spec_068_performance_ratio_runs():
+    """Spec 068 through the bindings: a plant of 100 kW at PR 0.6 for ten days against its
+    reference gives one `low_pr` finding and a `pr` and `gap_pct` metric per judged day; a
+    reference group without power is skipped; a bad parameter and a second power are refused."""
+    t0 = 1_717_200_000 * 10**9  # 2024-06-01T00:00Z
+    day = 86400 * 10**9
+    ts, reference = _daily_curve(t0, 14, 720, 800.0)
+    plant = [v * 0.98 for v in reference]
+    power = [v / 1000.0 * 100.0 * (0.6 if 2 <= i // 144 <= 11 else 0.8) for i, v in enumerate(reference)]
+    tables = {
+        "plant": _ns_table(ts, plant),
+        "ref": _ns_table(ts, reference),
+        "power": _ns_table(ts, power),
+        "power2": _ns_table(ts, power),
+    }
+    metas = {
+        "plant": {"id": "plant", "name": "Plant GHI", "unit": "W/m2"},
+        "ref": {"id": "ref", "name": "Reference GHI", "unit": "W/m2"},
+        "power": {"id": "power", "name": "Plant power", "unit": "kW", "ac_capacity": 100.0},
+        "power2": {"id": "power2", "name": "Plant power 2", "unit": "kW", "ac_capacity": 100.0},
+    }
+    members = [
+        {"series_id": "plant", "role": "plant"},
+        {"series_id": "ref", "role": "reference"},
+        {"series_id": "power", "role": "power"},
+    ]
+    group = {"id": "g-ref", "name": "Plant reference", "kind": "reference", "members": members}
+    configs = [{"id": "energy.pv.performance_ratio"}]
+    out = tc.run_checks_multi(tables, metas, [group], configs=configs)
+    assert out["groups_skipped"] == []
+    [finding] = out["reports"]["power"]["findings"]
+    assert finding["check_id"] == "energy.pv.performance_ratio"
+    assert (finding["dimension"], finding["severity"]) == ("consistency", "medium")
+    ev = finding["evidence"]
+    assert ev["rule"] == "low_pr" and ev["days"] == 10
+    assert ev["mean_pr"] == pytest.approx(0.6) and ev["worst_pr"] == pytest.approx(0.6)
+    assert ev["limit"] == pytest.approx(0.7) and ev["gap_pct"] == pytest.approx(0.0, abs=1e-6)
+    assert ev["worst_day"] == t0 + 2 * day
+    assert (finding["window"]["start"], finding["window"]["end"]) == (t0 + 2 * day, t0 + 12 * day)
+    assert ev["group_id"] == "g-ref" and ev["members"] == ["plant", "ref", "power"]
+    prs = [m for m in out["reports"]["power"]["metrics"] if m["name"] == "pr"]
+    gaps = [m for m in out["reports"]["power"]["metrics"] if m["name"] == "gap_pct"]
+    assert len(prs) == 14 and len(gaps) == 14
+    assert prs[0]["value"] == pytest.approx(0.8) and prs[2]["value"] == pytest.approx(0.6)
+    assert all(g["value"] == pytest.approx(0.0, abs=1e-6) for g in gaps)
+
+    # A reference group without a power series: the check is skipped with its reason.
+    skipped = tc.run_checks_multi(tables, metas, [dict(group, members=members[:2])], configs=configs)
+    assert skipped["reports"]["plant"]["skipped"] == [
+        {"check_id": "energy.pv.performance_ratio", "missing": "no power series in the group"}
+    ]
+
+    with pytest.raises(ValueError, match="invalid parameters for energy.pv.performance_ratio"):
+        tc.run_checks_multi(
+            tables, metas, [group], configs=[{"id": "energy.pv.performance_ratio", "params": {"max_gap": 0}}]
+        )
+    two_power = members + [{"series_id": "power2", "role": "power"}]
+    with pytest.raises(ValueError, match="at most one power series"):
+        tc.run_checks_multi(tables, metas, [dict(group, members=two_power)], configs=configs)
