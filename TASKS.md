@@ -1184,6 +1184,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       green, 0037 up and down green (the suites tests fail on the container's Berlin
       timezone rendering, unrelated). Open: the rest of S16-1 (a 3W instance measured on real
       data), the console, masking other checks.
+- [~] **Spec 075, historian compression in the metadata and compression-aware checks**
+      (S16-2). In progress on `claude/spec-075-compression-aware-checks`.
 
 ## Later sprints
 
