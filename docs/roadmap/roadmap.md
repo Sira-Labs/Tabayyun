@@ -102,8 +102,9 @@ baseline items checked; one pilot installation running.
 Progress log:
 - **2026-12-21** sprint 15: the plant's irradiance sensor against a reference (`reference`
   group: `plant` and `reference` in W/m²) and check 35 `energy.pv.reference_ratio` — soiling
-  loss with its cleaning, and pyranometer drift that never recovers (spec 067); the
-  performance ratio with its gap sensitivity follows in a third spec.
+  loss with its cleaning, and pyranometer drift that never recovers (spec 067); the daily
+  performance ratio against the reference and its gap bias as check 36
+  `energy.pv.performance_ratio` over an optional `power` member of the group (spec 068).
 - **2026-12-20** sprint 15: wind-speed limits (`energy.wind.speed_limits`, check 33) and the
   turbine icing signature (`energy.wind.icing`, check 34, over a `turbine` group with an
   optional `temperature` member in °C) — spec 065; IEC 61400-12-1 filter presets, event-log

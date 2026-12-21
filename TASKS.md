@@ -1020,11 +1020,26 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         overflow to a non-finite ratio is dropped (it could reach the drift rule's sort);
         `drift_change` is documented as an absolute change in ratio points and the spec
         table names `min_irradiance` as the reference's threshold as the code applies it.
-      - Open: the performance ratio against the reference and its gap sensitivity (third
-        spec of S15-1); no repair (triage decides); no public reference pair measured.
-- [ ] **Performance ratio against the reference and its gap sensitivity** (rest of S15-1):
-      needs a `power` member (and `ac_capacity`) in a `reference` group and a daily PR whose
-      gap bias is reported.
+      - Open: no repair (triage decides); no public reference pair measured.
+- [x] **Spec 068, performance ratio against the reference and its gap bias** (S15-1, third
+      part): `docs/specs/068-pv-performance-ratio.md`. A `reference` group takes an optional
+      `power` member (at most one, in a unit of power, with `ac_capacity`; the 0033 role
+      check already allows `power`, so no migration) and check 36
+      `energy.pv.performance_ratio` compares the reference and the power aligned on the
+      coarser expected interval.
+      - Per solar day: `PR_d = 1000 × E / (ac_capacity × H_p)` over the pairs (reference
+        usable at `min_irradiance` 100 W/m² and above 0, power finite), judged with at least
+        `min_pairs` (6) pairs. Gap bias `gap_d = 1 − H_p / H_a` (the share of the day's
+        reference insolation whose bin has no paired power); a day with `gap_d` above
+        `max_gap` (0.1) is not judged. `low_pr`: a run of at least `min_days` (7) judged
+        days at or below `pr_min` (0.7) is one finding with `days`, `mean_pr`, `worst_pr`,
+        `worst_day`, `limit`, `gap_pct`, `from`, `to`; the finding goes to the power series.
+      - Metrics per judged day on the power series: `pr` and `gap_pct`. A group without a
+        power member is skipped ("no power series in the group"). 38 ids (28 series, 10
+        group) in the registry, the bindings and the catalogue.
+      - Open: a PR trend rule; measuring a public plant against a satellite reference (S15-1).
+- [ ] **A PR trend or degradation rule** (follow-up of spec 068): a declining PR over a
+      window, beside the absolute `pr_min` limit.
 - [ ] Seed scenarios in `deploy/examples/seed.py` for `energy.pv.clearsky` and
       `energy.pv.capacity_shift`.
 - [x] **Spec 065, wind-speed limits and the turbine icing signature** (S15-2, first part):

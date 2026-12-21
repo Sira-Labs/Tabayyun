@@ -20,6 +20,7 @@ pub mod level_drift;
 pub mod noise_level;
 pub mod non_negative;
 pub mod operational_range;
+pub mod performance_ratio;
 pub mod physical_range;
 pub mod power_curve_outlier;
 pub mod pv_clipping;

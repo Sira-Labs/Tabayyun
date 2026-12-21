@@ -113,10 +113,12 @@ def validate_members(kind: str, members: Sequence[MemberIn]) -> None:
         if roles.count("temperature") > 1:
             raise GroupError("members", "turbine groups take at most one temperature series")
     if kind == "reference":
-        if any(r not in ("plant", "reference") for r in roles):
-            raise GroupError("members", "reference groups take roles `plant` and `reference` only")
+        if any(r not in ("plant", "reference", "power") for r in roles):
+            raise GroupError("members", "reference groups take roles `plant`, `reference` and `power` only")
         if roles.count("plant") != 1 or roles.count("reference") != 1:
             raise GroupError("members", "reference groups need exactly one plant and one reference series")
+        if roles.count("power") > 1:
+            raise GroupError("members", "reference groups take at most one power series")
 
 
 def validate_params(params: dict[str, Any]) -> None:
