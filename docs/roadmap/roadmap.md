@@ -100,6 +100,10 @@ baseline items checked; one pilot installation running.
 ## R2 — Energy and oil-and-gas depth (sprints 14–18; forecast in `sprints.md`)
 
 Progress log:
+- **2026-12-21** sprint 15: the statistics rule of the wind pack as check 37
+  `tby.statistics_channels` on a new `statistics` group — a signal's mean with its `min`,
+  `max` and `std` channels; min above mean, max below mean and a negative standard
+  deviation (spec 071, ADR-0028).
 - **2026-12-21** sprint 15: the plant's irradiance sensor against a reference (`reference`
   group: `plant` and `reference` in W/m²) and check 35 `energy.pv.reference_ratio` — soiling
   loss with its cleaning, and pyranometer drift that never recovers (spec 067); the daily

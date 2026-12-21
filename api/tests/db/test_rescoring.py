@@ -296,6 +296,7 @@ def test_checks_across_series_are_left_out():
         "tby.balance_residual",
         "tby.correlation_break",
         "tby.redundant_disagreement",
+        "tby.statistics_channels",
     ]
     # Spec 042: of the metering checks, the one that looks at one series is kept.
     names = ("usage_plausibility", "register_reconciliation")

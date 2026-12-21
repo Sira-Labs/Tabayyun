@@ -290,6 +290,48 @@ async def test_reference_group_create_read_and_patch(client, ids):
     assert "at most one power series" in r.json()["detail"][0]["msg"]
 
 
+async def test_statistics_group_create_read_and_patch(client, ids):
+    """Spec 071: a signal's mean with its min, max and std channels."""
+    body = {
+        "name": "Wind speed statistics",
+        "kind": "statistics",
+        "members": _members(
+            (ids["pt-a"], "mean"), (ids["pt-b"], "min"), (ids["pt-c"], "max"), (ids["pt-d"], "std")
+        ),
+    }
+    r = await client.post("/api/series-groups", json=body)
+    assert r.status_code == 201, r.text
+    group = r.json()
+    assert group["kind"] == "statistics" and group["params"] == {}
+    assert [(m["external_id"], m["role"]) for m in group["members"]] == [
+        ("pt-a", "mean"),
+        ("pt-b", "min"),
+        ("pt-c", "max"),
+        ("pt-d", "std"),
+    ]
+    read = (await client.get(f"/api/series-groups/{group['id']}")).json()
+    assert (read["id"], read["kind"], read["params"]) == (group["id"], "statistics", {})
+    assert read["members"] == group["members"]
+    listed = (await client.get("/api/series-groups", params={"series_id": ids["pt-b"]})).json()
+    assert [g["kind"] for g in listed["items"]] == ["statistics"]
+    # A channel may be left out; a second mean may not; the stored group follows the rules.
+    two = _members((ids["pt-a"], "mean"), (ids["pt-b"], "std"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": two})
+    assert r.status_code == 200, r.text
+    assert [(m["external_id"], m["role"]) for m in r.json()["members"]] == [
+        ("pt-a", "mean"),
+        ("pt-b", "std"),
+    ]
+    no_mean = _members((ids["pt-b"], "min"), (ids["pt-c"], "max"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": no_mean})
+    assert r.status_code == 422
+    assert "exactly one mean series" in r.json()["detail"][0]["msg"]
+    two_min = _members((ids["pt-a"], "mean"), (ids["pt-b"], "min"), (ids["pt-c"], "min"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": two_min})
+    assert r.status_code == 422
+    assert "at most one min, one max and one std series" in r.json()["detail"][0]["msg"]
+
+
 @pytest.mark.parametrize(
     ("kind", "roles", "field", "message"),
     [
@@ -357,6 +399,20 @@ async def test_reference_group_create_read_and_patch(client, ids):
         (
             "turbine",
             ["power", "plant"],
+            "members",
+            "roles `power`, `wind_speed`, `temperature`, `air_pressure`, `wind_direction` and `status` only",
+        ),
+        # Spec 071: a statistics group has exactly one mean and at most one of each channel.
+        ("statistics", ["mean"], "members", "needs 2 to 32 members, has 1"),
+        ("statistics", ["mean", "member"], "members", "roles `mean`, `min`, `max` and `std` only"),
+        ("statistics", ["mean", "power"], "members", "roles `mean`, `min`, `max` and `std` only"),
+        ("statistics", ["min", "max"], "members", "exactly one mean series"),
+        ("statistics", ["mean", "mean"], "members", "exactly one mean series"),
+        ("statistics", ["mean", "std", "std"], "members", "at most one min, one max and one std series"),
+        ("related", ["member", "mean"], "members", "role `member` only"),
+        (
+            "turbine",
+            ["power", "mean"],
             "members",
             "roles `power`, `wind_speed`, `temperature`, `air_pressure`, `wind_direction` and `status` only",
         ),

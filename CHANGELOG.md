@@ -7,6 +7,14 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **A signal's statistics against its mean (spec 071):** a new group kind `statistics` names
+  a signal's mean and the minimum, maximum and standard deviation channels its source
+  records beside it (`mean` and at least one of `min`, `max`, `std`, at most one each, in
+  the mean's unit; migration 0035), with the channels optional. Check 38
+  `tby.statistics_channels` aligns them on the common grid and reports `min_above_mean`,
+  `max_below_mean` and `negative_std` as episodes on the channel's series (`tolerance`
+  0.1 % of the mean, `min_duration` one bin), with an `implausible_samples` metric per UTC
+  day. The statistics rule that checks 30, 33 and 34 named as not built (migration 0035).
 - **Declining performance ratio over the window (spec 070):** check 37
   `energy.pv.performance_trend` runs on a `reference` group with a `power` member (the
   judged solar days of check 36, shared in `performance_ratio::judged_days`). With at least
