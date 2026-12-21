@@ -133,9 +133,6 @@ impl Check for InterpolationArtifacts {
                 _ => episodes.push(Episode { window: w, samples: e - s, runs: 1 }),
             }
         }
-        if episodes.is_empty() {
-            return Ok(out);
-        }
         if episodes.len() > self.max_findings {
             let w = Window::new(episodes[0].window.start, episodes.last().unwrap().window.end);
             let mut ranked: Vec<&Episode> = episodes.iter().collect();
@@ -157,8 +154,14 @@ impl Check for InterpolationArtifacts {
                 )
             };
             out.findings.push(Finding::new(
-                ID, &f.meta.id, Dimension::Validity, Severity::Low, w,
-                ctx.window.overlap_fraction(&w),
+                ID,
+                &f.meta.id,
+                Dimension::Validity,
+                Severity::Low,
+                w,
+                // ADR-0011: the score impact of an episode is the sum of its parts, so the
+                // affected fraction is the share of samples in linear runs, never the span.
+                total as f64 / n as f64,
                 format!(
                     "Interpolation or compression artifacts throughout: {} linear runs in {} episodes cover {:.0}% of the window ({holds}); episodes are not listed individually",
                     runs.len(),
@@ -184,7 +187,7 @@ impl Check for InterpolationArtifacts {
                 )
             } else {
                 format!(
-                    "{} samples in {} linear runs; each run lies on its own perfect straight line over {} (interpolated or compressed, {:.0}% of the window is linear)",
+                    "{} samples in {} linear runs spanning {}; each run lies on its own perfect straight line (interpolated or compressed, {:.0}% of the window is linear)",
                     ep.samples,
                     ep.runs,
                     format_duration(ep.window.duration()),
@@ -197,7 +200,9 @@ impl Check for InterpolationArtifacts {
                 Dimension::Validity,
                 self.severity,
                 ep.window,
-                ctx.window.overlap_fraction(&ep.window),
+                // ADR-0011: affected fraction is the sum of the episode's run shares; the window
+                // may span the non-linear gaps between its runs.
+                ep.samples as f64 / n as f64,
                 summary,
                 serde_json::json!({
                     "samples": ep.samples, "run_samples": ep.samples, "runs": ep.runs,
@@ -259,10 +264,26 @@ mod tests {
         );
         assert!(fs[0].evidence["samples"].as_u64().unwrap() >= 395);
         // Runs are merged by gap, not by slope: the summary says each run is linear on its own.
+        assert!(fs[0].summary.contains("in 2 linear runs spanning "), "{}", fs[0].summary);
         assert!(
-            fs[0].summary.contains("in 2 linear runs; each run lies on its own perfect straight line over"),
+            fs[0].summary.contains("; each run lies on its own perfect straight line ("),
             "{}",
             fs[0].summary
+        );
+        // The window spans the two runs and the gap between them, and the finding carries it.
+        let (from, to) = (fs[0].evidence["from"].as_i64().unwrap(), fs[0].evidence["to"].as_i64().unwrap());
+        assert_eq!(fs[0].window, Window::new(from, to));
+        assert_eq!(fs[0].evidence["duration_ns"].as_i64().unwrap(), to - from);
+        assert_eq!(from, f.ts[100]);
+        assert_eq!(to, f.ts[531]);
+        // ADR-0011: the score impact is the sum of the run shares, not the span of the window.
+        let n = f.len();
+        let samples = fs[0].evidence["samples"].as_u64().unwrap() as f64;
+        let want = Severity::Medium.weight() * samples / n as f64;
+        assert!((fs[0].score_impact - want).abs() < 1e-12, "{} vs {}", fs[0].score_impact, want);
+        assert!(
+            fs[0].score_impact < Severity::Medium.weight() * ctx(&f).window.overlap_fraction(&fs[0].window),
+            "the gap must not count as affected"
         );
     }
 
@@ -306,6 +327,20 @@ mod tests {
         let listed = fs[0].evidence["largest_episodes"].as_array().unwrap();
         assert_eq!(listed.len(), 6);
         assert!(listed.windows(2).all(|w| w[0]["samples"].as_u64() >= w[1]["samples"].as_u64()));
+        // The summary window spans the first episode's start to the last episode's end; the
+        // affected fraction (and score impact) is the linear share, not the span.
+        let first_from = listed[0]["from"].as_i64().unwrap();
+        let last_to = listed[5]["to"].as_i64().unwrap();
+        assert_eq!(fs[0].window, Window::new(first_from, last_to));
+        assert_eq!(fs[0].window, Window::new(f.ts[100], f.ts[5 * 1440 + 701]));
+        for (d, ep) in listed.iter().enumerate() {
+            assert_eq!(ep["from"].as_i64().unwrap(), f.ts[d * 1440 + 100]);
+            assert_eq!(ep["to"].as_i64().unwrap(), f.ts[d * 1440 + 701]);
+        }
+        let n = f.len();
+        let total = fs[0].evidence["samples"].as_u64().unwrap() as f64;
+        let want = Severity::Low.weight() * total / n as f64;
+        assert!((fs[0].score_impact - want).abs() < 1e-12, "{} vs {}", fs[0].score_impact, want);
         // A larger max_findings lists the episodes instead.
         let c = InterpolationArtifacts { max_findings: 10, ..InterpolationArtifacts::default() };
         let listing = c.run(&f, &ctx(&f)).unwrap();

@@ -1180,7 +1180,10 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       `max_share` in (0, 1], `atol` above 0, `merge_gap` `"auto"` or a duration,
       `max_findings`/`max_listed` ≥ 1. 43 straight stretches over ten days (the 3W P-TPT
       count) give at most 5 findings. No new check id, no schema change. Tests:
-      `checks::interpolation_artifacts::tests` (10), `registry::tests::interpolation_artifacts_refuses_bad_params`.
+      `checks::interpolation_artifacts::tests` (9), `registry::tests::interpolation_artifacts_refuses_bad_params`.
+      The affected fraction of an episode (and of the summary) is the linear share — its
+      `samples / n`, never the window span with its non-linear gaps — so scores do not change
+      (ADR-0011).
       Open: compression-aware tolerances from PI `CompDev`/`ExcDev` (S16-2); the 3W instance
       itself was not run here (no corpus in the sandbox).
 - [x] **Spec 073, a well's state companion and shut-in masking** (S16-1):

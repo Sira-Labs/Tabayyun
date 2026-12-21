@@ -12,7 +12,9 @@ All notable changes to this project are documented here. The format follows
   within `merge_gap` (`"auto"` = max(1 h, 10 × interval)) of an episode's end are one
   finding (`samples`, `run_samples`, `runs`, `duration_ns`, `from`, `to`), and more episodes
   than `max_findings` (5) collapse into one low summary finding with `summary_of`,
-  `largest_episodes` (at most `max_listed`, 10) and the linear share. `max_run_findings` is
+  `largest_episodes` (at most `max_listed`, 10) and the linear share. The affected fraction of
+  an episode, and of the summary, is the linear share (`samples / n`), never the span that
+  includes the non-linear gaps, so scores do not change (ADR-0011). `max_run_findings` is
   dropped (a stored config that carries it still loads). Parameters are validated when the
   check is built (`InvalidParams` naming the check). The 43 straight stretches of a 3W
   P-TPT series become at most 5 findings. No new check id (catalogue stays 41).

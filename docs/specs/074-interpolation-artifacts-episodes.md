@@ -55,10 +55,11 @@ sum of its runs' samples, its `runs` the number of its runs.
 - **One finding per episode** with the check's `severity`: summary "<samples> samples lie on a
   perfect straight line over <duration> (interpolated or compressed, <share>% of the window is
   linear)" for an episode of one run; for an episode of several runs "<samples> samples in <runs>
-  linear runs; each run lies on its own perfect straight line over <duration> (interpolated or
-  compressed, <share>% of the window is linear)" — the runs are merged by gap, not by slope, so
-  only each run is linear, never the combined samples; window the episode's window; affected
-  fraction the episode's overlap with the checked window.
+  linear runs spanning <duration>; each run lies on its own perfect straight line (interpolated
+  or compressed, <share>% of the window is linear)" — the runs are merged by gap, not by slope,
+  so only each run is linear, never the combined samples, and `<duration>` is the episode's
+  span; window the episode's window; affected fraction the episode's `samples` divided by the
+  usable samples (the sum of its run shares), not the overlap of its window.
   Evidence: `samples` (also as `run_samples`, the name earlier findings carried), `runs`,
   `duration_ns`, `from`, `to`, `linear_share`, `atol`, `window`, `merge_gap_ns`.
 - **More episodes than `max_findings`:** one finding of severity `low` over
@@ -71,8 +72,11 @@ sum of its runs' samples, its `runs` the number of its runs.
   `max_listed` largest episodes by samples, each `{samples, runs, from, to}`. The summary is
   its own evidence shape: it has no `run_samples`, `duration_ns`, `from` or `to` at the top
   level.
-- The score impact follows the window of the finding emitted (an episode's overlap, or the
-  summary's), as ADR-0011 states for summary findings.
+- The score impact follows ADR-0011 ("the score impact of an episode equals the sum of its
+  parts, so scores do not change"): the affected fraction is the episode's `samples / n`, and
+  for the summary `total / n` (the linear share). The span of an episode or summary window
+  includes the non-linear gaps between runs and does not count as affected. The summary is
+  `low` severity, so its weight is smaller than the episodes' — only the fraction is additive.
 
 ## Behaviour
 
@@ -115,13 +119,16 @@ Unit (`core/tabayyun-core`, `checks::interpolation_artifacts::tests`):
 - `interpolated_third_flagged` (existing): one finding, `run_samples` at least 495, `runs` 1;
 - `noisy_signal_passes` (existing): no finding on a clean series;
 - `two_runs_in_one_episode_give_one_finding`: two 200-sample straight runs 30 minutes apart —
-  one finding with `runs` 2 and `samples` at least 395 (the two runs);
+  one finding with `runs` 2 and `samples` at least 395 (the two runs), window from the first
+  run's start to the last run's end (`from`, `to`, `duration_ns`), score impact the run share
+  (`samples / n`), below the window's overlap;
 - `runs_a_day_apart_stay_two_findings`: two 450-sample runs a day apart — two findings;
 - `merge_gap_zero_does_not_merge`: the 30-minute pair with `merge_gap` `"0s"` gives two
   findings;
 - `more_episodes_than_max_findings_give_one_summary`: six 600-sample stretches a day apart
   with `max_findings` 5 — one `low` finding with `summary_of` 6 and `largest_episodes` 6,
-  largest first; with `max_findings` 10 the six episodes are listed;
+  largest first, whose window is `[first episode's start, last episode's end)` and whose score
+  impact is the linear share (`total / n`); with `max_findings` 10 the six episodes are listed;
 - `max_listed_limits_the_summary`: the same with `max_listed` 3 lists three;
 - `forty_three_stretches_are_few_findings`: 43 stretches over ten days — no more than 5
   findings (episodes, or the one summary);
