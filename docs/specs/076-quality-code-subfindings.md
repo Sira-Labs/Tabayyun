@@ -35,7 +35,8 @@ good-looking reading that is not a measurement.
   `uint32`) and still drops other columns; a table without it is checked as before.
 - **Core frame.** `SeriesFrame` gains `quality_code: Option<Vec<u32>>` (same length as `ts`
   when present). 0 is "no code" for a row. `SeriesFrame::from_record_batch_ext` reads a column
-  named `quality_code` when the batch has one (any integer type, null as 0); a batch without
+  named `quality_code` when the batch has one (any integer type, null as 0; a value outside the
+  `u32` range is refused as a malformed `quality_code`); a batch without
   the column, or with only nulls or zeros, gives `None`. No Python binding signature changes: the
   column is found by name. `to_record_batch` appends `quality_code: uint32` when the frame has
   codes. `normalized` keeps the codes of the rows it keeps (an exact duplicate needs the same

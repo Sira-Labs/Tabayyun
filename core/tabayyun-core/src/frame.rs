@@ -527,14 +527,26 @@ fn quality_from_column(col: &ArrayRef) -> Result<Vec<Quality>> {
     }
 }
 
-/// Raw status codes of a `quality_code` column (spec 076); null is 0.
+/// Raw status codes of a `quality_code` column (spec 076); null is 0. A value outside the
+/// `u32` range is refused instead of being truncated to a different status code.
 fn quality_codes_from_column(col: &ArrayRef) -> Result<Vec<u32>> {
     let n = col.len();
-    let get = |i: usize| col.is_null(i);
     macro_rules! conv {
         ($arr:ty) => {{
             let a = col.as_any().downcast_ref::<$arr>().unwrap();
-            Ok((0..n).map(|i| if get(i) { 0 } else { a.value(i) as u32 }).collect())
+            let mut codes = Vec::with_capacity(n);
+            for i in 0..n {
+                if a.is_null(i) {
+                    codes.push(0);
+                    continue;
+                }
+                let v = a.value(i);
+                codes.push(
+                    u32::try_from(v)
+                        .map_err(|_| Error::InvalidFrame(format!("quality_code out of range: {v}")))?,
+                );
+            }
+            Ok(codes)
         }};
     }
     match col.data_type() {
@@ -736,6 +748,39 @@ mod tests {
         .unwrap();
         let g = SeriesFrame::from_record_batch(SeriesMeta::new("t"), &int8, "ts", "value", None).unwrap();
         assert_eq!(g.quality_code, None);
+    }
+
+    #[test]
+    fn quality_code_out_of_range_is_refused() {
+        let batch = |arr: ArrayRef| {
+            RecordBatch::try_new(
+                Arc::new(Schema::new(vec![
+                    Field::new("ts", DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into())), false),
+                    Field::new("value", DataType::Float64, true),
+                    Field::new("quality_code", arr.data_type().clone(), false),
+                ])),
+                vec![
+                    Arc::new(TimestampNanosecondArray::from(vec![1i64, 2]).with_timezone("UTC")),
+                    Arc::new(Float64Array::from(vec![Some(1.0), Some(2.0)])),
+                    arr,
+                ],
+            )
+            .unwrap()
+        };
+        for arr in [
+            Arc::new(UInt64Array::from(vec![0x1_0096_0000u64, 1])) as ArrayRef,
+            Arc::new(Int64Array::from(vec![-1i64, 1])) as ArrayRef,
+            Arc::new(Int32Array::from(vec![-5i32, 1])) as ArrayRef,
+        ] {
+            let b = batch(arr);
+            let err = SeriesFrame::from_record_batch(SeriesMeta::new("t"), &b, "ts", "value", None)
+                .expect_err("an out-of-range quality_code must be refused");
+            assert!(matches!(err, Error::InvalidFrame(ref m) if m.contains("out of range")), "{err}");
+        }
+        // The top of the u32 range is still a valid status code.
+        let ok = batch(Arc::new(UInt64Array::from(vec![u32::MAX as u64, 0])) as ArrayRef);
+        let f = SeriesFrame::from_record_batch(SeriesMeta::new("t"), &ok, "ts", "value", None).unwrap();
+        assert_eq!(f.quality_code, Some(vec![u32::MAX, 0]));
     }
 
     #[test]
