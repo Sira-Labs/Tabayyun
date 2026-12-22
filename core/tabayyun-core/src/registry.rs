@@ -271,7 +271,9 @@ impl Registry {
             checks::rate_of_change::ID => parse::<checks::rate_of_change::RateOfChange>(id, params),
             checks::resolution_loss::ID => parse::<checks::resolution_loss::ResolutionLoss>(id, params),
             checks::interpolation_artifacts::ID => {
-                parse::<checks::interpolation_artifacts::InterpolationArtifacts>(id, params)
+                checked(id, params, |c: &checks::interpolation_artifacts::InterpolationArtifacts| {
+                    c.validate()
+                })
             }
             checks::latency::ID => parse::<checks::latency::Latency>(id, params),
             checks::scale_shift::ID => parse::<checks::scale_shift::ScaleShift>(id, params),
@@ -847,6 +849,34 @@ mod tests {
             matches!(err, Error::InvalidParams { ref check, .. } if check == checks::sampling_regularity::ID),
             "{err}"
         );
+    }
+
+    #[test]
+    fn interpolation_artifacts_refuses_bad_params() {
+        let check = |params: serde_json::Value| CheckConfig {
+            id: checks::interpolation_artifacts::ID.into(),
+            params,
+            enabled: true,
+        };
+        Registry::validate(&[check(serde_json::Value::Null)]).unwrap();
+        Registry::validate(&[check(serde_json::json!({"merge_gap": "15m", "max_findings": 3}))]).unwrap();
+        // A stored configuration from before spec 074 still builds; its dropped key has no effect.
+        Registry::validate(&[check(serde_json::json!({"max_run_findings": 200}))]).unwrap();
+        for bad in [
+            serde_json::json!({"merge_gap": "soon"}),
+            serde_json::json!({"max_findings": 0}),
+            serde_json::json!({"max_listed": 0}),
+            serde_json::json!({"max_share": 0.0}),
+            serde_json::json!({"max_share": 1.5}),
+            serde_json::json!({"window": 2}),
+            serde_json::json!({"atol": -1.0}),
+        ] {
+            let err = Registry::validate(&[check(bad.clone())]).unwrap_err();
+            assert!(
+                matches!(err, Error::InvalidParams { ref check, .. } if check == checks::interpolation_artifacts::ID),
+                "{bad}: {err}"
+            );
+        }
     }
     use crate::cross::{GroupKind, GroupMember, MemberRole};
     use crate::finding::{Dimension, Finding, Severity, Window};
