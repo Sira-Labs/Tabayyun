@@ -1184,6 +1184,40 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       green, 0037 up and down green (the suites tests fail on the container's Berlin
       timezone rendering, unrelated). Open: the rest of S16-1 (a 3W instance measured on real
       data), the console, masking other checks.
+- [ ] Owner: staging's database does not answer the api (seen 21 Dec 2026 22:18 UTC:
+      `/healthz` says `db: degraded`, `/api/version` says `workers: null`; the deploy of
+      21:04 UTC was still fine). A redeploy (merge of #184, `1c36c50`) did not help: the new
+      api container does not start without the database, the old one keeps serving, the
+      deploy job fails and no release is cut. It needs a look at the server (the database
+      app in CapRover, its disk, its connection limit). Blocks every release and the staging
+      check of every merge. Default: stories go on; pull requests are merged when their own
+      checks are green, and the release and staging confirmation is left out and said so.
+- [ ] **Pillow advisory GHSA-rr9w-vmjp-9cg9** (CVE-2026-137940, 22 Dec 2026): accepted in
+      `ci.yml` and `audit.yml` with `--ignore-vuln` because no fixed Pillow exists yet and the
+      api does not use `PIL.ImageMath` (Pillow comes with ReportLab). Remove the flag and
+      bump Pillow when the fix is released; review by 2027-01-31.
+- [x] **Spec 075, historian compression in the metadata and compression-aware checks**
+      (S16-2): ADR-0031. Done 22 Dec 2026.
+      - The compression is metadata of the series (`SeriesMeta.compression`), not a check
+        parameter; engineering units only (PI's percent attributes need the span, which is
+        not stored).
+      - A PI series is treated as compressed from its next run on, without anyone opting
+        in; `"compression": {}` in its metadata switches that off. `Compressing` 0 leaves
+        only the interface's dead band.
+      - There is no level below `low`: what the compression explains is one `low` finding
+        per check and run, not silence.
+      - A flat run longer than CompMax is still `stuck`; the frozen rule (a window that is
+        one value) is unchanged also on a compressed series.
+      - The run's record does not hold series metadata (the spec assumed it did): the
+        settings are in `evidence.compression` of every finding they shaped.
+      - `metadata.compression` is not validated on write; bad values are dropped at run time
+        with `series.compression_ignored`.
+      - The unchanged-output test compares with a recorded file
+        (`core/tabayyun-core/tests/data/checks_without_compression.json`): an intended
+        change to one of the three checks (spec 074 is one) has to record it again.
+      - Not verified: real PI data, the web's display of the low findings, the merge with
+        spec 074 (#189); `tby.resolution_loss` gives nothing in the acceptance scenario and
+        rests on its unit tests.
 
 - [x] **Spec 076, quality-code sub-findings for OPC UA status codes** (S16-4):
       `docs/specs/076-quality-code-subfindings.md`. The `opc_ua` connector writes the raw

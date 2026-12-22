@@ -125,7 +125,13 @@ jobs:
       - run: uv run alembic upgrade head && uv run alembic check
       # Blocking (spec 015). To accept an advisory, add `--ignore-vuln <ID>` here with a comment
       # giving the reason and a review date; audit.yml runs the same check weekly.
-      - run: uv run --with pip-audit pip-audit --skip-editable
+      # Accepted until a fixed Pillow exists: GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940, published
+      # 22 Dec 2026, every version up to 13.0.0, no fix yet) crashes the process when
+      # `PIL.ImageMath` divides INT32_MIN by -1 on a crafted image. Pillow is here only as a
+      # dependency of ReportLab; nothing in the api imports PIL, uses ImageMath or opens an
+      # image a user supplied. Remove the flag with the Pillow release that fixes it; review
+      # by 2027-01-31.
+      - run: uv run --with pip-audit pip-audit --skip-editable --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
   web:
     name: web

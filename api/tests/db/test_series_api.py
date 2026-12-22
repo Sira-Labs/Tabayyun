@@ -339,6 +339,67 @@ def test_meta_for_core_reads_the_capacity_and_ignores_a_stored_one_that_is_not_v
     assert dumped["ac_capacity"] == 80.0 and "latitude" not in dumped
 
 
+def quiet_pressure_csv() -> bytes:
+    """A day of a pressure at one minute that varies, except for three hours without a change."""
+    rows = ["ts,value"]
+    for i in range(1440):
+        value = 183.0 if 300 <= i < 480 else 180 + 0.7 * math.sin(1.7 * i) + 0.4 * math.sin(0.31 * i)
+        rows.append(f"{(HOUR0 + timedelta(minutes=i)).isoformat()},{value:.4f}")
+    return ("\n".join(rows) + "\n").encode()
+
+
+async def test_pi_compression_in_metadata_reaches_the_core(client):
+    """Spec 075: the point attributes the PI connector's metadata import stores say how the
+    archive compressed the tag. With them a flat run within CompMax is said once, at low
+    severity, as what the compression explains; the user's own `compression` key wins."""
+
+    async def flatline() -> list[dict]:
+        run = await _upload(client, "wellhead", quiet_pressure_csv(), unit="bar")
+        r = await client.get("/api/findings", params={"series_id": series_id, "status": "all"})
+        mine = [f for f in r.json()["items"] if f["last_run_id"] == run["id"]]
+        return [f for f in mine if f["check_id"] == "tby.flatline"]
+
+    series_id = await _series_id(client, await _upload(client, "wellhead", quiet_pressure_csv(), unit="bar"))
+    [stuck] = await flatline()
+    assert (stuck["severity"], stuck["evidence"]["run_samples"]) == ("high", 180)
+    assert "compression" not in stuck["evidence"]
+
+    # As the metadata import of a `pi_web_api` source stores a point with PI's defaults.
+    pi = {"excdev": 0.1, "excdevpercent": 0.05, "compdev": 0.2, "compdevpercent": 0.1, "compmax": 28800}
+    imported = {"pi_web_api": {**pi, "compressing": 1, "description": "Wellhead pressure"}}
+    r = await client.patch(f"/api/series/{series_id}", json={"metadata": imported})
+    assert r.status_code == 200, r.text
+    [found] = await flatline()
+    assert (found["dimension"], found["severity"]) == ("plausibility", "low")
+    assert found["evidence"] == {
+        "rule": "compressed",
+        "explained_by_compression": True,
+        "compression": {"exc_dev": 0.1, "comp_dev": 0.2, "comp_max_ns": 28800 * 10**9},
+        "compressed_runs": 1,
+        "run_samples": 180,
+        "longest_run_ns": 3 * 3600 * 10**9,
+    }
+    assert found["summary"].startswith("1 flat run (180 samples, the longest 3h) within CompMax")
+    assert "CompDev 0.2, ExcDev 0.1, CompMax 8h" in found["summary"]
+
+    # The user's key wins: a CompMax of two hours, and the run is stuck, longer than CompMax.
+    own = {"compression": {"comp_dev": 0.2, "comp_max_s": 7200}}
+    r = await client.patch(f"/api/series/{series_id}", json={"metadata": imported | own})
+    assert r.status_code == 200, r.text
+    [stuck] = await flatline()
+    assert (stuck["severity"], stuck["evidence"]["run_samples"]) == ("high", 180)
+    assert stuck["evidence"]["compression"] == {"exc_dev": None, "comp_dev": 0.2, "comp_max_ns": 7200 * 10**9}
+    assert "longer than CompMax (CompDev 0.2, CompMax 2h)" in stuck["summary"]
+
+    # An empty object says the series is not compressed, whatever PI's attributes say; a value
+    # the core would refuse is dropped and the run does not fail.
+    for not_compressed in ({"compression": {}}, {"compression": {"comp_dev": -1, "comp_max_s": 0}}):
+        r = await client.patch(f"/api/series/{series_id}", json={"metadata": imported | not_compressed})
+        assert r.status_code == 200, r.text
+        [stuck] = await flatline()
+        assert stuck["severity"] == "high" and "compression" not in stuck["evidence"]
+
+
 def test_meta_for_core_reads_the_location_and_ignores_a_stored_one_that_is_not_valid():
     """Rows written before the keys were validated may hold anything: such a location is none."""
     from tabayyun.services import series as series_service

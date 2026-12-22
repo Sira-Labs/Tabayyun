@@ -48,9 +48,9 @@ pub mod wind_speed_limits;
 
 use crate::error::{Error, Result};
 use crate::finding::{Dimension, Finding, Metric, Severity, Window};
-use crate::frame::SeriesFrame;
+use crate::frame::{Compression, SeriesFrame};
 use crate::profile::Profile;
-use crate::time::parse_duration;
+use crate::time::{format_duration, parse_duration};
 use std::borrow::Cow;
 
 /// Shut-in windows of a series from its well-state companion group (spec 073): the intervals
@@ -225,6 +225,22 @@ pub(crate) fn run_window(frame: &SeriesFrame, start: usize, end: usize, interval
     let e =
         if end < frame.len() { frame.ts[end] } else { frame.ts[end - 1].saturating_add(interval_ns.max(1)) };
     Window::new(s, e.max(s.saturating_add(1)))
+}
+
+/// A series' compression settings in words, for a finding's summary (spec 075): the ones that
+/// are set, under PI's names, e.g. "CompDev 0.2, ExcDev 0.1, CompMax 8h".
+pub(crate) fn compression_words(c: &Compression) -> String {
+    let mut parts = Vec::new();
+    if let Some(d) = c.comp_dev {
+        parts.push(format!("CompDev {d}"));
+    }
+    if let Some(d) = c.exc_dev {
+        parts.push(format!("ExcDev {d}"));
+    }
+    if let Some(ns) = c.comp_max_ns {
+        parts.push(format!("CompMax {}", format_duration(ns)));
+    }
+    parts.join(", ")
 }
 
 /// Helper used by several checks: expected interval from metadata, profile, or data.

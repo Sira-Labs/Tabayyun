@@ -44,7 +44,7 @@ pub use checks::{Check, CheckContext, CheckOutput};
 pub use cross::{CrossCheck, GroupKind, GroupMember, GroupSkip, MemberRole, SeriesGroup};
 pub use error::{Error, Result};
 pub use finding::{Dimension, Finding, Metric, Severity, Window};
-pub use frame::{IrradianceComponent, SeriesFrame, SeriesKind, SeriesMeta};
+pub use frame::{Compression, IrradianceComponent, SeriesFrame, SeriesKind, SeriesMeta};
 pub use profile::Profile;
 pub use quality::Quality;
 pub use registry::{CheckConfig, ExtraFinding, MultiOutput, Registry, PLUGIN_PREFIX};
