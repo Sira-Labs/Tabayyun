@@ -469,17 +469,27 @@ Profiles are versioned and stored; findings link to the profile they used.
 - **Dim:** consistency. **Sev:** high.
 - **Algorithm:** for a `balance` series group (inputs, outputs; spec 008) on one grid, bins
   where every member has a value: residual r = Σin − Σout, flagged when r lies outside the
-  loss band [`loss_min` · Σin, `loss_max` · Σin] by more than k × σ_r, σ_r = sqrt(Σ σ_i²),
-  σ_i = max(u_i · |x_i|, resolution). Runs shorter than `min_duration` are dropped, the rest
-  merge into episodes. A single balance cannot isolate a gross error (every member's
-  measurement test equals |r| / σ_r), so the suspect comes from change over time: member shares
-  of throughput in the episode against the unflagged baseline, common mode removed by the
-  median relative change; a member explaining ≥ 80 % is named. Metrics
-  `residual_mean:<group>` and `loss_share_mean:<group>` per day.
-- **Params:** `k` 3, `uncertainty` 1 % (or per member), `loss_min` −1 %, `loss_max` 5 %,
-  `min_duration` 1 h, `grid` auto; group `params` override them. Nodal balance 1 % (AEMO); DSO
-  loss band per network (CEER 2–23 %); CGMES interchange 50/200 MW.
-- **Sources:** AEMO §10.3; CEER losses; ENTSO-E QoCDC; data-reconciliation literature.
+  loss band [`loss_min` · Σin, `loss_max` · Σin] by more than k × σ_r, with the members'
+  covariance σ_ii = σ_i², σ_ij = `correlation` · σ_i · σ_j (σ_i = max(u_i · |x_i|,
+  resolution)) and σ_r² = Σ_i Σ_j s_i s_j σ_ij = (1 − ρ) Σσ_i² + ρ (Σ s_i σ_i)². Runs shorter
+  than `min_duration` are dropped, the rest merge into episodes. A single balance cannot
+  isolate a gross error (every member's measurement test equals |r| / σ_r), so the named
+  suspect comes from change over time: member shares of throughput in the episode against the
+  unflagged baseline, common mode removed by the median relative change; a member explaining
+  ≥ 80 % is named. Beside it the evidence carries the VDI 2048 least-squares reconciliation
+  of the episode (spec 079): per member the correction δ_i = −w_i r / σ_r² (w_i = Σ_j s_j
+  σ_ij), reconciled value x*_i = x_i + δ_i, standardised correction |δ_i| / σ_i and reduced
+  uncertainty √(σ_i² − w_i² / σ_r²), ranked as `suspect_ranking`; `reconciliation_suspects`
+  lists the members whose mean correction exceeds 1.96 times their own standard uncertainty
+  (a conservative indicator: the correction's own standard deviation is |w_i| / σ_r); `chi2_mean` and
+  `chi2_max` give r² / σ_r² (null when σ_r = 0). Metrics `residual_mean:<group>` and
+  `loss_share_mean:<group>` per day.
+- **Params:** `k` 3, `uncertainty` 1 % (or per member), `correlation` 0 (finite, |ρ| < 1,
+  above −1/(m − 1)), `loss_min` −1 %, `loss_max` 5 %, `min_duration` 1 h, `grid` auto; group
+  `params` override them. Nodal balance 1 % (AEMO); DSO loss band per network (CEER 2–23 %);
+  CGMES interchange 50/200 MW.
+- **Sources:** AEMO §10.3; CEER losses; ENTSO-E QoCDC; VDI 2048; data-reconciliation
+  literature.
 
 ---
 

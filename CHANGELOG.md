@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Balance residual with a correlated uncertainty and VDI 2048 reconciliation (spec 079):**
+  a `balance` group takes `correlation` (default 0; finite, |ρ| < 1 and above −1/(m − 1)) as
+  a common correlation between its members' uncertainties, so the propagated uncertainty of
+  the residual is σ_r² = (1 − ρ) Σσ_i² + ρ (Σ s_i σ_i)² and a shared systematic influence no
+  longer reads as an imbalance. A `tby.balance_residual` finding now reports the
+  least-squares reconciliation of the episode: per member the correction δ_i, the reconciled
+  value x*_i, the standardised correction |δ_i|/σ_i and the reduced uncertainty, ranked as
+  `suspect_ranking`, the members whose correction exceeds 1.96 times their own uncertainty as
+  `reconciliation_suspects`, and the goodness of fit `chi2_mean`/`chi2_max`. The named suspect
+  from change over time stays as it was.
 - **Redundant sensors: SIS discrepancy override and growing deviations (spec 078):**
   `tby.redundant_disagreement` takes `sis_discrepancy`, the discrepancy limit the loop's SIS
   is configured with: it overrides the learned tolerance (`tolerance_source: sis`; an
