@@ -294,11 +294,13 @@ def test_checks_across_series_are_left_out():
         "energy.wind.event_log",
         "energy.wind.icing",
         "energy.wind.power_curve_outlier",
+        "tby.allocation_imbalance",
         "tby.balance_residual",
         "tby.choke_flow",
         "tby.correlation_break",
         "tby.redundant_disagreement",
         "tby.statistics_channels",
+        "tby.well_test_vs_mpfm",
     ]
     # Spec 042: of the metering checks, the one that looks at one series is kept.
     names = ("usage_plausibility", "register_reconciliation")

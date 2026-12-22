@@ -7,6 +7,18 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Allocation imbalance and well-test-vs-MPFM checks with contractual tolerances (spec
+  081):** `tby.allocation_imbalance` runs on a `balance` group whose inputs are the allocated
+  streams and whose output is the measured total, and flags an episode when
+  |Σin − Σout| / Σin exceeds the contractual `tolerance` (default 0.02, both directions; no
+  meter uncertainty and no loss band): a 3 % imbalance is flagged at 2 % and passes at 5 %.
+  `tby.well_test_vs_mpfm` runs on a `redundant` group (a well test and its multiphase flow
+  meter) and flags a member whose relative deviation from the mean of the other members
+  exceeds `tolerance_pct` (default 5 %; `min_rate` leaves a shut-in well out); a suspect is
+  named when three or more members are present and exactly one of them exceeds the tolerance
+  in a bin — the same member in at least 80 % of the episode's bins; a pair names none. Both
+  take `min_duration`, `grid` and `severity`; the catalogue has 44 ids (28 for a series, 16
+  for a group).
 - **Redundant sensors: SIS discrepancy override and growing deviations (spec 078):**
   `tby.redundant_disagreement` takes `sis_discrepancy`, the discrepancy limit the loop's SIS
   is configured with: it overrides the learned tolerance (`tolerance_source: sis`; an
@@ -28,7 +40,7 @@ All notable changes to this project are documented here. The format follows
   bin end a run, and a group without both members is not judged. `tby.correlation_break`
   gains `preset`: `pressure_temperature` expects the pair to move together (the reference
   magnitude, positive) and reports an inverted pair as `moved against`. The catalogue has
-  42 ids (28 series, 14 group).
+  44 ids (28 series, 16 group).
 - **Linear runs as episodes (spec 074):** `tby.interpolation_artifacts` keeps its run
   detection and `max_share` gate and reports them per ADR-0011: linear runs that start
   within `merge_gap` (`"auto"` = max(1 h, 10 × interval)) of an episode's end are one

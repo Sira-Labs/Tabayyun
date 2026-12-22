@@ -315,7 +315,7 @@ Goal: a pilot site can install and trust it.
 |---|---|---|---|
 | S17-1 | `redundant_disagreement` SIS discrepancy override and growing-deviation signature | M | synthetic drifting channel flagged before it crosses the trip limit — ✅ spec 078: `sis_discrepancy` overrides the learned tolerance and a steady growth of the deviation gives a medium `growing_deviation` finding before the limit; shown on a synthetic drifting channel |
 | S17-2 | `balance_residual` with VDI 2048-style propagated uncertainty and suspect ranking; `reconcile.balance` repair op | M | pipeline inlet/outlet fixture |
-| S17-3 | Allocation imbalance and well-test-vs-MPFM checks with contractual tolerance parameters | S | synthetic field with a 3 % imbalance flagged at a 2 % tolerance, passes at 5 % |
+| S17-3 | Allocation imbalance and well-test-vs-MPFM checks with contractual tolerance parameters | S | synthetic field with a 3 % imbalance flagged at a 2 % tolerance, passes at 5 % — ✅ spec 081: `tby.allocation_imbalance` (\|Σin − Σout\| / Σin against `tolerance`, default 0.02) and `tby.well_test_vs_mpfm` (relative deviation from the mean of the others against `tolerance_pct`, default 5 %, `min_rate` for a shut-in well); checks 41 and 42, catalogue 43 ids |
 | S17-4 | Meter-factor drift from proving history; alarm-rate, chattering and stale KPIs on event series (EEMUA 191 / ISA-18.2) | S | proving series with 0.06 % repeatability flagged; alarm flood (>10 in 10 min) detected on a synthetic event log |
 | S17-5 | Timestamp skew across RTUs before balance checks | C | a 30 s skew between inlet and outlet is reported and no phantom imbalance results |
 

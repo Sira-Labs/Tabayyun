@@ -61,7 +61,7 @@ bench detect --format markdown`, 2.5 s):
 
 ## Not covered in this pass
 
-22 of the 42 built-in checks have a scenario. The rest need more than one series or domain
+22 of the 44 built-in checks have a scenario. The rest need more than one series or domain
 metadata, and are follow-ups in `TASKS.md`:
 
 - `energy.metering.usage_plausibility` — needs a metering series (energy unit, kind not
@@ -80,7 +80,8 @@ metadata, and are follow-ups in `TASKS.md`:
 - `tby.statistics_channels` — needs a statistics group (a mean with a min, max or std channel)
 - `tby.correlation_break`, `tby.redundant_disagreement`, `tby.balance_residual`,
   `energy.metering.register_reconciliation`, `energy.metering.reactive_without_active`,
-  `energy.pv.irradiance_consistency`, `energy.wind.power_curve_outlier` — need a series
+  `energy.pv.irradiance_consistency`, `energy.wind.power_curve_outlier`,
+  `tby.allocation_imbalance`, `tby.well_test_vs_mpfm` — need a series
   group (two or more series)
 
 ## Limits
