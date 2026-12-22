@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Redundant sensors: SIS discrepancy override and growing deviations (spec 078):**
+  `tby.redundant_disagreement` takes `sis_discrepancy`, the discrepancy limit the loop's SIS
+  is configured with: it overrides the learned tolerance (`tolerance_source: sis`; an
+  explicit `tolerance` still wins). A member whose deviation stays within the tolerance but
+  grows steadily over the trailing `growth_window` (default 24 h; Theil–Sen slope, Kendall's
+  τ ≥ 0.6) by at least `growth_min` (default a quarter of the tolerance) gives a medium
+  `growing_deviation` finding before it crosses the limit the SIS trips at; a pair's growing
+  difference is one finding on the first member with `suspect` null. No new check id
+  (catalogue stays at 41 ids).
 - **Historian compression (spec 075, ADR-0031):** a series' metadata can say how its
   historian compressed it (`compression`: `exc_dev`, `comp_dev`, `comp_max_s`); for a PI
   point the settings the connector stored (`ExcDev`, `CompDev`, `CompMax`, `Compressing`)

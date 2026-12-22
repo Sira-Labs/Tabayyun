@@ -10,17 +10,24 @@
 //! the member that was the suspect in at least 80 % of its bins (else to the first member,
 //! `suspect` null).
 //!
-//! Tolerance: `tolerance` (engineering units), else `tolerance_pct` of the members' median
-//! magnitude, else automatic: k × 1.4826 × MAD of the differences (pair) or of the deviations
-//! from the bin median (three or more), floored at twice the coarsest member resolution.
+//! Tolerance: `tolerance` (engineering units), else `sis_discrepancy` (the limit the SIS of
+//! the loop is configured with), else `tolerance_pct` of the members' median magnitude, else
+//! automatic: k × 1.4826 × MAD of the differences (pair) or of the deviations from the bin
+//! median (three or more), floored at twice the coarsest member resolution.
+//!
+//! Growing deviation (spec 078): a member whose absolute deviation stays within the tolerance
+//! but grows steadily over the trailing `growth_window` (Theil–Sen slope, Kendall's τ at least
+//! 0.6, fitted growth ≥ `growth_min`, a quarter of the tolerance by default) gives a finding of
+//! its own before it crosses the limit, so the transmitter is calibrated before the SIS trips.
 
+use super::level_drift::theil_sen;
 use super::{duration_param, CheckContext, CheckOutput};
 use crate::align::align;
 use crate::cross::{
     episodes, member_name as name, num, with_group_params, CrossCheck, GroupKind, SeriesGroup,
 };
 use crate::error::{Error, Result};
-use crate::finding::{Dimension, Finding, Metric, Severity};
+use crate::finding::{Dimension, Finding, Metric, Severity, Window};
 use crate::frame::SeriesFrame;
 use crate::profile::{median_mad, resolution};
 use crate::time::{format_duration, NS_PER_DAY};
@@ -29,12 +36,21 @@ use serde::{Deserialize, Serialize};
 pub const ID: &str = "tby.redundant_disagreement";
 /// Share of an episode's bins in which one member must be the suspect to be named.
 const SUSPECT_SHARE: f64 = 0.8;
+/// Least Kendall's τ (with the sign of the slope) of a growing deviation: a steady growth, not
+/// a daily swing (a sinusoid over one day has |τ| around 0.5).
+const GROWTH_MIN_TAU: f64 = 0.6;
+/// Bins a growing-deviation fit needs, and the most it uses (evenly thinned beyond that).
+const GROWTH_MIN_BINS: usize = 6;
+const GROWTH_MAX_BINS: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RedundantDisagreement {
     /// Allowed absolute difference, in the members' engineering unit.
     pub tolerance: Option<f64>,
+    /// The discrepancy limit the SIS of the loop is configured with (engineering units);
+    /// overrides the learned tolerance when no explicit `tolerance` is set.
+    pub sis_discrepancy: Option<f64>,
     /// Allowed difference as a percentage of the members' median magnitude.
     pub tolerance_pct: Option<f64>,
     /// Automatic tolerance = k × 1.4826 × MAD of the differences.
@@ -43,6 +59,12 @@ pub struct RedundantDisagreement {
     pub min_duration: String,
     /// Alignment grid: `auto` (coarsest expected interval) or a duration.
     pub grid: String,
+    /// A growing deviation is judged over this trailing window.
+    pub growth_window: String,
+    /// Fitted growth of the absolute deviation at which a growing deviation is flagged; default
+    /// a quarter of the effective tolerance.
+    pub growth_min: Option<f64>,
+    pub growth_severity: Severity,
     pub severity: Severity,
 }
 
@@ -50,10 +72,14 @@ impl Default for RedundantDisagreement {
     fn default() -> Self {
         Self {
             tolerance: None,
+            sis_discrepancy: None,
             tolerance_pct: None,
             k: 4.0,
             min_duration: "15m".into(),
             grid: "auto".into(),
+            growth_window: "24h".into(),
+            growth_min: None,
+            growth_severity: Severity::Medium,
             severity: Severity::High,
         }
     }
@@ -72,14 +98,22 @@ fn median(xs: &[f64]) -> Option<f64> {
 }
 
 impl RedundantDisagreement {
-    /// The tolerance to judge with and where it came from (`param`, `pct` or `auto`).
+    /// The tolerance to judge with and where it came from (`param`, `sis`, `pct` or `auto`).
     fn tolerance(&self, frames: &[&SeriesFrame], deviations: &[f64]) -> Result<(f64, &'static str)> {
         let invalid = |reason: &str| Error::InvalidParams { check: ID.into(), reason: reason.into() };
+        if let Some(d) = self.sis_discrepancy {
+            if !(d.is_finite() && d > 0.0) {
+                return Err(invalid("sis_discrepancy must be a positive number"));
+            }
+        }
         if let Some(t) = self.tolerance {
             if !(t.is_finite() && t > 0.0) {
                 return Err(invalid("tolerance must be a positive number"));
             }
             return Ok((t, "param"));
+        }
+        if let Some(d) = self.sis_discrepancy {
+            return Ok((d, "sis"));
         }
         if let Some(pct) = self.tolerance_pct {
             if !(pct.is_finite() && pct > 0.0) {
@@ -133,6 +167,15 @@ impl CrossCheck for RedundantDisagreement {
         let grid = if p.grid == "auto" { None } else { Some(duration_param(ID, "grid", &p.grid)?) };
         if grid.is_some_and(|g| g <= 0) {
             return Err(invalid("grid must be positive"));
+        }
+        let growth_window = duration_param(ID, "growth_window", &p.growth_window)?;
+        if growth_window <= 0 {
+            return Err(invalid("growth_window must be positive"));
+        }
+        if let Some(g) = p.growth_min {
+            if !(g.is_finite() && g > 0.0) {
+                return Err(invalid("growth_min must be a positive number"));
+            }
         }
         let mut out = CheckOutput::default();
         let aligned = align(frames, grid);
@@ -254,6 +297,67 @@ impl CrossCheck for RedundantDisagreement {
                 serde_json::Value::Object(evidence),
             ));
         }
+
+        // Growing deviations (spec 078): a member within the tolerance whose deviation grows
+        // steadily toward it. A pair's difference is fitted once and names no suspect.
+        let growth_min = p.growth_min.unwrap_or(0.25 * tol);
+        let growth_source = if p.growth_min.is_some() { "param" } else { "fraction" };
+        for j in 0..if m == 2 { 1 } else { m } {
+            for g in growing_stretches(&bins, j, m, growth_window, growth_min, aligned.grid_ns) {
+                let suspect = if m >= 3 { Some(frames[j].meta.id.clone()) } else { None };
+                let target = if m == 2 { frames[0] } else { frames[j] };
+                let dur = format_duration(g.window.duration());
+                let summary = match suspect {
+                    Some(_) => {
+                        let others: Vec<&str> =
+                            (0..m).filter(|&o| o != j).map(|o| name(frames[o])).collect();
+                        format!(
+                            "{} drifts from {}: deviation grows by {}{unit} over {dur} to {}{unit} (tolerance {}{unit})",
+                            name(frames[j]),
+                            others.join("/"),
+                            num(g.growth),
+                            num(g.deviation),
+                            num(tol)
+                        )
+                    }
+                    None => format!(
+                        "{} and {} drift apart: difference grows by {}{unit} over {dur} to {}{unit} (tolerance {}{unit}); cannot tell which is off",
+                        name(frames[0]),
+                        name(frames[1]),
+                        num(g.growth),
+                        num(g.deviation),
+                        num(tol)
+                    ),
+                };
+                let mut evidence = group.evidence_base();
+                evidence.extend(
+                    serde_json::json!({
+                        "rule": "growing_deviation",
+                        "suspect": suspect,
+                        "tolerance": tol, "tolerance_source": source,
+                        "growth_min": growth_min, "growth_source": growth_source,
+                        "growth_window_ns": growth_window,
+                        "growth": g.growth, "slope_per_day": g.slope, "tau": g.tau,
+                        "deviation": g.deviation,
+                        "max_abs_diff": g.max_abs, "mean_abs_diff": g.mean_abs,
+                        "duration_ns": g.window.duration(), "n_points": g.n_points,
+                    })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                );
+                out.findings.push(Finding::new(
+                    ID,
+                    &target.meta.id,
+                    Dimension::Accuracy,
+                    p.growth_severity,
+                    g.window,
+                    g.window.duration() as f64 / ctx.window.duration().max(1) as f64,
+                    summary,
+                    serde_json::Value::Object(evidence),
+                ));
+            }
+        }
         Ok(out)
     }
 }
@@ -312,6 +416,134 @@ fn pooled_deviations(bins: &[Bin], m: usize) -> Vec<f64> {
         pooled.extend(present.iter().enumerate().filter(|(k, _)| Some(*k) != median_member).map(|(_, d)| *d));
     }
     pooled
+}
+
+/// The signed deviation of member `j`: its distance from the bin median for three or more
+/// members, the pair's difference for the first member of a pair (the second is its negative,
+/// so a growing difference is fitted once).
+fn signed_deviation(b: &Bin, j: usize, m: usize) -> f64 {
+    if m == 2 {
+        if j == 0 {
+            b.deviations[0]
+        } else {
+            -b.deviations[0]
+        }
+    } else {
+        b.deviations[j]
+    }
+}
+
+/// One growing stretch of a member: the fit and the numbers a finding reports.
+struct GrowthFit {
+    window: Window,
+    slope: f64,
+    tau: f64,
+    growth: f64,
+    deviation: f64,
+    max_abs: f64,
+    mean_abs: f64,
+    n_points: usize,
+}
+
+/// Kendall's τ between the two axes (pairs with a tie in x are skipped).
+fn kendall_tau(x: &[f64], y: &[f64]) -> f64 {
+    let n = x.len().min(y.len());
+    let (mut concordant, mut discordant) = (0i64, 0i64);
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let dx = x[j] - x[i];
+            if dx == 0.0 {
+                continue;
+            }
+            let p = dx * (y[j] - y[i]);
+            if p > 0.0 {
+                concordant += 1;
+            } else if p < 0.0 {
+                discordant += 1;
+            }
+        }
+    }
+    let total = concordant + discordant;
+    if total == 0 {
+        0.0
+    } else {
+        (concordant - discordant) as f64 / total as f64
+    }
+}
+
+/// Evenly thinned bins (first and last kept) so the O(n²) fit stays bounded on fine data.
+fn thin<'a>(bins: &[&'a Bin], max: usize) -> Vec<&'a Bin> {
+    if bins.len() <= max || max < 2 {
+        return bins.to_vec();
+    }
+    (0..max).map(|i| bins[i * (bins.len() - 1) / (max - 1)]).collect()
+}
+
+/// The growing stretches of member `j` (spec 078): runs of quiet bins (the member present
+/// within the tolerance) whose trailing `growth_window` (at least half a window, 6 bins) shows
+/// a steady growth of the absolute deviation by at least `growth_min` away from zero.
+fn growing_stretches(
+    bins: &[Bin],
+    j: usize,
+    m: usize,
+    growth_window: i64,
+    growth_min: f64,
+    grid_ns: i64,
+) -> Vec<GrowthFit> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bins.len() {
+        if !bins[i].deviations[j].is_finite() || bins[i].disagrees {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bins.len() && bins[i].deviations[j].is_finite() && !bins[i].disagrees {
+            i += 1;
+        }
+        let stretch = &bins[start..i];
+        let end_ts = stretch[stretch.len() - 1].ts;
+        let from_ts = end_ts.saturating_sub(growth_window);
+        let fitted: Vec<&Bin> = stretch.iter().filter(|b| b.ts >= from_ts).collect();
+        if fitted.len() < GROWTH_MIN_BINS {
+            continue;
+        }
+        let first_ts = fitted[0].ts;
+        if (end_ts - first_ts).saturating_mul(2) < growth_window {
+            continue;
+        }
+        let pts = thin(&fitted, GROWTH_MAX_BINS);
+        let xs: Vec<f64> = pts.iter().map(|b| (b.ts - first_ts) as f64 / NS_PER_DAY as f64).collect();
+        let ys: Vec<f64> = pts.iter().map(|b| signed_deviation(b, j, m)).collect();
+        let Some(slope) = theil_sen(&xs, &ys) else { continue };
+        if !slope.is_finite() || slope == 0.0 {
+            continue;
+        }
+        // Theil–Sen intercept: the line through the medians of both axes.
+        let (Some(mx), Some(my)) = (median(&xs), median(&ys)) else { continue };
+        let intercept = my - slope * mx;
+        let x_end = (end_ts - first_ts) as f64 / NS_PER_DAY as f64;
+        let growth = (intercept + slope * x_end).abs() - intercept.abs();
+        if !(growth.is_finite() && growth > 0.0 && growth >= growth_min) {
+            continue;
+        }
+        let tau = kendall_tau(&xs, &ys);
+        if tau * slope <= 0.0 || tau.abs() < GROWTH_MIN_TAU {
+            continue;
+        }
+        let abs: Vec<f64> = fitted.iter().map(|b| signed_deviation(b, j, m).abs()).collect();
+        out.push(GrowthFit {
+            window: Window::new(first_ts, end_ts.saturating_add(grid_ns)),
+            slope,
+            tau,
+            growth,
+            deviation: abs[abs.len() - 1],
+            max_abs: abs.iter().fold(0.0_f64, |a, &d| a.max(d)),
+            mean_abs: abs.iter().sum::<f64>() / abs.len() as f64,
+            n_points: fitted.len(),
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -588,5 +820,202 @@ mod tests {
         let (a, b) = (meter("fq-1", 1), meter("fq-2", 2));
         let out = run(&[&a, &b], serde_json::json!({"tolerance_pct": 1.0}));
         assert!(out.findings.is_empty(), "{:?}", out.findings);
+    }
+
+    /// `days` days of minute samples from the same shared pattern as `sensor`.
+    fn sensor_days(id: &str, seed: u64, days: usize, shift: impl Fn(usize) -> f64) -> SeriesFrame {
+        let n = days * 1440;
+        let mut rng = Rng::new(seed);
+        let values = (0..n)
+            .map(|i| {
+                50.0 + 5.0 * (i as f64 / 1440.0 * std::f64::consts::TAU).sin()
+                    + shift(i)
+                    + 0.05 * rng.normal()
+            })
+            .collect();
+        let ts = (0..n as i64).map(|i| T0 + i * NS_PER_MIN).collect();
+        let mut meta = SeriesMeta::new(id);
+        meta.name = Some(id.to_uppercase());
+        meta.unit = Some("bar".into());
+        SeriesFrame::with_default_quality(meta, ts, values).unwrap()
+    }
+
+    fn growth(out: &CheckOutput) -> Vec<&Finding> {
+        out.findings.iter().filter(|f| f.evidence["rule"] == "growing_deviation").collect()
+    }
+
+    fn disagreements(out: &CheckOutput) -> Vec<&Finding> {
+        out.findings.iter().filter(|f| f.evidence["rule"] != "growing_deviation").collect()
+    }
+
+    #[test]
+    fn sis_discrepancy_sets_the_tolerance() {
+        // A designed 0.9 bar offset on a pair: the SIS limit of 1.0 accepts it, 0.5 flags it.
+        let a = sensor("pt-a", 1, 1.0, |_| 0.0);
+        let b = sensor("pt-b", 2, 1.0, |_| 0.9);
+        let ok = run(&[&a, &b], serde_json::json!({"sis_discrepancy": 1.0}));
+        assert!(ok.findings.is_empty(), "{:?}", ok.findings);
+        let out = run(&[&a, &b], serde_json::json!({"sis_discrepancy": 0.5}));
+        let ds = disagreements(&out);
+        assert_eq!(ds.len(), 1, "{:?}", out.findings);
+        assert_eq!(ds[0].evidence["tolerance_source"], "sis");
+        assert_eq!(ds[0].evidence["tolerance"], 0.5);
+        assert!(growth(&out).is_empty(), "a constant offset is no growing deviation");
+        // An explicit `tolerance` still wins over the SIS limit.
+        let out = run(&[&a, &b], serde_json::json!({"sis_discrepancy": 0.5, "tolerance": 1.0}));
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+    }
+
+    #[test]
+    fn sis_discrepancy_leaves_room_for_tolerance() {
+        // 2oo3 with one meter designed 0.4 bar off: the SIS limit of 0.5 accepts it and an
+        // explicit tolerance of 0.2 still flags it.
+        let a = sensor("pt-101a", 1, 1.0, |_| 0.0);
+        let b = sensor("pt-101b", 2, 1.0, |_| 0.0);
+        let c = sensor("pt-101c", 3, 1.0, |_| 0.4);
+        let out = run(&[&a, &b, &c], serde_json::json!({"sis_discrepancy": 0.5}));
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        let out = run(&[&a, &b, &c], serde_json::json!({"sis_discrepancy": 0.5, "tolerance": 0.2}));
+        let ds = disagreements(&out);
+        assert_eq!(ds.len(), 1, "{:?}", out.findings);
+        assert_eq!(ds[0].evidence["suspect"], "pt-101c");
+        assert_eq!(ds[0].evidence["tolerance_source"], "param");
+    }
+
+    #[test]
+    fn growing_channel_flagged_before_the_limit() {
+        // PT-101C drifts 0.5 bar per day toward the SIS discrepancy of 1.2 bar: it crosses the
+        // limit at 1.2 / 0.5 = 2.4 days, and the growth is reported while still below it.
+        let a = sensor_days("pt-101a", 1, 4, |_| 0.0);
+        let b = sensor_days("pt-101b", 2, 4, |_| 0.0);
+        let c = sensor_days("pt-101c", 3, 4, |i| 0.5 * i as f64 / 1440.0);
+        let out = run(&[&a, &b, &c], serde_json::json!({"sis_discrepancy": 1.2}));
+        let gs = growth(&out);
+        assert_eq!(gs.len(), 1, "{:?}", out.findings);
+        let g = gs[0];
+        assert_eq!(g.series_id, "pt-101c");
+        assert_eq!(g.evidence["suspect"], "pt-101c");
+        assert_eq!(g.evidence["tolerance_source"], "sis");
+        assert_eq!(g.severity, Severity::Medium);
+        assert_eq!(g.evidence["growth_source"], "fraction");
+        assert!(g.evidence["growth"].as_f64().unwrap() >= 0.3, "{}", g.evidence);
+        assert!(g.window.duration() >= 12 * 60 * NS_PER_MIN, "window {}", g.window.duration());
+        assert!(
+            g.summary.starts_with("PT-101C drifts from PT-101A/PT-101B: deviation grows by"),
+            "{}",
+            g.summary
+        );
+        let ds = disagreements(&out);
+        assert!(!ds.is_empty(), "{:?}", out.findings);
+        assert!(ds.iter().all(|f| f.evidence["suspect"] == "pt-101c" && f.severity == Severity::High));
+        // Reported before it crosses the limit the SIS trips at (day 2.4 = minute 3456).
+        assert!(
+            g.window.end <= ds[0].window.start,
+            "growth {:?} vs disagreement {:?}",
+            g.window,
+            ds[0].window
+        );
+        let expect = T0 + 3456 * NS_PER_MIN;
+        assert!(g.window.end <= expect, "the growth is reported before the crossing time");
+        assert!(ds[0].window.start >= expect, "crossing at {}", ds[0].window.start);
+    }
+
+    #[test]
+    fn growth_silent_on_healthy_meters() {
+        let a = sensor_days("ft-a", 1, 3, |_| 0.0);
+        let b = sensor_days("ft-b", 2, 3, |_| 0.0);
+        let c = sensor_days("ft-c", 3, 3, |_| 0.0);
+        let out = run(&[&a, &b, &c], serde_json::Value::Null);
+        assert!(growth(&out).is_empty(), "{:?}", growth(&out));
+        // A constant bias (not growing) is no growing deviation either.
+        let biased = sensor_days("ft-d", 4, 3, |_| 0.4);
+        let out = run(&[&a, &b, &biased], serde_json::json!({"tolerance": 1.0}));
+        assert!(growth(&out).is_empty(), "{:?}", growth(&out));
+    }
+
+    #[test]
+    fn growth_silent_on_a_daily_phase_difference() {
+        // Two meters of a daily-cycling flow whose phases differ by half an hour: their
+        // difference swings by the day and is no growing deviation.
+        let meter = |id: &str, phase: f64| {
+            let values = (0..N)
+                .map(|i| 50.0 + 10.0 * ((i as f64 + phase) / 1440.0 * std::f64::consts::TAU).sin())
+                .collect();
+            let ts = (0..N as i64).map(|i| T0 + i * NS_PER_MIN).collect();
+            SeriesFrame::with_default_quality(SeriesMeta::new(id), ts, values).unwrap()
+        };
+        let (a, b) = (meter("fq-a", 0.0), meter("fq-b", 30.0));
+        let out = run(&[&a, &b], serde_json::Value::Null);
+        assert!(growth(&out).is_empty(), "{:?}", growth(&out));
+    }
+
+    #[test]
+    fn growth_of_a_pair_names_no_suspect() {
+        // A pair whose difference grows by 0.5 bar per day past the SIS limit of 1.4 bar.
+        let a = sensor_days("ft-1", 1, 4, |_| 0.0);
+        let b = sensor_days("ft-2", 2, 4, |i| 0.5 * i as f64 / 1440.0);
+        let out = run(&[&a, &b], serde_json::json!({"sis_discrepancy": 1.4}));
+        let gs = growth(&out);
+        assert_eq!(gs.len(), 1, "{:?}", out.findings);
+        assert_eq!(gs[0].series_id, "ft-1");
+        assert!(gs[0].evidence["suspect"].is_null());
+        assert!(
+            gs[0].summary.contains("drift apart") && gs[0].summary.ends_with("cannot tell which is off"),
+            "{}",
+            gs[0].summary
+        );
+        assert!(!disagreements(&out).is_empty());
+    }
+
+    #[test]
+    fn growth_min_and_short_fit() {
+        // 0.5 bar per day against a limit of 1.4 bar: a growth_min of 0.6 asks for more than
+        // the drift gives, 0.4 flags it and says the limit is a param.
+        let a = sensor_days("ft-1", 1, 4, |_| 0.0);
+        let b = sensor_days("ft-2", 2, 4, |i| 0.5 * i as f64 / 1440.0);
+        let quiet = run(&[&a, &b], serde_json::json!({"sis_discrepancy": 1.4, "growth_min": 0.6}));
+        assert!(growth(&quiet).is_empty(), "{:?}", growth(&quiet));
+        let out = run(&[&a, &b], serde_json::json!({"sis_discrepancy": 1.4, "growth_min": 0.4}));
+        let gs = growth(&out);
+        assert_eq!(gs.len(), 1, "{:?}", out.findings);
+        assert_eq!(gs[0].evidence["growth_min"], 0.4);
+        assert_eq!(gs[0].evidence["growth_source"], "param");
+        // A quiet stretch shorter than half a growth window is not fitted: a fast drift
+        // (3 bar per day) crosses 0.8 bar after 6.4 h and gives only the disagreement.
+        let fast = sensor_days("ft-3", 3, 2, |i| 3.0 * i as f64 / 1440.0);
+        let out = run(&[&a, &fast], serde_json::json!({"tolerance": 0.8}));
+        assert!(growth(&out).is_empty(), "{:?}", growth(&out));
+        assert!(!disagreements(&out).is_empty());
+    }
+
+    #[test]
+    fn bad_growth_params_are_invalid() {
+        let a = sensor("x", 1, 1.0, |_| 0.0);
+        let b = sensor("y", 2, 1.0, |_| 0.0);
+        let group = |params| SeriesGroup {
+            id: "g".into(),
+            name: "G".into(),
+            kind: GroupKind::Redundant,
+            members: ["x", "y"]
+                .iter()
+                .map(|s| GroupMember { series_id: s.to_string(), role: MemberRole::Member })
+                .collect(),
+            params,
+        };
+        let ctx = CheckContext::from_frame(&a);
+        for (params, message) in [
+            (serde_json::json!({"sis_discrepancy": 0.0}), "sis_discrepancy must be a positive"),
+            (serde_json::json!({"sis_discrepancy": -1.0}), "sis_discrepancy must be a positive"),
+            (serde_json::json!({"growth_window": "0s"}), "growth_window must be positive"),
+            (serde_json::json!({"growth_window": "soon"}), "cannot parse duration"),
+            (serde_json::json!({"growth_min": 0.0}), "growth_min must be a positive"),
+        ] {
+            let err =
+                RedundantDisagreement::default().run(&[&a, &b], &group(params.clone()), &ctx).unwrap_err();
+            assert!(
+                matches!(err, Error::InvalidParams { .. }) && err.to_string().contains(message),
+                "{params}: {err}"
+            );
+        }
     }
 }

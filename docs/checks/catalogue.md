@@ -53,7 +53,7 @@ own).
 | 20 | `tby.changepoint` | Abrupt regime change | plausibility | — | medium | ✅ |
 | 21 | `tby.seasonality_break` | Periodic pattern lost or changed | plausibility | — | low | ✅ |
 | 22 | `tby.correlation_break` | Related series stopped agreeing | consistency | series group (related, redundant) | high | ✅ |
-| 23 | `tby.redundant_disagreement` | Redundant sensors disagree | accuracy | series group (redundant), tolerance optional | high | ✅ |
+| 23 | `tby.redundant_disagreement` | Redundant sensors disagree | accuracy | series group (redundant), tolerance, SIS discrepancy or learned | high | ✅ |
 | 24 | `tby.balance_residual` | Energy/mass balance violated | consistency | balance group definition | high | ✅ |
 | 25 | `energy.metering.register_reconciliation` | Interval sum ≠ register advance | consistency | series group (metering) with a register; multiplier, rollover optional | high | ✅ |
 | 26 | `energy.metering.usage_plausibility` | Zero runs, high/low vs history | plausibility | unit Wh/kWh/MWh/GWh, kind not `counter` | medium | ✅ |
@@ -414,22 +414,33 @@ Profiles are versioned and stored; findings link to the profile they used.
 - **Sources:** Timeseer broken correlations; Li 2022.
 
 ### 23. `tby.redundant_disagreement` — Redundant sensors disagree
-- **Dim:** accuracy. **Sev:** high.
+- **Dim:** accuracy. **Sev:** high; a growing deviation is medium (`growth_severity`).
 - **Algorithm:** members of a `redundant` series group (spec 008) on one grid; a bin counts
   when at least two members have a value. Two sensors: |A − B| > tolerance, judged around
   zero so a constant bias is a disagreement. Three or more: |x − bin median| > tolerance per
   member; a lone deviating member is the bin's suspect. Runs shorter than `min_duration` are
   dropped, runs closer than `min_duration` merge; one finding per episode, on the member that
   was the suspect in ≥ 80 % of its bins, else on the first member with `suspect` null.
-  Tolerance: `tolerance`, else `tolerance_pct` (a percentage: 5 % is 5.0) of the members' median
+  Tolerance: `tolerance`, else `sis_discrepancy` (the discrepancy limit the loop's SIS is
+  configured with), else `tolerance_pct` (a percentage: 5 % is 5.0) of the members' median
   magnitude, else k × 1.4826 × MAD of the differences (pair) or of the deviations from the bin median without
   the median member's own 0 (three or more), floored at 2 × the coarsest resolution. Metric
-  `max_abs_diff:<group>` per member and day. Class-accuracy presets (meters: 1.5 × class
+  `max_abs_diff:<group>` per member and day.
+  Growing deviation (spec 078): for each member a quiet stretch (bins within the tolerance,
+  at least two members present) is fitted over its trailing `growth_window` (at least half a
+  window, 6 bins; at most 200 evenly thinned bins) with the Theil–Sen slope of the signed
+  deviation (x − bin median; a pair's difference once, which names no suspect). One finding
+  (`evidence.rule = growing_deviation`) when the fitted absolute deviation grows by at least
+  `growth_min` (default a quarter of the tolerance) away from zero and Kendall's τ between
+  time and deviation is at least 0.6 with the sign of the slope — a steady drift, not a daily
+  swing. Class-accuracy presets (meters: 1.5 × class
   accuracy at full load) are not a suite preset (spec 056): that tolerance is an absolute
   value per meter class, which the check has no parameter for; it is in `TASKS.md`.
-- **Params:** `tolerance`, `tolerance_pct`, `k` 4, `min_duration` 15 min, `grid` auto; group
-  `params` override them.
-- **Sources:** Elexon main/check 1.5 × class; AEMO check meter 5 %.
+- **Params:** `tolerance`, `sis_discrepancy`, `tolerance_pct`, `k` 4, `min_duration` 15 min,
+  `grid` auto, `growth_window` 24 h, `growth_min` (a quarter of the tolerance),
+  `growth_severity` medium; group `params` override them.
+- **Sources:** Elexon main/check 1.5 × class; AEMO check meter 5 %; research 05 §6 (SIS
+  discrepancy override, pre-failure drift).
 
 ### 24. `tby.balance_residual` — Energy/mass balance violated
 - **Dim:** consistency. **Sev:** high.
