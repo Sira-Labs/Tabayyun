@@ -446,7 +446,8 @@ Profiles are versioned and stored; findings link to the profile they used.
   of the episode (spec 079): per member the correction δ_i = −w_i r / σ_r² (w_i = Σ_j s_j
   σ_ij), reconciled value x*_i = x_i + δ_i, standardised correction |δ_i| / σ_i and reduced
   uncertainty √(σ_i² − w_i² / σ_r²), ranked as `suspect_ranking`; `reconciliation_suspects`
-  lists the members whose mean standardised correction exceeds 1.96; `chi2_mean` and
+  lists the members whose mean correction exceeds 1.96 times their own standard uncertainty
+  (a conservative indicator: the correction's own standard deviation is |w_i| / σ_r); `chi2_mean` and
   `chi2_max` give r² / σ_r² (null when σ_r = 0). Metrics `residual_mean:<group>` and
   `loss_share_mean:<group>` per day.
 - **Params:** `k` 3, `uncertainty` 1 % (or per member), `correlation` 0 (finite, |ρ| < 1,

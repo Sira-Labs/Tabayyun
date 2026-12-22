@@ -1230,8 +1230,9 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       `correlation`, `chi2_mean`/`chi2_max` (r²/σ_r²), `suspect_ranking` (per member the
       least-squares correction δ_i = −w_i r/σ_r², reconciled value x*_i, standardised
       correction |δ_i|/σ_i and reduced uncertainty √(σ_i² − w_i²/σ_r²), sorted by
-      standardised correction) and `reconciliation_suspects` (members above the 95 % bound
-      1.96). The named `suspect` from change over time, the flagging rule and the summary are
+      standardised correction) and `reconciliation_suspects` (members whose mean correction
+      exceeds 1.96 times their own standard uncertainty — a conservative indicator, as the
+      correction's own standard deviation is |w_i|/σ_r). The named `suspect` from change over time, the flagging rule and the summary are
       unchanged. No API, migration or binding change. Tests: 5 new unit cases
       (`reconciliation_closes_the_balance_and_ranks_members`,
       `correlation_changes_the_propagated_uncertainty`,

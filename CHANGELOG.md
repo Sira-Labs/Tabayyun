@@ -14,9 +14,9 @@ All notable changes to this project are documented here. The format follows
   longer reads as an imbalance. A `tby.balance_residual` finding now reports the
   least-squares reconciliation of the episode: per member the correction δ_i, the reconciled
   value x*_i, the standardised correction |δ_i|/σ_i and the reduced uncertainty, ranked as
-  `suspect_ranking`, the members above the 95 % bound as `reconciliation_suspects`, and the
-  goodness of fit `chi2_mean`/`chi2_max`. The named suspect from change over time stays as it
-  was.
+  `suspect_ranking`, the members whose correction exceeds 1.96 times their own uncertainty as
+  `reconciliation_suspects`, and the goodness of fit `chi2_mean`/`chi2_max`. The named suspect
+  from change over time stays as it was.
 - **Historian compression (spec 075, ADR-0031):** a series' metadata can say how its
   historian compressed it (`compression`: `exc_dev`, `comp_dev`, `comp_max_s`); for a PI
   point the settings the connector stored (`ExcDev`, `CompDev`, `CompMax`, `Compressing`)

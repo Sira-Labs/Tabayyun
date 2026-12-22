@@ -35,8 +35,11 @@ pub const ID: &str = "tby.balance_residual";
 const SUSPECT_SHARE: f64 = 0.8;
 /// Below this net change in residual share nothing can be attributed.
 const MIN_DELTA: f64 = 1e-9;
-/// VDI 2048 gross-error bound: a member whose standardised correction exceeds the 95 %
-/// confidence bound is a suspect.
+/// Reconciliation suspects: a member whose correction exceeds 1.96 times its own standard
+/// uncertainty is listed. The factor is the 95 % quantile of a standard normal, applied to
+/// the correction relative to σ_i; it is a conservative indicator, because a correction's own
+/// standard deviation is |w_i| / σ_r ≤ σ_i, and with one constraint |δ_i| / σ_δ = |r| / σ_r
+/// for every member.
 const VDI_BOUND: f64 = 1.96;
 /// Relative standard uncertainty of a member the `uncertainty` map does not name.
 const DEFAULT_UNCERTAINTY: f64 = 0.01;

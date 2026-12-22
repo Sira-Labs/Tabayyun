@@ -12,10 +12,10 @@ Two members of a balance can share a systematic influence (the same pressure and
 compensation, a common calibration gas): their uncertainties are correlated, so the propagated
 uncertainty of the residual is not the square root of the sum of squares. VDI 2048 also
 reconciles the measured values against the closed balance: it computes for every member the
-least-squares correction that closes the balance, how large that correction is in units of the
-member's own uncertainty, and with the 95 % bound decides which measurements are suspect. The
-check reports that reconciliation and the suspect ranking beside the change-based suspect it
-already names.
+least-squares correction that closes the balance, how large that correction is relative to the
+member's own uncertainty, and lists the members whose correction exceeds 1.96 times their
+uncertainty as suspects. The check reports that reconciliation and the suspect ranking beside
+the change-based suspect it already names.
 
 ## User story
 
@@ -50,7 +50,7 @@ Evidence of an episode where at least one bin has σ_r > 0 adds (the existing ke
 | `correlation` | the parameter used |
 | `chi2_mean`, `chi2_max` | mean and largest r² / σ_r² over the episode's bins |
 | `suspect_ranking` | one object per member, sorted by mean standardised correction descending (ties in declaration order): `series_id`, `standardized_correction` (mean z_i over the episode's bins), `correction` (mean δ_i), `corrected_mean` (mean x*_i), `reduced_uncertainty` (mean σ*_i); numbers except `series_id` rounded to 3 decimals |
-| `reconciliation_suspects` | the series ids whose mean standardised correction exceeds 1.96 (the 95 % confidence bound of VDI 2048's gross-error test), in ranking order |
+| `reconciliation_suspects` | the series ids whose mean standardised correction exceeds 1.96, in ranking order: the correction moves the reading by more than 1.96 times the meter's own standard uncertainty. The factor is the 95 % quantile of a standard normal applied to δ_i / σ_i, a conservative indicator rather than a test of the correction's own distribution (its standard deviation is \|w_i\| / σ_r ≤ σ_i, and with one constraint δ_i / σ_δ equals \|r\| / σ_r for every member) |
 
 When no bin of the episode has σ_r > 0 the three keys are null (no correction exists).
 The named `suspect` and the summary are unchanged: the change-over-time attribution of spec
@@ -72,9 +72,12 @@ absorbs in the reconciliation.
    members' standardised corrections are reported and ranked, and the reduced uncertainty of a
    member never exceeds its σ_i.
 4. A member whose mean standardised correction is above 1.96 is listed in
-   `reconciliation_suspects`. With equal relative uncertainties the largest meter carries the
-   largest standardised correction; a meter with a larger declared uncertainty ranks above a
-   more precise one of the same size.
+   `reconciliation_suspects`: the reconciliation would move its reading by more than 1.96
+   times the meter's own standard uncertainty. The factor is deliberately not the correction's
+   own standard deviation `|w_i| / σ_r`: with a single balance constraint `δ_i / σ_δ` equals
+   `|r| / σ_r` for every member and could not rank them. Equal relative uncertainties give
+   the largest meter the largest standardised correction; a meter with a larger declared
+   uncertainty ranks above a more precise one of the same size.
 5. Nothing else changes: the flagging rule (excess outside the band > k × σ_r), the loss
    band, episodes, the named suspect from change over time, the metrics and the summary are as
    in spec 011 with `correlation` = 0.
