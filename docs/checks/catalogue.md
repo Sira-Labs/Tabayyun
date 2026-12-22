@@ -167,9 +167,16 @@ Profiles are versioned and stored; findings link to the profile they used.
   estimated. Flag windows with bad > `max_bad`, uncertain > `max_uncertain`, estimated >
   `max_estimated` per month, or estimated runs > `max_estimated_runs` per year. Frozen-good:
   quality is good while #8 or #2 fires → separate finding "quality flag not trustworthy".
+  **Sub-findings (spec 076):** when the frame carries the source's raw status codes
+  (`quality_code`, OPC UA `StatusCode`), one finding per run of samples whose code is
+  `Good_LocalOverride` ("manual override"), `Good_Clamped` ("clamped at limit") or an
+  `Uncertain_*` code other than `SubstituteValue` ("uncertain status"), independent of the
+  share limits and capped at `max_run_findings`; the evidence names the kind, label and raw
+  status code.
 - **Params:** `max_bad` 1 %; `max_uncertain` 5 %; `max_estimated` 10 %/month;
   `max_estimated_runs` 3/year.
-- **Evidence:** mix, worst windows, mapping used.
+- **Evidence:** mix, worst windows, mapping used; sub-findings: `sub`, `label`,
+  `status_code`, `quality`, `run_samples`, `runs`, `share`.
 - **Sources:** OPC UA Part 8; Canary/Cognite status codes; UBP ≤10 %/month, ≤3 estimations/12 months; IEEE C37.118.2 STAT bits.
 
 ### 7. `tby.value_type` — NaN, Inf, non-numeric, dtype change

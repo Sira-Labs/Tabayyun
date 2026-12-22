@@ -146,7 +146,46 @@ async def test_a_day_with_quality(opcua):
     assert qualities[300] == "estimated" and qualities[400] == "uncertain"
     assert qualities[500] == "bad" and math.isnan(values[500])
     assert qualities.count("good") == MINUTES - 5 and values[150] == 42.0
+    # The raw OPC UA status code of every row rides beside the quality (spec 076).
+    codes = table.column("quality_code").to_pylist()
+    assert [codes[i] for i in (100, 200, 300, 400, 500)] == [
+        0x00960000,
+        0x00300000,
+        0x40910000,
+        0x40900000,
+        0x808C0000,
+    ]
+    assert set(codes) - {0, 0x00960000, 0x00300000, 0x40910000, 0x40900000, 0x808C0000} == set()
     assert tables[pump].column("value").to_pylist() == [1.0, 0.0, 1.0, 0.0]
+    assert set(tables[pump].column("quality_code").to_pylist()) == {0}
+
+
+async def test_overridden_node_yields_quality_flags_sub_findings(opcua):
+    """Spec 076: the fixture's LocalOverride, Clamped and LastUsableValue samples become
+    quality_flags sub-findings of the core, with the raw code in evidence."""
+    import tabayyun_core as tc
+
+    flow = uuid.uuid4()
+    tables, _ = await collect(make(opcua), [PointRef(flow, opcua.node_id("FIC101.PV"))])
+    report = tc.run_checks_multi(
+        {str(flow): tables[flow]},
+        {str(flow): {"id": str(flow)}},
+        [],
+        [{"id": "tby.quality_flags", "enabled": True}],
+        compute_profile=False,
+    )
+    findings = report["reports"][str(flow)]["findings"]
+    subs = {f["evidence"]["sub"]: f for f in findings if "sub" in f["evidence"]}
+    assert set(subs) == {"manual_override", "clamped_at_limit", "uncertain"}
+    assert subs["manual_override"]["evidence"]["label"] == "manual override"
+    assert subs["manual_override"]["evidence"]["status_code"] == 0x00960000
+    assert subs["manual_override"]["evidence"]["run_samples"] == 1
+    assert subs["clamped_at_limit"]["evidence"]["status_code"] == 0x00300000
+    assert subs["uncertain"]["evidence"]["label"] == "Uncertain_LastUsableValue"
+    assert subs["uncertain"]["evidence"]["status_code"] == 0x40900000
+    # A single sample in a day is far below the uncertain share limit (5 %); the sub-findings
+    # come anyway, and no share finding is added.
+    assert not [f for f in findings if "sub" not in f["evidence"]]
 
 
 async def test_continuation_points_give_the_same_rows(opcua):

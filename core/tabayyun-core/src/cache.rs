@@ -15,7 +15,8 @@ use crate::frame::{SeriesFrame, SeriesMeta};
 use crate::quality::Quality;
 use crate::time::{before_end, END_OF_TIME};
 use arrow::array::{
-    Array, ArrayRef, Float64Array, RecordBatch, StringArray, TimestampNanosecondArray, UInt8Array,
+    Array, ArrayRef, Float64Array, RecordBatch, StringArray, TimestampNanosecondArray, UInt32Array,
+    UInt8Array,
 };
 use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use bytes::Bytes;
@@ -432,17 +433,20 @@ fn frame_of_rows(id: &str, mut rs: Vec<Row>) -> Result<SeriesFrame> {
     rs.truncate(n);
     let kept = rs;
     let all_ingest = !kept.is_empty() && kept.iter().all(|r| r.ingest_ts.is_some());
-    let frame = SeriesFrame::new(
+    let any_code = kept.iter().any(|r| r.quality_code != 0);
+    let mut frame = SeriesFrame::new(
         SeriesMeta::new(id),
         kept.iter().map(|r| r.ts).collect(),
         kept.iter().map(|r| r.value).collect(),
         kept.iter().map(|r| r.quality).collect(),
     )?;
     if all_ingest {
-        frame.with_ingest_ts(kept.iter().map(|r| r.ingest_ts.unwrap_or_default()).collect())
-    } else {
-        Ok(frame)
+        frame = frame.with_ingest_ts(kept.iter().map(|r| r.ingest_ts.unwrap_or_default()).collect())?;
     }
+    if any_code {
+        frame = frame.with_quality_code(kept.iter().map(|r| r.quality_code).collect())?;
+    }
+    Ok(frame)
 }
 
 /// The Parquet objects [`Cache::write`] stores for `frame`, one per UTC month, without a
@@ -472,6 +476,8 @@ struct Row {
     value: f64,
     quality: Quality,
     ingest_ts: Option<i64>,
+    /// Raw source status code (spec 076); 0 = none.
+    quality_code: u32,
 }
 
 /// A layer is one path segment (`raw`) or a version of the corrected layer, `corrected/v{n}`
@@ -504,6 +510,7 @@ fn file_schema() -> Arc<Schema> {
         Field::new("value", DataType::Float64, false),
         Field::new("quality", DataType::UInt8, false),
         Field::new("ingest_ts", ts, true),
+        Field::new("quality_code", DataType::UInt32, true),
     ]))
 }
 
@@ -512,6 +519,10 @@ fn encode_part(frame: &SeriesFrame, s: usize, e: usize) -> Result<Bytes> {
     let schema = file_schema();
     let len = e - s;
     let ingest: Option<Vec<i64>> = frame.ingest_ts.as_ref().map(|v| v[s..e].to_vec());
+    let codes: ArrayRef = match &frame.quality_code {
+        Some(c) => Arc::new(UInt32Array::from(c[s..e].to_vec())),
+        None => Arc::new(UInt32Array::from(vec![None::<u32>; len])),
+    };
     let columns: Vec<ArrayRef> = vec![
         Arc::new(StringArray::from(vec![frame.meta.id.as_str(); len])),
         Arc::new(TimestampNanosecondArray::from(frame.ts[s..e].to_vec()).with_timezone("UTC")),
@@ -524,6 +535,7 @@ fn encode_part(frame: &SeriesFrame, s: usize, e: usize) -> Result<Bytes> {
             }
             .with_timezone("UTC"),
         ),
+        codes,
     ];
     let batch = RecordBatch::try_new(schema.clone(), columns)?;
     let props = WriterProperties::builder()
@@ -620,6 +632,9 @@ fn decode_part<'a>(
         let ingest = batch
             .column_by_name("ingest_ts")
             .and_then(|c| c.as_any().downcast_ref::<TimestampNanosecondArray>());
+        // An object written before spec 076 has no `quality_code` column: every row is 0.
+        let code =
+            batch.column_by_name("quality_code").and_then(|c| c.as_any().downcast_ref::<UInt32Array>());
         for i in 0..batch.num_rows() {
             let t = ts.value(i);
             if t < start_ns || !before_end(t, end_ns) {
@@ -632,6 +647,7 @@ fn decode_part<'a>(
                 value: if values.is_null(i) { f64::NAN } else { values.value(i) },
                 quality: Quality::from_u8(quality.value(i)),
                 ingest_ts: ingest.and_then(|a| (!a.is_null(i)).then(|| a.value(i))),
+                quality_code: code.and_then(|a| (!a.is_null(i)).then(|| a.value(i))).unwrap_or(0),
             });
         }
     }
@@ -785,6 +801,71 @@ mod tests {
         assert_eq!(merged.values[4..8], [4.0, 500.0, 501.0, 7.0]);
         assert!(encode(&hourly("s", jan15(), 0, 0.0)).unwrap().is_empty());
         assert!(decode("s", &[Bytes::from_static(b"not parquet")]).is_err());
+    }
+
+    /// The raw status codes round-trip through the cache; no codes stay no codes (spec 076).
+    #[test]
+    fn quality_code_round_trip() {
+        let (_dir, cache) = temp_store();
+        let plain = hourly("series-a", jan15(), 24, 0.0);
+        let mut codes = vec![0u32; 24];
+        codes[3] = 0x0096_0000;
+        codes[4] = 0x0030_0000;
+        codes[9] = 0x4090_0000;
+        let coded = plain.clone().with_quality_code(codes.clone()).unwrap();
+        cache.write("raw", "src", &plain).unwrap();
+        cache.write("raw", "src", &coded).unwrap();
+        let (s, e) = (jan15(), jan15() + DAY);
+        let frames = cache.read("raw", "src", &["series-a"], s, e).unwrap();
+        assert_eq!(frames[0].quality_code, Some(codes));
+        // The rows are the same as written; only the codes differ per timestamp.
+        assert_eq!(frames[0].values, plain.values);
+        // A series written without codes reads back without codes (not a vector of zeros).
+        cache.write("raw", "src", &hourly("series-b", jan15(), 6, 0.0)).unwrap();
+        let b = cache.read("raw", "src", &["series-b"], s, e).unwrap();
+        assert_eq!(b[0].quality_code, None);
+        // An object of the current schema whose codes are all null also reads as no codes.
+        let old = encode(&hourly("series-c", jan15(), 3, 0.0)).unwrap();
+        assert_eq!(decode("series-c", &old).unwrap().quality_code, None);
+    }
+
+    /// An object written before spec 076 has no `quality_code` column at all: `decode_part`
+    /// reads it as no codes rather than failing (spec 076).
+    #[test]
+    fn legacy_object_without_quality_code_column_decodes_as_no_codes() {
+        let ts = DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()));
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("series_id", DataType::Utf8, false),
+            Field::new("ts", ts.clone(), false),
+            Field::new("value", DataType::Float64, false),
+            Field::new("quality", DataType::UInt8, false),
+            Field::new("ingest_ts", ts, true),
+        ]));
+        let n = 3usize;
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(StringArray::from(vec!["series-c"; n])),
+                Arc::new(
+                    TimestampNanosecondArray::from(vec![jan15(), jan15() + HOUR, jan15() + 2 * HOUR])
+                        .with_timezone("UTC"),
+                ),
+                Arc::new(Float64Array::from(vec![0.0, 1.0, 2.0])),
+                Arc::new(UInt8Array::from(vec![0u8; n])),
+                Arc::new(TimestampNanosecondArray::from(vec![None::<i64>; n]).with_timezone("UTC")),
+            ],
+        )
+        .unwrap();
+        let mut buf = Vec::new();
+        let mut writer = ArrowWriter::try_new(&mut buf, schema, None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let legacy = Bytes::from(buf);
+        let reader_schema =
+            ParquetRecordBatchReaderBuilder::try_new(legacy.clone()).unwrap().schema().clone();
+        assert!(reader_schema.fields().iter().all(|f| f.name() != "quality_code"));
+        let frame = decode("series-c", &[legacy]).unwrap();
+        assert_eq!((frame.len(), frame.quality_code), (n, None));
     }
 
     /// An id asked for twice comes back twice, in request order, with the same rows.

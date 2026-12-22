@@ -417,10 +417,15 @@ class _NodeError(Exception):
     """A node `describe` cannot read."""
 
 
+# `BATCH_SCHEMA` plus the raw OPC UA StatusCode of every row (spec 076).
+OPC_SCHEMA = BATCH_SCHEMA.append(pa.field("quality_code", pa.uint32()))
+
+
 def _rows(values: Sequence[ua.DataValue], start_ns: int, end_ns: int) -> pa.Table | None:
     ts: list[int] = []
     value: list[float] = []
     quality: list[str] = []
+    code: list[int] = []
     for dv in values:
         stamp = dv.SourceTimestamp or dv.ServerTimestamp
         if stamp is None:
@@ -428,17 +433,22 @@ def _rows(values: Sequence[ua.DataValue], start_ns: int, end_ns: int) -> pa.Tabl
         ns = to_ns(stamp)
         if ns < start_ns or ns >= end_ns:
             continue
-        v, q = convert(
-            dv.Value.Value if dv.Value is not None else None, dv.StatusCode.value if dv.StatusCode else 0
-        )
+        status = dv.StatusCode.value if dv.StatusCode else 0
+        v, q = convert(dv.Value.Value if dv.Value is not None else None, status)
         ts.append(ns)
         value.append(v)
         quality.append(q)
+        code.append(status & 0xFFFFFFFF)
     if not ts:
         return None
     return pa.Table.from_arrays(
-        [pa.array(ts, pa.int64()), pa.array(value, pa.float64()), pa.array(quality, pa.string())],
-        schema=BATCH_SCHEMA,
+        [
+            pa.array(ts, pa.int64()),
+            pa.array(value, pa.float64()),
+            pa.array(quality, pa.string()),
+            pa.array(code, pa.uint32()),
+        ],
+        schema=OPC_SCHEMA,
     )
 
 

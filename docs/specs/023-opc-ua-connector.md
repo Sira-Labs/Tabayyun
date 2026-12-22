@@ -250,7 +250,7 @@ Integration (`api/tests/db`):
 - Subscriptions and live values: polling reads history.
 - Events and alarms history, aggregates (`ReadProcessedDetails`), `ReadAtTime`.
 - Writing to OPC UA (S18-2).
-- Quality-code sub-findings (S16-4).
+- Quality-code sub-findings: spec 076.
 - The web pages (S9-4).
 - Trusting a server through a certificate authority instead of a pin. It can be added beside
   the pin when a site needs it.
