@@ -197,7 +197,8 @@ be rebuilt; CapRover setup with RustFS is in `caprover.md` section 3a.
 
 A workspace's admins name publish targets (Admin → Publish targets, spec 038). Every approved
 correction then writes the series' corrected layer to the enabled ones, and an editor can
-publish a series by hand. The source system is never written.
+publish a series by hand. The tag a series is read from is never written; a target can write
+into the historian only into tags of their own ("Writing back to a historian" below).
 
 | Setting | Default | What it is |
 |---|---|---|
@@ -245,6 +246,48 @@ Do not make the consumer a member of `tabayyun_app`, and never give it `BYPASSRL
 grant and the policy belong to the table: after a downgrade below revision 0022 and a new
 upgrade they have to be created again. Join `series` only through a view of your own; the
 role above sees no other table.
+
+### Writing back to a historian (PI, OPC UA)
+
+A target of the type `pi_web_api` or `opc_ua` (spec 085, ADR-0033) writes a series' corrected
+layer into the historian, through the connection of a source of that type: the same address,
+credentials, network policy (`TABAYYUN_ALLOWED_NETWORKS`) and pacing as its reads. No setting
+is added. The target names the source and how the tag of a series is found: a suffix
+(`FI-101` → `FI-101.CORR`; for OPC UA appended to the identifier of a string node id,
+`ns=2;s=FI101` → `ns=2;s=FI101.CORR`) or, through the API, `config.tags` (series id → tag).
+
+- **The tags must exist.** Tabayyun creates no PI point and no OPC UA node; the historian's
+  administrator makes them. A missing one fails the publication with `tag_not_found`.
+- **Give the source's account write access to the corrected tags only, and none to the tags
+  that are read.** Tabayyun refuses a tag that is the external id of a series of the source,
+  when the target is saved (`maps_to_source`) and again before every write
+  (`would_write_source`), but it compares names. It cannot see that two names are one point:
+  an AF attribute that references a source point, a server known under two names, a variable
+  that two OPC UA namespaces hold. The account's rights are the guard that holds there. In PI
+  that is the data access of the corrected points (PI point security); on an OPC UA server
+  the user's history-write right on the corrected nodes.
+- **PI:** values go to the point's recorded values and replace what is at their timestamp
+  (`updateOption=Replace`, not buffered). Only PI points are written, as `\\SERVER\TAG` or a
+  bare tag name on the source's data server; an AF attribute is not accepted. Turn compression
+  and exception reporting off on a corrected point, or the archive keeps fewer values than
+  were written. Quality: uncertain is written as questionable, bad as not good, estimated as
+  substituted (whether the archive keeps a substituted flag it was sent is its own matter).
+- **OPC UA:** values go through the HistoryUpdate service (insert, or replace at the
+  timestamp); the node's present value is never written. The node's access level must offer
+  history write, to the server and to the user. Many servers do not implement HistoryUpdate
+  for data: a publication then fails with `history_update_unsupported` (or `not_writable`
+  where the server denies the request), and the target cannot be used with that server.
+- **Limits:** a publication writes the whole series (at most `TABAYYUN_PUBLISH_MAX_ROWS`), in
+  requests of at most 10 000 values. Rows without a value are not written. A timestamp that a
+  later correction removed stays in the tag from an earlier publication. A publication that
+  stops half-way is `failed` with the rows written so far; publishing again replaces them. A
+  disabled source is not written through. An approval publishes a series only to the
+  historian targets of its own source.
+- **Failures** are on the publication (`no_tag`, `would_write_source`, `tag_not_found`,
+  `not_writable`, `history_update_unsupported`, `rejected`, `source_unreachable`); the
+  historian's own error line is in the worker's log (`publish.write_refused`,
+  `publish.write_interrupted`, `publish.source_unreachable`, `publish.source_unusable`),
+  never a value or a credential.
 
 ## Threshold suggestions
 

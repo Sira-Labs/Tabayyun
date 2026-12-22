@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Write-back to a historian (spec 085, ADR-0033):** a publish target can be a PI Web API
+  or OPC UA source of the workspace (`type` `pi_web_api` or `opc_ua`, migration 0039). A
+  publication then writes the series' corrected layer through that source's connection into
+  a tag of its own, named by the target's `suffix` (`FI-101` → `FI-101.CORR`) or its `tags`
+  map. A tag any series of the source is read from is refused when the target is saved
+  (`maps_to_source`) and again right before the write (`would_write_source`); PI points and
+  OPC UA nodes are not created, and an OPC UA node takes values only through the
+  HistoryUpdate service. Tested against the repository's fake PI server and an OPC UA
+  fixture; not yet run against a real PI or OPC UA historian. `deploy/README.md` ("Writing
+  back to a historian") says which rights the historian account needs.
 - **Redundant sensors: SIS discrepancy override and growing deviations (spec 078):**
   `tby.redundant_disagreement` takes `sis_discrepancy`, the discrepancy limit the loop's SIS
   is configured with: it overrides the learned tolerance (`tolerance_source: sis`; an

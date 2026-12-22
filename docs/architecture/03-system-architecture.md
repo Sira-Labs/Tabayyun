@@ -183,9 +183,18 @@ flowchart LR
     H["Editor: Publish now"] -->|publish_series job| P
     P -->|parquet| F["Parquet file under the publish root,<br/>one per series in the target's folder"]
     P -->|sql_table| T["Rows in published_samples"]
+    P -->|"pi_web_api, opc_ua"| G{"tag from the target's mapping;<br/>is it a tag a series is read from?"}
+    G -->|no| W["Source's connector writes the tag:<br/>PI recorded values, OPC UA HistoryUpdate"]
+    G -->|yes| X["Nothing is sent: would_write_source"]
     F --> R["publications row: published or failed,<br/>with the version and the rows"]
     T --> R
+    W --> R
+    X --> R
 ```
+
+A historian target (spec 085, ADR-0033) writes through the connection of a PI or OPC UA
+source, with that source's credentials and the install's network policy, into a tag the
+target's suffix or tag map names. The tag a series is read from is never written.
 
 1. A user selects a window on a series chart (or a finding's window) and picks an operation,
    or a RepairFlow runs after a suite run over the findings it is configured to handle.
