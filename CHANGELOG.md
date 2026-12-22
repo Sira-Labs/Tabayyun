@@ -17,6 +17,15 @@ All notable changes to this project are documented here. The format follows
   `suspect_ranking`, the members whose correction exceeds 1.96 times their own uncertainty as
   `reconciliation_suspects`, and the goodness of fit `chi2_mean`/`chi2_max`. The named suspect
   from change over time stays as it was.
+- **Redundant sensors: SIS discrepancy override and growing deviations (spec 078):**
+  `tby.redundant_disagreement` takes `sis_discrepancy`, the discrepancy limit the loop's SIS
+  is configured with: it overrides the learned tolerance (`tolerance_source: sis`; an
+  explicit `tolerance` still wins). A member whose deviation stays within the tolerance but
+  grows steadily over the trailing `growth_window` (default 24 h; Theil–Sen slope, Kendall's
+  τ ≥ 0.6) by at least `growth_min` (default a quarter of the tolerance) gives a medium
+  `growing_deviation` finding before it crosses the limit the SIS trips at; a pair's growing
+  difference is one finding on the first member with `suspect` null. No new check id
+  (catalogue stays at 41 ids).
 
 - **Choke-vs-flow consistency and the pressure/temperature preset (spec 077):** a `well`
   group takes the optional roles `choke` (opening, %) and `flow` (the flow it controls),
