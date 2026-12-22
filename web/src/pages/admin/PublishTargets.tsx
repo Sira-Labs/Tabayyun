@@ -3,12 +3,31 @@ import { useId, useState, type FormEvent } from "react";
 import { ApiError, api } from "../../api";
 import { buttonClass } from "../../components/Brand";
 import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
-import { TARGET_TYPE_WORDS, publishErrorText, publishingApi, publishingKeys, targetPlace, type PublishTarget, type TargetType } from "../../publishing";
+import {
+  TARGET_TYPE_WORDS,
+  isHistorian,
+  publishErrorText,
+  publishingApi,
+  publishingKeys,
+  targetPlace,
+  type PublishTarget,
+  type TargetBody,
+  type TargetType,
+} from "../../publishing";
+import { sourcesApi } from "../../sources";
 import { currentWorkspaceId, resolveWorkspace } from "../../workspace";
 import { dangerButtonClass, dialogs, inputClass, linkButtonClass, panelClass, selectClass } from "./ui";
 
 const mutedClass = "text-slate-600 dark:text-slate-400";
-const TYPES: TargetType[] = ["parquet", "sql_table"];
+const TYPES: TargetType[] = ["parquet", "sql_table", "pi_web_api", "opc_ua"];
+// Refusals that are put right at the source or at the suffix are said there.
+const SOURCE_CODES = ["unknown_source"];
+const SUFFIX_CODES = ["invalid_suffix", "no_mapping"];
+
+/** The workspace's sources, read only while a historian target is shown or being added. */
+function useSources(enabled: boolean) {
+  return useQuery({ queryKey: ["sources", "list"], queryFn: sourcesApi.list, enabled });
+}
 
 function Refused({ error, prefix }: { error: unknown; prefix: string }) {
   if (!error) return null;
@@ -27,6 +46,8 @@ export function PublishTargets() {
   const workspace = workspaces.data ? resolveWorkspace(workspaces.data, currentWorkspaceId()) : null;
   const targets = useQuery({ queryKey: publishingKeys.targets, queryFn: publishingApi.targets });
   const items = targets.data?.items ?? [];
+  const sources = useSources(items.some((t) => isHistorian(t.type)));
+  const sourceNames = sources.data ? new Map(sources.data.items.map((s) => [s.id, s.name])) : undefined;
 
   return (
     <div className="space-y-4">
@@ -36,7 +57,8 @@ export function PublishTargets() {
         </h2>
         <p className={`text-sm ${mutedClass}`}>
           Every approved correction publishes the series&apos; corrected layer to the enabled targets: a Parquet file per series in a folder under
-          the server&apos;s publish root, or rows in the table published_samples. The source system is never written.
+          the server&apos;s publish root, rows in the table published_samples, or a tag of its own in a PI archive or on an OPC UA server. The
+          tag a series is read from is never written.
         </p>
         <Refused error={targets.error} prefix="Could not load the targets" />
         {targets.isPending ? (
@@ -46,7 +68,7 @@ export function PublishTargets() {
         ) : (
           <ul aria-label="Publish targets" className="divide-y divide-slate-200 dark:divide-slate-800">
             {items.map((t) => (
-              <TargetRow key={t.id} target={t} canManage={canManage} />
+              <TargetRow key={t.id} target={t} canManage={canManage} sourceNames={sourceNames} />
             ))}
           </ul>
         )}
@@ -62,7 +84,7 @@ function useRefreshTargets() {
   return () => void queryClient.invalidateQueries({ queryKey: publishingKeys.targets });
 }
 
-function TargetRow({ target, canManage }: { target: PublishTarget; canManage: boolean }) {
+function TargetRow({ target, canManage, sourceNames }: { target: PublishTarget; canManage: boolean; sourceNames?: ReadonlyMap<string, string> }) {
   const refresh = useRefreshTargets();
   const toggle = useMutation({ mutationFn: () => publishingApi.updateTarget(target.id, { enabled: !target.enabled }), onSuccess: refresh });
   const remove = useMutation({ mutationFn: () => publishingApi.deleteTarget(target.id), onSuccess: refresh });
@@ -93,7 +115,7 @@ function TargetRow({ target, canManage }: { target: PublishTarget; canManage: bo
         )}
       </div>
       <span className={`[overflow-wrap:anywhere] ${mutedClass}`}>
-        {TARGET_TYPE_WORDS[target.type] ?? target.type} · {targetPlace(target)}
+        {TARGET_TYPE_WORDS[target.type] ?? target.type} · {targetPlace(target, sourceNames)}
       </span>
       <Refused error={toggle.error} prefix="Could not change the target" />
       <Refused error={remove.error} prefix="Could not delete the target" />
@@ -106,16 +128,30 @@ function AddTarget() {
   const [name, setName] = useState("");
   const [type, setType] = useState<TargetType>("parquet");
   const [folder, setFolder] = useState("");
+  const [sourceId, setSourceId] = useState("");
+  const [suffix, setSuffix] = useState("");
   const [added, setAdded] = useState("");
   const typeId = useId();
   const folderId = useId();
+  const sourceFieldId = useId();
+  const suffixId = useId();
+  const historian = isHistorian(type);
+  const sources = useSources(historian);
+  // Only a source of the target's type can be written through.
+  const choices = (sources.data?.items ?? []).filter((s) => s.type === type);
+  const config = (): TargetBody["config"] => {
+    if (type === "parquet") return { folder: folder.trim() };
+    // The suffix is sent as typed: a leading space would be part of every tag.
+    return historian ? { source_id: sourceId, suffix } : {};
+  };
   const create = useMutation({
-    mutationFn: () => publishingApi.createTarget({ name: name.trim(), type, config: type === "parquet" ? { folder: folder.trim() } : {} }),
+    mutationFn: () => publishingApi.createTarget({ name: name.trim(), type, config: config() }),
     onMutate: () => setAdded(""),
     onSuccess: (made) => {
       setAdded(`Added ${made.name}.`);
       setName("");
       setFolder("");
+      setSuffix("");
       refresh();
     },
   });
@@ -123,8 +159,12 @@ function AddTarget() {
     e.preventDefault();
     create.mutate();
   };
+  const refusal = create.error instanceof ApiError ? create.error.message : "";
   // A folder another target has is said at the folder, where it is put right.
-  const folderTaken = type === "parquet" && create.error instanceof ApiError && create.error.message === "folder_taken";
+  const folderTaken = type === "parquet" && refusal === "folder_taken";
+  const sourceRefused = historian && SOURCE_CODES.includes(refusal);
+  const suffixRefused = historian && SUFFIX_CODES.includes(refusal);
+  const atField = folderTaken || sourceRefused || suffixRefused;
   return (
     <section aria-labelledby="add-target-heading" className={`${panelClass} space-y-3`}>
       <h2 id="add-target-heading" className="font-semibold">
@@ -138,7 +178,16 @@ function AddTarget() {
         {/* The label does not wrap the menu: its name would then include the chosen option. */}
         <div className="flex min-w-0 flex-col gap-1 text-sm">
           <label htmlFor={typeId}>Type</label>
-          <select id={typeId} className={`${selectClass} min-h-11 min-w-0`} value={type} onChange={(e) => setType(e.target.value as TargetType)}>
+          <select
+            id={typeId}
+            className={`${selectClass} min-h-11 min-w-0`}
+            value={type}
+            onChange={(e) => {
+              setType(e.target.value as TargetType);
+              setSourceId("");
+              create.reset();
+            }}
+          >
             {TYPES.map((t) => (
               <option key={t} value={t}>
                 {TARGET_TYPE_WORDS[t]}
@@ -166,6 +215,53 @@ function AddTarget() {
             )}
           </div>
         )}
+        {historian && (
+          <>
+            <div className="flex min-w-0 flex-col gap-1 text-sm">
+              <label htmlFor={sourceFieldId}>Source</label>
+              <select
+                id={sourceFieldId}
+                required
+                className={`${selectClass} min-h-11 min-w-0`}
+                aria-describedby={sourceRefused ? `${sourceFieldId}-error add-target-historian-hint` : "add-target-historian-hint"}
+                aria-invalid={sourceRefused || undefined}
+                value={sourceId}
+                onChange={(e) => setSourceId(e.target.value)}
+              >
+                <option value="">Choose a source…</option>
+                {choices.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              {sourceRefused && (
+                <p id={`${sourceFieldId}-error`} role="alert" className="text-sm text-red-700 dark:text-red-400">
+                  {publishErrorText(create.error)}
+                </p>
+              )}
+            </div>
+            <div className="flex min-w-0 flex-col gap-1 text-sm">
+              <label htmlFor={suffixId}>Tag suffix</label>
+              <input
+                id={suffixId}
+                required
+                maxLength={64}
+                className={`${inputClass} min-w-0`}
+                placeholder=".CORR"
+                aria-describedby={suffixRefused ? `${suffixId}-error add-target-historian-hint` : "add-target-historian-hint"}
+                aria-invalid={suffixRefused || undefined}
+                value={suffix}
+                onChange={(e) => setSuffix(e.target.value)}
+              />
+              {suffixRefused && (
+                <p id={`${suffixId}-error`} role="alert" className="text-sm text-red-700 dark:text-red-400">
+                  {publishErrorText(create.error)}
+                </p>
+              )}
+            </div>
+          </>
+        )}
         <button type="submit" className={buttonClass} disabled={create.isPending}>
           Add target
         </button>
@@ -176,10 +272,23 @@ function AddTarget() {
           target; each series is one file in it, named by the series&apos; id.
         </p>
       )}
+      {historian && (
+        <div id="add-target-historian-hint" className={`space-y-1 text-sm ${mutedClass}`}>
+          <p>
+            A series of the source is written to the tag named like its own with the suffix added, e.g. FI-101 to FI-101.CORR
+            {type === "opc_ua" ? " (for a node id, to the identifier of a string node id; other node ids need a tag map)" : ""}. The tag must
+            exist: Tabayyun creates none, and never writes the tag a series is read from. Give the source&apos;s account write access to the
+            corrected tags only.
+          </p>
+          <p>A tag per series, instead of or beside the suffix, is set with the API (config.tags).</p>
+          {sources.isSuccess && choices.length === 0 && <p>This workspace has no source of this type yet.</p>}
+          <Refused error={sources.error} prefix="Could not load the sources" />
+        </div>
+      )}
       <p role="status" aria-live="polite" className={added ? "text-sm" : "sr-only"}>
         {added}
       </p>
-      {!folderTaken && <Refused error={create.error} prefix="Could not add the target" />}
+      {!atField && <Refused error={create.error} prefix="Could not add the target" />}
     </section>
   );
 }

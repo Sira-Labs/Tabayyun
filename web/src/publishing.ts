@@ -6,17 +6,24 @@ import type { Person } from "./corrections";
 import { fileNameOf } from "./download";
 import { searchOfLayer, searchOfRange, type Layer, type Range } from "./seriesChart";
 
-export type TargetType = "parquet" | "sql_table";
+export type TargetType = "parquet" | "sql_table" | "pi_web_api" | "opc_ua";
+/** A Parquet target has a folder; a historian target (spec 085) the source it writes through,
+ * a suffix for the tag of a series and, set through the API only, a tag per series. */
+export type TargetConfig = { folder?: string; source_id?: string; suffix?: string; tags?: Record<string, string> };
 export type PublishTarget = {
   id: string;
   name: string;
   type: TargetType;
-  config: { folder?: string };
+  config: TargetConfig;
   enabled: boolean;
   created_at: string;
   updated_at: string;
 };
-export type TargetBody = { name: string; type: TargetType; config: { folder?: string }; enabled?: boolean };
+export type TargetBody = { name: string; type: TargetType; config: TargetConfig; enabled?: boolean };
+
+/** The target types that write into a historian, through a source of the same type. */
+export const HISTORIAN_TYPES: readonly TargetType[] = ["pi_web_api", "opc_ua"];
+export const isHistorian = (type: string): boolean => (HISTORIAN_TYPES as readonly string[]).includes(type);
 
 export type PublicationStatus = "queued" | "published" | "failed";
 export type Publication = {
@@ -93,11 +100,21 @@ export function shouldPoll(
 export const TARGET_TYPE_WORDS: Record<TargetType, string> = {
   parquet: "Parquet files in a folder",
   sql_table: "Table in Tabayyun's database",
+  pi_web_api: "Tags of their own in a PI archive",
+  opc_ua: "Nodes of their own on an OPC UA server",
 };
 
-/** Where a target writes, in words. */
-export function targetPlace(target: Pick<PublishTarget, "type" | "config">): string {
-  return target.type === "parquet" ? `Folder ${target.config.folder ?? ""}` : "Table published_samples";
+/** Where a target writes, in words. `sources` are the workspace's sources by id, once they
+ * are known: a historian target whose source is not among them says so. */
+export function targetPlace(target: Pick<PublishTarget, "type" | "config">, sources?: ReadonlyMap<string, string>): string {
+  if (target.type === "parquet") return `Folder ${target.config.folder ?? ""}`;
+  if (!isHistorian(target.type)) return "Table published_samples";
+  const { source_id: sourceId, suffix, tags } = target.config;
+  const name = sourceId ? sources?.get(sourceId) : undefined;
+  const source = name ? `Source ${name}` : sources ? "Its source no longer exists" : "A source";
+  const mapped = Object.keys(tags ?? {}).length;
+  const parts = [source, suffix ? `tag of a series with the suffix ${suffix}` : "", mapped ? `${mapped} mapped ${mapped === 1 ? "tag" : "tags"}` : ""];
+  return parts.filter(Boolean).join(" · ");
 }
 
 /** The codes of a failed publication and of the refused requests, in words. */
@@ -114,6 +131,19 @@ export const PUBLISH_ERROR_TEXT: Record<string, string> = {
   unknown_type: "That target type is not known.",
   name_taken: "Another target of this workspace has that name.",
   folder_taken: "Another target already writes to this folder.",
+  unknown_source: "Choose a source of this type in the workspace. The target's source may have been deleted.",
+  invalid_suffix: "A suffix is 1 to 64 characters, without line breaks or other control characters.",
+  invalid_tags: "The tag map must name series of this workspace and a tag for each, at most 5000.",
+  no_mapping: "Give a suffix, so that every series has a tag of its own to be written to.",
+  maps_to_source: "A mapped tag is one a series is read from. Corrected values are never written to a source tag.",
+  other_source: "This series is not read from the target's source.",
+  no_tag: "The target's mapping gives this series no tag to write to.",
+  would_write_source: "The tag to write is one a series is read from, so nothing was written. Change the target's suffix or tag map.",
+  tag_not_found: "The tag to write does not exist in the historian. Tabayyun creates no tags; an administrator of the historian adds it.",
+  not_writable: "The historian did not let the source's account write the tag.",
+  history_update_unsupported: "The OPC UA server or the node takes no history updates.",
+  rejected: "The historian refused the values. An administrator finds the reason in the server log.",
+  source_unreachable: "The source could not be reached or used. Check the source, then publish again.",
   "not found": "It no longer exists, or you cannot see it.",
   "not allowed to manage": "Only admins of the workspace change its publish targets.",
   "not allowed to write": "Only editors of the workspace publish a series.",
