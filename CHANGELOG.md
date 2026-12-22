@@ -14,8 +14,10 @@ All notable changes to this project are documented here. The format follows
   meter uncertainty and no loss band): a 3 % imbalance is flagged at 2 % and passes at 5 %.
   `tby.well_test_vs_mpfm` runs on a `redundant` group (a well test and its multiphase flow
   meter) and flags a member whose relative deviation from the mean of the other members
-  exceeds `tolerance_pct` (default 5 %; `min_rate` leaves a shut-in well out); three or more
-  members name the suspect, a pair names none. Both take `min_duration`, `grid` and
+  exceeds `tolerance_pct` (default 5 %; `min_rate` leaves a shut-in well out); a suspect is
+  named when three or more members are present and exactly one of them exceeds the tolerance
+  in a bin — the same member in at least 80 % of the episode's bins; a pair names none. Both
+  take `min_duration`, `grid` and
   `severity`; the catalogue has 43 ids (28 for a series, 15 for a group).
 - **Historian compression (spec 075, ADR-0031):** a series' metadata can say how its
   historian compressed it (`compression`: `exc_dev`, `comp_dev`, `comp_max_s`); for a PI

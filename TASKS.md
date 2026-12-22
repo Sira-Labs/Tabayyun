@@ -1235,7 +1235,7 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       leaves a shut-in well out; a pair names no suspect, three or more name one when one
       exceeds the tolerance alone (≥ 80 % of the episode's bins). Evidence and metrics
       (`imbalance_mean:<group>`, `max_deviation_pct:<group>`), summaries and limits are in
-      the spec; the catalogue has 43 ids (28 + 15), check 40 is spec 077. Tests: 6 + 6 core
+      the spec; the catalogue has 43 ids (28 + 15), check 40 is spec 077. Tests: 6 + 8 core
       unit cases (the acceptance scenarios: two wells of 50 m³/h against a 97 m³/h export
       meter, 3 % flagged at 2 % and silent at 5 %; a well test 3 % above its MPFM flagged
       at 2 % and silent at 5 %), the registry count 43, the bindings catalogue test, the

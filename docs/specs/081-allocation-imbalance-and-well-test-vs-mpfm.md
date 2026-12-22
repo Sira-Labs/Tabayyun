@@ -34,8 +34,9 @@ agreement clause, with the direction (above/below) in the evidence.
 Both checks are cross-series checks on existing group kinds, so nothing changes in the API's
 group validation, the database or the bindings beyond the catalogue counts. Group `params`
 override the check's parameters key by key (`with_group_params`), as for every group check.
-Bad parameters are `InvalidParams` naming the group, at `Registry::validate` time and at run
-time.
+Bad parameters of a check's own configuration are `InvalidParams` at `Registry::validate`
+time (`build_cross`); a group's `params` are merged and validated when the group runs, so an
+invalid override is `InvalidParams` naming the group at run time.
 
 ### `tby.allocation_imbalance` (check 41)
 
@@ -98,12 +99,13 @@ carries no deviation for that bin.
 - A bin's **suspect** is set when three or more members are present and exactly one exceeds
   the tolerance; a pair names none (`suspect` null). An episode's suspect is the member that
   was the bin's suspect in at least 80 % of the episode's bins.
-- One finding per episode: on the suspect when named, else on the first member. Dimension
+- One finding per episode: on the suspect when named, else on the first member (a pair, or
+  an episode in which no single member was the suspect in 80 % of its bins). Dimension
   `accuracy`, severity `severity`, window the episode's, `affected_fraction` its share of
-  the evaluation window. The reported member is the suspect, else the member with the largest
-  mean deviation in the episode.
+  the evaluation window. The evidence describes the reported member: the suspect, else the
+  member with the largest mean deviation in the episode.
 - `summary`: `<member> reads up to <x> % above the other members for <duration> (tolerance
-  <t> %)` when a suspect is named; `<a> and <b> differ by up to <x> % for <duration>
+  <t> %)` (or `below`) when a suspect is named; `<a> and <b> differ by up to <x> % for <duration>
   (tolerance <t> %); cannot tell which is off` for a pair; `<a>/<b>/<c> differ by up to <x> %
   for <duration> (tolerance <t> %); no single member stands out` otherwise.
 - `evidence`: the group's base keys, `suspect` (id or null), `tolerance_pct`, `min_rate`,

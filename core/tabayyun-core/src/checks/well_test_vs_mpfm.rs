@@ -59,13 +59,13 @@ impl Default for WellTestVsMpfm {
 }
 
 /// Per bin: each member's relative deviation from the mean of the others (NaN when absent or
-/// undefined), how far the largest one is above zero and the bin's suspect.
+/// undefined), the sign of every member's deviation and the bin's suspect.
 struct Bin {
     ts: i64,
     /// Relative deviation per member (fraction: 0.03 is 3 %).
     deviations: Vec<f64>,
-    /// Sign of the reported member's deviation: +1 above the others, −1 below (NaN: undefined).
-    signed: f64,
+    /// Sign of each member's deviation: +1 above the others, −1 below (NaN: undefined).
+    signed: Vec<f64>,
     disagrees: bool,
     suspect: Option<usize>,
 }
@@ -161,18 +161,13 @@ impl CrossCheck for WellTestVsMpfm {
             if defined.is_empty() {
                 continue;
             }
-            let worst = defined
-                .iter()
-                .copied()
-                .max_by(|&a, &b| deviations[a].total_cmp(&deviations[b]))
-                .unwrap_or(defined[0]);
             let exceeding: Vec<usize> =
                 defined.iter().copied().filter(|&j| deviations[j] > tolerance).collect();
             let disagree = !exceeding.is_empty();
             bins.push(Bin {
                 ts: aligned.ts[i],
                 deviations,
-                signed: signed[worst],
+                signed,
                 disagrees: disagree,
                 suspect: (present.len() >= 3 && exceeding.len() == 1).then(|| exceeding[0]),
             });
@@ -209,7 +204,10 @@ impl CrossCheck for WellTestVsMpfm {
             let max_dev = devs.iter().fold(0.0_f64, |a, &d| a.max(d));
             let mean_deviation =
                 if devs.is_empty() { 0.0 } else { devs.iter().sum::<f64>() / devs.len() as f64 };
-            let signs: Vec<f64> = idx.iter().map(|&k| bins[k].signed).filter(|d| d.is_finite()).collect();
+            let signs: Vec<f64> = match reported {
+                Some(j) => idx.iter().map(|&k| bins[k].signed[j]).filter(|d| d.is_finite()).collect(),
+                None => Vec::new(),
+            };
             let signed_mean =
                 if signs.is_empty() { 0.0 } else { signs.iter().sum::<f64>() / signs.len() as f64 };
             let direction = if signed_mean >= 0.0 { "above" } else { "below" };
@@ -253,7 +251,7 @@ impl CrossCheck for WellTestVsMpfm {
             let fraction = w.duration() as f64 / ctx.window.duration().max(1) as f64;
             out.findings.push(Finding::new(
                 ID,
-                &frames[suspect.or(reported).unwrap_or(0)].meta.id,
+                &frames[suspect.unwrap_or(0)].meta.id,
                 Dimension::Accuracy,
                 p.severity,
                 w,
@@ -408,6 +406,75 @@ mod tests {
         let out = run(&[&two, &mpfm], serde_json::json!({}));
         assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
         assert_eq!(out.findings[0].window.duration(), 260 * NS_PER_MIN);
+    }
+
+    #[test]
+    fn direction_follows_the_reported_member() {
+        // A leaves the band above for two hours and below for two hours, then B for one hour:
+        // A is the suspect (4 of 5 hours) and its own signs average above, though the worst
+        // member of the last hour (B) reads below.
+        let n = 300;
+        let ts: Vec<i64> = (0..n as i64).map(|i| T0 + i * NS_PER_MIN).collect();
+        let mk = |id: &str, shift: &dyn Fn(usize) -> f64| -> SeriesFrame {
+            let values = (0..n).map(shift).collect();
+            SeriesFrame::with_default_quality(SeriesMeta::new(id), ts.clone(), values).unwrap()
+        };
+        let a = mk("a", &|i| {
+            if i < 120 {
+                108.0
+            } else if i < 240 {
+                92.0
+            } else {
+                100.0
+            }
+        });
+        let b = mk("b", &|i| if i >= 240 { 60.0 } else { 100.0 });
+        let c = mk("c", &|_| 100.0);
+        let group = SeriesGroup {
+            id: "g-wt".into(),
+            name: "Well 7".into(),
+            kind: GroupKind::Redundant,
+            members: ["a", "b", "c"]
+                .iter()
+                .map(|s| GroupMember { series_id: s.to_string(), role: MemberRole::Member })
+                .collect(),
+            params: serde_json::json!({"tolerance_pct": 5.0}),
+        };
+        let ctx = CheckContext::from_frame(&a);
+        let out = WellTestVsMpfm::default().run(&[&a, &b, &c], &group, &ctx).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let f = &out.findings[0];
+        assert_eq!(f.series_id, "a");
+        assert_eq!(f.evidence["suspect"], "a");
+        assert_eq!(f.evidence["direction"], "above", "{}", f.summary);
+        assert!(f.summary.contains("a reads up to 25 % above the other members"), "{}", f.summary);
+    }
+
+    #[test]
+    fn a_pair_without_a_suspect_attaches_to_the_first_member() {
+        // The pair's second member (the well test) is the one that deviates most, but with no
+        // suspect the finding goes to the first member and the evidence still describes the
+        // reported (largest) member.
+        let mpfm = meter("mpfm-7", 1, 100.0, |_| 0.0);
+        let test = meter("wt-7", 2, 100.0, |_| 6.0);
+        let group = SeriesGroup {
+            id: "g-wt".into(),
+            name: "Well 7".into(),
+            kind: GroupKind::Redundant,
+            members: vec![
+                GroupMember { series_id: "mpfm-7".into(), role: MemberRole::Member },
+                GroupMember { series_id: "wt-7".into(), role: MemberRole::Member },
+            ],
+            params: serde_json::json!({"tolerance_pct": 2.0}),
+        };
+        let ctx = CheckContext::from_frame(&mpfm);
+        let out = WellTestVsMpfm::default().run(&[&mpfm, &test], &group, &ctx).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let f = &out.findings[0];
+        assert_eq!(f.series_id, "mpfm-7");
+        assert!(f.evidence["suspect"].is_null());
+        assert!((f.evidence["max_deviation_pct"].as_f64().unwrap() - 6.0).abs() < 0.1);
+        assert_eq!(f.evidence["direction"], "above");
     }
 
     #[test]

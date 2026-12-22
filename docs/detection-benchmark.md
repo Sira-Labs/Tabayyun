@@ -80,7 +80,8 @@ metadata, and are follow-ups in `TASKS.md`:
 - `tby.statistics_channels` — needs a statistics group (a mean with a min, max or std channel)
 - `tby.correlation_break`, `tby.redundant_disagreement`, `tby.balance_residual`,
   `energy.metering.register_reconciliation`, `energy.metering.reactive_without_active`,
-  `energy.pv.irradiance_consistency`, `energy.wind.power_curve_outlier` — need a series
+  `energy.pv.irradiance_consistency`, `energy.wind.power_curve_outlier`,
+  `tby.allocation_imbalance`, `tby.well_test_vs_mpfm` — need a series
   group (two or more series)
 
 ## Limits
