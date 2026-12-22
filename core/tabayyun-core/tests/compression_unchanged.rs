@@ -1,7 +1,8 @@
 //! Spec 075, behaviour 11: without compression metadata the three compression-aware checks
 //! give exactly what they gave before the spec. The expected output in
 //! `tests/data/checks_without_compression.json` was written by the code as it was before the
-//! compression rules existed; this test compares every finding and metric with it, as JSON
+//! compression rules existed, with spec 074's episodes of `tby.interpolation_artifacts`
+//! (merged after spec 075): this test compares every finding and metric with it, as JSON
 //! text.
 //!
 //! The base signal uses no `sin` or `ln` (a triangle wave and uniform noise), so the expected
