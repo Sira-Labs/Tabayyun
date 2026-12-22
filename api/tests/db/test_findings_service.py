@@ -297,6 +297,33 @@ async def test_pair_findings_merge_only_with_the_same_partner(ctx):
     assert sorted((r.evidence["partner"], r.occurrences) for r in rows) == [("b", 2), ("c", 2)]
 
 
+async def test_quality_sub_findings_of_different_kinds_stay_apart(ctx):
+    """Sub-findings of `tby.quality_flags` merge only with their own kind (spec 076)."""
+
+    def sub(kind: str) -> core.Finding:
+        evidence = {
+            "sub": kind,
+            "label": kind,
+            "status_code": 0x00960000,
+            "quality": "uncertain",
+            "run_samples": 5,
+            "runs": 1,
+            "share": 0.05,
+        }
+        return _finding(0, 60, check_id="tby.quality_flags", evidence=evidence)
+
+    await ctx.persist([sub("manual_override")])
+    _, outcome = await ctx.persist([sub("clamped_at_limit")])
+    assert (outcome.new, outcome.merged) == (1, 0)
+    _, outcome = await ctx.persist([sub("manual_override")])
+    assert (outcome.new, outcome.merged) == (0, 1)
+    rows = await ctx.findings()
+    assert sorted((r.evidence["sub"], r.occurrences) for r in rows) == [
+        ("clamped_at_limit", 1),
+        ("manual_override", 2),
+    ]
+
+
 async def test_metrics_rewritten_by_a_rerun(ctx):
     """Metric points are keyed by (series, check, name, ts); a rerun rewrites them."""
     metric = {
