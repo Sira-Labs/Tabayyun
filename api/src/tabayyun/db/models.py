@@ -464,13 +464,14 @@ class CorrectedRange(TenantMixin, Base):
     removed: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
 
 
-PUBLISH_TARGET_TYPES = ("parquet", "sql_table")
+PUBLISH_TARGET_TYPES = ("parquet", "sql_table", "pi_web_api", "opc_ua")
 PUBLICATION_STATUSES = ("queued", "published", "failed")
 
 
 class PublishTarget(TenantMixin, Base):
     """Where a workspace's corrected series are copied to (spec 038): a folder of Parquet
-    files under the publish root, or the `published_samples` table."""
+    files under the publish root, the `published_samples` table, or (spec 085) tags of their
+    own on a PI or OPC UA source."""
 
     __tablename__ = "publish_targets"
     __table_args__ = (
@@ -491,7 +492,8 @@ class PublishTarget(TenantMixin, Base):
     id: Mapped[uuid.UUID] = _uuid_pk()
     name: Mapped[str] = mapped_column(Text, nullable=False)
     type: Mapped[str] = mapped_column(Text, nullable=False)
-    # `parquet`: `{"folder": "billing"}`; `sql_table`: `{}`.
+    # `parquet`: `{"folder": "billing"}`; `sql_table`: `{}`; `pi_web_api` and `opc_ua`:
+    # `{"source_id": ..., "suffix": ".CORR", "tags": {series id: tag}}`.
     config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     created_by: Mapped[uuid.UUID | None] = mapped_column(

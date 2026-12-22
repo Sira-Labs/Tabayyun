@@ -126,6 +126,15 @@ class PointDescription:
     error: str | None = None
 
 
+@dataclass(frozen=True)
+class WriteResult:
+    """What a `write` did (spec 085): rows the system took, and rows left out because they
+    have no value (or share their timestamp, at the system's resolution, with a later row)."""
+
+    written: int
+    skipped: int
+
+
 class Connector(ABC):
     """One source's connection to its external system."""
 
@@ -185,9 +194,25 @@ class Connector(ABC):
         """The public part of the source's client identity, if the connector has one (spec 023)."""
         return None
 
+    async def write(self, tag: str, rows: pa.Table) -> WriteResult:
+        """Write `rows` (`BATCH_SCHEMA`, in time order) into the history of `tag`, replacing
+        what it holds at their timestamps (spec 085). A row without a value is skipped.
+
+        `tag` is the point a publish target's mapping names. The caller has checked that it
+        is not a point any series is read from; a connector writes nothing but `tag`.
+
+        Raises:
+            tabayyun.connectors.errors.WriteRefusedError: the tag does not exist, cannot be
+                written, or the system refused the values.
+            tabayyun.connectors.errors.WriteInterruptedError: the system stopped answering
+                after some rows.
+            tabayyun.connectors.errors.ConnectorError: it could not be reached at all.
+        """
+        raise NotSupportedError(f"{self.type} cannot write")
+
     @classmethod
     def supports(cls, method: str) -> bool:
-        """Whether the class overrides an optional method (`search`, `describe`)."""
+        """Whether the class overrides an optional method (`search`, `describe`, `write`)."""
         return getattr(cls, method) is not getattr(Connector, method)
 
     @abstractmethod

@@ -16,6 +16,12 @@ GOOD_LOCAL_OVERRIDE = 0x00960000
 GOOD_CLAMPED = 0x00300000
 UNCERTAIN_SUBSTITUTE_VALUE = 0x40910000
 OVERRIDDEN = frozenset({GOOD_LOCAL_OVERRIDE, GOOD_CLAMPED})
+UNCERTAIN = 0x40000000
+BAD = 0x80000000
+# A row's quality as the status code a history update carries (spec 085); `quality` reads
+# them back. `GoodLocalOverride` would say an operator forced the value, so an estimate is
+# `UncertainSubstituteValue`.
+WRITE_STATUS = {"good": 0, "uncertain": UNCERTAIN, "bad": BAD, "estimated": UNCERTAIN_SUBSTITUTE_VALUE}
 EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 

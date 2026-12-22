@@ -9,7 +9,8 @@ the pinned client of the network policy. Responses map to connector errors:
   concerned;
 - 429, 500, 502, 503, 504, timeouts and connection errors: retryable;
 - a TLS verification failure: not retryable, naming `ca_pem`;
-- other 4xx and answers that are not JSON: not retryable, with PI's first error message.
+- other 4xx and answers that are not JSON: not retryable, with PI's first error message
+  (`PiAnswerError`, which keeps the status for the callers that tell refusals apart).
 
 A 2xx answer carrying a `WebException` is treated as the status it names. Messages never carry
 credentials: only PI's own error text, cut to 200 characters.
@@ -42,6 +43,15 @@ class PiNotFoundError(ConnectorError):
         super().__init__(message, retryable=False)
 
 
+class PiAnswerError(ConnectorError):
+    """PI Web API answered a status that is neither a success, a refusal of the credentials nor
+    a missing item; `status` is that status."""
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message, retryable=status in RETRYABLE)
+        self.status = status
+
+
 def _first_error(body: Any) -> str | None:
     if isinstance(body, Mapping):
         errors = body.get("Errors")
@@ -63,7 +73,7 @@ def raise_for(status: int, body: Any, what: str) -> None:
         raise AuthError("PI Web API refused the credentials")
     if status in (404, 410):
         raise PiNotFoundError(f"{what} not found{suffix}")
-    raise ConnectorError(f"PI Web API answered {status} for {what}{suffix}", retryable=status in RETRYABLE)
+    raise PiAnswerError(f"PI Web API answered {status} for {what}{suffix}", status)
 
 
 def _tls_failure(exc: httpx.HTTPError) -> bool:
@@ -96,7 +106,11 @@ class PiClient:
         """POST JSON to `path` relative to the base URL."""
         return await self._send("POST", path, what=what, json=body)
 
-    async def _send(self, method: str, path: str, *, what: str, **kwargs: Any) -> Any:
+    async def post_values(self, path: str, params: Params, body: Any, *, what: str) -> Any:
+        """POST JSON to `path` with a query; a success without a body (202, 204) is None."""
+        return await self._send("POST", path, what=what, params=params, json=body, empty_ok=True)
+
+    async def _send(self, method: str, path: str, *, what: str, empty_ok: bool = False, **kwargs: Any) -> Any:
         await self._pacer.wait()
         try:
             response = await self._http.request(method, path, **kwargs)
@@ -113,6 +127,8 @@ class PiClient:
             body = response.json()
         except ValueError:
             raise_for(response.status_code, None, what)
+            if empty_ok and not response.content:
+                return None
             raise ConnectorError(
                 f"PI Web API answered something other than JSON for {what}", retryable=False
             ) from None

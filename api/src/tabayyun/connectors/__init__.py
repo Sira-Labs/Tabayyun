@@ -23,9 +23,17 @@ from tabayyun.connectors.base import (
     PointMetadata,
     PointRef,
     RemotePoint,
+    WriteResult,
 )
 from tabayyun.connectors.csv_dir import CsvDirConnector
-from tabayyun.connectors.errors import AuthError, ConnectorError, NotSupportedError, TargetRefusedError
+from tabayyun.connectors.errors import (
+    AuthError,
+    ConnectorError,
+    NotSupportedError,
+    TargetRefusedError,
+    WriteInterruptedError,
+    WriteRefusedError,
+)
 from tabayyun.connectors.net import NetPolicy
 from tabayyun.connectors.opc_ua import OpcUaConnector
 from tabayyun.connectors.pi_web_api import PiWebApiConnector
@@ -49,6 +57,9 @@ __all__ = [
     "PointRef",
     "RemotePoint",
     "TargetRefusedError",
+    "WriteInterruptedError",
+    "WriteRefusedError",
+    "WriteResult",
     "build",
     "get",
     "is_connector",

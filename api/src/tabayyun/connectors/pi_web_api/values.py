@@ -1,4 +1,5 @@
-"""PI Web API values to Tabayyun rows (spec 022): timestamps, quality, recorded-values paging.
+"""PI Web API values to Tabayyun rows (spec 022): timestamps, quality, recorded-values paging;
+and Tabayyun rows to the values a write sends (spec 085).
 
 Pure functions, tested without a server.
 """
@@ -12,6 +13,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+import pyarrow as pa
 
 NAN = math.nan
 TICK_NS = 100  # PI's time resolution
@@ -136,3 +139,40 @@ def read_page(
     if last >= end_ns:
         return rows, None
     return rows, Cursor(last, sum(1 for ts in stamps if ts == last))
+
+
+# A row's quality as the flags of a value PI Web API takes (spec 085); `convert` reads them back.
+WRITE_FLAGS: Mapping[str, Mapping[str, bool]] = {
+    "good": {"Good": True, "Questionable": False, "Substituted": False},
+    "uncertain": {"Good": True, "Questionable": True, "Substituted": False},
+    "bad": {"Good": False, "Questionable": False, "Substituted": False},
+    "estimated": {"Good": True, "Questionable": False, "Substituted": True},
+}
+
+
+def write_items(rows: pa.Table) -> tuple[list[dict[str, Any]], int]:
+    """The values a write sends for `rows` (`ts`, `value`, `quality`, in time order), and how
+    many rows were left out: those without a finite value, and all but the last of rows that
+    share a timestamp at PI's 100 ns resolution (a replace keeps one value per timestamp).
+
+    A quality that is none of Tabayyun's four is written as not good.
+    """
+    items: list[dict[str, Any]] = []
+    last: str | None = None
+    skipped = 0
+    stamps = rows.column("ts").to_pylist()
+    numbers = rows.column("value").to_pylist()
+    qualities = rows.column("quality").to_pylist()
+    for ts, value, quality in zip(stamps, numbers, qualities, strict=True):
+        if value is None or not math.isfinite(value):
+            skipped += 1
+            continue
+        stamp = format_time(ts)
+        item = {"Timestamp": stamp, "Value": float(value), **WRITE_FLAGS.get(quality, WRITE_FLAGS["bad"])}
+        if stamp == last:
+            items[-1] = item
+            skipped += 1
+        else:
+            items.append(item)
+        last = stamp
+    return items, skipped

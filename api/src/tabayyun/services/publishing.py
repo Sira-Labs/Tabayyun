@@ -4,8 +4,11 @@ corrected layer there.
 
 What is written is always the whole series at its highest approved version when the
 publication runs: the raw rows of the series' extent with the approved corrections laid over
-them. A target is a folder under the publish root or Tabayyun's own `published_samples`
-table; the source is never written, and a correction's status does not change. How a
+them. A target is a folder under the publish root, Tabayyun's own `published_samples` table,
+or (spec 085, ADR-0033) a PI or OPC UA source, where the series goes into a tag of its own
+that the target's mapping names. The tag a series is read from is never written: a mapping
+that names one is refused when the target is saved, and `_guarded_tag` refuses it again
+immediately before every write. A correction's status does not change. How a
 publication ended is its row in `publications`: a failure is a recorded state, never an error
 of the approval or of the job.
 """
@@ -28,7 +31,15 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from tabayyun import connectors, secrets
 from tabayyun.authz.scope import Scope
+from tabayyun.connectors import (
+    BATCH_SCHEMA,
+    ConnectorError,
+    NetPolicy,
+    WriteInterruptedError,
+    WriteRefusedError,
+)
 from tabayyun.db.models import (
     PUBLISH_TARGET_TYPES,
     Correction,
@@ -36,10 +47,11 @@ from tabayyun.db.models import (
     PublishedSample,
     PublishTarget,
     Series,
+    Source,
     User,
 )
 from tabayyun.jobs.names import PUBLISH_CORRECTION_TASK, PUBLISH_SERIES_TASK, RUNS_QUEUE
-from tabayyun.services import corrections, publish_files, series_chart
+from tabayyun.services import corrections, publish_files, publish_tags, series_chart
 from tabayyun.services.cache import CacheError, RunCache
 from tabayyun.services.runs import DEFER_JOB_SQL
 
@@ -61,6 +73,12 @@ CACHE_UNAVAILABLE = "cache_unavailable"
 WRITE_FAILED = "write_failed"
 NOT_CORRECTED = "not_corrected"
 TARGET_DISABLED = "target_disabled"
+# And of a publication into a historian (spec 085), besides the connector's own refusals.
+NO_TAG = "no_tag"
+OTHER_SOURCE = "other_source"
+UNKNOWN_SOURCE = "unknown_source"
+WOULD_WRITE_SOURCE = "would_write_source"
+SOURCE_UNREACHABLE = "source_unreachable"
 
 # Two publications of one series to one target run one after the other (behaviour 5): the
 # lock is held to the end of the transaction that writes.
@@ -88,21 +106,26 @@ class TargetError(Exception):
 
 
 class _FailedError(Exception):
-    """A publication that ends as `failed`; `code` is stored on it."""
+    """A publication that ends as `failed`; `code` is stored on it, and `rows` when a
+    historian took some rows before it refused."""
 
-    def __init__(self, code: str, version: int | None = None) -> None:
+    def __init__(self, code: str, version: int | None = None, rows: int | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.version = version
+        self.rows = rows
 
 
 @dataclass(frozen=True)
 class Deps:
-    """What writing a publication needs: the cache, the publish root and the row limit."""
+    """What writing a publication needs: the cache, the publish root and the row limit; for
+    a historian target also the network policy and the keyring its source's connection uses."""
 
     cache: RunCache
     root: Path
     max_rows: int
+    net: NetPolicy | None = None
+    keyring: secrets.Keyring | None = None
 
 
 # Targets
@@ -121,14 +144,22 @@ def validate_name(name: object) -> str:
 
 
 def validate_config(type_: str, config: object) -> dict[str, Any]:
-    """The config of a target of `type_` as stored.
+    """The config of a target of `type_` as stored. For a historian target this is its shape
+    only; `_historian_config` checks it against the workspace.
 
     Raises:
         TargetError: `unknown_type`; `invalid_folder` for a Parquet target whose config is
-            not exactly a valid folder; `invalid_config` for a table target with any setting.
+            not exactly a valid folder; `invalid_config` for a table target with any setting;
+            for a historian target `invalid_config`, `unknown_source`, `invalid_suffix`,
+            `invalid_tags`, `no_mapping`.
     """
     if type_ not in PUBLISH_TARGET_TYPES:
         raise TargetError("unknown_type")
+    if type_ in publish_tags.HISTORIAN_TYPES:
+        try:
+            return publish_tags.validate_shape(config)
+        except publish_tags.ConfigError as exc:
+            raise TargetError(exc.code) from exc
     given = config if isinstance(config, Mapping) else None
     if type_ == SQL_TABLE:
         if given is None or given:
@@ -186,6 +217,74 @@ async def _folder_taken(
     return (await session.execute(stmt.limit(1))).first() is not None
 
 
+async def _source(
+    session: AsyncSession, org_id: uuid.UUID, workspace_id: uuid.UUID, type_: str, config: Mapping[str, Any]
+) -> Source | None:
+    """The source a historian target's config names: of the target's type, in the workspace."""
+    try:
+        source_id = uuid.UUID(str(config.get("source_id")))
+    except ValueError:
+        return None
+    stmt = select(Source).where(
+        Source.id == source_id,
+        Source.org_id == org_id,
+        Source.workspace_id == workspace_id,
+        Source.type == type_,
+    )
+    # As the row is now, also when this session has read the source before.
+    return (await session.execute(stmt.execution_options(populate_existing=True))).scalar_one_or_none()
+
+
+async def _read_tags(session: AsyncSession, source: Source) -> list[str]:
+    """The external ids of every series the source's workspace has on the source, as they are
+    now: the tags that are read, and so never written."""
+    stmt = select(Series.external_id).where(
+        Series.source_id == source.id,
+        Series.org_id == source.org_id,
+        Series.workspace_id == source.workspace_id,
+    )
+    return list((await session.execute(stmt)).scalars())
+
+
+async def _historian_config(
+    session: AsyncSession, scope: Scope, type_: str, stored: dict[str, Any]
+) -> dict[str, Any]:
+    """A historian target's config (already of the right shape) checked against the workspace:
+    its source, the series of its tags map, and that no mapped tag is one a series is read
+    from (the first of the guards of spec 085).
+
+    Raises:
+        TargetError: `unknown_source`; `invalid_tags` for a series that is not the
+            workspace's or a tag that is none; `maps_to_source`.
+    """
+    source = await _source(session, scope.org_id, scope.workspace_id, type_, stored)
+    if source is None:
+        raise TargetError(UNKNOWN_SOURCE)
+    tags: Mapping[str, str] = stored.get("tags", {})
+    if not tags:
+        return stored
+    wanted = [uuid.UUID(series_id) for series_id in tags]
+    known = set(
+        (
+            await session.execute(
+                select(Series.id).where(
+                    Series.id.in_(wanted),
+                    Series.org_id == scope.org_id,
+                    Series.workspace_id == scope.workspace_id,
+                )
+            )
+        ).scalars()
+    )
+    if known != set(wanted):
+        raise TargetError("invalid_tags")
+    if not all(publish_tags.well_formed(type_, source.config, tag) for tag in tags.values()):
+        raise TargetError("invalid_tags")
+    read = await _read_tags(session, source)
+    if any(publish_tags.reads_from(type_, source.config, tag, read) for tag in tags.values()):
+        raise TargetError("maps_to_source")
+    return stored
+
+
 async def create_target(
     session: AsyncSession,
     scope: Scope,
@@ -200,9 +299,13 @@ async def create_target(
 
     Raises:
         TargetError: `invalid_name`, `unknown_type`, `invalid_folder`, `invalid_config`,
-            `name_taken`; `folder_taken` for a folder another target of the workspace has.
+            `name_taken`; `folder_taken` for a folder another target of the workspace has;
+            for a historian target `unknown_source`, `invalid_suffix`, `invalid_tags`,
+            `no_mapping`, `maps_to_source`.
     """
     stored = validate_config(type_, config)
+    if type_ in publish_tags.HISTORIAN_TYPES:
+        stored = await _historian_config(session, scope, type_, stored)
     trimmed = validate_name(name)
     if await _name_taken(session, scope, trimmed):
         raise TargetError("name_taken")
@@ -232,6 +335,8 @@ async def change_target(
     """
     # Everything is checked before anything is set: a query would flush a half-changed row.
     stored = validate_config(target.type, changes["config"]) if "config" in changes else None
+    if stored is not None and target.type in publish_tags.HISTORIAN_TYPES:
+        stored = await _historian_config(session, scope, target.type, stored)
     trimmed = validate_name(changes["name"]) if "name" in changes else None
     if trimmed is not None and await _name_taken(session, scope, trimmed, but=target.id):
         raise TargetError("name_taken")
@@ -268,8 +373,12 @@ async def delete_target(session: AsyncSession, target: PublishTarget) -> None:
 
 
 def target_audit(target: PublishTarget) -> dict[str, Any]:
-    """What an audit event says about a target."""
-    return {"name": target.name, "type": target.type, "config": target.config, "enabled": target.enabled}
+    """What an audit event says about a target; of a historian target's tags map, its size."""
+    config = dict(target.config)
+    if target.type in publish_tags.HISTORIAN_TYPES and "tags" in config:
+        tags = config["tags"]
+        config["tags"] = len(tags) if isinstance(tags, Mapping) else 0
+    return {"name": target.name, "type": target.type, "config": config, "enabled": target.enabled}
 
 
 def target_to_dict(target: PublishTarget) -> dict[str, Any]:
@@ -303,10 +412,17 @@ async def request(
 
     Raises:
         TargetError: `target_disabled`; `not_corrected` for a series without an approved
-            correction.
+            correction; for a historian target `unknown_source` (its source is gone),
+            `other_source` (the series is not of its source), `no_tag` (its mapping gives
+            the series none).
     """
     if not target.enabled:
         raise TargetError(TARGET_DISABLED)
+    if target.type in publish_tags.HISTORIAN_TYPES:
+        try:
+            await _tag_of(session, target, series)
+        except _FailedError as exc:
+            raise TargetError(exc.code) from exc
     if await corrections.latest_approved(session, series.id) is None:
         raise TargetError(NOT_CORRECTED)
     publication = _queued(series, target, correction_id=correction_id, user_id=user_id)
@@ -400,6 +516,127 @@ def publication_to_dict(
         "created_at": publication.created_at,
         "finished_at": publication.finished_at,
     }
+
+
+# Publications: the historian's tag (spec 085)
+
+
+async def _tag_of(session: AsyncSession, target: PublishTarget, series: Series) -> tuple[Source, str]:
+    """The source a historian target writes through and the tag its mapping gives the series.
+
+    Raises:
+        _FailedError: `unknown_source` (no such source of the target's type in its
+            workspace), `other_source` (the series is not of that source), `no_tag`.
+    """
+    source = await _source(session, target.org_id, target.workspace_id, target.type, target.config)
+    if source is None:
+        raise _FailedError(UNKNOWN_SOURCE)
+    if series.source_id != source.id or series.workspace_id != source.workspace_id:
+        raise _FailedError(OTHER_SOURCE)
+    tag = publish_tags.resolve(target.type, source.config, target.config, series.id, series.external_id)
+    if tag is None:
+        raise _FailedError(NO_TAG)
+    return source, tag
+
+
+async def _guarded_tag(session: AsyncSession, target: PublishTarget, series: Series) -> tuple[Source, str]:
+    """The tag a publication may write: the mapping's tag, refused when it is one any series
+    of the source is read from, the series' own included (the second guard of spec 085). The
+    series are read now, so one registered after the target was saved counts.
+
+    Raises:
+        _FailedError: as `_tag_of`; `would_write_source`.
+    """
+    source, tag = await _tag_of(session, target, series)
+    if publish_tags.reads_from(target.type, source.config, tag, await _read_tags(session, source)):
+        raise _FailedError(WOULD_WRITE_SOURCE)
+    return source, tag
+
+
+async def _connector(session: AsyncSession, deps: Deps, source: Source, run_log: Any) -> connectors.Connector:
+    """The source's connector as a fetch builds it: its config, its stored credentials and
+    the install's network policy.
+
+    Raises:
+        _FailedError: `source_unreachable` (the source is disabled, its credentials cannot
+            be read, its settings no longer validate, or it cannot write).
+    """
+    if deps.net is None or not source.enabled:
+        run_log.warning(
+            "publish.source_unusable", reason="disabled" if deps.net is not None else "no_network"
+        )
+        raise _FailedError(SOURCE_UNREACHABLE)
+    try:
+        credentials = await secrets.load(session, deps.keyring, org_id=source.org_id, source_id=source.id)
+        connector = connectors.build(source.type, source.config, credentials, deps.net)
+    except (secrets.CredentialsUnavailableError, secrets.CredentialsError, ConnectorError) as exc:
+        # A connector's message names fields, never their values; a secret's error no secret.
+        run_log.warning(
+            "publish.source_unusable", reason=type(exc).__name__, error=corrections.first_line(exc)
+        )
+        raise _FailedError(SOURCE_UNREACHABLE) from exc
+    if not connector.supports("write"):
+        run_log.warning("publish.source_unusable", reason="no_write")
+        raise _FailedError(SOURCE_UNREACHABLE)
+    return connector
+
+
+def _historian_rows(batch: pa.RecordBatch) -> pa.Table:
+    """The layer's rows as a connector's `write` takes them (`BATCH_SCHEMA`): one row per
+    instant, the quality in words. A code that is none of the four stays a number, which a
+    connector writes as bad."""
+    batch = _last_of_each_instant(batch)
+    words = pa.array(
+        [*publish_files.QUALITY_WORDS, *(str(code) for code in range(len(publish_files.QUALITY_WORDS), 256))]
+    )
+    columns = [
+        batch.column("ts").cast(pa.int64()),
+        batch.column("value").cast(pa.float64()),
+        pc.take(words, batch.column("quality").cast(pa.uint8())),
+    ]
+    return pa.Table.from_arrays(columns, schema=BATCH_SCHEMA)
+
+
+async def _write_historian(
+    session: AsyncSession,
+    deps: Deps,
+    target: PublishTarget,
+    series: Series,
+    source: Source,
+    batch: pa.RecordBatch,
+    run_log: Any,
+) -> tuple[int, str]:
+    """Write the rows into the tag the target's mapping gives the series, through `source`;
+    the rows the historian took and the tag.
+
+    The connector is given the tag `_guarded_tag` answered and nothing else: no external id
+    of a series reaches `write`.
+
+    Raises:
+        _FailedError: as `_guarded_tag` and `_connector`; the connector's refusal
+            (`tag_not_found`, `not_writable`, `history_update_unsupported`, `rejected`) or
+            `source_unreachable`, with the rows written before it.
+    """
+    rows = _historian_rows(batch)
+    connector = await _connector(session, deps, source, run_log)
+    # Immediately before the write, against the series as they are now.
+    _, tag = await _guarded_tag(session, target, series)
+    try:
+        result = await connector.write(tag, rows)
+    except WriteRefusedError as exc:
+        run_log.warning(
+            "publish.write_refused", code=exc.code, written=exc.written, error=corrections.first_line(exc)
+        )
+        raise _FailedError(exc.code, rows=exc.written or None) from exc
+    except WriteInterruptedError as exc:
+        run_log.warning("publish.write_interrupted", written=exc.written, error=corrections.first_line(exc))
+        raise _FailedError(SOURCE_UNREACHABLE, rows=exc.written or None) from exc
+    except ConnectorError as exc:
+        run_log.warning("publish.source_unreachable", error=corrections.first_line(exc))
+        raise _FailedError(SOURCE_UNREACHABLE) from exc
+    if result.skipped:
+        run_log.info("publish.rows_skipped", skipped=result.skipped)
+    return result.written, tag
 
 
 # Publications: the write
@@ -550,8 +787,16 @@ async def _attempt(session: AsyncSession, publication_id: uuid.UUID, deps: Deps,
         return None
     if not target.enabled:
         raise _FailedError(TARGET_DISABLED)
+    run_log = log.bind(publication_id=str(publication_id), target_type=target.type)
+    source: Source | None = None
     path: Path | None = None
-    if target.type != SQL_TABLE:
+    if target.type in publish_tags.HISTORIAN_TYPES:
+        # Before anything is read: a publication that may not write ends here. Two targets
+        # that name one tag write it one after the other.
+        source, tag = await _guarded_tag(session, target, series)
+        form = publish_tags.normal_form(target.type, source.config, tag)
+        await session.execute(LOCK_SQL, {"key": f"publish-tag:{source.id}:{form}"})
+    elif target.type != SQL_TABLE:
         try:
             path = _destination(deps, target, series)
         except OSError as exc:
@@ -588,7 +833,14 @@ async def _attempt(session: AsyncSession, publication_id: uuid.UUID, deps: Deps,
     if batch.num_rows > deps.max_rows:
         raise _FailedError(TOO_LARGE, version)
     try:
-        rows, where = await _write(session, deps, target, series, batch, version, path, held)
+        if source is not None:
+            try:
+                rows, where = await _write_historian(session, deps, target, series, source, batch, run_log)
+            except _FailedError as exc:
+                # The guards and the connector know no version; the publication names it.
+                raise _FailedError(exc.code, version, exc.rows) from exc
+        else:
+            rows, where = await _write(session, deps, target, series, batch, version, path, held)
     except (OSError, SQLAlchemyError) as exc:
         # The detail (a path, a database message) goes to the log only.
         log.warning(
@@ -608,9 +860,13 @@ async def _attempt(session: AsyncSession, publication_id: uuid.UUID, deps: Deps,
 
 
 async def _fail(
-    factory: async_sessionmaker[AsyncSession], publication_id: uuid.UUID, code: str, version: int | None
+    factory: async_sessionmaker[AsyncSession],
+    publication_id: uuid.UUID,
+    code: str,
+    version: int | None,
+    rows: int | None = None,
 ) -> None:
-    """`queued` → `failed` with its code."""
+    """`queued` → `failed` with its code, and the rows a historian took before it failed."""
     async with factory() as session, session.begin():
         publication = await session.get(Publication, publication_id, with_for_update=True)
         if publication is None or publication.status != "queued":
@@ -618,6 +874,7 @@ async def _fail(
         publication.status = "failed"
         publication.error = code
         publication.version = version
+        publication.rows = rows
         publication.finished_at = (await session.execute(select(func.clock_timestamp()))).scalar_one()
 
 
@@ -664,8 +921,8 @@ async def _publish(
         async with factory() as session, session.begin():
             outcome = await _attempt(session, publication_id, deps, held)
     except _FailedError as exc:
-        await _fail(factory, publication_id, exc.code, exc.version)
-        run_log.warning("publish.failed", error=exc.code, version=exc.version)
+        await _fail(factory, publication_id, exc.code, exc.version, exc.rows)
+        run_log.warning("publish.failed", error=exc.code, version=exc.version, rows=exc.rows)
         outcome = exc.code
     else:
         if outcome is not None:
@@ -677,12 +934,20 @@ async def _publish(
     return outcome
 
 
+def _takes(target: PublishTarget, series: Series) -> bool:
+    """Whether an approval publishes the series to the target: a historian target takes the
+    series of its own source only (spec 085); the others take every series."""
+    if target.type not in publish_tags.HISTORIAN_TYPES:
+        return True
+    return target.config.get("source_id") == str(series.source_id)
+
+
 async def publish_correction(
     factory: async_sessionmaker[AsyncSession], correction_id: uuid.UUID, deps: Deps
 ) -> list[uuid.UUID]:
     """After an approval: one publication of the correction's series for every enabled target
-    of its workspace, each written in turn; one failing does not stop the others. `factory`
-    is the org's. The ids of the publications made, in the targets' order."""
+    of its workspace that takes it (`_takes`), each written in turn; one failing does not stop
+    the others. `factory` is the org's. The ids of the publications made, in the targets' order."""
     async with factory() as session, session.begin():
         correction = await session.get(Correction, correction_id)
         if correction is None or correction.status != "approved":
@@ -694,7 +959,7 @@ async def publish_correction(
         made = [
             _queued(series, target, correction_id=correction.id, user_id=correction.decided_by)
             for target in await list_targets(session, scope)
-            if target.enabled
+            if target.enabled and _takes(target, series)
         ]
         session.add_all(made)
         ids = [p.id for p in made]

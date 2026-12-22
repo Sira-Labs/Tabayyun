@@ -8,6 +8,10 @@ Recorded values are read one stream at a time (`streams/{webId}/recorded`), pagi
 silent `maxCount` cut by `values.read_page`. `streamsets/recorded` would save requests, but
 PI's reference does not say whether its `maxCount` counts per stream, so a cut answer could
 go unnoticed; revisit with a live server.
+
+A write (spec 085) goes to a PI point's recorded values, `POST streams/{webId}/recorded` with
+`updateOption=Replace`, at most `WRITE_CHUNK` values a request. It takes a PI point only: an AF
+attribute is a reference to a point, and which point it writes cannot be told from its path.
 """
 
 from __future__ import annotations
@@ -27,11 +31,24 @@ from tabayyun.connectors.base import (
     PointMetadata,
     PointRef,
     RemotePoint,
+    WriteResult,
 )
-from tabayyun.connectors.errors import ConnectorError
-from tabayyun.connectors.pi_web_api.client import PiClient, PiNotFoundError, open_client, raise_for
+from tabayyun.connectors.errors import AuthError, ConnectorError, WriteInterruptedError, WriteRefusedError
+from tabayyun.connectors.pi_web_api.client import (
+    PiAnswerError,
+    PiClient,
+    PiNotFoundError,
+    open_client,
+    raise_for,
+)
 from tabayyun.connectors.pi_web_api.config import PiWebApiConfig, PiWebApiCredentials
-from tabayyun.connectors.pi_web_api.values import Cursor, TimestampError, format_time, read_page
+from tabayyun.connectors.pi_web_api.values import (
+    Cursor,
+    TimestampError,
+    format_time,
+    read_page,
+    write_items,
+)
 
 POINT_FIELDS = "WebId;Name;Path;Descriptor;EngineeringUnits;PointType;Zero;Span;Step"
 ATTRIBUTE_FIELDS = (
@@ -54,8 +71,15 @@ PHYSICAL = {"minimum": "physical_min", "maximum": "physical_max"}
 OPERATIONAL = {"lo": "operational_min", "hi": "operational_max"}
 OTHER_LIMITS = ("lolo", "hihi", "target")
 PI_POINT_REFERENCE = "PI Point"
+# Values of one write request (spec 085).
+WRITE_CHUNK = 10_000
+# Replace: a value at an existing timestamp is overwritten. DoNotBuffer: the archive's answer
+# comes with the request, so a refusal is seen here and not in a buffer's log.
+WRITE_PARAMS = {"updateOption": "Replace", "bufferOption": "DoNotBuffer"}
 # WebIds go into URL paths; anything but PI's URL-safe base64 alphabet is refused.
 WEB_ID = re.compile(r"^[A-Za-z0-9_-]{1,512}$")
+# `\\SERVER\TAG`: one server and one tag name, nothing below it.
+DATA_SERVER_POINT = re.compile(r"^\\\\[^\\/|]{1,253}\\[^\\/|]{1,1000}$")
 
 
 def _web_id(value: Any) -> str:
@@ -303,6 +327,64 @@ class PiWebApiConnector(Connector):
                             schema=BATCH_SCHEMA,
                         )
                         yield FetchedBatch(ref.series_id, table)
+
+    # Write
+
+    def point_path(self, tag: str) -> str | None:
+        r"""The PI point path a write tag names: `\\SERVER\TAG` as it is, a bare tag name on the
+        source's data server; None for an AF attribute or anything else."""
+        tag = tag.strip()
+        if not tag or is_attribute(tag) or "/" in tag:
+            return None
+        if tag.startswith("\\"):
+            return tag if DATA_SERVER_POINT.match(tag) else None
+        return None if "\\" in tag else f"{self._config.data_server}\\{tag}"
+
+    async def write(self, tag: str, rows: pa.Table) -> WriteResult:
+        """Replace the recorded values of the PI point `tag` at the rows' timestamps.
+
+        Raises:
+            WriteRefusedError: `tag_not_found` (no such point; none is created),
+                `not_writable` (401, 403, or the tag is not a PI point), `rejected` (any other
+                refusal, also a multi-status answer).
+            WriteInterruptedError: PI Web API stopped answering after some requests.
+            ConnectorError: it could not be reached.
+        """
+        path = self.point_path(tag)
+        if path is None:
+            raise WriteRefusedError("not_writable", "not a PI point path: only PI points are written")
+        items, skipped = write_items(rows)
+        written = 0
+        async with self._open() as pi:
+            try:
+                web_id = (await self._resolve(pi, [path]))[path]
+                if isinstance(web_id, PiNotFoundError):
+                    raise WriteRefusedError("tag_not_found", str(web_id))
+                for offset in range(0, len(items), WRITE_CHUNK):
+                    chunk = items[offset : offset + WRITE_CHUNK]
+                    answer = await pi.post_values(
+                        f"streams/{web_id}/recorded", WRITE_PARAMS, chunk, what="recorded values"
+                    )
+                    if answer is not None and _items(answer):
+                        # 207: PI names the values it did not take; how many it took is not known.
+                        raise WriteRefusedError("rejected", "PI Web API took only some values of a request")
+                    written += len(chunk)
+            except WriteRefusedError as exc:
+                exc.written = written
+                raise
+            except PiNotFoundError as exc:
+                raise WriteRefusedError("tag_not_found", str(exc), written=written) from None
+            except AuthError as exc:
+                raise WriteRefusedError("not_writable", str(exc), written=written) from None
+            except PiAnswerError as exc:
+                if exc.retryable:
+                    raise WriteInterruptedError(str(exc), written=written) from None
+                raise WriteRefusedError("rejected", str(exc), written=written) from None
+            except ConnectorError as exc:
+                if written:
+                    raise WriteInterruptedError(str(exc), written=written) from None
+                raise
+        return WriteResult(written=written, skipped=skipped)
 
     # Describe
 

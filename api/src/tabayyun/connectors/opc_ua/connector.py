@@ -3,18 +3,23 @@
 External ids are node ids (`ns=2;s=FIC101.PV`). A fetch checks every node's class and
 history-read access in one Read, then reads raw history for all of them in one HistoryRead per
 round, following continuation points. Search browses the hierarchy breadth-first in batches.
+
+A write (spec 085) is the HistoryUpdate service with `UpdateDataDetails` and
+`PerformInsertReplace = Update` (insert, or replace what is at the timestamp). The Write
+service is never called: a corrected past value is not the present value of a node.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import math
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 import pyarrow as pa
 from asyncua import ua
-from asyncua.ua.uaerrors import UaError
+from asyncua.ua.uaerrors import UaError, UaStatusCodeError
 from pydantic import BaseModel
 
 from tabayyun.connectors.base import (
@@ -26,16 +31,17 @@ from tabayyun.connectors.base import (
     PointMetadata,
     PointRef,
     RemotePoint,
+    WriteResult,
 )
-from tabayyun.connectors.errors import ConnectorError
+from tabayyun.connectors.errors import AuthError, ConnectorError, WriteInterruptedError, WriteRefusedError
 from tabayyun.connectors.opc_ua.config import (
     OpcUaConfig,
     OpcUaCredentials,
     certificate_info,
     generate_identity,
 )
-from tabayyun.connectors.opc_ua.session import Session, code_name, open_session
-from tabayyun.connectors.opc_ua.status import convert, from_ns, severity, to_ns
+from tabayyun.connectors.opc_ua.session import AUTH_CODES, RETRY_CODES, Session, code_name, open_session
+from tabayyun.connectors.opc_ua.status import WRITE_STATUS, convert, from_ns, severity, to_ns
 
 
 def _ns0(identifier: int) -> ua.NodeId:
@@ -46,6 +52,21 @@ def _ns0(identifier: int) -> ua.NodeId:
 BROWSE_BATCH = 100
 MAX_PARENTS = 20
 HISTORY_READ_BIT = 1 << int(ua.AccessLevel.HistoryRead)
+HISTORY_WRITE_BIT = 1 << int(ua.AccessLevel.HistoryWrite)
+# Values of one HistoryUpdate request (spec 085); the source's `max_values` may lower it.
+WRITE_CHUNK = 10_000
+# What a server answers when it, or the node, takes no history updates.
+UNSUPPORTED_CODES = frozenset(
+    {
+        "BadServiceUnsupported",
+        "BadHistoryOperationUnsupported",
+        "BadNotSupported",
+        "BadNotImplemented",
+    }
+)
+NOT_WRITABLE_CODES = AUTH_CODES | {"BadNotWritable"}
+MISSING_CODES = frozenset({"BadNodeIdUnknown", "BadNodeIdInvalid"})
+FLOAT_TYPE = _ns0(ua.ObjectIds.Float)
 BAD_NO_DATA = 0x809B0000
 HIERARCHICAL = _ns0(ua.ObjectIds.HierarchicalReferences)
 HAS_PROPERTY = _ns0(ua.ObjectIds.HasProperty)
@@ -317,6 +338,86 @@ class OpcUaConnector(Connector):
                 if pending:
                     await _release(session, details, pending)
 
+    # Write
+
+    async def _history_node(self, session: Session, tag: str) -> tuple[ua.NodeId, ua.VariantType]:
+        """The node a write goes to and the type its values are sent in.
+
+        Raises:
+            WriteRefusedError: `tag_not_found`, `not_writable` or `history_update_unsupported`.
+        """
+        node = _parse(tag)
+        if node is None or isinstance(node, ua.ExpandedNodeId):
+            raise WriteRefusedError("tag_not_found", "not a node id of this server")
+        attributes = (
+            ua.AttributeIds.NodeClass,
+            ua.AttributeIds.AccessLevel,
+            ua.AttributeIds.UserAccessLevel,
+            ua.AttributeIds.DataType,
+        )
+        node_class, access, user_access, data_type = await session.call(
+            "read",
+            ua.ReadParameters(NodesToRead=[ua.ReadValueId(NodeId=node, AttributeId=a) for a in attributes]),
+        )
+        if severity(node_class.StatusCode.value) == "bad":
+            name = code_name(node_class.StatusCode.value)
+            raise WriteRefusedError("tag_not_found" if name in MISSING_CODES else "rejected", name)
+        if node_class.Value.Value != ua.NodeClass.Variable:
+            raise WriteRefusedError("not_writable", "not a variable")
+        if severity(access.StatusCode.value) == "bad" or not int(access.Value.Value or 0) & HISTORY_WRITE_BIT:
+            raise WriteRefusedError("history_update_unsupported", "the node takes no history updates")
+        if (
+            severity(user_access.StatusCode.value) == "bad"
+            or not int(user_access.Value.Value or 0) & HISTORY_WRITE_BIT
+        ):
+            raise WriteRefusedError("not_writable", "this user may not update the node's history")
+        is_float = severity(data_type.StatusCode.value) != "bad" and data_type.Value.Value == FLOAT_TYPE
+        return node, ua.VariantType.Float if is_float else ua.VariantType.Double
+
+    async def write(self, tag: str, rows: pa.Table) -> WriteResult:
+        """Insert or replace the rows in the history of the node `tag` (HistoryUpdate).
+
+        Raises:
+            WriteRefusedError: `tag_not_found`, `history_update_unsupported` (the server has no
+                HistoryUpdate service, or the node's access level has no history write),
+                `not_writable` (this user may not), `rejected` (any other refusal, of the request
+                or of a value).
+            WriteInterruptedError: the server stopped answering after some requests.
+            ConnectorError: it could not be reached.
+        """
+        written = 0
+        try:
+            async with self._open() as session:
+                node, variant = await self._history_node(session, tag)
+                values, skipped = _data_values(rows, variant)
+                size = min(WRITE_CHUNK, self._config.max_values)
+                for offset in range(0, len(values), size):
+                    chunk = values[offset : offset + size]
+                    details = ua.UpdateDataDetails(
+                        NodeId=node, PerformInsertReplace=ua.PerformUpdateType.Update, UpdateValues=chunk
+                    )
+                    try:
+                        [result] = await session.call(
+                            "history_update", ua.HistoryUpdateParameters(HistoryUpdateDetails=[details])
+                        )
+                    except UaStatusCodeError as exc:
+                        raise _refusal(int(exc.code), written) from None
+                    status = result.StatusCode.value
+                    operations = [op.value for op in result.OperationResults or []]
+                    if severity(status) == "bad":
+                        raise _refusal(status, written)
+                    refused = [op for op in operations if severity(op) == "bad"]
+                    if refused:
+                        raise _refusal(refused[0], written + len(operations) - len(refused))
+                    written += len(chunk)
+        except (WriteRefusedError, WriteInterruptedError, AuthError):
+            raise
+        except ConnectorError as exc:
+            if written:
+                raise WriteInterruptedError(str(exc), written=written) from None
+            raise
+        return WriteResult(written=written, skipped=skipped)
+
     # Describe
 
     async def describe(self, points: Sequence[PointRef]) -> list[PointDescription]:
@@ -411,6 +512,50 @@ class OpcUaConnector(Connector):
                 break
             names.append(_text(parent.DisplayName) or parent.BrowseName.Name)
         return "/".join(reversed(names))
+
+
+def _refusal(status: int, written: int) -> ConnectorError:
+    """The error a status code that refuses a history update stands for (spec 085)."""
+    name = code_name(status)
+    if name in RETRY_CODES:
+        return WriteInterruptedError(f"OPC UA server answered {name}", written=written)
+    if name in UNSUPPORTED_CODES:
+        code = "history_update_unsupported"
+    elif name in NOT_WRITABLE_CODES:
+        code = "not_writable"
+    elif name in MISSING_CODES:
+        code = "tag_not_found"
+    else:
+        code = "rejected"
+    return WriteRefusedError(code, f"OPC UA server answered {name}", written=written)
+
+
+def _data_values(rows: pa.Table, variant: ua.VariantType) -> tuple[list[ua.DataValue], int]:
+    """The data values a write sends for `rows`, and how many rows were left out: those without
+    a finite value, and all but the last of rows that share a timestamp at the microsecond the
+    client's timestamps have."""
+    out: list[ua.DataValue] = []
+    skipped = 0
+    stamps = rows.column("ts").to_pylist()
+    numbers = rows.column("value").to_pylist()
+    qualities = rows.column("quality").to_pylist()
+    for ts, value, quality in zip(stamps, numbers, qualities, strict=True):
+        if value is None or not math.isfinite(value):
+            skipped += 1
+            continue
+        at = from_ns(ts)
+        stamp = ua.DateTime.combine(at.date(), at.timetz())
+        dv = ua.DataValue(
+            ua.Variant(float(value), variant),
+            ua.StatusCode(ua.UInt32(WRITE_STATUS.get(quality, WRITE_STATUS["bad"]))),
+            SourceTimestamp=stamp,
+        )
+        if out and out[-1].SourceTimestamp == stamp:
+            out[-1] = dv
+            skipped += 1
+        else:
+            out.append(dv)
+    return out, skipped
 
 
 class _NodeError(Exception):

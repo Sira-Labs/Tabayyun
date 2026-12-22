@@ -13,6 +13,23 @@ space under Objects:
 - `Plant/Area1/PumpRunning` (Boolean, history): true at 00:00 and 12:00, false at 06:00 and 18:00.
 - `Plant/Area2/Line/FIC201.PV` (Double, history): one value, deeper in the tree.
 
+With `corrected=True` (spec 085) Area1 also has four nodes for corrected data:
+`FIC101.CORR` (history read and write), `LOCKED.CORR` (history write in the node's access
+level, not in the user's), `TI102.CORR` (no history at all) and `UNSTORED.CORR` (access
+levels that promise history writes, but the server keeps no history for it).
+
+asyncua's server (2.2.0) has no HistoryUpdate service: its permission rules deny the request
+(`BadUserAccessDenied`), its message loop has no branch for it, and its history manager
+would refuse every update. With
+`history_update=True` the fixture puts a handler for that one request in front of the
+server's message loop (`_HistoryUpdates`), so that a client's HistoryUpdate request travels
+the real wire (secure channel, session, asyncua's own decoder) and is applied to the server's
+history storage with the semantics of `UpdateDataDetails` and `PerformUpdateType.Update`:
+a value at an existing source timestamp is replaced, any other is inserted in time order.
+Every request it handles is kept in `Fixture.updates`. It is a stand-in for a server's
+implementation of the service, written for these tests; it proves what the connector sends,
+not how a real historian answers.
+
 The connector reaches it as `opcua.example.com`, resolved to a public test address that the
 network policy's test redirect maps to 127.0.0.1, so the address checks still run.
 """
@@ -32,9 +49,13 @@ from pathlib import Path
 from typing import Any
 
 from asyncua import Server, ua
+from asyncua.common.utils import ServiceError
 from asyncua.crypto import cert_gen
 from asyncua.crypto.permission_rules import User, UserRole
+from asyncua.server import binary_server_asyncio
+from asyncua.server.uaprocessor import UaProcessor
 from asyncua.server.user_managers import UserManager
+from asyncua.ua.ua_binary import struct_from_binary
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.x509.oid import ExtendedKeyUsageOID
@@ -103,6 +124,11 @@ class Fixture:
     thumbprint: str
     ns: int
     nodes: dict[str, Any]
+    updates: list[tuple[str, int]]
+
+    def history(self, name: str) -> list[ua.DataValue]:
+        """The stored history of a node, as the server holds it."""
+        return list(self.server.iserver.history_manager.storage._datachanges[self.nodes[name].nodeid])
 
     @property
     def url(self) -> str:
@@ -172,9 +198,106 @@ async def _variable(
     return node
 
 
+def _utc(stamp: dt.datetime | None) -> dt.datetime | None:
+    if stamp is None or stamp.tzinfo is not None:
+        return stamp
+    return stamp.replace(tzinfo=dt.UTC)
+
+
+def _apply_update(storage: Any, details: Any) -> ua.HistoryUpdateResult:
+    """One `UpdateDataDetails` applied to the history storage (insert, or replace at a timestamp)."""
+    result = ua.HistoryUpdateResult()
+    if not isinstance(details, ua.UpdateDataDetails):
+        result.StatusCode = ua.StatusCode(ua.StatusCodes.BadHistoryOperationUnsupported)
+        return result
+    stored = storage._datachanges.get(details.NodeId)
+    if stored is None:
+        result.StatusCode = ua.StatusCode(ua.StatusCodes.BadHistoryOperationUnsupported)
+        return result
+    if details.PerformInsertReplace != ua.PerformUpdateType.Update:
+        result.StatusCode = ua.StatusCode(ua.StatusCodes.BadHistoryOperationInvalid)
+        return result
+    for value in details.UpdateValues:
+        at = _utc(value.SourceTimestamp)
+        if at is None:
+            result.OperationResults.append(ua.StatusCode(ua.StatusCodes.BadInvalidTimestamp))
+            continue
+        stored[:] = [dv for dv in stored if _utc(dv.SourceTimestamp) != at]
+        stored.append(value)
+        result.OperationResults.append(ua.StatusCode(ua.StatusCodes.Good))
+    stored.sort(key=lambda dv: _utc(dv.SourceTimestamp))
+    return result
+
+
+def _history_updates(updates: list[tuple[str, int]]) -> type[UaProcessor]:
+    """A message loop that answers HistoryUpdate requests (see the module docstring)."""
+
+    class _HistoryUpdates(UaProcessor):
+        async def _process_message(self, typeid: Any, requesthdr: Any, seqhdr: Any, body: Any) -> bool:
+            wanted = ua.ObjectIds.HistoryUpdateRequest_Encoding_DefaultBinary
+            if typeid.NamespaceIndex != 0 or typeid.Identifier != wanted:
+                return bool(await super()._process_message(typeid, requesthdr, seqhdr, body))
+            if self.session is None:
+                raise ServiceError(ua.StatusCodes.BadSessionIdInvalid)
+            params = struct_from_binary(ua.HistoryUpdateParameters, body)
+            storage = self.iserver.history_manager.storage
+            response = ua.HistoryUpdateResponse()
+            for details in params.HistoryUpdateDetails:
+                node = getattr(details, "NodeId", None)
+                values = getattr(details, "UpdateValues", None) or []
+                updates.append((node.to_string() if node is not None else "?", len(values)))
+                response.Results.append(_apply_update(storage, details))
+            self.send_response(requesthdr.RequestHandle, seqhdr, response)
+            return True
+
+    return _HistoryUpdates
+
+
+async def _corrected_nodes(area: Any, ns: int) -> dict[str, Any]:
+    """The nodes for corrected data: writable history, history the user may not write, none."""
+    write = ua.AccessLevel.HistoryWrite
+    out = {
+        "FIC101.CORR": await _variable(area, ns, "FIC101.CORR", 0.0, history=True),
+        "LOCKED.CORR": await _variable(area, ns, "LOCKED.CORR", 0.0, history=True),
+        "TI102.CORR": await _variable(area, ns, "TI102.CORR", 0.0, history=False),
+        "UNSTORED.CORR": await _variable(area, ns, "UNSTORED.CORR", 0.0, history=True),
+    }
+    for name, attribute in (
+        ("FIC101.CORR", ua.AttributeIds.AccessLevel),
+        ("FIC101.CORR", ua.AttributeIds.UserAccessLevel),
+        ("LOCKED.CORR", ua.AttributeIds.AccessLevel),
+        ("UNSTORED.CORR", ua.AttributeIds.AccessLevel),
+        ("UNSTORED.CORR", ua.AttributeIds.UserAccessLevel),
+    ):
+        await out[name].set_attr_bit(attribute, write)
+    return out
+
+
 @asynccontextmanager
-async def running_server(*, allow_anonymous: bool = True, page: int = 10_000) -> AsyncIterator[Fixture]:
-    """The fixture server, stopped on exit; `page` is the server's history page size."""
+async def running_server(
+    *,
+    allow_anonymous: bool = True,
+    page: int = 10_000,
+    corrected: bool = False,
+    history_update: bool = False,
+) -> AsyncIterator[Fixture]:
+    """The fixture server, stopped on exit; `page` is the server's history page size.
+    `corrected` adds the nodes for corrected data, `history_update` the HistoryUpdate handler."""
+    updates: list[tuple[str, int]] = []
+    stock = binary_server_asyncio.UaProcessor
+    if history_update:
+        binary_server_asyncio.UaProcessor = _history_updates(updates)
+    try:
+        async with _running_server(allow_anonymous, page, corrected, updates) as fixture:
+            yield fixture
+    finally:
+        binary_server_asyncio.UaProcessor = stock
+
+
+@asynccontextmanager
+async def _running_server(
+    allow_anonymous: bool, page: int, corrected: bool, updates: list[tuple[str, int]]
+) -> AsyncIterator[Fixture]:
     cert_pem, key_pem, thumbprint = server_identity()
     port = free_port()
     server = Server(user_manager=Users(allow_anonymous))
@@ -214,10 +337,14 @@ async def running_server(*, allow_anonymous: bool = True, page: int = 10_000) ->
         "PumpRunning": await _variable(area1, ns, "PumpRunning", False, history=True),
         "FIC201.PV": await _variable(line, ns, "FIC201.PV", 0.0, history=True),
     }
+    historized = ["FIC101.PV", "LIC201.PV", "PumpRunning", "FIC201.PV"]
+    if corrected:
+        nodes |= await _corrected_nodes(area1, ns)
+        historized += ["FIC101.CORR", "LOCKED.CORR"]
     async with server:
         storage = server.iserver.history_manager.storage
         storage.max_history_data_response_size = page
-        for name in ("FIC101.PV", "LIC201.PV", "PumpRunning", "FIC201.PV"):
+        for name in historized:
             await storage.new_historized_node(nodes[name].nodeid, None, 0)
         start = int(DAY0.timestamp()) // 60
         for i in range(MINUTES):
@@ -233,4 +360,4 @@ async def running_server(*, allow_anonymous: bool = True, page: int = 10_000) ->
                     nodes["PumpRunning"].nodeid, _dv(i % 720 == 0, ua.VariantType.Boolean, stamp)
                 )
         await storage.save_node_value(nodes["FIC201.PV"].nodeid, _dv(7.0, ua.VariantType.Double, DAY0))
-        yield Fixture(server, port, thumbprint, ns, nodes)
+        yield Fixture(server, port, thumbprint, ns, nodes, updates)

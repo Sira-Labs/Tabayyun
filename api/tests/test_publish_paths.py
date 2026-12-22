@@ -81,8 +81,12 @@ def test_target_config_and_name():
     assert validate_config("sql_table", {}) == {}
     with pytest.raises(TargetError, match="invalid_config"):
         validate_config("sql_table", {"folder": "a"})
-    for type_ in ("s3", "", "pi_web_api", "PARQUET"):
+    # `pi_web_api` and `opc_ua` are types since spec 085; their config has its own codes.
+    for type_ in ("s3", "", "pi", "PARQUET"):
         with pytest.raises(TargetError, match="unknown_type"):
+            validate_config(type_, {})
+    for type_ in ("pi_web_api", "opc_ua"):
+        with pytest.raises(TargetError, match="unknown_source"):
             validate_config(type_, {})
     assert validate_name("  Billing export ") == "Billing export"
     assert validate_name("x" * 100) == "x" * 100

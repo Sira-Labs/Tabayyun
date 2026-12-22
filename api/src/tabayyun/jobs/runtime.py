@@ -87,9 +87,15 @@ def alert_deps() -> alert_delivery.Deps:
 
 def publish_deps() -> publishing.Deps:
     """What publications need in the worker: the cache, the publish root and the row limit
-    (spec 038)."""
+    (spec 038), and for historian targets the network policy and the keyring (spec 085)."""
     settings = get_settings()
-    return publishing.Deps(cache=run_cache(), root=settings.publish_path, max_rows=settings.publish_max_rows)
+    return publishing.Deps(
+        cache=run_cache(),
+        root=settings.publish_path,
+        max_rows=settings.publish_max_rows,
+        net=NetPolicy.from_settings(settings),
+        keyring=Keyring.from_settings(settings),
+    )
 
 
 async def dispose() -> None:
