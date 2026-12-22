@@ -102,8 +102,10 @@ fn compression_aware_checks_survive_extreme_timestamps() {
                 Some(Compression { exc_dev: Some(0.5), comp_dev: Some(1.0), comp_max_ns: Some(comp_max_ns) });
             let ctx = CheckContext::from_frame(&f);
             for id in three {
+                // Spec 074 validates `max_share` above 0; a tiny positive share still forces
+                // the interpolation check to report on the layouts.
                 for params in
-                    [serde_json::Value::Null, serde_json::json!({"segment_ns": 1, "max_share": 0.0})]
+                    [serde_json::Value::Null, serde_json::json!({"segment_ns": 1, "max_share": 1e-9})]
                 {
                     let cfg = [CheckConfig { id: id.to_string(), params, enabled: true }];
                     let out = Registry::run(&cfg, &f, &ctx).unwrap_or_else(|e| panic!("{name}: {id}: {e}"));

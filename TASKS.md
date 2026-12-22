@@ -1167,6 +1167,25 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 
 ## Sprint 16 — oil and gas pack 1 (started 21 Dec 2026)
 
+- [x] **Spec 074, linear runs of `tby.interpolation_artifacts` as episodes** (S16-3):
+      `docs/specs/074-interpolation-artifacts-episodes.md`. The check keeps its run detection
+      and `max_share` gate and reports per ADR-0011: linear runs whose windows start within
+      `merge_gap` (`"auto"` = max(1 h, 10 × expected interval)) of an episode's end are one
+      finding (`samples`, `run_samples`, `runs`, `duration_ns`, `from`, `to`, `linear_share`,
+      `atol`, `window`, `merge_gap_ns`); more episodes than `max_findings` (5) collapse into
+      one low summary finding (`summary_of`, `largest_episodes` up to `max_listed` 10,
+      `runs`, `samples`). `max_run_findings` is dropped (a stored config that carries it
+      still loads; the API catalogue's parameter list follows the core defaults). Parameters
+      are validated when the check is built (`InvalidParams` naming the check): `window` ≥ 3,
+      `max_share` in (0, 1], `atol` above 0, `merge_gap` `"auto"` or a duration,
+      `max_findings`/`max_listed` ≥ 1. 43 straight stretches over ten days (the 3W P-TPT
+      count) give at most 5 findings. No new check id, no schema change. Tests:
+      `checks::interpolation_artifacts::tests` (9), `registry::tests::interpolation_artifacts_refuses_bad_params`.
+      The affected fraction of an episode (and of the summary) is the linear share — its
+      `samples / n`, never the window span with its non-linear gaps — so scores do not change
+      (ADR-0011).
+      Open: compression-aware tolerances from PI `CompDev`/`ExcDev` (S16-2); the 3W instance
+      itself was not run here (no corpus in the sandbox).
 - [x] **Spec 073, a well's state companion and shut-in masking** (S16-1):
       `docs/specs/073-well-state-shut-in-masking.md`, ADR-0030. Group kind `well` (migration
       0037) with exactly one `state` member and at least one `signal`: a usable state sample
