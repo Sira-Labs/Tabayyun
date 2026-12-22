@@ -30,6 +30,15 @@ All notable changes to this project are documented here. The format follows
   dropped (a stored config that carries it still loads). Parameters are validated when the
   check is built (`InvalidParams` naming the check). The 43 straight stretches of a 3W
   P-TPT series become at most 5 findings. No new check id (catalogue stays 41).
+- **Quality-code sub-findings for OPC UA status codes (spec 076):** the `opc_ua` connector
+  now keeps the raw OPC UA `StatusCode` of every sample as an optional `quality_code` column
+  beside `(ts, value, quality)`, the fetch engine carries it into the Parquet cache (a
+  nullable column; objects written before have none) and the core frame keeps it. `tby.quality_flags`
+  reports one sub-finding per run of samples flagged `Good_LocalOverride` ("manual override"),
+  `Good_Clamped` ("clamped at limit") or an `Uncertain_*` code other than `SubstituteValue`
+  ("uncertain status"), severity medium, with the raw status code in the evidence, independent
+  of the share limits; frames without codes give exactly the findings they gave before. No
+  new check id (the catalogue stays at 41).
 - **Historian compression (spec 075, ADR-0031):** a series' metadata can say how its
   historian compressed it (`compression`: `exc_dev`, `comp_dev`, `comp_max_s`); for a PI
   point the settings the connector stored (`ExcDev`, `CompDev`, `CompMax`, `Compressing`)
