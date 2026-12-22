@@ -1,6 +1,6 @@
 # ADR-0030: A well's shut-in state is a companion series in a `well` group; the mask is applied before the checks run
 
-- **Status:** Accepted
+- **Status:** Accepted; amended 2026-12-22 by spec 077 (see Amendment below)
 - **Date:** 2026-12-21
 - **Deciders:** maintainers (standing decision on technical design)
 
@@ -55,3 +55,23 @@ series relate for cross checks; none of them masks a check.
   selection of companions).
 - State from several valves combined stays with the uploader (a derived state series);
   combining roles in the core is not built.
+
+## Amendment (2026-12-22): spec 077 adds the optional `choke` and `flow` roles
+
+Spec 077 (`docs/specs/077-choke-flow-consistency.md`) supersedes three points above:
+
+- **Members.** A `well` group keeps exactly one `state`, any number of `signal`s and takes at
+  most one `choke` and at most one `flow` (migration 0038 widens the role check); a group
+  with no `signal` (state, choke and flow alone) is valid. `choke` and `flow` are optional
+  members (`SeriesGroup::is_optional`). Where this ADR says "at least one `signal`", read
+  "any number of `signal`s, none included".
+- **A cross check on the group.** The group does have a cross check now: check 40
+  `tby.choke_flow` runs on a well group that has both a `choke` and a `flow` member (not
+  judged otherwise) and builds the shut-in mask from the group's `state` member with the same
+  params. The catalogue has 42 ids (28 series, 14 group). The mask for the `signal` members
+  still comes from the registry and is unchanged.
+- **Runs.** A group runs when its required members (`state`, `signal`) are in the run; an
+  optional `choke` or `flow` without data is handed to the checks as an empty frame and no
+  longer skips the group — nor its shut-in mask, which is built whenever the required members
+  have data. The last decision point above ("The group only exists in a run that includes all
+  its members") holds for the required members only.
