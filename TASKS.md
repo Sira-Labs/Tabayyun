@@ -1240,6 +1240,22 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 
 ## Sprint 17 — oil and gas pack 2 (started 22 Dec 2026)
 
+- [x] **Spec 082, meter-factor drift and alarm KPIs** (S17-4):
+      `docs/specs/082-meter-factor-drift-and-alarm-kpis.md`, ADR-0032. Two new group kinds
+      (migration 0039): `proving` (one `factor`, one `min`, one `max` series; role `factor`)
+      and `alarm` (2–32 alarm state series, role `member`). `tby.meter_factor_drift`
+      (check 41) flags a proving whose runs repeat wider than `repeatability_pct` (0.05 %),
+      a jump above `jump_pct` (0.05 %) from the previous proving and a drift over
+      `drift_provings` (3) provings above `drift_pct` (0.05 %). `tby.alarm_kpis` (check 42)
+      flags an alarm flood (more than `flood_count` 10 activations in `flood_window` 10m),
+      chattering (`chatter_repeats` 3 activations, each within `chatter_interval` 1m of the
+      previous one) and a stale
+      alarm (active longer than `stale_after` 24h). Catalogue 44 ids (28 series, 16 group),
+      checks 41 and 42. Tests: 10 + 7 core cases (also a missing proving breaks the sequence,
+      opposite drift runs stay separate, a factor of 0 has no relative change, a short history
+      without a grid, chatter not joined across an unknown bin), group validation in
+      `cross.rs`, bindings
+      catalogue, API group create/role rules and migration 0039.
 - [x] **Spec 078, `redundant_disagreement` SIS discrepancy override and growing-deviation
       signature** (S17-1): `docs/specs/078-redundant-disagreement-sis-growth.md`. The check
       takes `sis_discrepancy`, the discrepancy limit the loop's SIS is configured with: it
@@ -1293,7 +1309,7 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       gains `preset`: `none` (as before) or `pressure_temperature` (the pair is expected to
       move together; an inverted pair is reported as `moved against` from its first judged
       segment, `rho_ref` is the positive magnitude, `preset` in the evidence). The catalogue
-      has 42 ids (28 series, 14 group). Tests: core 12 `choke_flow` cases, the `correlation_break`
+      had 42 ids (28 series, 14 group) with this spec. Tests: core 12 `choke_flow` cases, the `correlation_break`
       preset test, `cross.rs` well role rules, the registry multi-run routing and absent
       optional members; api `test_groups_api` (choke/flow, a group of state, choke and flow,
       two chokes refused), `test_migrations` 0038 up and down, the catalogue counts in

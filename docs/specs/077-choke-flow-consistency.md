@@ -162,7 +162,7 @@ Unit (Rust, `tabayyun-core`):
 Integration (`api/tests/db`):
 
 - `test_migrations.py::test_0038_takes_the_choke_and_flow_roles`: the constraint up and down,
-  the refusal, the kind check unchanged.
+  the refusal, the kind check unchanged (spec 082 builds on it with migration 0039).
 - `test_groups_api.py::test_well_group_create_read_and_patch`: choke and flow in a well group,
   a group of state, choke and flow alone, two chokes refused; the 422 table's new rows.
 - `test_suites_api.py`, `test_plugins_runs.py`: the catalogue counts (42 built-in ids).

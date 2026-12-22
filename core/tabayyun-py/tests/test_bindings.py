@@ -710,7 +710,7 @@ def test_run_checks_multi_with_a_capacity_and_a_turbine_group():
 def test_check_catalogue_and_validate_configs():
     catalogue = tc.check_catalogue()
     assert [c["id"] for c in catalogue][:28] == tc.builtin_checks()
-    assert len(catalogue) == 42 and {c["scope"] for c in catalogue[28:]} == {"group"}
+    assert len(catalogue) == 44 and {c["scope"] for c in catalogue[28:]} == {"group"}
     assert {c["scope"] for c in catalogue[:28]} == {"series"}
     by_id = {c["id"]: c for c in catalogue}
     spikes = by_id["tby.spikes"]
@@ -774,7 +774,7 @@ def test_check_catalogue_and_validate_configs():
         "severity": "medium",
     }
     assert [c["id"] for c in catalogue][22:24] == ["energy.pv.irradiance_limits", "energy.pv.time_shift"]
-    assert catalogue[-9]["id"] == "energy.pv.irradiance_consistency"
+    assert catalogue[-11]["id"] == "energy.pv.irradiance_consistency"
     # Spec 044: clipping for a series with a capacity, the power curve for a turbine group.
     clipping = by_id["energy.pv.clipping"]
     assert clipping["scope"] == "series" and clipping["auto"] == {}
@@ -804,7 +804,7 @@ def test_check_catalogue_and_validate_configs():
         "status_ok": [0],
     }
     assert catalogue[24]["id"] == "energy.pv.clipping"
-    assert catalogue[-7]["id"] == "energy.wind.icing"
+    assert catalogue[-9]["id"] == "energy.wind.icing"
     # Spec 064: clear-sky and daily insolation limits for GHI, and capacity data shifts.
     clearsky = by_id["energy.pv.clearsky"]
     assert clearsky["scope"] == "series" and clearsky["auto"] == {}
@@ -858,7 +858,7 @@ def test_check_catalogue_and_validate_configs():
         "drift_min_days": 28,
         "severity": "medium",
     }
-    assert catalogue[-6]["id"] == "energy.pv.reference_ratio"
+    assert catalogue[-8]["id"] == "energy.pv.reference_ratio"
     # Spec 068: the daily performance ratio of a plant against the reference and its gap.
     performance = by_id["energy.pv.performance_ratio"]
     assert performance["scope"] == "group" and performance["auto"] == {}
@@ -870,7 +870,7 @@ def test_check_catalogue_and_validate_configs():
         "min_days": 7,
         "severity": "medium",
     }
-    assert catalogue[-5]["id"] == "energy.pv.performance_ratio"
+    assert catalogue[-7]["id"] == "energy.pv.performance_ratio"
     # Spec 070: the falling performance ratio over the judged days of the window.
     trend = by_id["energy.pv.performance_trend"]
     assert trend["scope"] == "group" and trend["auto"] == {}
@@ -882,7 +882,7 @@ def test_check_catalogue_and_validate_configs():
         "min_days": 14,
         "severity": "medium",
     }
-    assert catalogue[-4]["id"] == "energy.pv.performance_trend"
+    assert catalogue[-6]["id"] == "energy.pv.performance_trend"
     # Spec 071: a signal's mean with its min, max and std channels.
     statistics = by_id["tby.statistics_channels"]
     assert statistics["scope"] == "group" and statistics["auto"] == {}
@@ -891,7 +891,7 @@ def test_check_catalogue_and_validate_configs():
         "min_duration": "",
         "severity": "medium",
     }
-    assert catalogue[-3]["id"] == "tby.statistics_channels"
+    assert catalogue[-5]["id"] == "tby.statistics_channels"
     # Spec 072: the turbine's stoppages matched against its event log.
     log = by_id["energy.wind.event_log"]
     assert log["scope"] == "group" and log["auto"] == {}
@@ -906,9 +906,9 @@ def test_check_catalogue_and_validate_configs():
         "codes": [],
         "severity": "low",
     }
-    assert catalogue[-2]["id"] == "energy.wind.event_log"
+    assert catalogue[-4]["id"] == "energy.wind.event_log"
     # Spec 077: the choke against the flow of a well group, and the pair preset of check 22.
-    choke_flow = catalogue[-1]
+    choke_flow = catalogue[-3]
     assert choke_flow["id"] == "tby.choke_flow" and choke_flow["scope"] == "group"
     assert choke_flow["auto"] == {}
     assert choke_flow["defaults"] == {
@@ -919,6 +919,31 @@ def test_check_catalogue_and_validate_configs():
         "severity": "medium",
     }
     assert by_id["tby.correlation_break"]["defaults"]["preset"] == "none"
+    # Spec 082: a meter's proving history and the alarm KPIs of an operator area.
+    drift = by_id["tby.meter_factor_drift"]
+    assert drift["scope"] == "group" and drift["auto"] == {}
+    assert drift["defaults"] == {
+        "repeatability_pct": 0.05,
+        "jump_pct": 0.05,
+        "drift_provings": 3,
+        "drift_pct": 0.05,
+        "grid": "auto",
+        "severity": "medium",
+    }
+    assert catalogue[-2]["id"] == "tby.meter_factor_drift"
+    alarm = by_id["tby.alarm_kpis"]
+    assert alarm["scope"] == "group" and alarm["auto"] == {}
+    assert alarm["defaults"] == {
+        "active_above": 0.5,
+        "flood_count": 10,
+        "flood_window": "10m",
+        "chatter_repeats": 3,
+        "chatter_interval": "1m",
+        "stale_after": "24h",
+        "grid": "auto",
+        "severity": "medium",
+    }
+    assert catalogue[-1]["id"] == "tby.alarm_kpis"
 
     tc.validate_configs([{"id": "tby.spikes", "params": {"window": 21}}, {"id": "tby.balance_residual"}])
     with pytest.raises(ValueError, match="unknown check id: tby.nope"):

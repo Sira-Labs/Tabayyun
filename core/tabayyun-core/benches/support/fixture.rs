@@ -294,6 +294,30 @@ pub fn case(id: &str) -> Option<Case> {
             }
             grouped(GroupKind::Statistics, vec![(mean, Mean), (min, Min)])
         }
+        "tby.meter_factor_drift" => {
+            // A meter factor near 1 with a 0.04 % run spread and a slow walk over the year.
+            let factor =
+                shaped("factor", 5, "", |i, v| 1.0 + 0.0001 * i as f64 / 80.0 + 0.00001 * (v - 50.0));
+            let mut min = factor.clone();
+            min.meta.id = "factor-min".into();
+            let mut max = factor.clone();
+            max.meta.id = "factor-max".into();
+            for i in 0..factor.len() {
+                let half = 0.0002 * factor.values[i];
+                min.values[i] = factor.values[i] - half;
+                max.values[i] = factor.values[i] + half;
+            }
+            grouped(GroupKind::Proving, vec![(factor, Factor), (min, Min), (max, Max)])
+        }
+        "tby.alarm_kpis" => {
+            // Two alarm points of one operator area: one silent, one pulsing every 1200 samples.
+            let quiet = shaped("alarm-a", 11, "", |_, _| 0.0);
+            let mut busy = shaped("alarm-b", 12, "", |_, _| 0.0);
+            for k in (500..busy.values.len()).step_by(1200) {
+                busy.values[k] = 1.0;
+            }
+            grouped(GroupKind::Alarm, vec![(quiet, Member), (busy, Member)])
+        }
         "tby.choke_flow" => {
             // A well with the gas-lift choke open at 30 % and its flow at 0 for the year, the
             // well itself open: one long `choke_open_no_flow` finding (spec 077).

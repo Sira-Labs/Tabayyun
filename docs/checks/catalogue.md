@@ -1,4 +1,4 @@
-# Check catalogue — the first 40
+# Check catalogue — the first 42
 
 The R1 catalogue. Selection criteria: frequency in real energy/historian data × downstream
 damage × implementability in Rust without ML infrastructure. 24 generic checks that run on
@@ -19,8 +19,8 @@ key set of one kind of finding stable.
 Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned. Checks 26 and 27
 have two rows and two ids each, one for a series and one for a group
 ([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md),
-[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 42 ids are
-built for numbers 1 to 40 (28 for a series, 14 for a group). Check 30 is built without its
+[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 44 ids are
+built for numbers 1 to 42 (28 for a series, 16 for a group). Check 30 is built without its
 statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md));
 the statistics rule of the wind pack is check 38
 ([ADR-0028](../adr/0028-statistics-channel-groups.md)). Check 39 is the turbine event log
@@ -28,8 +28,9 @@ of spec 072 ([ADR-0029](../adr/0029-event-log-role-and-check-39.md)). A `well` g
 (spec 073, [ADR-0030](../adr/0030-well-state-group-and-shut-in-masking.md)) masks its `signal`
 series during shut-in for checks 8, 9 and 11 (`shut_in_fraction` metric; no check id of its
 own). Check 40 is a well group's choke against its flow (spec 077; the roles `choke` and
-`flow`, no kind of their own), and check 22 gains the pair preset `pressure_temperature`
-(spec 077).
+`flow`, no kind of their own; check 22 gains the pair preset `pressure_temperature`), and
+checks 41 and 42 are the proving history and the alarm KPIs of spec 082
+([ADR-0032](../adr/0032-proving-and-alarm-group-kinds.md)).
 
 | # | id | Title | Dim | Needs | Sev | Status |
 |---|---|---|---|---|---|---|
@@ -75,6 +76,8 @@ own). Check 40 is a well group's choke against its flow (spec 077; the roles `ch
 | 38 | `tby.statistics_channels` | Implausible statistics: min above mean, max below mean, negative std | plausibility | series group (statistics): a `mean` and at least one of `min`, `max`, `std`, in the mean's unit | medium | ✅ |
 | 39 | `energy.wind.event_log` | Turbine stoppages matched against the controller's event log | plausibility | series group (turbine): power, wind speed in m/s, an `event_log` member (codes, no unit); temperature in °C optional | low | ✅ |
 | 40 | `tby.choke_flow` | Choke open with no flow, or flow with the choke closed | consistency | series group (well) with a `choke` and a `flow` member | medium | ✅ |
+| 41 | `tby.meter_factor_drift` | Meter factor from the proving history repeats, jumps or drifts beyond API MPMS Ch. 4 | accuracy | series group (proving): a `factor` series per proving and the proving's `min` and `max` run factors | medium | ✅ |
+| 42 | `tby.alarm_kpis` | Alarm flood, chattering and stale alarms (EEMUA 191 / ISA-18.2) | plausibility | series group (alarm): the alarm state series of one operator area, one per alarm point | medium | ✅ |
 
 ## Baseline profile
 
@@ -1147,6 +1150,72 @@ irradiance a W/m² series measures.
 - **Sources:** research 05 §1 ("Choke vs flow"); Petrobras 3W 2.0.0 (ABER-CKGL, QGL); spec
   077.
 
+### 41. `tby.meter_factor_drift` — Meter factor from the proving history repeats, jumps or drifts beyond API MPMS Ch. 4
+- **Dim:** accuracy. **Sev:** medium. **Needs:** series group (`proving`): one `factor`
+  series (the meter factor of each proving, one sample per proving), one `min` and one `max`
+  series (the lowest and highest factor of that proving's five prover runs), all in the
+  factor's unit (a meter factor is dimensionless).
+- **Algorithm:** the members are aligned on the common grid (spec 008); every bin where all
+  three have a usable finite value is one **proving**, judged in proving order. Three rules:
+  `repeatability` when (max − min) / |factor| exceeds `repeatability_pct` (0.05 % — the API
+  MPMS Chapter 4 limit for five consecutive prover runs); `jump` when the factor changes
+  from the previous proving by more than `jump_pct` (0.05 %) of the previous factor;
+  `drift` when at least `drift_provings` (3) provings in a row move in one direction and
+  their total change exceeds `drift_pct` (0.05 %); each directional run is its own finding.
+  Consecutive flagged provings of a rule are one finding on the factor series; its window
+  runs from the first to the last flagged proving plus one grid step. A proving missing any of
+  its three values is not judged and breaks the sequence: it is skipped, not bridged (a jump
+  or drift step is judged only between adjacent provings, and a run of flagged provings ends
+  at the gap). When no grid can be chosen from the members, the three are joined on exact
+  timestamps. A factor of 0 has no relative change.
+- **Params:** `repeatability_pct` 0.05, `jump_pct` 0.05, `drift_provings` 3, `drift_pct`
+  0.05, `grid` `auto`, `severity` medium.
+- **Evidence:** the group's base keys, `rule` (`repeatability`, `jump`, `drift`); for
+  `repeatability` `repeatability_pct`, `limit_pct`, `factor`, `min_factor`, `max_factor`; for
+  `jump` `jump_pct`, `limit_pct`, `from_factor`, `to_factor`, `direction`; for `drift`
+  `drift_pct`, `limit_pct`, `from_factor`, `to_factor`, `direction`; `n_provings`,
+  `duration_ns`.
+- **Metrics:** per UTC day on the factor series `meter_factor:<group>` (the day's mean
+  factor).
+- **Limits:** a proving is a sample, not an interval: `affected_fraction` is the span of the
+  flagged provings over the evaluation window, so one proving's finding is small; the
+  repeatability is the range of the runs over their mean (max − min) / |factor| — a standard
+  repeatability definition, not a standard deviation; a factor of 0 has no relative change.
+- **Sources:** API MPMS Chapter 4 (proving: five consecutive runs within 0.05 %
+  repeatability, meter factor uncertainty ±0.027 % at 95 %); research 05 §3; ADR-0032.
+
+---
+
+### 42. `tby.alarm_kpis` — Alarm flood, chattering and stale alarms (EEMUA 191 / ISA-18.2)
+- **Dim:** plausibility. **Sev:** medium. **Needs:** series group (`alarm`): the alarm state
+  series of one operator area, one series per alarm point (`member` role), each a usable
+  sample at or below `active_above` (0.5) being inactive and above it active.
+- **Algorithm:** the members are aligned on the common grid (spec 008). A bin is active,
+  inactive or unknown (no usable sample); an **activation** is an active bin whose previous
+  bin is not known to be active. `flood`: more than `flood_count` (10) activations of any
+  members within any `flood_window` (10m) — marked activations closer than the window merge
+  into one episode, reported on the member with the most of them, its window from the first
+  to the last activation plus one grid step. `chattering`: per member, `chatter_repeats` (3)
+  or more activations each within `chatter_interval` (1m) of the previous one. `stale`: per
+  member, active without a break for longer than `stale_after` (24h). An unknown bin breaks
+  a stale run and a sequence of chatter gaps.
+- **Params:** `active_above` 0.5, `flood_count` 10, `flood_window` `10m`, `chatter_repeats`
+  3, `chatter_interval` `1m`, `stale_after` `24h`, `grid` `auto`, `severity` medium.
+- **Evidence:** the group's base keys, `rule` (`flood`, `chattering`, `stale`); for `flood`
+  `alarms`, `series`, `flood_count`, `flood_window_ns`, `duration_ns`, `lead`; for
+  `chattering` `activations`, `chatter_repeats`, `chatter_interval_ns`, `duration_ns`; for
+  `stale` `duration_ns`, `stale_after_ns`.
+- **Metrics:** per UTC day on the first member `alarm_count:<group>` (activations of all
+  members that day).
+- **Limits:** flood, chattering and stale are independent and may all fire for one area; a
+  state series sampled coarser than the alarm's pulse can miss an activation (the grid is the
+  coarsest expected interval); an alarm active at the start of the window counts its first
+  active bin as an activation; the KPIs look at the alarm states, not at acknowledgements.
+- **Sources:** EEMUA 191 and ISA-18.2 (about one alarm per 10 minutes per operator in steady
+  state, alarm flood > 10 in 10 minutes, chattering, stale and fleeting alarms as KPIs);
+  research 05 §7; ADR-0032.
+
+---
 ---
 
 ## Suggested repair per check
@@ -1171,6 +1240,7 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 | 35 pv.reference_ratio, 36 pv.performance_ratio, 37 pv.performance_trend, 39 wind.event_log | no repair; triage decides (clean the sensor, recalibrate or accept) |
 | 38 statistics_channels | no repair; the statistics themselves are unusable, triage decides (mask the interval or fix the aggregation at the source) |
 | 40 choke_flow | no repair; triage decides (fix the tag mapping, the choke position or the meter at the source) |
+| 41 meter_factor_drift, 42 alarm_kpis | no repair; triage decides (re-prove or recalibrate the meter, clean the alarm configuration) |
 
 Implemented in `core::repair` so far: `mask`, `clamp`, `dedupe`, `impute.linear`,
 `impute.like_day` (spec 034), `impute.seasonal` and `impute.kalman` (spec 061),

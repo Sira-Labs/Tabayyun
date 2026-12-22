@@ -294,9 +294,11 @@ def test_checks_across_series_are_left_out():
         "energy.wind.event_log",
         "energy.wind.icing",
         "energy.wind.power_curve_outlier",
+        "tby.alarm_kpis",
         "tby.balance_residual",
         "tby.choke_flow",
         "tby.correlation_break",
+        "tby.meter_factor_drift",
         "tby.redundant_disagreement",
         "tby.statistics_channels",
     ]

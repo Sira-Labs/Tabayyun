@@ -28,6 +28,8 @@ GroupKind = Literal[
     "reference",
     "statistics",
     "well",
+    "proving",
+    "alarm",
 ]
 MemberRole = Literal[
     "member",
@@ -56,6 +58,7 @@ MemberRole = Literal[
     "state",
     "choke",
     "flow",
+    "factor",
 ]
 Name = Annotated[str, Field(min_length=1, max_length=256)]
 

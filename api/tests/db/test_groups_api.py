@@ -417,6 +417,40 @@ async def test_well_group_create_read_and_patch(client, ids):
     assert "at most one choke and one flow series" in r.json()["detail"][0]["msg"]
 
 
+async def test_proving_and_alarm_group_create_read_and_patch(client, ids):
+    """Spec 082: a meter's proving history (factor, min, max) and an operator area's alarms."""
+    proving = {
+        "name": "Meter 7 proving",
+        "kind": "proving",
+        "members": _members((ids["pt-a"], "factor"), (ids["pt-b"], "min"), (ids["pt-c"], "max")),
+    }
+    r = await client.post("/api/series-groups", json=proving)
+    assert r.status_code == 201, r.text
+    group = r.json()
+    assert group["kind"] == "proving"
+    assert [(m["external_id"], m["role"]) for m in group["members"]] == [
+        ("pt-a", "factor"),
+        ("pt-b", "min"),
+        ("pt-c", "max"),
+    ]
+    read = (await client.get(f"/api/series-groups/{group['id']}")).json()
+    assert (read["id"], read["kind"]) == (group["id"], "proving")
+    # The roles are exactly one factor, one min and one max.
+    no_max = _members((ids["pt-a"], "factor"), (ids["pt-b"], "min"))
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": no_max})
+    assert r.status_code == 422
+    assert "exactly one factor, one min and one max series" in r.json()["detail"][0]["msg"]
+    alarm = {
+        "name": "Area 1 alarms",
+        "kind": "alarm",
+        "members": _members((ids["pt-a"], "member"), (ids["pt-b"], "member")),
+    }
+    r = await client.post("/api/series-groups", json=alarm)
+    assert r.status_code == 201, r.text
+    assert r.json()["kind"] == "alarm"
+    assert [m["role"] for m in r.json()["members"]] == ["member", "member"]
+
+
 @pytest.mark.parametrize(
     ("kind", "roles", "field", "message"),
     [
@@ -514,6 +548,14 @@ async def test_well_group_create_read_and_patch(client, ids):
         ("well", ["state", "choke", "choke"], "members", "at most one choke and one flow series"),
         ("well", ["state", "flow", "flow"], "members", "at most one choke and one flow series"),
         ("related", ["member", "state"], "members", "role `member` only"),
+        # Spec 082: a proving group has one factor, one min and one max; an alarm group `member`.
+        ("proving", ["factor", "min"], "members", "exactly one factor, one min and one max series"),
+        ("proving", ["factor", "member"], "members", "roles `factor`, `min` and `max` only"),
+        ("proving", ["min", "max"], "members", "exactly one factor, one min and one max series"),
+        ("proving", ["factor", "factor", "max"], "members", "exactly one factor, one min and one max series"),
+        ("alarm", ["member", "factor"], "members", "role `member` only"),
+        ("related", ["member", "factor"], "members", "role `member` only"),
+        ("proving", ["factor", "min", "signal"], "members", "roles `factor`, `min` and `max` only"),
         ("statistics", ["mean", "signal"], "members", "roles `mean`, `min`, `max` and `std` only"),
         ("related", ["member", "mean"], "members", "role `member` only"),
         (
