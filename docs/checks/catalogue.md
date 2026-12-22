@@ -1,4 +1,4 @@
-# Check catalogue — the first 39
+# Check catalogue — the first 41
 
 The R1 catalogue. Selection criteria: frequency in real energy/historian data × downstream
 damage × implementability in Rust without ML infrastructure. 24 generic checks that run on
@@ -19,15 +19,18 @@ key set of one kind of finding stable.
 Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned. Checks 26 and 27
 have two rows and two ids each, one for a series and one for a group
 ([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md),
-[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 41 ids are
-built for numbers 1 to 39 (28 for a series, 13 for a group). Check 30 is built without its
+[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 43 ids are
+built for numbers 1 to 41 (28 for a series, 15 for a group). Check 30 is built without its
 statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md));
 the statistics rule of the wind pack is check 38
 ([ADR-0028](../adr/0028-statistics-channel-groups.md)). Check 39 is the turbine event log
 of spec 072 ([ADR-0029](../adr/0029-event-log-role-and-check-39.md)). A `well` group
 (spec 073, [ADR-0030](../adr/0030-well-state-group-and-shut-in-masking.md)) masks its `signal`
 series during shut-in for checks 8, 9 and 11 (`shut_in_fraction` metric; no check id of its
-own).
+own). Check 40 is a well group's choke against its flow (spec 077; the roles `choke` and
+`flow`, no kind of their own), check 41 the allocation imbalance of a `balance` group and
+check 42 a well test against the well's multiphase flow meter (spec 081; contractual
+tolerances, no new kind or role).
 
 | # | id | Title | Dim | Needs | Sev | Status |
 |---|---|---|---|---|---|---|
@@ -72,6 +75,8 @@ own).
 | 37 | `energy.pv.performance_trend` | Declining daily performance ratio over the window | consistency | series group (reference): `plant`, `reference` in W/m² and a `power` series with `ac_capacity`; latitude and longitude (else UTC days) | medium | ✅ |
 | 38 | `tby.statistics_channels` | Implausible statistics: min above mean, max below mean, negative std | plausibility | series group (statistics): a `mean` and at least one of `min`, `max`, `std`, in the mean's unit | medium | ✅ |
 | 39 | `energy.wind.event_log` | Turbine stoppages matched against the controller's event log | plausibility | series group (turbine): power, wind speed in m/s, an `event_log` member (codes, no unit); temperature in °C optional | low | ✅ |
+| 41 | `tby.allocation_imbalance` | Allocation does not close within its contractual tolerance | consistency | series group (balance): inputs (allocated streams) and output (measured total) | medium | ✅ |
+| 42 | `tby.well_test_vs_mpfm` | Well test and multiphase flow meter disagree beyond their tolerance | accuracy | series group (redundant): two or more members in the same rate unit | medium | ✅ |
 
 ## Baseline profile
 
@@ -1085,6 +1090,52 @@ irradiance a W/m² series measures.
   ADR-0028.
 
 ---
+
+### 41. `tby.allocation_imbalance` — Allocation does not close within its contractual tolerance
+- **Dim:** consistency. **Sev:** medium. **Needs:** series group (`balance`) whose inputs are
+  the allocated streams and whose output is the measured total.
+- **Algorithm:** per aligned bin (spec 008) where every member has a value and Σin > 0,
+  r = Σin − Σout and the imbalance share r / Σin; the bin is flagged when |r / Σin| exceeds
+  `tolerance`, in either direction. No meter uncertainty and no loss band: the contractual
+  limit as written. Runs shorter than `min_duration` are dropped, the rest merge into
+  episodes (`cross::episodes`); one finding per episode on the first input. Bins with a member
+  missing or Σin ≤ 0 do not count.
+- **Params:** `tolerance` 0.02 (a fraction: 2 %), `min_duration` `"1h"`, `grid` auto,
+  `severity` medium; group `params` override them.
+- **Evidence:** the group's base keys, `inputs`, `outputs`, `tolerance`, `imbalance_mean`
+  (mean signed share), `max_abs_imbalance`, `direction` (`inputs_exceed_outputs`,
+  `outputs_exceed_inputs`), `duration_ns`, `n_points`.
+- **Metrics:** per UTC day on the first input, `imbalance_mean:<group>`.
+- **Limits:** `tby.balance_residual` runs on the same group by default and judges the
+  uncertainty and loss band instead; the two may both fire on one episode and a suite can
+  disable either. No suspect is named.
+- **Sources:** research 05 §3 ("Allocation imbalance": contractual 1–2 % MPFM vs sales, 5–10 %
+  industry); spec 081.
+
+### 42. `tby.well_test_vs_mpfm` — Well test and multiphase flow meter disagree beyond their tolerance
+- **Dim:** accuracy. **Sev:** medium. **Needs:** series group (`redundant`) with two or more
+  members in the same rate unit (well test and MPFM).
+- **Algorithm:** per aligned bin where at least two members have a value, each present member
+  is compared with the mean of the *other* present members relative to it:
+  d_j = |x_j − ref_j| / |ref_j|. The bin is flagged when the largest d_j exceeds
+  `tolerance_pct`; bins whose mean magnitude is below `min_rate` (or exactly zero) are not
+  judged. A bin's suspect is set when three or more members are present and exactly one
+  exceeds the tolerance; a pair names none. Runs shorter than `min_duration` are dropped, the
+  rest merge into episodes; one finding per episode on the suspect when named (at least 80 %
+  of the episode's bins), else on the first member.
+- **Params:** `tolerance_pct` 5.0 (percent), `min_rate` 0.0, `min_duration` `"1h"`, `grid`
+  auto, `severity` medium; group `params` override them.
+- **Evidence:** the group's base keys, `suspect` (id or null), `tolerance_pct`, `min_rate`,
+  `max_deviation_pct`, `mean_deviation_pct`, `direction` (`above`, `below`), `duration_ns`,
+  `n_points`.
+- **Metrics:** per member and UTC day, `max_deviation_pct:<group>`.
+- **Limits:** the group has no role naming which member is the well test and which the MPFM;
+  the direction is relative to the others. `tby.redundant_disagreement` keeps running with
+  its learned tolerance; this check is the contractual percentage independent of the
+  baseline, and a pair names no suspect.
+- **Sources:** research 05 §3 ("Well test vs MPFM": 2.5–5 % liquid, 5 % gas); spec 081.
+
+---
 ---
 
 ## Suggested repair per check
@@ -1108,6 +1159,7 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 | 29 pv.clipping, 30 wind.power_curve_outlier | `mask.window` tagged as curtailment/clipping (excluded from performance KPIs, not treated as missing) |
 | 35 pv.reference_ratio, 36 pv.performance_ratio, 37 pv.performance_trend, 39 wind.event_log | no repair; triage decides (clean the sensor, recalibrate or accept) |
 | 38 statistics_channels | no repair; the statistics themselves are unusable, triage decides (mask the interval or fix the aggregation at the source) |
+| 41 allocation_imbalance, 42 well_test_vs_mpfm | no repair; triage decides (fix the allocation factors, the tag mapping or the meter at the source) |
 
 Implemented in `core::repair` so far: `mask`, `clamp`, `dedupe`, `impute.linear`,
 `impute.like_day` (spec 034), `impute.seasonal` and `impute.kalman` (spec 061),

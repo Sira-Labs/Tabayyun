@@ -145,6 +145,26 @@ pub fn case(id: &str) -> Option<Case> {
         "tby.balance_residual" => {
             grouped(GroupKind::Balance, vec![(series("in", 11), Input), (series("out", 12), Output)])
         }
+        "tby.allocation_imbalance" => {
+            // Two allocated streams against their measured total, which closes exactly.
+            let well1 = series("well-1", 11);
+            let well2 = series("well-2", 12);
+            let mut total = well1.clone();
+            total.meta.id = "export".into();
+            for (t, (a, b)) in total.values.iter_mut().zip(well1.values.iter().zip(well2.values.iter())) {
+                *t = a + b;
+            }
+            grouped(GroupKind::Balance, vec![(well1, Input), (well2, Input), (total, Output)])
+        }
+        "tby.well_test_vs_mpfm" => {
+            // A well test and an MPFM 3 % above it.
+            let test = series("wt", 11);
+            let mut mpfm = series("mpfm", 12);
+            for v in mpfm.values.iter_mut() {
+                *v *= 1.03;
+            }
+            grouped(GroupKind::Redundant, vec![(test, Member), (mpfm, Member)])
+        }
         "energy.metering.register_reconciliation" => {
             // The register is the running sum of the interval energy.
             let interval = usage();

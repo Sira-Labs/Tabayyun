@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Allocation imbalance and well-test-vs-MPFM checks with contractual tolerances (spec
+  081):** `tby.allocation_imbalance` runs on a `balance` group whose inputs are the allocated
+  streams and whose output is the measured total, and flags an episode when
+  |Σin − Σout| / Σin exceeds the contractual `tolerance` (default 0.02, both directions; no
+  meter uncertainty and no loss band): a 3 % imbalance is flagged at 2 % and passes at 5 %.
+  `tby.well_test_vs_mpfm` runs on a `redundant` group (a well test and its multiphase flow
+  meter) and flags a member whose relative deviation from the mean of the other members
+  exceeds `tolerance_pct` (default 5 %; `min_rate` leaves a shut-in well out); three or more
+  members name the suspect, a pair names none. Both take `min_duration`, `grid` and
+  `severity`; the catalogue has 43 ids (28 for a series, 15 for a group).
 - **Historian compression (spec 075, ADR-0031):** a series' metadata can say how its
   historian compressed it (`compression`: `exc_dev`, `comp_dev`, `comp_max_s`); for a PI
   point the settings the connector stored (`ExcDev`, `CompDev`, `CompMax`, `Compressing`)

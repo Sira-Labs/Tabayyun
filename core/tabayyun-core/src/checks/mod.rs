@@ -4,6 +4,7 @@
 //! metadata the frame does not carry return [`Error::MissingMetadata`] so the caller can
 //! report a skip instead of a false pass.
 
+pub mod allocation_imbalance;
 pub mod balance_residual;
 pub mod capacity_shift;
 pub mod changepoint;
@@ -43,6 +44,7 @@ pub mod time_shift;
 pub mod timestamp_integrity;
 pub mod usage_plausibility;
 pub mod value_type;
+pub mod well_test_vs_mpfm;
 pub mod wind_icing;
 pub mod wind_speed_limits;
 

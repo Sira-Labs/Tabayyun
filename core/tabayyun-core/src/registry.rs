@@ -345,6 +345,8 @@ impl Registry {
                 d::<checks::redundant_disagreement::RedundantDisagreement>()
             }
             checks::balance_residual::ID => d::<checks::balance_residual::BalanceResidual>(),
+            checks::allocation_imbalance::ID => d::<checks::allocation_imbalance::AllocationImbalance>(),
+            checks::well_test_vs_mpfm::ID => d::<checks::well_test_vs_mpfm::WellTestVsMpfm>(),
             checks::usage_plausibility::ID => d::<checks::usage_plausibility::UsagePlausibility>(),
             checks::register_reconciliation::ID => {
                 d::<checks::register_reconciliation::RegisterReconciliation>()
@@ -444,6 +446,8 @@ impl Registry {
             checks::performance_trend::ID,
             checks::statistics_channels::ID,
             checks::event_log::ID,
+            checks::allocation_imbalance::ID,
+            checks::well_test_vs_mpfm::ID,
         ]
     }
 
@@ -522,6 +526,14 @@ impl Registry {
             checks::event_log::ID => {
                 type T = checks::event_log::WindEventLog;
                 checked(id, params, |c: &T| c.validate().map(drop))
+            }
+            checks::allocation_imbalance::ID => {
+                type T = checks::allocation_imbalance::AllocationImbalance;
+                checked(id, params, |c: &T| c.validate())
+            }
+            checks::well_test_vs_mpfm::ID => {
+                type T = checks::well_test_vs_mpfm::WellTestVsMpfm;
+                checked(id, params, |c: &T| c.validate())
             }
             other => Err(Error::UnknownCheck(other.to_string())),
         }
@@ -779,8 +791,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 41);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 13));
+        assert_eq!(catalogue.len(), 43);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 15));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);

@@ -649,7 +649,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 - [ ] **Detection benchmark, group checks**: scenarios for `tby.correlation_break`,
       `tby.redundant_disagreement`, `tby.balance_residual`,
       `energy.metering.register_reconciliation`, `energy.metering.reactive_without_active`,
-      `energy.pv.irradiance_consistency`, `energy.wind.power_curve_outlier` (each needs two
+      `energy.pv.irradiance_consistency`, `energy.wind.power_curve_outlier`,
+      `tby.allocation_imbalance`, `tby.well_test_vs_mpfm` (each needs two
       or more related series and a group definition).
 - [ ] **Detection benchmark, domain checks**: scenarios for
       `energy.metering.usage_plausibility` (energy unit, kind not counter),
@@ -1218,6 +1219,29 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Not verified: real PI data, the web's display of the low findings, the merge with
         spec 074 (#189); `tby.resolution_loss` gives nothing in the acceptance scenario and
         rests on its unit tests.
+
+## Sprint 17 — oil and gas pack 2 (started 22 Dec 2026)
+
+- [x] **Spec 081, `tby.allocation_imbalance` and `tby.well_test_vs_mpfm`: contractual
+      tolerance checks** (S17-3):
+      `docs/specs/081-allocation-imbalance-and-well-test-vs-mpfm.md`. Two cross checks on
+      existing group kinds, no migration, role or API change. `tby.allocation_imbalance`
+      (check 41) on a `balance` group: per aligned bin where every member has a value and
+      Σin > 0, share r / Σin with r = Σin − Σout; flagged when |share| exceeds `tolerance`
+      (default 0.02), both directions, no uncertainty or loss band; episodes as in
+      `tby.balance_residual`. `tby.well_test_vs_mpfm` (check 42) on a `redundant` group:
+      each present member against the mean of the *other* present members, relative;
+      flagged when the largest deviation exceeds `tolerance_pct` (default 5 %); `min_rate`
+      leaves a shut-in well out; a pair names no suspect, three or more name one when one
+      exceeds the tolerance alone (≥ 80 % of the episode's bins). Evidence and metrics
+      (`imbalance_mean:<group>`, `max_deviation_pct:<group>`), summaries and limits are in
+      the spec; the catalogue has 43 ids (28 + 15), check 40 is spec 077. Tests: 6 + 6 core
+      unit cases (the acceptance scenarios: two wells of 50 m³/h against a 97 m³/h export
+      meter, 3 % flagged at 2 % and silent at 5 %; a well test 3 % above its MPFM flagged
+      at 2 % and silent at 5 %), the registry count 43, the bindings catalogue test, the
+      API catalogue counts 43 (44 with a plugin) and a kernel-benchmark fixture each. Open:
+      benchmark scenarios (follow-up above), a role naming well test and MPFM for a
+      directed summary.
 
 ## Later sprints
 
