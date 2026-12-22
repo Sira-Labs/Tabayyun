@@ -135,5 +135,7 @@ Recorded on 2026-09-23; both rule changes were approved with the plan, after a s
 
 ## Out of scope
 
-- VDI 2048 data reconciliation with covariance and the `reconcile.balance` repair (S17-2).
+- VDI 2048 data reconciliation with covariance and the `reconcile.balance` repair (S17-2): the
+  check's covariance propagation, reconciliation and suspect ranking are spec 079; the repair
+  operation remains open (spec 080).
 - Multi-node networks with shared members (R2 grid pack).

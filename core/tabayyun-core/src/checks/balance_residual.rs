@@ -35,6 +35,9 @@ pub const ID: &str = "tby.balance_residual";
 const SUSPECT_SHARE: f64 = 0.8;
 /// Below this net change in residual share nothing can be attributed.
 const MIN_DELTA: f64 = 1e-9;
+/// VDI 2048 gross-error bound: a member whose standardised correction exceeds the 95 %
+/// confidence bound is a suspect.
+const VDI_BOUND: f64 = 1.96;
 /// Relative standard uncertainty of a member the `uncertainty` map does not name.
 const DEFAULT_UNCERTAINTY: f64 = 0.01;
 
@@ -53,6 +56,9 @@ pub struct BalanceResidual {
     /// Flag when the residual lies outside the loss band by more than k × σ_r.
     pub k: f64,
     pub uncertainty: Uncertainty,
+    /// Correlation between any two members' standard uncertainties (a common systematic
+    /// influence); a covariance with equal correlations is positive definite above −1/(m−1).
+    pub correlation: f64,
     /// Expected loss share r / Σin: lower and upper bound.
     pub loss_min: f64,
     pub loss_max: f64,
@@ -68,6 +74,7 @@ impl Default for BalanceResidual {
         Self {
             k: 3.0,
             uncertainty: Uncertainty::All(DEFAULT_UNCERTAINTY),
+            correlation: 0.0,
             loss_min: -0.01,
             loss_max: 0.05,
             min_duration: "1h".into(),
@@ -90,6 +97,13 @@ struct Bin {
     z: f64,
     flagged: bool,
     above: bool,
+    /// VDI 2048 reconciliation of the bin (spec 079); `var_r == 0` leaves them empty.
+    corrections: Vec<f64>,
+    standardized: Vec<f64>,
+    corrected: Vec<f64>,
+    reduced: Vec<f64>,
+    chi2: f64,
+    var_r: f64,
 }
 
 fn mean(xs: impl Iterator<Item = f64>) -> Option<f64> {
@@ -169,6 +183,15 @@ impl CrossCheck for BalanceResidual {
         if grid.is_some_and(|g| g <= 0) {
             return Err(invalid("grid must be positive".into()));
         }
+        if !(p.correlation.is_finite() && p.correlation > -1.0 && p.correlation < 1.0) {
+            return Err(invalid("correlation must be above -1 and below 1".into()));
+        }
+        if frames.len() >= 2 && p.correlation <= -1.0 / (frames.len() as f64 - 1.0) {
+            return Err(invalid(format!(
+                "correlation must be above -1/(members - 1) = {}",
+                -1.0 / (frames.len() as f64 - 1.0)
+            )));
+        }
 
         let mut out = CheckOutput::default();
         let m = frames.len();
@@ -193,7 +216,28 @@ impl CrossCheck for BalanceResidual {
             let sum_in: f64 = (0..m).filter(|&j| sign[j] > 0.0).map(|j| x[j]).sum();
             let sum_out: f64 = (0..m).filter(|&j| sign[j] < 0.0).map(|j| x[j]).sum();
             let residual = sum_in - sum_out;
-            let sigma = (0..m).map(|j| (u[j] * x[j].abs()).max(res[j]).powi(2)).sum::<f64>().sqrt();
+            // Covariance of the members (spec 079): σ_ii = σ_i², σ_ij = ρ σ_i σ_j.
+            let sigma_i: Vec<f64> = (0..m).map(|j| (u[j] * x[j].abs()).max(res[j])).collect();
+            let rho = p.correlation;
+            let s_sum: f64 = (0..m).map(|j| sign[j] * sigma_i[j]).sum();
+            let sum_sq: f64 = sigma_i.iter().map(|s| s * s).sum();
+            let var_r = ((1.0 - rho) * sum_sq + rho * s_sum * s_sum).max(0.0);
+            let sigma = var_r.sqrt();
+            // VDI 2048 least squares under sᵀx = 0: w = Σ s, δ = −w r / σ_r², σ*² = σ² − w²/σ_r².
+            let w: Vec<f64> =
+                (0..m).map(|j| sigma_i[j] * (sign[j] * sigma_i[j] * (1.0 - rho) + rho * s_sum)).collect();
+            let (corrections, standardized, corrected, reduced, chi2) = if var_r > 0.0 {
+                let corrections: Vec<f64> = w.iter().map(|wi| -wi * residual / var_r).collect();
+                let standardized: Vec<f64> = (0..m)
+                    .map(|j| if sigma_i[j] > 0.0 { corrections[j].abs() / sigma_i[j] } else { 0.0 })
+                    .collect();
+                let corrected: Vec<f64> = (0..m).map(|j| x[j] + corrections[j]).collect();
+                let reduced: Vec<f64> =
+                    (0..m).map(|j| (sigma_i[j] * sigma_i[j] - w[j] * w[j] / var_r).max(0.0).sqrt()).collect();
+                (corrections, standardized, corrected, reduced, residual * residual / var_r)
+            } else {
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), f64::NAN)
+            };
             // Without input there is no share, and the band collapses to r = 0.
             let (lo, hi, share) = if sum_in > 0.0 {
                 (p.loss_min * sum_in, p.loss_max * sum_in, residual / sum_in)
@@ -224,6 +268,12 @@ impl CrossCheck for BalanceResidual {
                 z,
                 flagged,
                 above: residual > hi,
+                corrections,
+                standardized,
+                corrected,
+                reduced,
+                chi2,
+                var_r,
             });
         }
 
@@ -241,6 +291,50 @@ impl CrossCheck for BalanceResidual {
             let residual_mean = mean(ep_bins.iter().map(|b| b.residual)).unwrap_or(0.0);
             let share_mean = mean(ep_bins.iter().map(|b| b.share).filter(|s| s.is_finite()));
             let z_max = ep_bins.iter().map(|b| b.z).fold(0.0_f64, f64::max);
+            // VDI 2048 reconciliation of the episode (spec 079) over the bins with σ_r > 0.
+            let prop: Vec<&Bin> = ep_bins.iter().copied().filter(|b| b.var_r > 0.0).collect();
+            let reconciliation: Option<(f64, f64, Vec<serde_json::Value>, Vec<&str>)> = (!prop.is_empty())
+                .then(|| {
+                    let n = prop.len() as f64;
+                    let cm = prop.iter().map(|b| b.chi2).sum::<f64>() / n;
+                    let cx = prop.iter().map(|b| b.chi2).fold(f64::NEG_INFINITY, f64::max);
+                    let mut rows: Vec<(usize, f64, f64, f64, f64)> = (0..m)
+                        .map(|j| {
+                            (
+                                j,
+                                prop.iter().map(|b| b.standardized[j]).sum::<f64>() / n,
+                                prop.iter().map(|b| b.corrections[j]).sum::<f64>() / n,
+                                prop.iter().map(|b| b.corrected[j]).sum::<f64>() / n,
+                                prop.iter().map(|b| b.reduced[j]).sum::<f64>() / n,
+                            )
+                        })
+                        .collect();
+                    rows.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                    let list: Vec<serde_json::Value> = rows
+                        .iter()
+                        .map(|(j, z, d, x, s)| {
+                            serde_json::json!({
+                                "series_id": target_ids[*j],
+                                "standardized_correction": round3(*z),
+                                "correction": round3(*d),
+                                "corrected_mean": round3(*x),
+                                "reduced_uncertainty": round3(*s),
+                            })
+                        })
+                        .collect();
+                    let suspects: Vec<&str> =
+                        rows.iter().filter(|r| r.1 > VDI_BOUND).map(|r| target_ids[r.0]).collect();
+                    (cm, cx, list, suspects)
+                });
+            let (chi2_mean, chi2_max, suspect_ranking, reconciliation_suspects) = match &reconciliation {
+                Some((cm, cx, list, suspects)) => (
+                    Some(*cm),
+                    Some(*cx),
+                    Some(list.clone()),
+                    Some(suspects.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
+                ),
+                None => (None, None, None, None),
+            };
 
             let dur = format_duration(ep.window.duration());
             let gap = match share_mean {
@@ -272,6 +366,10 @@ impl CrossCheck for BalanceResidual {
                     "contributions": contributions.map(|c| (0..m).map(|j| (target_ids[j].to_string(), round3(c[j]))).collect::<BTreeMap<_, _>>()),
                     "reason": if above { "above_band" } else { "below_band" },
                     "duration_ns": ep.window.duration(), "n_points": ep_bins.len(),
+                    "correlation": p.correlation,
+                    "chi2_mean": chi2_mean, "chi2_max": chi2_max,
+                    "suspect_ranking": suspect_ranking,
+                    "reconciliation_suspects": reconciliation_suspects,
                 })
                 .as_object()
                 .cloned()
@@ -379,6 +477,14 @@ mod tests {
         meta.name = Some(id.to_uppercase());
         meta.unit = Some("MW".into());
         SeriesFrame::with_default_quality(meta, ts, values).unwrap()
+    }
+
+    /// A constant series with zero resolution: every bin is identical.
+    fn constant(id: &str, v: f64) -> SeriesFrame {
+        let mut meta = SeriesMeta::new(id);
+        meta.unit = Some("MW".into());
+        SeriesFrame::with_default_quality(meta, (0..N as i64).map(|i| T0 + i * STEP).collect(), vec![v; N])
+            .unwrap()
     }
 
     fn during(range: std::ops::Range<usize>, by: f64) -> impl Fn(usize) -> f64 {
@@ -632,6 +738,117 @@ mod tests {
             let err = check(&[&i], &[&o], params).unwrap_err();
             assert!(matches!(err, Error::InvalidParams { .. }) && err.to_string().contains(message), "{err}");
         }
+    }
+
+    #[test]
+    fn reconciliation_closes_the_balance_and_ranks_members() {
+        let i = constant("in", 100.0);
+        let o = constant("out", 90.0);
+        let out = run(&[&i], &[&o], serde_json::Value::Null);
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let ev = &out.findings[0].evidence;
+        // r = 10, σ_in = 1, σ_out = 0.9 → σ_r² = 1.81; δ = (−5.5249, +4.4751).
+        let ranking = ev["suspect_ranking"].as_array().unwrap();
+        assert_eq!(ranking.len(), 2);
+        assert_eq!(ranking[0]["series_id"], "in");
+        assert_eq!(ranking[1]["series_id"], "out");
+        let near = |v: &serde_json::Value, x: f64| (v.as_f64().unwrap() - x).abs() < 0.002;
+        assert!(near(&ranking[0]["standardized_correction"], 5.525), "{ranking:?}");
+        assert!(near(&ranking[1]["standardized_correction"], 4.972), "{ranking:?}");
+        assert!(near(&ranking[0]["correction"], -5.525), "{ranking:?}");
+        assert!(near(&ranking[1]["correction"], 4.475), "{ranking:?}");
+        assert!(near(&ranking[0]["corrected_mean"], 94.475), "{ranking:?}");
+        assert!(near(&ranking[1]["corrected_mean"], 94.475), "{ranking:?}");
+        assert!(near(&ranking[0]["reduced_uncertainty"], 0.669), "{ranking:?}");
+        assert!(near(&ranking[1]["reduced_uncertainty"], 0.669), "{ranking:?}");
+        assert!(near(&ev["chi2_mean"], 55.249), "{}", ev["chi2_mean"]);
+        assert!(near(&ev["chi2_max"], 55.249), "{}", ev["chi2_max"]);
+        assert_eq!(ev["reconciliation_suspects"], serde_json::json!(["in", "out"]));
+        assert!(near(&ev["correlation"], 0.0), "{}", ev["correlation"]);
+        // The reconciled values close the balance.
+        let s: f64 = ranking.iter().map(|m| m["corrected_mean"].as_f64().unwrap()).fold(0.0, |a, b| a + b);
+        assert!((s - 2.0 * 94.475).abs() < 0.01);
+        // The change-over-time suspect is unchanged beside the ranking.
+        assert!(ev["suspect"].is_null());
+    }
+
+    #[test]
+    fn correlation_changes_the_propagated_uncertainty() {
+        // r = 7, band 5 % → excess 2; 0.4 % meters: σ_r = 0.546 at ρ = 0 → flagged.
+        let i = constant("in", 100.0);
+        let o = constant("out", 93.0);
+        let plain = run(&[&i], &[&o], serde_json::json!({"uncertainty": 0.004}));
+        assert_eq!(plain.findings.len(), 1, "{:?}", plain.findings);
+        // A common error (ρ = −0.5) widens σ_r to 0.669: 2 < 3 × 0.669.
+        let wide = run(&[&i], &[&o], serde_json::json!({"uncertainty": 0.004, "correlation": -0.5}));
+        assert!(wide.findings.is_empty(), "{:?}", wide.findings);
+        // ρ = 0.5 narrows σ_r to 0.387: the χ² of the same residual grows.
+        let tight = run(&[&i], &[&o], serde_json::json!({"uncertainty": 0.004, "correlation": 0.5}));
+        assert_eq!(tight.findings.len(), 1, "{:?}", tight.findings);
+        let c0 = plain.findings[0].evidence["chi2_mean"].as_f64().unwrap();
+        let c1 = tight.findings[0].evidence["chi2_mean"].as_f64().unwrap();
+        assert!(c1 > 1.9 * c0, "{c0} {c1}");
+        // Opposite signs: a common error cancels in the residual, so σ_r falls.
+        assert!(c1 > 300.0, "{c1}");
+    }
+
+    #[test]
+    fn ranking_puts_the_less_precise_member_first() {
+        let i = constant("in", 100.0);
+        let a = constant("out1", 50.0);
+        let b = constant("out2", 40.0);
+        let map = serde_json::json!({"uncertainty": {"in": 0.002, "out1": 0.002, "out2": 0.02}});
+        let out = run(&[&i], &[&a, &b], map);
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let ev = &out.findings[0].evidence;
+        let ranking = ev["suspect_ranking"].as_array().unwrap();
+        let ids: Vec<&str> = ranking.iter().map(|m| m["series_id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["out2", "in", "out1"], "{ranking:?}");
+        // out2 (11.594) and in (2.899) exceed the 95 % bound; out1 (1.449) does not.
+        assert_eq!(ev["reconciliation_suspects"], serde_json::json!(["out2", "in"]));
+        let z: Vec<f64> = ranking.iter().map(|m| m["standardized_correction"].as_f64().unwrap()).collect();
+        assert!((z[0] - 11.594).abs() < 0.01 && (z[1] - 2.899).abs() < 0.01, "{z:?}");
+        // Each reduced uncertainty is at most the member's own σ.
+        for m in ranking {
+            let s = match m["series_id"].as_str().unwrap() {
+                "in" => 0.2,
+                "out1" => 0.1,
+                _ => 0.8,
+            };
+            assert!(m["reduced_uncertainty"].as_f64().unwrap() <= s + 1e-9, "{m}");
+        }
+    }
+
+    #[test]
+    fn no_reconciliation_without_uncertainty() {
+        // Zero uncertainty and zero resolution: σ_r = 0, no correction exists.
+        let i = constant("in", 100.0);
+        let o = constant("out", 90.0);
+        let out = run(&[&i], &[&o], serde_json::json!({"uncertainty": 0.0}));
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let ev = &out.findings[0].evidence;
+        assert!(ev["suspect_ranking"].is_null(), "{ev}");
+        assert!(ev["reconciliation_suspects"].is_null(), "{ev}");
+        assert!(ev["chi2_mean"].is_null() && ev["chi2_max"].is_null(), "{ev}");
+    }
+
+    #[test]
+    fn bad_correlation_is_invalid() {
+        let i = constant("in", 100.0);
+        let o = constant("out", 93.0);
+        for rho in [-1.0, 1.0, 2.0] {
+            let err = check(&[&i], &[&o], serde_json::json!({"correlation": rho})).unwrap_err();
+            assert!(
+                matches!(err, Error::InvalidParams { .. }) && err.to_string().contains("correlation"),
+                "{err}"
+            );
+        }
+        // Three members: the covariance is positive definite only above −1/(m − 1) = −0.5.
+        let a = constant("out1", 50.0);
+        let b = constant("out2", 40.0);
+        let err = check(&[&i], &[&a, &b], serde_json::json!({"correlation": -0.5})).unwrap_err();
+        assert!(err.to_string().contains("correlation"), "{err}");
+        assert!(check(&[&i], &[&a, &b], serde_json::json!({"correlation": -0.4})).is_ok());
     }
 
     #[test]

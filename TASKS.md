@@ -1219,6 +1219,28 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         spec 074 (#189); `tby.resolution_loss` gives nothing in the acceptance scenario and
         rests on its unit tests.
 
+## Sprint 17 — oil and gas pack 2 (started 22 Dec 2026)
+
+- [x] **Spec 079, `tby.balance_residual`: VDI 2048 covariance, reconciliation and suspect
+      ranking** (S17-2, part A): `docs/specs/079-balance-residual-vdi-reconciliation.md`.
+      `correlation` (default 0, finite, |ρ| < 1 and above −1/(m − 1)) gives the members a
+      covariance σ_ij = ρ σ_i σ_j: σ_r² = (1 − ρ) Σσ_i² + ρ (Σ s_i σ_i)², so a common
+      systematic influence changes the propagated uncertainty (positive ρ narrows a
+      difference, negative widens it). Every episode with σ_r > 0 adds to its evidence:
+      `correlation`, `chi2_mean`/`chi2_max` (r²/σ_r²), `suspect_ranking` (per member the
+      least-squares correction δ_i = −w_i r/σ_r², reconciled value x*_i, standardised
+      correction |δ_i|/σ_i and reduced uncertainty √(σ_i² − w_i²/σ_r²), sorted by
+      standardised correction) and `reconciliation_suspects` (members above the 95 % bound
+      1.96). The named `suspect` from change over time, the flagging rule and the summary are
+      unchanged. No API, migration or binding change. Tests: 5 new unit cases
+      (`reconciliation_closes_the_balance_and_ranks_members`,
+      `correlation_changes_the_propagated_uncertainty`,
+      `ranking_puts_the_less_precise_member_first`, `no_reconciliation_without_uncertainty`,
+      `bad_correlation_is_invalid`); `cargo test -p tabayyun-core` green (608 lib),
+      `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` clean. Open: S17-2
+      part B, the `reconcile.balance` repair op (spec 080) — it needs a multi-series
+      correction through the repair module, the bindings and the corrections API.
+
 ## Later sprints
 
 - [ ] **Scores that barely move** (26 Sep, owner: backlog for S10-6): on staging, `flow-a` had
