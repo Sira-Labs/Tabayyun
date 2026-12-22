@@ -537,6 +537,15 @@ async def read_overlays(
     return parts
 
 
+async def read_raw(cache: RunCache, series: Series, start_ns: int, end_ns: int) -> pa.RecordBatch | None:
+    """Raw rows of `[start_ns, end_ns)` as the cache holds them, raw status codes included.
+
+    Raises:
+        CacheError: the store cannot be opened or read.
+    """
+    return await _read(cache, series, RAW_LAYER, start_ns, end_ns)
+
+
 async def read_composed(
     cache: RunCache, series: Series, layers: Sequence[Layered], start_ns: int, end_ns: int
 ) -> pa.RecordBatch | None:
@@ -545,7 +554,7 @@ async def read_composed(
     Raises:
         CacheError: the store cannot be opened or read.
     """
-    raw = await _read(cache, series, RAW_LAYER, start_ns, end_ns)
+    raw = await read_raw(cache, series, start_ns, end_ns)
     return overlay(raw, await read_overlays(cache, series, layers, start_ns, end_ns))
 
 

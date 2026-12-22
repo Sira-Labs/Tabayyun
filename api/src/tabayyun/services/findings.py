@@ -11,7 +11,9 @@ one with the largest overlap ratio (intersection over union) wins. `muted` and `
 findings never absorb: a problem re-reported after resolution is a new finding. A
 cross-series finding (evidence with `group_id`, spec 008) merges only into a finding of the
 same group, so two groups sharing a series never merge their findings; one naming a `partner`
-(a pair check, spec 009) merges only into a finding of the same pair (ADR-0013 amendments).
+(a pair check, spec 009) merges only into a finding of the same pair; one naming a `sub` kind
+(`tby.quality_flags` sub-findings, spec 076) merges only into a finding of the same kind
+(ADR-0013 amendments).
 """
 
 from __future__ import annotations
@@ -164,8 +166,9 @@ async def _best_candidate(
         .with_for_update()
     )
     shape = _shape(incoming.evidence)
-    # Evidence values that identify a cross-series finding's subject (ADR-0013 amendments).
-    identity = {k: incoming.evidence[k] for k in ("group_id", "partner") if k in incoming.evidence}
+    # Evidence values that identify a finding's subject (ADR-0013 amendments): a group, a
+    # pair's partner, and the sub-finding kind of `tby.quality_flags` (spec 076).
+    identity = {k: incoming.evidence[k] for k in ("group_id", "partner", "sub") if k in incoming.evidence}
     candidates = [
         f
         for f in (await session.execute(stmt)).scalars()
