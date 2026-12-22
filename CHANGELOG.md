@@ -8,16 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 - **RTU clock skew before balance checks (spec 083):** check 41 `tby.timestamp_skew` on a
-  `balance` group estimates each member's clock offset against the first member from the
-  values (correlation of the reference with the member interpolated at `t + s`, coarse on
-  the grid and refined by a ternary search) and reports a member whose offset exceeds
-  `tolerance` (5s) once, with `skew_seconds`, `correlation` and `correlation_at_zero`; a
-  member below `min_correlation` (0.5) or within tolerance is not judged, a skew beyond
-  `max_skew` (5m) is reported at the range's edge. `tby.balance_residual` gains
-  `compensate_skew` (false) and `max_skew` (`5m`): the other members' aligned columns are
-  resampled at their estimated offsets before the residual is formed, so a 30 s skew
-  leaves no phantom imbalance on a tight band. The catalogue has 43 ids (28 series,
-  15 group).
+  `balance` group estimates each member's clock offset against the first input from the
+  values (correlation of the aligned bins with complementary interpolation fractions,
+  coarse over whole grid steps and refined by a ternary search, never outside `max_skew`)
+  and reports a member whose offset exceeds `tolerance` (5s) once, with `skew_seconds`,
+  `correlation` and `correlation_at_zero`; a member below `min_correlation` (0.5) or within
+  tolerance is not judged. `tby.balance_residual` gains `compensate_skew` (false) and
+  `max_skew` (`5m`): the other members' aligned columns are resampled at their estimated
+  offsets before the residual is formed, so a 30 s skew leaves no phantom imbalance on a
+  tight band. The catalogue has 43 ids (28 series, 15 group).
 - **Choke-vs-flow consistency and the pressure/temperature preset (spec 077):** a `well`
   group takes the optional roles `choke` (opening, %) and `flow` (the flow it controls),
   at most one of each (migration 0038). Check 40 `tby.choke_flow` aligns the pair, leaves

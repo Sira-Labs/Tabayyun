@@ -29,7 +29,7 @@ imbalance that no meter explains.
 ### `tby.timestamp_skew` (catalogue #41)
 
 `CrossCheck` for kind `balance`; `Dimension::Integrity`, default severity medium. The first
-member (the first input of a balance) is the **reference**. Params:
+input of the balance is the **reference** (else the first member). Params:
 
 | Param | Default | Meaning |
 |---|---|---|
@@ -39,12 +39,16 @@ member (the first input of a balance) is the **reference**. Params:
 | `min_correlation` | 0.5 | Pearson correlation the member must reach at its best offset (0 to 1) |
 | `severity` | `medium` | |
 
-Estimator (`skew::estimate`): the reference's own usable samples `(t, x)` are correlated
-with the member interpolated linearly at `t + s`; the offset `s` maximising the Pearson
-correlation is searched coarsely on the grid (integer bins up to `ceil(max_skew / grid)`)
-and finely inside the winning bin by a 40-step ternary search, so a sub-bin offset is
-resolved. The estimate is the member's clock offset: positive means the member's clock runs
-**ahead** (it stamps late, its values lag).
+Estimator (`skew::estimate`): both series are aligned on the grid first and compared bin by
+bin. For a candidate offset of `δ` bins with fraction `f`, the reference is read at bin
+`i + (1 − f)/2` and the member at bin `i + (1 − f)/2 + δ`, linearly interpolated; the two
+interpolation fractions are complementary, so both sides are smoothed by the same amount and
+the correlation does not prefer a fractional offset through noise smoothing. The offset is
+searched coarsely over whole grid steps inside the range (at most 200 lags, the step widened
+when the range holds more) and finely inside the winning step by a 40-step ternary search,
+so a sub-bin offset is resolved; the result is never outside `±max_skew`. The estimate is
+the member's clock offset: positive means the member's clock runs **ahead** (it stamps late,
+its values lag).
 
 Evidence: the group's base keys, `reference`, `skew_ns`, `skew_seconds` (signed, 3
 decimals), `tolerance_ns`, `max_skew_ns`, `correlation`, `correlation_at_zero` (3
@@ -60,11 +64,11 @@ below `min_correlation`, or an offset within `tolerance` is not reported. A skew
 
 | Param | Default | Meaning |
 |---|---|---|
-| `compensate_skew` | `false` | move each member's aligned column by its clock offset against the first member before the residual is formed (spec 083) |
+| `compensate_skew` | `false` | move each member's aligned column by its clock offset against the first input (else the first member) before the residual is formed (spec 083) |
 | `max_skew` | `5m` | largest offset compensated; a duration above 0 |
 
 With `compensate_skew` the check estimates every other member's offset against the first
-member on the alignment grid; when the estimate reaches correlation 0.5 over at least 24
+input on the alignment grid; when the estimate reaches correlation 0.5 over at least 24
 points and `0 < |offset| ≤ max_skew`, the member's column is resampled at `i + offset /
 grid` (linear interpolation between neighbouring bins, `skew::shift_column`; NaN where a
 neighbour is missing or the result falls outside the column). Everything else (bins, band,
@@ -87,8 +91,11 @@ episodes, suspect, evidence, summary) is unchanged; `max_skew` is validated for 
 
 - [x] Two members on one schedule, the second stamped 30 s late with the first's values:
       `tby.timestamp_skew` reports one finding on the second, `skew_seconds` 30, correlation
-      above 0.9; aligned members give none.
-- [x] A member 20 s behind reads `behind`; a skew beyond `max_skew` is reported at the edge;
+      above 0.9; aligned members give none (also not with 2 % noise on both, where the
+      complementary interpolation keeps a fractional offset from being preferred); with the
+      output declared first the first input stays the reference.
+- [x] A member 20 s behind reads `behind`; a skew beyond `max_skew` is reported at the edge
+      and never outside `±max_skew` (also with a range that is not a multiple of the grid);
       a correlation below `min_correlation` or an offset within `tolerance` is silent.
 - [x] A flat or unrelated member is not judged; bad `tolerance`, `max_skew`, `min_points`,
       `min_correlation` are `InvalidParams` naming the group.
@@ -103,15 +110,17 @@ episodes, suspect, evidence, summary) is unchanged; `max_skew` is validated for 
 ## Test cases
 
 Unit (`skew::tests`): `aligned_series_have_no_skew`,
+`aligned_series_with_heavy_noise_are_not_pushed_to_an_offset`,
 `a_member_stamped_thirty_seconds_late_is_estimated_ahead`,
 `a_member_stamped_behind_is_negative`,
-`a_skew_beyond_the_search_range_is_not_found_at_its_value`,
-`constant_or_short_series_have_no_estimate`,
+`a_skew_beyond_the_search_range_is_capped_at_the_range`,
+`a_grid_step_need_not_divide_the_range`, `constant_or_short_series_have_no_estimate`,
 `shift_column_moves_values_forward_and_keeps_the_edges_nan`.
 Unit (`checks::timestamp_skew::tests`): `aligned_members_are_silent`,
 `a_thirty_second_skew_is_reported_on_the_member`, `a_member_behind_reads_behind`,
 `tolerance_and_group_params_are_honoured`, `unrelated_members_are_not_judged`,
-`bad_params_are_invalid`, `registry_runs_it_on_balance_groups_only`.
+`bad_params_are_invalid`, `registry_runs_it_on_balance_groups_only`,
+`the_first_input_is_the_reference_even_when_an_output_is_declared_first`.
 Unit (`checks::balance_residual::tests`): `skew_compensation_removes_the_phantom_imbalance`,
 `bad_params_are_invalid` (`max_skew`).
 

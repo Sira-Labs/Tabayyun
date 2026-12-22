@@ -146,13 +146,14 @@ pub fn case(id: &str) -> Option<Case> {
             grouped(GroupKind::Balance, vec![(series("in", 11), Input), (series("out", 12), Output)])
         }
         "tby.timestamp_skew" => {
-            // The same yearly curve on both members of a balance, the second stamped 30 s per
-            // sample late: its readings belong 30 s earlier (spec 083).
+            // The same yearly curve on both members of a balance, the second's readings 30 s
+            // earlier (its clock runs 30 s ahead), spec 083.
             let a = clean("in", 11);
             let mut b = a.clone();
             b.meta.id = "out".into();
-            for t in b.ts.iter_mut() {
-                *t += 30 * NS_PER_SEC;
+            let lag = 30.0 / 900.0; // one 15-minute sample step
+            for i in (1..b.values.len()).rev() {
+                b.values[i] = a.values[i] + lag * (a.values[i - 1] - a.values[i]);
             }
             grouped(GroupKind::Balance, vec![(a, Input), (b, Output)])
         }

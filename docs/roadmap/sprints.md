@@ -317,7 +317,7 @@ Goal: a pilot site can install and trust it.
 | S17-2 | `balance_residual` with VDI 2048-style propagated uncertainty and suspect ranking; `reconcile.balance` repair op | M | pipeline inlet/outlet fixture |
 | S17-3 | Allocation imbalance and well-test-vs-MPFM checks with contractual tolerance parameters | S | synthetic field with a 3 % imbalance flagged at a 2 % tolerance, passes at 5 % |
 | S17-4 | Meter-factor drift from proving history; alarm-rate, chattering and stale KPIs on event series (EEMUA 191 / ISA-18.2) | S | proving series with 0.06 % repeatability flagged; alarm flood (>10 in 10 min) detected on a synthetic event log |
-| S17-5 | Timestamp skew across RTUs before balance checks | C | a 30 s skew between inlet and outlet is reported and no phantom imbalance results | ✅ spec 083 |
+| S17-5 | Timestamp skew across RTUs before balance checks | C | a 30 s skew between inlet and outlet is reported and no phantom imbalance results ✅ spec 083 |
 
 ## Sprint 18 — grid pack, write-back, benchmark corpus
 

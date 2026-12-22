@@ -202,8 +202,11 @@ impl CrossCheck for BalanceResidual {
             let mut aligned = align(frames, grid);
             let g = aligned.grid_ns;
             if g > 0 {
-                for j in 1..m.min(aligned.columns.len()) {
-                    match skew::estimate(frames[0], frames[j], g, max_skew, SKEW_MIN_POINTS) {
+                for j in 0..m.min(aligned.columns.len()) {
+                    if j == first_input {
+                        continue;
+                    }
+                    match skew::estimate(frames[first_input], frames[j], g, max_skew, SKEW_MIN_POINTS) {
                         Some(e)
                             if e.correlation >= SKEW_MIN_CORRELATION
                                 && e.offset_ns != 0

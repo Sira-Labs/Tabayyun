@@ -471,7 +471,7 @@ Profiles are versioned and stored; findings link to the profile they used.
   loss band per network (CEER 2–23 %); CGMES interchange 50/200 MW.
 - **Skew compensation (spec 083):** `compensate_skew` (false) and `max_skew` (`5m`): with it
   each other member's aligned column is resampled at its clock offset estimated against the
-  first member (check 41) before the residual is formed.
+  first input (check 41) before the residual is formed.
 - **Sources:** AEMO §10.3; CEER losses; ENTSO-E QoCDC; data-reconciliation literature.
 
 ---
@@ -1143,17 +1143,19 @@ irradiance a W/m² series measures.
 ---
 
 ### 41. `tby.timestamp_skew` — RTU clock skew between the members of a balance
-- **Dim:** integrity. **Sev:** medium. **Needs:** series group (`balance`); the first member
-  (the first input) is the reference (spec 083).
+- **Dim:** integrity. **Sev:** medium. **Needs:** series group (`balance`); the first input
+  is the reference (else the first member; spec 083).
 - **Algorithm:** for every other member, the clock offset `s` is estimated from the values
-  (`skew::estimate`): the reference's usable samples `(t, x)` correlate with the member
-  interpolated linearly at `t + s`; the Pearson correlation is searched coarsely on the grid
-  (integer bins up to `ceil(max_skew / grid)`) and finely inside the winning bin by a
-  40-step ternary search. A positive offset means the member's clock runs ahead (its samples
-  are stamped late, its values lag). A member with an offset above `tolerance` is reported
-  once for the evaluated window, on its series. A member with no estimate, a correlation
-  below `min_correlation` or an offset within `tolerance` is not judged; a skew beyond
-  `max_skew` is reported at the edge of the range.
+  (`skew::estimate`): both series are aligned on the grid and compared bin by bin, the
+  reference read at bin `i + (1 − f)/2` and the member at `i + (1 − f)/2 + δ` for an offset
+  of `δ` bins with fraction `f`, linearly interpolated with complementary fractions so
+  neither side is smoothed more than the other; the Pearson correlation is searched
+  coarsely over whole grid steps inside the range (at most 200 lags, the step widened when
+  needed) and finely inside the winning step by a 40-step ternary search. A positive offset
+  means the member's clock runs ahead (its samples are stamped late, its values lag). A
+  member with an offset above `tolerance` is reported once for the evaluated window, on its
+  series. A member with no estimate, a correlation below `min_correlation` or an offset
+  within `tolerance` is not judged; the result is never outside `±max_skew`.
 - **Params:** `tolerance` `"5s"`, `max_skew` `"5m"`, `min_points` 24, `min_correlation` 0.5,
   `severity` medium.
 - **Evidence:** the group's base keys, `reference`, `skew_ns`, `skew_seconds` (signed),

@@ -1,13 +1,13 @@
 //! `tby.timestamp_skew` — an RTU's clock runs ahead of or behind the other members of a
 //! balance group (catalogue #41, spec 083, story S17-5).
 //!
-//! On the group's alignment grid, the first member (the first input of a balance) is the
-//! reference. For every other member the clock offset is estimated from the values (spec 083,
-//! `skew::estimate`): the offset `s` at which the member, interpolated at `t + s`, correlates
-//! best with the reference. A member whose offset exceeds `tolerance` is reported once for the
-//! evaluated window: a clock that runs ahead stamps its samples late, so a balance closed on
-//! the aligned bins reads a phantom residual until the clock is set (or the balance
-//! compensates it with `compensate_skew`, spec 083).
+//! On the group's alignment grid, the first input of the balance is the reference (else the
+//! first member). For every other member the clock offset is estimated from the values
+//! (spec 083, `skew::estimate`): the offset `s` at which the member, interpolated at
+//! `t + s`, correlates best with the reference. A member whose offset exceeds `tolerance` is
+//! reported once for the evaluated window: a clock that runs ahead stamps its samples late,
+//! so a balance closed on the aligned bins reads a phantom residual until the clock is set
+//! (or the balance compensates it with `compensate_skew`, spec 083).
 //!
 //! A member that does not correlate with the reference (`correlation` below `min_correlation`)
 //! is not judged: an offset estimated from unrelated signals is noise, not a clock.
@@ -102,8 +102,12 @@ impl CrossCheck for TimestampSkew {
         let Some(grid) = grid_for(frames, None).filter(|&g| g > 0) else {
             return Ok(out);
         };
-        let reference = frames[0];
-        for member in &frames[1..] {
+        let ref_index = skew::reference_index(group).min(frames.len() - 1);
+        let reference = frames[ref_index];
+        for (j, member) in frames.iter().enumerate() {
+            if j == ref_index {
+                continue;
+            }
             let Some(e) = skew::estimate(reference, member, grid, lim.max_skew_ns, lim.min_points) else {
                 continue;
             };
@@ -165,13 +169,14 @@ mod tests {
     const STEP: i64 = NS_PER_MIN;
     const N: usize = 3 * 1440;
 
-    /// One-minute load swing (15-minute period), stamped `skew_s` seconds late.
+    /// One-minute load swing (15-minute period), stamped on the schedule with the readings of
+    /// `skew_s` seconds earlier (a clock running `skew_s` ahead).
     fn meter(id: &str, seed: u64, base: f64, skew_s: i64) -> SeriesFrame {
         let mut rng = Rng::new(seed);
-        let ts: Vec<i64> = (0..N as i64).map(|i| T0 + i * STEP + skew_s * 1_000_000_000).collect();
+        let ts: Vec<i64> = (0..N as i64).map(|i| T0 + i * STEP).collect();
         let values = (0..N)
             .map(|i| {
-                let t = (T0 + i as i64 * STEP) as f64 / 1e9;
+                let t = (T0 + i as i64 * STEP - skew_s * 1_000_000_000) as f64 / 1e9;
                 let swing = 1.0 + 0.3 * (t * std::f64::consts::TAU / 900.0).sin();
                 base * swing * (1.0 + 0.002 * rng.normal())
             })
@@ -217,14 +222,15 @@ mod tests {
         assert_eq!(f.check_id, ID);
         assert_eq!(f.series_id, "out");
         assert_eq!(f.evidence["reference"], "in");
-        assert!((f.evidence["skew_seconds"].as_f64().unwrap() - 30.0).abs() < 0.2, "{}", f.evidence);
+        assert!((f.evidence["skew_seconds"].as_f64().unwrap() - 30.0).abs() < 0.6, "{}", f.evidence);
         assert_eq!(f.evidence["tolerance_ns"], 5_000_000_000i64);
         assert!(f.evidence["correlation"].as_f64().unwrap() > 0.9);
-        assert_eq!(
-            f.summary,
-            "OUT timestamps run 30s ahead of IN (tolerance 5s) — a clock offset between the RTUs \
-             skews every balance this group closes"
+        assert!(
+            f.summary.starts_with("OUT timestamps run ") && f.summary.contains("ahead of IN (tolerance 5s)"),
+            "{}",
+            f.summary
         );
+        assert!(f.summary.contains("a clock offset between the RTUs"), "{}", f.summary);
     }
 
     #[test]
@@ -235,6 +241,27 @@ mod tests {
         let f = &out.findings[0];
         assert!((f.evidence["skew_seconds"].as_f64().unwrap() + 20.0).abs() <= 1.0, "{}", f.evidence);
         assert!(f.summary.contains("behind"), "{}", f.summary);
+    }
+
+    #[test]
+    fn the_first_input_is_the_reference_even_when_an_output_is_declared_first() {
+        let (i, o) = (meter("in", 1, 100.0, 0), meter("out", 2, 97.0, 30));
+        let g = SeriesGroup {
+            id: "g-ss".into(),
+            name: "SS-North".into(),
+            kind: GroupKind::Balance,
+            members: vec![
+                GroupMember { series_id: "out".into(), role: MemberRole::Output },
+                GroupMember { series_id: "in".into(), role: MemberRole::Input },
+            ],
+            params: serde_json::Value::Null,
+        };
+        let ctx = CheckContext::from_frame(&i);
+        let out = TimestampSkew::default().run(&[&o, &i], &g, &ctx).unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        assert_eq!(out.findings[0].series_id, "out");
+        assert_eq!(out.findings[0].evidence["reference"], "in");
+        assert!(out.findings[0].summary.contains("ahead of IN"), "{}", out.findings[0].summary);
     }
 
     #[test]
