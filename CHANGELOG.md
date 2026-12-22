@@ -17,6 +17,16 @@ All notable changes to this project are documented here. The format follows
   `max_skew` (`5m`): the other members' aligned columns are resampled at their estimated
   offsets before the residual is formed, so a 30 s skew leaves no phantom imbalance on a
   tight band. The catalogue has 43 ids (28 series, 15 group).
+- **Redundant sensors: SIS discrepancy override and growing deviations (spec 078):**
+  `tby.redundant_disagreement` takes `sis_discrepancy`, the discrepancy limit the loop's SIS
+  is configured with: it overrides the learned tolerance (`tolerance_source: sis`; an
+  explicit `tolerance` still wins). A member whose deviation stays within the tolerance but
+  grows steadily over the trailing `growth_window` (default 24 h; Theil–Sen slope, Kendall's
+  τ ≥ 0.6) by at least `growth_min` (default a quarter of the tolerance) gives a medium
+  `growing_deviation` finding before it crosses the limit the SIS trips at; a pair's growing
+  difference is one finding on the first member with `suspect` null. No new check id
+  (catalogue stays at 41 ids).
+
 - **Choke-vs-flow consistency and the pressure/temperature preset (spec 077):** a `well`
   group takes the optional roles `choke` (opening, %) and `flow` (the flow it controls),
   at most one of each (migration 0038). Check 40 `tby.choke_flow` aligns the pair, leaves
