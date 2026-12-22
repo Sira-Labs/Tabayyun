@@ -54,6 +54,8 @@ MemberRole = Literal[
     "std",
     "signal",
     "state",
+    "choke",
+    "flow",
 ]
 Name = Annotated[str, Field(min_length=1, max_length=256)]
 

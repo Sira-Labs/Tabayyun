@@ -52,6 +52,10 @@ pub struct CorrelationBreak {
     pub lag_margin: f64,
     /// Alignment grid: `auto` (coarsest expected interval) or a duration.
     pub grid: String,
+    /// Named pair preset (spec 077): `none` learns the pair's direction from its reference,
+    /// `pressure_temperature` expects the pair to move together (the reference's magnitude,
+    /// taken as positive, is the direction every judged segment is compared with).
+    pub preset: String,
     pub severity: Severity,
 }
 
@@ -66,10 +70,14 @@ impl Default for CorrelationBreak {
             max_lag: 6,
             lag_margin: 0.1,
             grid: "auto".into(),
+            preset: "none".into(),
             severity: Severity::High,
         }
     }
 }
+
+/// The pair presets of spec 077: the ids `preset` accepts.
+pub const PRESETS: &[&str] = &["none", "pressure_temperature"];
 
 /// Ranks starting at 1, ties sharing their average rank.
 pub(crate) fn average_ranks(xs: &[f64]) -> Vec<f64> {
@@ -273,10 +281,13 @@ impl CrossCheck for CorrelationBreak {
         if !(0.0..=2.0).contains(&p.lag_margin) {
             return Err(invalid("lag_margin must be between 0 and 2"));
         }
+        if !PRESETS.contains(&p.preset.as_str()) {
+            return Err(invalid(&format!("preset `{}` is not one of {}", p.preset, PRESETS.join(", "))));
+        }
         let mut out = CheckOutput::default();
         for i in 0..frames.len() {
             for j in (i + 1)..frames.len() {
-                p.pair(frames[i], frames[j], group, segment_ns, grid, ctx, &mut out);
+                p.pair(frames[i], frames[j], group, &p.preset, segment_ns, grid, ctx, &mut out);
             }
         }
         Ok(out)
@@ -290,6 +301,7 @@ impl CorrelationBreak {
         a: &SeriesFrame,
         b: &SeriesFrame,
         group: &SeriesGroup,
+        preset: &str,
         segment_ns: i64,
         grid: Option<i64>,
         ctx: &CheckContext,
@@ -325,13 +337,20 @@ impl CorrelationBreak {
         if rho_ref.abs() < self.min_ref {
             return; // not a related pair in this window: metrics only
         }
+        // A preset pins the direction the pair is expected to move in (spec 077): a pressure
+        // and temperature pair moves together, so a negative reference is read by its
+        // magnitude — the pair was wired the wrong way or one side is inverted.
+        let expected = if preset == "pressure_temperature" { rho_ref.abs() } else { rho_ref };
         let broken = |s: &Segment| {
-            (s.rho - rho_ref).abs() > self.delta
-                || (s.rho.signum() != rho_ref.signum() && s.rho.abs() > SIGN_FLIP_MIN)
+            (s.rho - expected).abs() > self.delta
+                || (s.rho.signum() != expected.signum() && s.rho.abs() > SIGN_FLIP_MIN)
         };
         let base = |extra: serde_json::Value| {
             let mut ev = group.evidence_base();
             ev.insert("partner".into(), partner.into());
+            if preset != "none" {
+                ev.insert("preset".into(), preset.into());
+            }
             if let serde_json::Value::Object(m) = extra {
                 ev.extend(m);
             }
@@ -344,9 +363,9 @@ impl CorrelationBreak {
         for (w, items) in episodes(flagged) {
             let worst = items
                 .iter()
-                .max_by(|x, y| (x.rho - rho_ref).abs().total_cmp(&(y.rho - rho_ref).abs()))
+                .max_by(|x, y| (x.rho - expected).abs().total_cmp(&(y.rho - expected).abs()))
                 .unwrap();
-            let verb = if worst.rho.signum() != rho_ref.signum() && worst.rho.abs() > SIGN_FLIP_MIN {
+            let verb = if worst.rho.signum() != expected.signum() && worst.rho.abs() > SIGN_FLIP_MIN {
                 "moved against"
             } else {
                 "stopped tracking"
@@ -357,10 +376,10 @@ impl CorrelationBreak {
                 name(b),
                 format_duration(w.duration()),
                 worst.rho,
-                rho_ref
+                expected
             );
             let evidence = base(serde_json::json!({
-                "rho": worst.rho, "rho_ref": rho_ref, "delta": self.delta,
+                "rho": worst.rho, "rho_ref": expected, "delta": self.delta,
                 "n_segments": items.len(), "n_points": items.iter().map(|s| s.n_points).sum::<usize>(),
             }));
             out.findings.push(Finding::new(
@@ -657,12 +676,48 @@ mod tests {
             (serde_json::json!({"grid": "0s"}), "grid must be positive"),
             (serde_json::json!({"max_lag": 241}), "max_lag must be at most 240"),
             (serde_json::json!({"lag_margin": -0.1}), "lag_margin must be between 0 and 2"),
+            (
+                serde_json::json!({"preset": "square"}),
+                "preset `square` is not one of none, pressure_temperature",
+            ),
         ] {
             let g = group(GroupKind::Related, &["pt-a", "pt-b"], params);
             let err = CorrelationBreak::default().run(&[&a, &b], &g, &ctx).unwrap_err();
             assert!(matches!(err, Error::InvalidParams { .. }), "{err}");
             assert!(err.to_string().contains(message), "{err}");
         }
+    }
+
+    #[test]
+    fn the_pressure_temperature_preset_expects_the_pair_to_move_together() {
+        // A pair wired the wrong way (temperature inverted against pressure): learned
+        // direction, a negative reference is as consistent as a positive one and nothing is
+        // reported; with the P/T preset the expected direction is positive, so every judged
+        // segment has moved against it.
+        let (a, b) = pair(0..DAYS, |i, d, rng| -d[i] + 0.05 * rng.normal());
+        let learned = run(&[&a, &b], serde_json::Value::Null);
+        assert!(learned.findings.is_empty(), "{:?}", learned.findings);
+        assert!(learned.metrics.iter().any(|m| m.name == "rho:pt-b" && m.value < -0.9));
+        let preset = serde_json::json!({"preset": "pressure_temperature"});
+        let out = run(&[&a, &b], preset.clone());
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let f = &out.findings[0];
+        assert_eq!((f.window.start, f.window.end), (day(7), day(DAYS)));
+        assert_eq!(f.evidence["n_segments"], DAYS - 7);
+        assert!(f.evidence["rho"].as_f64().unwrap() < -0.9);
+        assert!((f.evidence["rho_ref"].as_f64().unwrap() - 1.0).abs() < 0.1);
+        assert_eq!(f.evidence["preset"], "pressure_temperature");
+        assert!(f.summary.contains("PT-A moved against PT-B"), "{}", f.summary);
+        assert!(f.summary.contains("usually 1.00"), "{}", f.summary);
+        // A pair that moves together keeps its findings, now carrying the preset.
+        let (a, b) = pair(10..11, |_, _, rng| 3.0 * rng.normal());
+        let out = run(&[&a, &b], preset);
+        assert_eq!(out.findings.len(), 1);
+        assert_eq!(out.findings[0].evidence["preset"], "pressure_temperature");
+        assert!(out.findings[0].summary.starts_with("PT-A stopped tracking PT-B for 1d"));
+        // Without a preset the evidence key set is the one of spec 009 (no `preset` key).
+        let plain = run(&[&a, &b], serde_json::Value::Null);
+        assert!(plain.findings[0].evidence.get("preset").is_none());
     }
 
     #[test]

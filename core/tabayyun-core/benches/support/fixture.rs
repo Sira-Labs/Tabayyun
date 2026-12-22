@@ -294,6 +294,14 @@ pub fn case(id: &str) -> Option<Case> {
             }
             grouped(GroupKind::Statistics, vec![(mean, Mean), (min, Min)])
         }
+        "tby.choke_flow" => {
+            // A well with the gas-lift choke open at 30 % and its flow at 0 for the year, the
+            // well itself open: one long `choke_open_no_flow` finding (spec 077).
+            let choke = shaped("choke", 4, "%", |_, _| 30.0);
+            let flow = shaped("flow", 5, "m3/h", |_, _| 0.0);
+            let state = shaped("state", 6, "", |_, _| 1.0);
+            grouped(GroupKind::Well, vec![(choke, Choke), (flow, Flow), (state, State)])
+        }
         _ if Registry::builtin_ids().contains(&id) => single(series("bench", 42)),
         _ => None,
     }
