@@ -21,7 +21,7 @@ switch no other check has.
 
 ## Decision
 
-- **Two new group kinds** (migration 0038): `proving`, exactly three members — one `factor`
+- **Two new group kinds** (migration 0039): `proving`, exactly three members — one `factor`
   series (the meter factor of each proving) and one `min` and one `max` series (the lowest and
   highest factor of that proving's runs); and `alarm`, 2 to 32 members all of role `member`,
   each one alarm point's state series. The role `factor` is new; `alarm` reuses `member`.
@@ -30,7 +30,7 @@ switch no other check has.
   repeatability `(max − min) / |factor| > repeatability_pct` (0.05 %), a jump
   `|factor − previous| / |previous| > jump_pct` (0.05 %) and a drift of `drift_provings` (3)
   provings in one direction with a total change above `drift_pct` (0.05 %). A missing proving
-  is skipped, not bridged.
+  breaks the sequence: it is skipped, not bridged.
 - **`tby.alarm_kpis` (check 42)** runs on `alarm` groups. On the aligned grid a bin is active
   above `active_above` (0.5), inactive or unknown; an activation is an active bin whose
   previous bin is not known to be active. `flood`: more than `flood_count` (10) activations
@@ -58,7 +58,7 @@ switch no other check has.
 ## Consequences
 
 - `series_groups.kind` accepts `proving` and `alarm`, `series_group_members.role` accepts
-  `factor` (migration 0038); the catalogue has 44 ids (28 series, 16 group), check numbers 41
+  `factor` (migration 0039, on top of 0038); the catalogue has 44 ids (28 series, 16 group), check numbers 41
   and 42.
 - A proving is a sample, not an interval: a finding covers the span of its flagged provings
   and its `affected_fraction` is that span over the evaluation window.

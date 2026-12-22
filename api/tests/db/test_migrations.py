@@ -2447,19 +2447,132 @@ def test_0037_takes_the_well_state_group_kind_and_roles(db_url, fresh_schema):
 ROLES_0037 = ("signal", "state")
 
 
-def test_0038_takes_proving_alarm_kinds_and_the_choke_flow_factor_roles(db_url, fresh_schema):
-    """Specs 077 and 082: 0038 lets a group's kind be `proving` or `alarm` and a member's
-    role `choke`, `flow` or `factor`. Its downgrade refuses, naming what is in the way, while
-    such a group or a member with a new role exists, and restores the checks of 0037 without
-    them; a downgrade below 0003 drops the tables and is not refused."""
+def test_0038_takes_the_choke_and_flow_roles(db_url, fresh_schema):
+    """Spec 077: 0038 lets a member's role be `choke` or `flow`, the pair a well group's
+    choke-vs-flow check reads. Its downgrade refuses, naming what is in the way, while a
+    member with one of the new roles exists, and restores the roles of 0037 without them
+    (`signal` and `state` stay); the kind check is not touched by 0038 (the `proving` and
+    `alarm` kinds of the later 0039 are gone again once 0039's downgrade has run)."""
     fresh_schema("auto")
     engine = create_engine(db_url)
     tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
-    source = "00000000-0000-0000-0000-0000000038f1"
-    well_id = "00000000-0000-0000-0000-0000000038f2"
-    proving_id, alarm_id = "00000000-0000-0000-0000-0000000038f3", "00000000-0000-0000-0000-0000000038f4"
-    wrong_id = "00000000-0000-0000-0000-0000000038f5"
+    source, group_id = "00000000-0000-0000-0000-0000000038f1", "00000000-0000-0000-0000-0000000038f2"
     series = [f"00000000-0000-0000-0000-00000038a{i:03d}" for i in range(3)]
+    group = text(
+        "INSERT INTO series_groups (id, org_id, workspace_id, name, kind) "
+        "VALUES (:id, :org, :ws, :name, :kind)"
+    )
+    member = text(
+        "INSERT INTO series_group_members (group_id, org_id, series_id, role, position) "
+        "VALUES (:group, :org, :series, :role, :position)"
+    )
+
+    def checks(table: str) -> dict[str, str]:
+        return {c["name"]: c["sqltext"] for c in inspect(engine).get_check_constraints(table)}
+
+    try:
+        old_roles = (
+            *ROLES_0025,
+            *ROLES_0026,
+            *ROLES_0027,
+            "temperature",
+            "plant",
+            "reference",
+            *ROLES_0034,
+            *ROLES_0035,
+            *ROLES_0036,
+            *ROLES_0037,
+        )
+        assert _current_revision(db_url) == migrate.head_revision()
+        roles = checks("series_group_members")["ck_series_group_members_role"]
+        assert all(word in roles for word in (*old_roles, "choke", "flow"))
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO sources (id, org_id, workspace_id, type, name) "
+                    "VALUES (:id, :org, :ws, 'upload', 'wells')"
+                ),
+                {"id": source, **tenant},
+            )
+            for i, sid in enumerate(series):
+                conn.execute(
+                    text(
+                        "INSERT INTO series (id, org_id, workspace_id, source_id, external_id, name) "
+                        "VALUES (:id, :org, :ws, :src, :name, :name)"
+                    ),
+                    {"id": sid, "src": source, "name": f"3w-1-{i}", **tenant},
+                )
+            conn.execute(group, {"id": group_id, "name": "Well 3W-1", "kind": "well", **tenant})
+            for position, role in enumerate(("choke", "flow", "state")):
+                conn.execute(
+                    member,
+                    {
+                        "group": group_id,
+                        "series": series[position],
+                        "role": role,
+                        "position": position,
+                        **tenant,
+                    },
+                )
+        # An unknown role is still refused.
+        with pytest.raises(IntegrityError, match="ck_series_group_members_role"), engine.begin() as conn:
+            conn.execute(
+                member,
+                {"group": group_id, "series": series[0], "role": "alarm", "position": 3, **tenant},
+            )
+        in_the_way = r"2 member\(s\) with the role `choke` or `flow` exist"
+        with pytest.raises(RuntimeError, match=in_the_way):
+            migrate.downgrade(db_url, "0037")
+        assert _current_revision(db_url) == "0038"
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE series_group_members SET role = 'signal' "
+                    "WHERE group_id = :g AND role IN ('choke', 'flow')"
+                ),
+                {"g": group_id},
+            )
+        migrate.downgrade(db_url, "0037")
+        assert _current_revision(db_url) == "0037"
+        roles = checks("series_group_members")["ck_series_group_members_role"]
+        assert "choke" not in roles and "flow" not in roles
+        assert all(word in roles for word in old_roles)
+        kinds = checks("series_groups")["ck_series_groups_kind"]
+        assert "proving" not in kinds and "alarm" not in kinds and "well" in kinds
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        roles = checks("series_group_members")["ck_series_group_members_role"]
+        assert "choke" in roles and "flow" in roles
+        migrate.check(db_url)
+        # The tables go with 0003: a choke/flow member stops no downgrade past it.
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE series_group_members SET role = 'choke' WHERE group_id = :g AND role = 'signal'"
+                ),
+                {"g": group_id},
+            )
+        migrate.downgrade(db_url, "0002")
+        assert _current_revision(db_url) == "0002"
+        assert "series_groups" not in inspect(engine).get_table_names()
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
+def test_0039_takes_proving_alarm_kinds_and_the_factor_role(db_url, fresh_schema):
+    """Spec 082: 0039 lets a group's kind be `proving` or `alarm` and a member's role
+    `factor`, on top of the `choke` and `flow` roles of 0038. Its downgrade refuses, naming
+    what is in the way, while such a group or a factor member exists, and restores the checks
+    of 0038 without them; a downgrade below 0003 drops the tables and is not refused."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
+    source = "00000000-0000-0000-0000-0000000039f1"
+    well_id = "00000000-0000-0000-0000-0000000039f2"
+    proving_id, alarm_id = "00000000-0000-0000-0000-0000000039f3", "00000000-0000-0000-0000-0000000039f4"
+    wrong_id = "00000000-0000-0000-0000-0000000039f5"
+    series = [f"00000000-0000-0000-0000-00000039a{i:03d}" for i in range(3)]
     group = text(
         "INSERT INTO series_groups (id, org_id, workspace_id, name, kind) "
         "VALUES (:id, :org, :ws, :name, :kind)"
@@ -2497,12 +2610,14 @@ def test_0038_takes_proving_alarm_kinds_and_the_choke_flow_factor_roles(db_url, 
             *ROLES_0035,
             *ROLES_0036,
             *ROLES_0037,
+            "choke",
+            "flow",
         )
         assert _current_revision(db_url) == migrate.head_revision()
         kinds = checks("series_groups")["ck_series_groups_kind"]
         roles = checks("series_group_members")["ck_series_group_members_role"]
         assert all(word in kinds for word in ("well", "proving", "alarm"))
-        assert all(word in roles for word in (*old_roles, "choke", "flow", "factor"))
+        assert all(word in roles for word in (*old_roles, "factor"))
         with engine.begin() as conn:
             conn.execute(
                 text(
@@ -2539,44 +2654,34 @@ def test_0038_takes_proving_alarm_kinds_and_the_choke_flow_factor_roles(db_url, 
                 ),
                 {"id": wrong_id, **tenant},
             )
-        in_the_way = (
-            r"2 proving or alarm group\(s\) and 3 member\(s\) with the role "
-            r"`choke`, `flow` or `factor` exist"
-        )
+        in_the_way = r"2 proving or alarm group\(s\) and 1 member\(s\) with the role `factor` exist"
         with pytest.raises(RuntimeError, match=in_the_way):
-            migrate.downgrade(db_url, "0037")
-        assert _current_revision(db_url) == "0038"
+            migrate.downgrade(db_url, "0038")
+        assert _current_revision(db_url) == "0039"
         with engine.begin() as conn:
-            conn.execute(
-                text(
-                    "UPDATE series_group_members SET role = 'signal' "
-                    "WHERE group_id = :g AND role IN ('choke', 'flow')"
-                ),
-                {"g": well_id},
-            )
             conn.execute(text("UPDATE series_group_members SET role = 'member' WHERE role = 'factor'"))
             conn.execute(
                 text("UPDATE series_groups SET kind = 'related' WHERE id = ANY(:ids)"),
                 {"ids": [proving_id, alarm_id]},
             )
-        migrate.downgrade(db_url, "0037")
-        assert _current_revision(db_url) == "0037"
+        migrate.downgrade(db_url, "0038")
+        assert _current_revision(db_url) == "0038"
         kinds = checks("series_groups")["ck_series_groups_kind"]
         roles = checks("series_group_members")["ck_series_group_members_role"]
         assert "proving" not in kinds and "alarm" not in kinds
-        assert "choke" not in roles and "flow" not in roles and "factor" not in roles
-        assert "well" in kinds and "signal" in roles and "state" in roles
+        assert "factor" not in roles
+        assert "well" in kinds and "choke" in roles and "flow" in roles
         assert all(word in roles for word in old_roles)
         migrate.upgrade(db_url, "head", timescale="auto")
         assert _current_revision(db_url) == migrate.head_revision()
         assert "proving" in checks("series_groups")["ck_series_groups_kind"]
         assert "factor" in checks("series_group_members")["ck_series_group_members_role"]
         migrate.check(db_url)
-        # The tables go with 0003: a choke member stops no downgrade past it.
+        # The tables go with 0003: a factor member stops no downgrade past it.
         with engine.begin() as conn:
             conn.execute(
                 text(
-                    "UPDATE series_group_members SET role = 'choke' WHERE group_id = :g AND role = 'signal'"
+                    "UPDATE series_group_members SET role = 'factor' WHERE group_id = :g AND role = 'signal'"
                 ),
                 {"g": well_id},
             )

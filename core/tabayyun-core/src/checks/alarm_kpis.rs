@@ -134,13 +134,20 @@ impl CrossCheck for AlarmKpis {
         let mut out = CheckOutput::default();
         let aligned = align(frames, grid);
         let m = frames.len();
-        if aligned.is_empty() || m < 2 || group.members.len() != m {
+        if m < 2 || group.members.len() != m {
+            return Ok(out);
+        }
+        if aligned.is_empty() {
+            // No grid can be chosen (no expected interval and fewer than three timestamps):
+            // report the check as skipped instead of an empty result that reads as clean.
+            if aligned.grid_ns == 0 {
+                out.skipped.push((ID.into(), "expected_interval_ns".into()));
+            }
             return Ok(out);
         }
         let grid_ns = aligned.grid_ns;
         let n = aligned.len();
         let target = |j: usize| frames[j].meta.id.as_str();
-        let eval_ns = ctx.window.duration().max(1) as f64;
 
         let states: Vec<State> = aligned
             .columns
@@ -247,7 +254,7 @@ impl CrossCheck for AlarmKpis {
                 Dimension::Plausibility,
                 p.severity,
                 window,
-                window.duration() as f64 / eval_ns,
+                ctx.window.overlap_fraction(&window),
                 summary,
                 serde_json::Value::Object(evidence),
             ));
@@ -306,7 +313,7 @@ impl CrossCheck for AlarmKpis {
                         Dimension::Plausibility,
                         p.severity,
                         window,
-                        window.duration() as f64 / eval_ns,
+                        ctx.window.overlap_fraction(&window),
                         summary,
                         serde_json::Value::Object(evidence),
                     ));
@@ -350,7 +357,7 @@ impl CrossCheck for AlarmKpis {
                         Dimension::Plausibility,
                         p.severity,
                         window,
-                        window.duration() as f64 / eval_ns,
+                        ctx.window.overlap_fraction(&window),
                         summary,
                         serde_json::Value::Object(evidence),
                     ));
@@ -521,6 +528,25 @@ mod tests {
         assert_eq!(metric[0].value, 2.0);
         assert_eq!(metric[1].value, 1.0);
         assert_eq!(metric[0].series_id, "a");
+    }
+
+    #[test]
+    fn without_a_grid_the_check_reports_itself_skipped() {
+        // One sample per member, no expected interval: no grid can be chosen, so the check
+        // says it could not run instead of returning an empty, clean-looking result.
+        let lone = |id: &str, v: f64| {
+            let mut meta = SeriesMeta::new(id);
+            meta.name = Some(id.to_uppercase());
+            SeriesFrame::with_default_quality(meta, vec![T0], vec![v]).unwrap()
+        };
+        let frames = [lone("a", 1.0), lone("b", 0.0)];
+        let refs: Vec<&SeriesFrame> = frames.iter().collect();
+        let out = run(&refs, serde_json::json!({}));
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert_eq!(out.skipped, vec![(ID.to_string(), "expected_interval_ns".to_string())]);
+        // A fixed grid judges the same data: one alarm is not a flood.
+        let out = run(&refs, serde_json::json!({"grid": "10s"}));
+        assert!(out.skipped.is_empty() && out.findings.is_empty());
     }
 
     #[test]

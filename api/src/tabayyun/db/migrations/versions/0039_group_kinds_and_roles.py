@@ -1,24 +1,24 @@
-"""Proving and alarm groups and the choke, flow and factor roles (specs 077, 082).
+"""Proving and alarm groups and the factor role (spec 082).
 
 `series_groups.kind` takes `proving` and `alarm` (spec 082, ADR-0032) and
-`series_group_members.role` takes `choke` and `flow` (spec 077) and `factor` (spec 082): the
-opening of a well's choke and the flow it controls (check `tby.choke_flow`), a meter's proving
-history (the meter factor of each proving and the lowest and highest factor of its runs; check
+`series_group_members.role` takes `factor` (spec 082): a meter's proving history (the meter
+factor of each proving and the lowest and highest factor of its runs; check
 `tby.meter_factor_drift`) and the alarm state series of one operator area (check
-`tby.alarm_kpis`, the `alarm` kind reuses the `member` role). Both check constraints are
-replaced; the kinds and roles of 0033 (`plant`, `reference`), 0034 (`air_pressure`,
-`wind_direction`, `status`), 0035 (`mean`, `min`, `max`, `std`), 0036 (`event_log`) and 0037
-(`well`, `signal`, `state`) stay in them. Which roles a kind takes, and how many of each, is
-checked by the service and the core.
+`tby.alarm_kpis`, the `alarm` kind reuses the `member` role). It builds on 0038, which added
+the `choke` and `flow` roles (spec 077). Both check constraints are replaced; the kinds and
+roles of 0033 (`plant`, `reference`), 0034 (`air_pressure`, `wind_direction`, `status`), 0035
+(`mean`, `min`, `max`, `std`), 0036 (`event_log`), 0037 (`well`, `signal`, `state`) and 0038
+(`choke`, `flow`) stay in them. Which roles a kind takes, and how many of each, is checked
+by the service and the core.
 
-The downgrade refuses while a proving or alarm group, or a member with the role `choke`,
-`flow` or `factor`, exists: the old constraints cannot hold them, and deleting a user's
-groups is not a migration's call. A downgrade that goes on below 0003 drops both tables with
-every group in them, so there is nothing to hold and nothing to refuse: it leaves the checks
-as they are for 0003 to drop.
+The downgrade refuses while a proving or alarm group, or a member with the role `factor`,
+exists: the old constraints cannot hold them, and deleting a user's groups is not a
+migration's call. A downgrade that goes on below 0003 drops both tables with every group in
+them, so there is nothing to hold and nothing to refuse: it leaves the checks as they are
+for 0003 to drop.
 
-Revision ID: 0038
-Revises: 0037
+Revision ID: 0039
+Revises: 0038
 Create Date: 2026-12-22 03:00:00+00:00
 """
 
@@ -29,8 +29,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import context, op
 
-revision: str = "0038"
-down_revision: str | None = "0037"
+revision: str = "0039"
+down_revision: str | None = "0038"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -72,9 +72,11 @@ OLD_ROLES = (
     "event_log",
     "signal",
     "state",
+    "choke",
+    "flow",
 )
 NEW_KINDS = ("proving", "alarm")
-NEW_ROLES = ("choke", "flow", "factor")
+NEW_ROLES = ("factor",)
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -107,11 +109,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Back to the checks of 0037, unless rows use the new values.
+    """Back to the checks of 0038, unless rows use the new values.
 
     Raises:
-        RuntimeError: proving or alarm groups, or members with the choke, flow or factor role,
-            exist.
+        RuntimeError: proving or alarm groups, or members with the factor role, exist.
     """
     conn = op.get_bind()
     groups = conn.execute(
@@ -124,8 +125,8 @@ def downgrade() -> None:
         if _tables_go():
             return
         raise RuntimeError(
-            f"cannot downgrade below 0038: {groups} proving or alarm group(s) and {members} "
-            "member(s) with the role `choke`, `flow` or `factor` exist. Delete those groups or "
-            "members and run the downgrade again."
+            f"cannot downgrade below 0039: {groups} proving or alarm group(s) and {members} "
+            "member(s) with the role `factor` exist. Delete those groups or members and run "
+            "the downgrade again."
         )
     _replace_checks(OLD_KINDS, OLD_ROLES)

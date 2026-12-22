@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 - **Meter-factor drift from the proving history and alarm KPIs (spec 082, ADR-0032):** two
-  new series group kinds (migration 0038): `proving` — one `factor` series (the meter factor
+  new series group kinds (migration 0039): `proving` — one `factor` series (the meter factor
   of each proving) with one `min` and one `max` series (the lowest and highest factor of its
   runs), role `factor` — and `alarm` — the alarm state series of one operator area, one
   `member` per alarm point. `tby.meter_factor_drift` (check 41) flags a proving whose runs

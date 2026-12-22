@@ -1242,7 +1242,7 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 
 - [x] **Spec 082, meter-factor drift and alarm KPIs** (S17-4):
       `docs/specs/082-meter-factor-drift-and-alarm-kpis.md`, ADR-0032. Two new group kinds
-      (migration 0038): `proving` (one `factor`, one `min`, one `max` series; role `factor`)
+      (migration 0039): `proving` (one `factor`, one `min`, one `max` series; role `factor`)
       and `alarm` (2–32 alarm state series, role `member`). `tby.meter_factor_drift`
       (check 41) flags a proving whose runs repeat wider than `repeatability_pct` (0.05 %),
       a jump above `jump_pct` (0.05 %) from the previous proving and a drift over
@@ -1255,7 +1255,7 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       opposite drift runs stay separate, a factor of 0 has no relative change, a short history
       without a grid, chatter not joined across an unknown bin), group validation in
       `cross.rs`, bindings
-      catalogue, API group create/role rules and migration 0038.
+      catalogue, API group create/role rules and migration 0039.
 
 - [x] **Spec 077, choke-vs-flow consistency and the P/T preset** (S16-5):
       `docs/specs/077-choke-flow-consistency.md`. A `well` group takes the optional roles

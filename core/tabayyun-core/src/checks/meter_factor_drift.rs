@@ -15,7 +15,8 @@
 //!   total change above `drift_pct` (default 0.05 %) — the meter factor walks.
 //!
 //! Consecutive flagged provings of a rule are one finding on the factor series; the window
-//! runs from the first to the last flagged proving (plus one grid step). Provings are
+//! runs from the first to the last flagged proving (plus one grid step, or without a grid
+//! the shortest spacing between the provings, one second for a lone proving). Provings are
 //! discrete events: a change is judged against the previous proving, not across a gap of
 //! missing provings. A proving missing one of its three values is not judged and breaks the
 //! sequence: it is skipped, never bridged. A factor of 0 has no relative change.
@@ -191,7 +192,11 @@ impl CrossCheck for MeterFactorDrift {
                     at.entry(t).or_insert((f64::NAN, 0.0)).1 = frames[hi_i].values[i];
                 }
             }
-            for (i, &t) in frames[fi].ts.iter().enumerate() {
+            // In time order, whatever order the factor frame stores its samples in.
+            let mut order: Vec<usize> = (0..frames[fi].ts.len()).collect();
+            order.sort_by_key(|&i| frames[fi].ts[i]);
+            for i in order {
+                let t = frames[fi].ts[i];
                 if !usable(fi, i) {
                     continue;
                 }
@@ -221,7 +226,18 @@ impl CrossCheck for MeterFactorDrift {
             return Ok(out);
         }
         let target = frames[fi].meta.id.as_str();
-        let eval_ns = ctx.window.duration().max(1) as f64;
+        // One step of the finding window: the grid, or without a grid the shortest spacing
+        // between the provings (one second for a lone proving) — the span of one proving.
+        let step_ns = if grid_ns > 0 {
+            grid_ns
+        } else {
+            provings
+                .windows(2)
+                .map(|w| w[1].ts.saturating_sub(w[0].ts))
+                .filter(|&d| d > 0)
+                .min()
+                .unwrap_or(crate::time::NS_PER_SEC)
+        };
 
         // Metrics: the day's mean meter factor, named after the group.
         let mut days: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
@@ -311,7 +327,7 @@ impl CrossCheck for MeterFactorDrift {
         for run in flagged {
             let first = run.idx[0];
             let last = *run.idx.last().unwrap_or(&first);
-            let window = Window::new(provings[first].ts, provings[last].ts.saturating_add(grid_ns));
+            let window = Window::new(provings[first].ts, provings[last].ts.saturating_add(step_ns));
             let mut evidence = group.evidence_base();
             let summary = match run.rule {
                 "repeatability" => {
@@ -409,7 +425,7 @@ impl CrossCheck for MeterFactorDrift {
                 Dimension::Accuracy,
                 p.severity,
                 window,
-                window.duration() as f64 / eval_ns,
+                ctx.window.overlap_fraction(&window),
                 summary,
                 serde_json::Value::Object(evidence),
             ));
@@ -593,10 +609,56 @@ mod tests {
         let rep: Vec<_> = out.findings.iter().filter(|f| f.evidence["rule"] == "repeatability").collect();
         assert_eq!(rep.len(), 1, "{:?}", out.findings);
         assert!((rep[0].evidence["repeatability_pct"].as_f64().unwrap() - 0.06).abs() < 0.001);
+        // Without a grid a lone proving still has a positive window and a score.
+        assert_eq!(rep[0].window.duration(), NS_PER_SEC);
+        assert!(rep[0].score_impact > 0.0, "{}", rep[0].score_impact);
         // Two provings: the factor stepping 0.1 % is a jump.
         let two = history(&[1.0, 1.001], 0.0002);
         let out = run(&two, serde_json::json!({}));
         assert!(out.findings.iter().any(|f| f.evidence["rule"] == "jump"), "{:?}", out.findings);
+    }
+
+    #[test]
+    fn a_short_history_in_descending_order_judges_in_time_order() {
+        // Two provings stored later-first, with no grid: the jump is from 1.0 to 1.001 (up).
+        let frames = history(&[1.0, 1.001], 0.0002);
+        let reversed: Vec<SeriesFrame> = frames
+            .into_iter()
+            .map(|f| {
+                let ts: Vec<i64> = f.ts.iter().rev().copied().collect();
+                let values: Vec<f64> = f.values.iter().rev().copied().collect();
+                SeriesFrame::with_default_quality(f.meta.clone(), ts, values).unwrap()
+            })
+            .collect();
+        let out = run(&reversed, serde_json::json!({}));
+        let jumps: Vec<_> = out.findings.iter().filter(|f| f.evidence["rule"] == "jump").collect();
+        assert_eq!(jumps.len(), 1, "{:?}", out.findings);
+        assert_eq!(jumps[0].evidence["direction"], "up");
+        assert_eq!(jumps[0].evidence["from_factor"], 1.0);
+        assert_eq!(jumps[0].evidence["to_factor"], 1.001);
+    }
+
+    #[test]
+    fn a_finding_share_is_clipped_to_the_evaluation_window() {
+        // Two provings a week apart, only the second flagged for repeatability: its finding
+        // window reaches one step past it, which lies outside the evaluation window.
+        let mut frames = history(&[1.0, 1.0], 0.0002);
+        frames[1].values[1] = 0.9997;
+        frames[2].values[1] = 1.0007;
+        let out = run(&frames, serde_json::json!({"grid": "7d", "repeatability_pct": 0.05}));
+        let rep: Vec<_> = out.findings.iter().filter(|f| f.evidence["rule"] == "repeatability").collect();
+        assert_eq!(rep.len(), 1, "{:?}", out.findings);
+        // Evaluation window: T0 .. T0 + WEEK + 1 ns; the finding's grid bin (epoch-anchored)
+        // ends one grid step past the evaluation window: the share is clipped to the overlap.
+        assert_eq!(rep[0].window.duration(), WEEK);
+        let bin_start = (T0 + WEEK).div_euclid(WEEK) * WEEK;
+        assert_eq!(rep[0].window, Window::new(bin_start, bin_start + WEEK));
+        assert!(rep[0].window.end > T0 + WEEK);
+        let clipped = ((T0 + WEEK + 1 - bin_start) as f64 / (WEEK + 1) as f64).clamp(0.0, 1.0);
+        let unclipped = WEEK as f64 / (WEEK + 1) as f64;
+        assert!((clipped - unclipped).abs() > 0.1, "the test needs a real clip");
+        let share = rep[0].score_impact / rep[0].severity.weight();
+        assert!((share - clipped).abs() < 1e-6, "share {share}, expected {clipped}");
     }
 
     #[test]

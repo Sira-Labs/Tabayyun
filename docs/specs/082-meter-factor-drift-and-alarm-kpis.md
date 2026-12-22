@@ -5,7 +5,7 @@ kind and the statistics rule it carries), spec 073 (`well` group kind), research
 ("Meter-factor drift") and §7 ("Alarms and events"). Packages: `core/tabayyun-core`
 (`cross.rs`, `checks/meter_factor_drift.rs`, `checks/alarm_kpis.rs`, `checks/mod.rs`,
 `registry.rs`), `core/tabayyun-py`, `core/tabayyun-cli`, `api/` (group kinds and roles,
-migration 0038), `docs/`. Check numbers 41 and 42; the catalogue has 44 ids, 28 for a series
+migration 0039, building on 0038), `docs/`. Check numbers 41 and 42; the catalogue has 44 ids, 28 for a series
 and 16 for a group. ADR-0032.
 
 ## Goal
@@ -37,14 +37,14 @@ parameters of a check's configuration are `InvalidParams` when the check is buil
 (`Registry::validate`), a group's own override is `InvalidParams` naming the group when the
 group runs.
 
-### Group kind `proving` (migration 0038)
+### Group kind `proving` (migration 0039)
 
 Exactly three members: one `factor` series (the meter factor of each proving, one sample per
 proving, at the proving's time), one `min` and one `max` series (the lowest and highest factor
 of that proving's five prover runs). The three members are the same quantity by contract (a
 meter factor is dimensionless); the check does not compare their units.
 
-### Group kind `alarm` (migration 0038)
+### Group kind `alarm` (migration 0039)
 
 The alarm state series of one operator area: 2 to 32 members, all role `member`, each one
 alarm point (a point series whose usable values are its state: `0` normal, `1` active).
@@ -62,13 +62,14 @@ all have a usable finite value is one **proving**. The provings are judged in ti
    `drift_pct` (default 0.05 %).
 
 Consecutive flagged provings of one rule are one finding on the factor series; its window
-runs from the first to the last flagged proving plus one grid step. A proving missing a value
-is not judged and breaks the sequence: it is skipped, not bridged — a jump or drift step is
-judged only between adjacent provings, and a run of flagged provings does not continue across
-the gap. When no grid can be chosen from the members (no expected interval and fewer than
-three timestamps), the three members are joined on exact timestamps. A factor of 0 has no
-relative change: repeatability is not judged and a change from or to it does not jump or
-drift.
+runs from the first flag to the last flag plus one step — the grid interval, or without a
+grid the shortest spacing between the provings (one second for a lone proving). A proving
+missing a value is not judged and breaks the sequence: it is skipped, not bridged — a jump
+or drift step is judged only between adjacent provings, and a run of flagged provings does
+not continue across the gap. When no grid can be chosen from the members (no expected
+interval and fewer than three timestamps), the three members are joined on exact timestamps
+in time order. A factor of 0 has no relative change: repeatability is not judged and a
+change from or to it does not jump or drift.
 
 | Param | Default | Meaning |
 |---|---|---|
@@ -80,8 +81,8 @@ drift.
 | `severity` | `medium` | the findings' severity |
 
 - Finding dimension `accuracy`, severity `severity`, window as above, `affected_fraction` the
-  window's share of the evaluation window (a proving is a sample: one proving's finding is
-  small).
+  share of the evaluation window the finding's window covers, clipped to it (a proving is a
+  sample: one proving's finding is small).
 - `summary`: `Meter factor <member> is not repeatable: a proving's runs spread <x> % (limit
   <t> %)`; `Meter factor <member> jumps <x> % from <from> to <to> (limit <t> %)`; `Meter
   factor <member> drifts <up|down> <x> % over <n> provings (limit <t> %)`.
@@ -113,6 +114,9 @@ independent rules, each finding with `rule` in the evidence:
    the window is the run of active bins (first bin to last bin plus one grid step).
 
 An unknown bin breaks a stale run and a sequence of chatter gaps and is never an activation.
+When no grid can be chosen from the members (no expected interval and fewer than three
+timestamps), the check reports itself skipped (`expected_interval_ns`) in the output and
+gives no findings, like the other group checks on an absent grid (spec 008).
 
 | Param | Default | Meaning |
 |---|---|---|
@@ -125,8 +129,8 @@ An unknown bin breaks a stale run and a sequence of chatter gaps and is never an
 | `grid` | `"auto"` | alignment grid: the coarsest expected interval, or a duration |
 | `severity` | `medium` | the findings' severity |
 
-- Dimension `plausibility`, severity `severity`, `affected_fraction` the window's share of the
-  evaluation window.
+- Dimension `plausibility`, severity `severity`, `affected_fraction` the share of the
+  evaluation window the finding's window covers, clipped to it.
 - `summary`: `Alarm flood: <n> alarms of <k> series within <duration> (limit <c> in
   <window>)`; `Alarm <member> chatters: <k> activations within <duration> (limit: <r> within
   <interval>)`; `Alarm <member> stays active for <duration> (limit <stale>)`.
@@ -156,7 +160,8 @@ only. Group validation tests in `cross.rs` (`proving` roles and counts, `alarm` 
 both default objects and the catalogue length; API tests `test_suites_api.py` and
 `test_plugins_runs.py` count 43 (44 with a plugin), `test_rescoring.py` lists both as
 cross-series checks, `test_groups_api.py` creates a proving and an alarm group and refuses
-bad roles, `test_migrations.py` checks migration 0038 up and down. Both checks have a
+bad roles, `test_migrations.py` checks migration 0039 up and down (0038 stays the choke
+and flow roles of spec 077). Both checks have a
 kernel-benchmark fixture in `benches/support/fixture.rs` (`every_check_is_benchmarked_or_listed`).
 
 ## Docs

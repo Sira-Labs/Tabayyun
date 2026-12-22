@@ -43,8 +43,8 @@ pub enum GroupKind {
     /// The signals of one well and the state series that says whether it is shut in
     /// (spec 073, ADR-0030).
     Well,
-    /// A meter's proving history: the meter factor of each proving and, optionally, the
-    /// lowest and highest factor of the proving's runs (spec 082, ADR-0032).
+    /// A meter's proving history: the meter factor of each proving, and the lowest and
+    /// highest factor of the proving's runs (spec 082, ADR-0032).
     Proving,
     /// The alarm state series of one operator area: each member one alarm point, active
     /// above a threshold (spec 082, ADR-0032).
