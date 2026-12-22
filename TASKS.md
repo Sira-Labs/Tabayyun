@@ -1291,7 +1291,7 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       gains `preset`: `none` (as before) or `pressure_temperature` (the pair is expected to
       move together; an inverted pair is reported as `moved against` from its first judged
       segment, `rho_ref` is the positive magnitude, `preset` in the evidence). The catalogue
-      has 44 ids (28 series, 16 group). Tests: core 12 `choke_flow` cases, the `correlation_break`
+      had 42 ids (28 series, 14 group) with this spec. Tests: core 12 `choke_flow` cases, the `correlation_break`
       preset test, `cross.rs` well role rules, the registry multi-run routing and absent
       optional members; api `test_groups_api` (choke/flow, a group of state, choke and flow,
       two chokes refused), `test_migrations` 0038 up and down, the catalogue counts in

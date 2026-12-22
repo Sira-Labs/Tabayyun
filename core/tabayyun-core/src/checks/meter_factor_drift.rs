@@ -577,6 +577,22 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_proving_splits_a_drift_run() {
+        // A walk of 0.03 % per proving; the third proving is missing its runs, so the
+        // complete provings are two on its left (below drift_provings) and one on its right:
+        // no drift, even though 1.0003 to 1.0009 looks like 0.06 % if the gap were bridged.
+        let mut frames = history(&[1.0, 1.0003, 1.0006, 1.0009], 0.0002);
+        frames[1].values[2] = f64::NAN;
+        let out = run(&frames, serde_json::json!({}));
+        assert!(!out.findings.iter().any(|f| f.evidence["rule"] == "drift"), "{:?}", out.findings);
+        // Without the gap the same history is one drift of four provings.
+        let out = run(&history(&[1.0, 1.0003, 1.0006, 1.0009], 0.0002), serde_json::json!({}));
+        let drift: Vec<_> = out.findings.iter().filter(|f| f.evidence["rule"] == "drift").collect();
+        assert_eq!(drift.len(), 1, "{:?}", out.findings);
+        assert_eq!(drift[0].evidence["n_provings"], 4);
+    }
+
+    #[test]
     fn a_change_from_or_to_zero_does_not_jump_or_drift() {
         let to_zero = history(&[1.0, 0.0], 0.0);
         let out = run(&to_zero, serde_json::json!({}));

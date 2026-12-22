@@ -159,10 +159,10 @@ runs as separate findings, a factor of 0 having no relative change, a short prov
 without a grid still judged, bad parameters
 (`InvalidParams` with the message), and the registry running each check on its own group kind
 only. Group validation tests in `cross.rs` (`proving` roles and counts, `alarm` role
-`member`, lower-case serde words, no optional role). Registry catalogue count 43
-(28 series, 15 group). Bindings test (`test_check_catalogue_and_validate_configs`) checks
+`member`, lower-case serde words, no optional role). Registry catalogue count 44
+(28 series, 16 group). Bindings test (`test_check_catalogue_and_validate_configs`) checks
 both default objects and the catalogue length; API tests `test_suites_api.py` and
-`test_plugins_runs.py` count 43 (44 with a plugin), `test_rescoring.py` lists both as
+`test_plugins_runs.py` count 44 (45 with a plugin), `test_rescoring.py` lists both as
 cross-series checks, `test_groups_api.py` creates a proving and an alarm group and refuses
 bad roles, `test_migrations.py` checks migration 0039 up and down (0038 stays the choke
 and flow roles of spec 077). Both checks have a

@@ -30,8 +30,8 @@ All notable changes to this project are documented here. The format follows
   `flow_while_closed_samples` metric; a throttled opening, a missing value and a shut-in
   bin end a run, and a group without both members is not judged. `tby.correlation_break`
   gains `preset`: `pressure_temperature` expects the pair to move together (the reference
-  magnitude, positive) and reports an inverted pair as `moved against`. The catalogue has
-  44 ids (28 series, 16 group).
+  magnitude, positive) and reports an inverted pair as `moved against`. The catalogue had
+  42 ids (28 series, 14 group) with this spec.
 - **Linear runs as episodes (spec 074):** `tby.interpolation_artifacts` keeps its run
   detection and `max_share` gate and reports them per ADR-0011: linear runs that start
   within `merge_gap` (`"auto"` = max(1 h, 10 × interval)) of an episode's end are one

@@ -190,8 +190,11 @@ impl CrossCheck for AlarmKpis {
 
         // --- flood: mark every activation that lies in a window with too many of them.
         // The right boundary only moves forward: the events are sorted, so the window end
-        // grows with `a` and each activation is visited O(1) times overall.
-        let mut marked = vec![false; events.len()];
+        // grows with `a` and each activation is visited O(1) times overall. Qualifying
+        // windows are recorded as ranges in a difference array so the marking itself stays
+        // O(events): writing the whole window per qualifying `a` would be O(events × window)
+        // on a chattering flood.
+        let mut diff = vec![0i64; events.len() + 1];
         let mut b = 0;
         for a in 0..events.len() {
             let end = events[a].0.saturating_add(flood_window);
@@ -202,8 +205,15 @@ impl CrossCheck for AlarmKpis {
                 b += 1;
             }
             if b - a > p.flood_count {
-                marked[a..b].iter_mut().for_each(|v| *v = true);
+                diff[a] += 1;
+                diff[b] -= 1;
             }
+        }
+        let mut marked = vec![false; events.len()];
+        let mut open = 0i64;
+        for (i, m) in marked.iter_mut().enumerate() {
+            open += diff[i];
+            *m = open > 0;
         }
         let mut a = 0;
         while a < events.len() {
@@ -437,9 +447,15 @@ mod tests {
         assert_eq!(f.series_id, "a");
         assert!(f.summary.contains("Alarm flood: 11 alarms of 3 series"), "{}", f.summary);
         assert!(f.summary.contains("(limit 10 in 10m)"), "{}", f.summary);
-        // The same area with one alarm fewer stays below the flood limit.
+        // The same area with one alarm fewer (ten in the window, the exact boundary) stays
+        // below the flood limit: a.truncate(4) + b's four + c's two = 10 within [100m, 110m).
         a.truncate(4);
-        let quiet = [state("a", a), state("b", b.clone()), state("c", vec![minute(100)]), state("d", vec![])];
+        let quiet = [
+            state("a", a),
+            state("b", b.clone()),
+            state("c", vec![minute(100), minute(109)]),
+            state("d", vec![]),
+        ];
         let refs: Vec<&SeriesFrame> = quiet.iter().collect();
         let out = run(&refs, serde_json::json!({}));
         assert!(out.findings.is_empty(), "{:?}", out.findings);
@@ -469,11 +485,34 @@ mod tests {
         let slow = [state("a", vec![100, 112, 124]), state("b", vec![])];
         let refs: Vec<&SeriesFrame> = slow.iter().collect();
         assert!(run(&refs, serde_json::json!({})).findings.is_empty());
-        // Four activations, two in a minute: the limit of 2 is exceeded by the first pair.
+        // Two activations 20 s apart: with a limit of 2 they already chatter.
         let pair = [state("a", vec![100, 102]), state("b", vec![])];
         let refs: Vec<&SeriesFrame> = pair.iter().collect();
         let out = run(&refs, serde_json::json!({"chatter_repeats": 2}));
         assert_eq!(out.findings.iter().filter(|f| f.evidence["rule"] == "chattering").count(), 1);
+    }
+
+    #[test]
+    fn flood_episodes_join_within_the_window_and_split_across_a_longer_gap() {
+        // Eleven series, each activating at minute 100 and again at minute `second`.
+        let ids: Vec<String> = (0..11).map(|k| format!("alarm-{k:02}")).collect();
+        let build = |second: usize| -> Vec<SeriesFrame> {
+            ids.iter().map(|id| state(id, vec![minute(100), minute(second)])).collect()
+        };
+        // 8 minutes apart (< the 10m window): both floods are one episode of 22 alarms.
+        let frames = build(108);
+        let refs: Vec<&SeriesFrame> = frames.iter().collect();
+        let out = run(&refs, serde_json::json!({}));
+        let floods: Vec<_> = out.findings.iter().filter(|f| f.evidence["rule"] == "flood").collect();
+        assert_eq!(floods.len(), 1, "{:?}", out.findings);
+        assert_eq!(floods[0].evidence["alarms"], 22);
+        // 12 minutes apart (>= the 10m window): two separate floods of eleven.
+        let frames = build(112);
+        let refs: Vec<&SeriesFrame> = frames.iter().collect();
+        let out = run(&refs, serde_json::json!({}));
+        let floods: Vec<_> = out.findings.iter().filter(|f| f.evidence["rule"] == "flood").collect();
+        assert_eq!(floods.len(), 2, "{:?}", out.findings);
+        assert!(floods.iter().all(|f| f.evidence["alarms"] == 11), "{:?}", out.findings);
     }
 
     #[test]
