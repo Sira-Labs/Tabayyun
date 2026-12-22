@@ -11,13 +11,26 @@ All notable changes to this project are documented here. The format follows
   new series group kinds (migration 0038): `proving` — one `factor` series (the meter factor
   of each proving) with one `min` and one `max` series (the lowest and highest factor of its
   runs), role `factor` — and `alarm` — the alarm state series of one operator area, one
-  `member` per alarm point. `tby.meter_factor_drift` (check 40) flags a proving whose runs
+  `member` per alarm point. `tby.meter_factor_drift` (check 41) flags a proving whose runs
   repeat wider than 0.05 % (`repeatability_pct`), a factor that jumps more than 0.05 %
   (`jump_pct`) from the previous proving, or drifts over 3 provings by more than 0.05 %
-  (`drift_provings`, `drift_pct`). `tby.alarm_kpis` (check 41) flags an alarm flood (more
+  (`drift_provings`, `drift_pct`). `tby.alarm_kpis` (check 42) flags an alarm flood (more
   than 10 activations within 10 minutes, `flood_count`/`flood_window`), chattering (3
   activations of one alarm within 1 minute) and a stale alarm (active longer than 24 h),
-  after EEMUA 191 / ISA-18.2. Catalogue 43 ids (28 series, 15 group), checks 40 and 41.
+  after EEMUA 191 / ISA-18.2. Catalogue 44 ids (28 series, 16 group), checks 41 and 42.
+
+- **Choke-vs-flow consistency and the pressure/temperature preset (spec 077):** a `well`
+  group takes the optional roles `choke` (opening, %) and `flow` (the flow it controls),
+  at most one of each (migration 0038). Check 40 `tby.choke_flow` aligns the pair, leaves
+  out the group's shut-in windows and reports runs of `choke_open_no_flow` (choke above
+  `open_at` 0.5 % with |flow| at or below `zero_flow`) and `flow_while_closed` (choke at or
+  below `closed_at` with |flow| above `zero_flow`) of at least `min_duration` (1h) as one
+  finding per run on the choke's series, with a daily `choke_open_no_flow_samples` /
+  `flow_while_closed_samples` metric; a throttled opening, a missing value and a shut-in
+  bin end a run, and a group without both members is not judged. `tby.correlation_break`
+  gains `preset`: `pressure_temperature` expects the pair to move together (the reference
+  magnitude, positive) and reports an inverted pair as `moved against`. The catalogue has
+  44 ids (28 series, 16 group).
 - **Linear runs as episodes (spec 074):** `tby.interpolation_artifacts` keeps its run
   detection and `max_share` gate and reports them per ADR-0011: linear runs that start
   within `merge_gap` (`"auto"` = max(1 h, 10 × interval)) of an episode's end are one

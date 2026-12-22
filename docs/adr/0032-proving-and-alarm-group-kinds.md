@@ -25,13 +25,13 @@ switch no other check has.
   series (the meter factor of each proving) and one `min` and one `max` series (the lowest and
   highest factor of that proving's runs); and `alarm`, 2 to 32 members all of role `member`,
   each one alarm point's state series. The role `factor` is new; `alarm` reuses `member`.
-- **`tby.meter_factor_drift` (check 40)** runs on `proving` groups. Every aligned bin where
+- **`tby.meter_factor_drift` (check 41)** runs on `proving` groups. Every aligned bin where
   all three members have a value is one proving. Three rules on the proving sequence:
   repeatability `(max − min) / |factor| > repeatability_pct` (0.05 %), a jump
   `|factor − previous| / |previous| > jump_pct` (0.05 %) and a drift of `drift_provings` (3)
   provings in one direction with a total change above `drift_pct` (0.05 %). A missing proving
   is skipped, not bridged.
-- **`tby.alarm_kpis` (check 41)** runs on `alarm` groups. On the aligned grid a bin is active
+- **`tby.alarm_kpis` (check 42)** runs on `alarm` groups. On the aligned grid a bin is active
   above `active_above` (0.5), inactive or unknown; an activation is an active bin whose
   previous bin is not known to be active. `flood`: more than `flood_count` (10) activations
   of any members within any `flood_window` (10 m), episodes of marked activations closer than
@@ -58,8 +58,8 @@ switch no other check has.
 ## Consequences
 
 - `series_groups.kind` accepts `proving` and `alarm`, `series_group_members.role` accepts
-  `factor` (migration 0038); the catalogue has 43 ids (28 series, 15 group), check numbers 40
-  and 41.
+  `factor` (migration 0038); the catalogue has 44 ids (28 series, 16 group), check numbers 41
+  and 42.
 - A proving is a sample, not an interval: a finding covers the span of its flagged provings
   and its `affected_fraction` is that span over the evaluation window.
 - Alarm priorities, acknowledgements and fleeting alarms need an event model with

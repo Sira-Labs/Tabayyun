@@ -93,6 +93,8 @@ MEMBER_ROLES = (
     "std",
     "signal",
     "state",
+    "choke",
+    "flow",
     "factor",
 )
 ORG_ROLES = ("owner", "admin", "member")

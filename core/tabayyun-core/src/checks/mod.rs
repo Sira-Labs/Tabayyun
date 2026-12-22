@@ -8,6 +8,7 @@ pub mod alarm_kpis;
 pub mod balance_residual;
 pub mod capacity_shift;
 pub mod changepoint;
+pub mod choke_flow;
 pub mod clearsky;
 pub mod completeness;
 pub mod correlation_break;

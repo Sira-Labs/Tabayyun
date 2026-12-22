@@ -1244,14 +1244,36 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       `docs/specs/082-meter-factor-drift-and-alarm-kpis.md`, ADR-0032. Two new group kinds
       (migration 0038): `proving` (one `factor`, one `min`, one `max` series; role `factor`)
       and `alarm` (2–32 alarm state series, role `member`). `tby.meter_factor_drift`
-      (check 40) flags a proving whose runs repeat wider than `repeatability_pct` (0.05 %),
+      (check 41) flags a proving whose runs repeat wider than `repeatability_pct` (0.05 %),
       a jump above `jump_pct` (0.05 %) from the previous proving and a drift over
-      `drift_provings` (3) provings above `drift_pct` (0.05 %). `tby.alarm_kpis` (check 41)
+      `drift_provings` (3) provings above `drift_pct` (0.05 %). `tby.alarm_kpis` (check 42)
       flags an alarm flood (more than `flood_count` 10 activations in `flood_window` 10m),
       chattering (`chatter_repeats` 3 activations within `chatter_interval` 1m) and a stale
-      alarm (active longer than `stale_after` 24h). Catalogue 43 ids (28 series, 15 group),
-      checks 40 and 41. Tests: 6 + 6 core cases, group validation in `cross.rs`, bindings
+      alarm (active longer than `stale_after` 24h). Catalogue 44 ids (28 series, 16 group),
+      checks 41 and 42. Tests: 6 + 6 core cases, group validation in `cross.rs`, bindings
       catalogue, API group create/role rules and migration 0038.
+
+- [x] **Spec 077, choke-vs-flow consistency and the P/T preset** (S16-5):
+      `docs/specs/077-choke-flow-consistency.md`. A `well` group takes the optional roles
+      `choke` (opening, %) and `flow` (the flow it controls), at most one of each (migration
+      0038 replaces the role check; the core and the API check the kind and at most one of each,
+      while the database checks only the role values). Check 40
+      `tby.choke_flow` aligns the pair (shut-in windows of the group's `state` left out) and
+      flags runs of `choke_open_no_flow` (opening above `open_at` 0.5 %, |flow| at or below
+      `zero_flow` 0) and `flow_while_closed` (opening at or below `closed_at` 0, |flow| above
+      `zero_flow`), at least `min_duration` (1 h) long, one finding per run on the choke's
+      series with the worst bin's values and `choke_open_no_flow_samples` /
+      `flow_while_closed_samples` per day; a throttled opening, a missing value and a
+      shut-in bin end a run; a group without both members is not judged. `tby.correlation_break`
+      gains `preset`: `none` (as before) or `pressure_temperature` (the pair is expected to
+      move together; an inverted pair is reported as `moved against` from its first judged
+      segment, `rho_ref` is the positive magnitude, `preset` in the evidence). The catalogue
+      has 44 ids (28 series, 16 group). Tests: core 12 `choke_flow` cases, the `correlation_break`
+      preset test, `cross.rs` well role rules, the registry multi-run routing and absent
+      optional members; api `test_groups_api` (choke/flow, a group of state, choke and flow,
+      two chokes refused), `test_migrations` 0038 up and down, the catalogue counts in
+      `test_suites_api` and `test_plugins_runs`. Open: a 3W instance measured on real data;
+      the console; further correlation presets.
 
 ## Later sprints
 

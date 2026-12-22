@@ -1,23 +1,25 @@
-"""Proving and alarm groups (spec 082, ADR-0032).
+"""Proving and alarm groups and the choke, flow and factor roles (specs 077, 082).
 
-`series_groups.kind` takes `proving` and `alarm` and `series_group_members.role` takes
-`factor`: a meter's proving history (the meter factor of each proving and the lowest and
-highest factor of its runs; check `tby.meter_factor_drift`) and the alarm state series of one
-operator area (check `tby.alarm_kpis`). Both check constraints are replaced; the kinds and
-roles of 0033 (`plant`, `reference`), 0034 (`air_pressure`, `wind_direction`, `status`),
-0035 (`mean`, `min`, `max`, `std`), 0036 (`event_log`) and 0037 (`well`, `signal`, `state`)
-stay in them. Which roles a kind takes, and how many of each, is checked by the service and
-the core.
+`series_groups.kind` takes `proving` and `alarm` (spec 082, ADR-0032) and
+`series_group_members.role` takes `choke` and `flow` (spec 077) and `factor` (spec 082): the
+opening of a well's choke and the flow it controls (check `tby.choke_flow`), a meter's proving
+history (the meter factor of each proving and the lowest and highest factor of its runs; check
+`tby.meter_factor_drift`) and the alarm state series of one operator area (check
+`tby.alarm_kpis`, the `alarm` kind reuses the `member` role). Both check constraints are
+replaced; the kinds and roles of 0033 (`plant`, `reference`), 0034 (`air_pressure`,
+`wind_direction`, `status`), 0035 (`mean`, `min`, `max`, `std`), 0036 (`event_log`) and 0037
+(`well`, `signal`, `state`) stay in them. Which roles a kind takes, and how many of each, is
+checked by the service and the core.
 
-The downgrade refuses while a proving or alarm group, or a member with the `factor` role,
-exists: the old constraints cannot hold them, and deleting a user's groups is not a
-migration's call. A downgrade that goes on below 0003 drops both tables with every group in
-them, so there is nothing to hold and nothing to refuse: it leaves the checks as they are for
-0003 to drop.
+The downgrade refuses while a proving or alarm group, or a member with the role `choke`,
+`flow` or `factor`, exists: the old constraints cannot hold them, and deleting a user's
+groups is not a migration's call. A downgrade that goes on below 0003 drops both tables with
+every group in them, so there is nothing to hold and nothing to refuse: it leaves the checks
+as they are for 0003 to drop.
 
 Revision ID: 0038
 Revises: 0037
-Create Date: 2026-12-22 09:30:00+00:00
+Create Date: 2026-12-22 03:00:00+00:00
 """
 
 from __future__ import annotations
@@ -72,7 +74,7 @@ OLD_ROLES = (
     "state",
 )
 NEW_KINDS = ("proving", "alarm")
-NEW_ROLES = ("factor",)
+NEW_ROLES = ("choke", "flow", "factor")
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -108,7 +110,8 @@ def downgrade() -> None:
     """Back to the checks of 0037, unless rows use the new values.
 
     Raises:
-        RuntimeError: proving or alarm groups, or members with the factor role, exist.
+        RuntimeError: proving or alarm groups, or members with the choke, flow or factor role,
+            exist.
     """
     conn = op.get_bind()
     groups = conn.execute(
@@ -122,7 +125,7 @@ def downgrade() -> None:
             return
         raise RuntimeError(
             f"cannot downgrade below 0038: {groups} proving or alarm group(s) and {members} "
-            "member(s) with the factor role exist. Delete the proving and alarm groups "
-            "(DELETE /api/series-groups/{id}) and run the downgrade again."
+            "member(s) with the role `choke`, `flow` or `factor` exist. Delete those groups or "
+            "members and run the downgrade again."
         )
     _replace_checks(OLD_KINDS, OLD_ROLES)

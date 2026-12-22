@@ -5,8 +5,8 @@ kind and the statistics rule it carries), spec 073 (`well` group kind), research
 ("Meter-factor drift") and §7 ("Alarms and events"). Packages: `core/tabayyun-core`
 (`cross.rs`, `checks/meter_factor_drift.rs`, `checks/alarm_kpis.rs`, `checks/mod.rs`,
 `registry.rs`), `core/tabayyun-py`, `core/tabayyun-cli`, `api/` (group kinds and roles,
-migration 0038), `docs/`. Check numbers 40 and 41; the catalogue has 43 ids, 28 for a series
-and 15 for a group. ADR-0032.
+migration 0038), `docs/`. Check numbers 41 and 42; the catalogue has 44 ids, 28 for a series
+and 16 for a group. ADR-0032.
 
 ## Goal
 
@@ -49,7 +49,7 @@ meter factor is dimensionless); the check does not compare their units.
 The alarm state series of one operator area: 2 to 32 members, all role `member`, each one
 alarm point (a point series whose usable values are its state: `0` normal, `1` active).
 
-### `tby.meter_factor_drift` (check 40)
+### `tby.meter_factor_drift` (check 41)
 
 On the aligned grid of the three members (spec 008) every bin where `factor`, `min` and `max`
 all have a usable finite value is one **proving**. The provings are judged in time order:
@@ -90,7 +90,7 @@ or to it does not jump or drift.
 - Metric per UTC day on the factor series, named after the group: `meter_factor:<group>`
   (the day's mean factor).
 
-### `tby.alarm_kpis` (check 41)
+### `tby.alarm_kpis` (check 42)
 
 On the aligned grid of the alarm state series (spec 008) a bin is **active** (usable value
 above `active_above`, default 0.5), **inactive** (usable value at or below it) or **unknown**
@@ -155,7 +155,7 @@ kernel-benchmark fixture in `benches/support/fixture.rs` (`every_check_is_benchm
 
 ## Docs
 
-`docs/checks/catalogue.md`: title, the overview counts, rows 40 and 41, sections 40 and 41,
+`docs/checks/catalogue.md`: title, the overview counts, rows 41 and 42, sections 41 and 42,
 the repair table (no repair for either). `docs/detection-benchmark.md`: the count of checks
 with a scenario (neither has one; group scenarios stay a follow-up). `docs/adr/0032`, a
 `proving` and `alarm` note in `TASKS.md`, `CHANGELOG.md` and the sprint table.

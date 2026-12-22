@@ -385,6 +385,36 @@ async def test_well_group_create_read_and_patch(client, ids):
     r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": two_states})
     assert r.status_code == 422
     assert "exactly one state series" in r.json()["detail"][0]["msg"]
+    # Spec 077: the choke and the flow a well group's choke-vs-flow check reads are roles of
+    # the same group, at most one of each; a group may also hold them without a signal.
+    both = _members(
+        (ids["pt-a"], "signal"),
+        (ids["pt-b"], "state"),
+        (ids["pt-c"], "choke"),
+        (ids["pt-d"], "flow"),
+    )
+    r = await client.patch(f"/api/series-groups/{group['id']}", json={"members": both})
+    assert r.status_code == 200, r.text
+    assert [(m["external_id"], m["role"]) for m in r.json()["members"]] == [
+        ("pt-a", "signal"),
+        ("pt-b", "state"),
+        ("pt-c", "choke"),
+        ("pt-d", "flow"),
+    ]
+    pair = _members((ids["pt-b"], "state"), (ids["pt-c"], "choke"), (ids["pt-d"], "flow"))
+    r = await client.post("/api/series-groups", json={"name": "Well 3W-2", "kind": "well", "members": pair})
+    assert r.status_code == 201, r.text
+    assert [(m["external_id"], m["role"]) for m in r.json()["members"]] == [
+        ("pt-b", "state"),
+        ("pt-c", "choke"),
+        ("pt-d", "flow"),
+    ]
+    two_chokes = _members((ids["pt-b"], "state"), (ids["pt-c"], "choke"), (ids["pt-d"], "choke"))
+    r = await client.post(
+        "/api/series-groups", json={"name": "Well 3W-3", "kind": "well", "members": two_chokes}
+    )
+    assert r.status_code == 422
+    assert "at most one choke and one flow series" in r.json()["detail"][0]["msg"]
 
 
 async def test_proving_and_alarm_group_create_read_and_patch(client, ids):
@@ -507,12 +537,16 @@ async def test_proving_and_alarm_group_create_read_and_patch(client, ids):
         ("statistics", ["min", "max"], "members", "exactly one mean series"),
         ("statistics", ["mean", "mean"], "members", "exactly one mean series"),
         ("statistics", ["mean", "std", "std"], "members", "at most one min, one max and one std series"),
-        # Spec 073: a well group has one state and at least one signal, and no other role.
+        # Spec 073: a well group has one state and at least one signal, and no other role;
+        # spec 077 adds the optional choke and flow, at most one each.
         ("well", ["signal"], "members", "needs 2 to 32 members, has 1"),
-        ("well", ["signal", "member"], "members", "roles `signal` and `state` only"),
-        ("well", ["signal", "power"], "members", "roles `signal` and `state` only"),
+        ("well", ["signal", "member"], "members", "roles `signal`, `state`, `choke` and `flow` only"),
+        ("well", ["signal", "power"], "members", "roles `signal`, `state`, `choke` and `flow` only"),
         ("well", ["signal", "signal"], "members", "exactly one state series"),
         ("well", ["state", "state"], "members", "exactly one state series"),
+        ("well", ["signal", "choke"], "members", "exactly one state series"),
+        ("well", ["state", "choke", "choke"], "members", "at most one choke and one flow series"),
+        ("well", ["state", "flow", "flow"], "members", "at most one choke and one flow series"),
         ("related", ["member", "state"], "members", "role `member` only"),
         # Spec 082: a proving group has one factor, one min and one max; an alarm group `member`.
         ("proving", ["factor", "min"], "members", "exactly one factor, one min and one max series"),

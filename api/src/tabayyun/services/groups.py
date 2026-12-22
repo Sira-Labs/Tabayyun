@@ -143,10 +143,12 @@ def validate_members(kind: str, members: Sequence[MemberIn]) -> None:
         if roles.count("min") > 1 or roles.count("max") > 1 or roles.count("std") > 1:
             raise GroupError("members", "statistics groups take at most one min, one max and one std series")
     if kind == "well":
-        if any(r not in ("signal", "state") for r in roles):
-            raise GroupError("members", "well groups take roles `signal` and `state` only")
+        if any(r not in ("signal", "state", "choke", "flow") for r in roles):
+            raise GroupError("members", "well groups take roles `signal`, `state`, `choke` and `flow` only")
         if roles.count("state") != 1:
             raise GroupError("members", "well groups need exactly one state series")
+        if roles.count("choke") > 1 or roles.count("flow") > 1:
+            raise GroupError("members", "well groups take at most one choke and one flow series")
     if kind == "proving":
         if any(r not in ("factor", "min", "max") for r in roles):
             raise GroupError("members", "proving groups take roles `factor`, `min` and `max` only")
