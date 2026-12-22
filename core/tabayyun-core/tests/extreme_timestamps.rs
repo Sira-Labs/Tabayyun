@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use tabayyun_core::time::NS_PER_MIN;
 use tabayyun_core::{
-    CheckConfig, CheckContext, GroupKind, GroupMember, MemberRole, Profile, Quality, Registry, Scorer,
-    SeriesFrame, SeriesGroup, SeriesMeta, Window,
+    CheckConfig, CheckContext, Compression, GroupKind, GroupMember, MemberRole, Profile, Quality, Registry,
+    Scorer, SeriesFrame, SeriesGroup, SeriesMeta, Window,
 };
 
 /// Timestamp layouts that overflow naive differences, gap cuts or segment arithmetic.
@@ -85,6 +85,45 @@ fn single_series_checks_survive_extreme_timestamps() {
         assert_eq!(ts.len(), values.len(), "{name}: m4");
         assert!(ts.windows(2).all(|w| w[0] <= w[1]), "{name}: m4 order");
         assert_eq!((ts.first(), ts.last()), (f.ts.first(), f.ts.last()), "{name}: m4 keeps both ends");
+    }
+}
+
+/// The compression rules of spec 075 compare run durations with CompMax and span windows
+/// from the first to the last run: on a compressed series too, with the shortest and the
+/// longest CompMax there is.
+#[test]
+fn compression_aware_checks_survive_extreme_timestamps() {
+    use tabayyun_core::synth::inject;
+    let three = ["tby.flatline", "tby.interpolation_artifacts", "tby.resolution_loss"];
+    for (name, ts) in layouts() {
+        for comp_max_ns in [1, i64::MAX] {
+            let mut f = frame("x", ts.clone(), 0.0);
+            f.meta.compression =
+                Some(Compression { exc_dev: Some(0.5), comp_dev: Some(1.0), comp_max_ns: Some(comp_max_ns) });
+            let ctx = CheckContext::from_frame(&f);
+            for id in three {
+                // Spec 074 validates `max_share` above 0; a tiny positive share still forces
+                // the interpolation check to report on the layouts.
+                for params in
+                    [serde_json::Value::Null, serde_json::json!({"segment_ns": 1, "max_share": 1e-9})]
+                {
+                    let cfg = [CheckConfig { id: id.to_string(), params, enabled: true }];
+                    let out = Registry::run(&cfg, &f, &ctx).unwrap_or_else(|e| panic!("{name}: {id}: {e}"));
+                    assert_windows(&format!("{name}: {id}"), &out.findings);
+                }
+            }
+            // The injectors of the tests work on the same layouts (sorted, as they expect).
+            let (mut sorted, _) = f.normalized();
+            let n = sorted.len();
+            let kept = inject::compress(&mut sorted, 1.0, comp_max_ns);
+            assert!(!kept.is_empty() && kept.len() <= n && kept.windows(2).all(|w| w[0] < w[1]), "{name}");
+            inject::interpolate(&mut sorted, i64::MAX);
+            assert!(
+                sorted.len() <= 3 && sorted.ts.windows(2).all(|w| w[0] < w[1]),
+                "{name}: {:?}",
+                sorted.ts
+            );
+        }
     }
 }
 

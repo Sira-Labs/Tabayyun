@@ -187,10 +187,15 @@ Profiles are versioned and stored; findings link to the profile they used.
   state: at least `floor_fraction` of the usable samples sit on it and at least
   `min_floor_runs` runs rest on it (solar generation at night, a pump that is off). A floor
   run longer than `floor_run_factor` × the median floor run is still reported (a night that
-  lasts three days is an outage). Planned for R2 (needs connector metadata the check does not
-  receive yet): compression awareness, i.e. if the source uses deadband/swinging-door
-  compression, a flat run with no archived points is not evidence of stuck; require archived
-  samples inside the run or a run longer than `CompMax`, and report the compression mode.
+  lasts three days is an outage). **Compression (spec 075, ADR-0031):** on a series whose
+  metadata says the historian compresses it (`compression` with a deviation above 0) and
+  gives `comp_max_ns`, a stuck run of at most CompMax plus one sampling interval is what a
+  signal quieter than the dead band looks like: it gives no stuck finding of its own. The
+  held-back runs are counted in `compressed_runs` and give one finding of severity low,
+  rule `compressed`, from the first to the last of them. A run longer than that is reported
+  as stuck, "longer than CompMax", with the settings: the archive stored a point inside it
+  and the value was the same. The frozen rule and the floor rule come first and are
+  unchanged; a compression without `comp_max_ns` changes nothing.
   **Shut-in masking (spec 073):** a signal of a `well` group skips samples inside a shut-in
   window (a masked sample is no part of a run and breaks it); the frozen rule counts only
   unmasked samples, a frozen finding's window covers the unmasked usable samples only while
@@ -199,8 +204,10 @@ Profiles are versioned and stored; findings link to the profile they used.
   `atol` auto; `frozen_fraction` 0.99; `ignore_floor` true; `floor_fraction` 0.05;
   `min_floor_runs` 3; `floor_run_factor` 3.0; OpenOA uses 3 intervals for 10-min SCADA.
 - **Evidence:** run start/end, run length, value, resolution, floor value, whether the run
-  rests on the floor (compression mode once the R2 connector metadata exists). Metric
-  `floor_runs` counts the idling runs skipped.
+  rests on the floor. On a compressed series with CompMax: `compression` (the settings) on
+  a stuck finding; `rule` `compressed`, `explained_by_compression`, `compressed_runs`,
+  `run_samples`, `longest_run_ns` and `compression` on the low finding. Metric `floor_runs`
+  counts the idling runs skipped, `compressed_runs` the runs within CompMax held back.
 - **Sources:** pvanalytics `stale_values_diff(window=6)`; OpenOA `unresponsive_flag(3)`; AVEVA `Range()==0`; PMU flat 60.00 Hz; OPSD DE solar (1,149 nightly zero runs, none a fault); Petrobras 3W (frozen downhole gauge).
 
 ### 9. `tby.physical_range` — Outside physically possible limits
@@ -295,7 +302,16 @@ Profiles are versioned and stored; findings link to the profile they used.
 - **Dim:** validity. **Sev:** medium.
 - **Algorithm:** distinct-value count and min non-zero |Δ| per window vs baseline; finding
   if distinct count < `min_distinct_ratio` × baseline or step > `step_factor` × baseline.
+  **Compression (spec 075, ADR-0031):** on a series whose metadata says the historian
+  compresses it, a segment's finding whose observed smallest step is at most 2
+  (`COMPRESSION_STEP_FACTOR`) times the dead band (the larger of `comp_dev` and `exc_dev`)
+  is what the dead band does to a quiet signal: those segments give one finding of severity
+  low together ("the step is CompDev's, not the instrument's") instead of one each. A
+  segment with a coarser step is reported as before.
 - **Params:** `min_distinct_ratio` 0.2; `step_factor` 5.
+- **Evidence:** distinct values, samples, density and step against the baseline's. On the
+  low finding of a compressed series: `explained_by_compression`, `segments`,
+  `largest_step`, `dead_band`, `step_factor` and `compression` (the settings).
 
 ### 17. `tby.interpolation_artifacts` — Linear runs from compression/interpolation
 - **Dim:** validity. **Sev:** medium (summary finding: low).
@@ -306,6 +322,12 @@ Profiles are versioned and stored; findings link to the profile they used.
   runs whose windows start within `merge_gap` of an episode's end are one episode finding
   (samples, run count, duration); more episodes than `max_findings` collapse into one
   low summary finding (`summary_of`, `largest_episodes`).
+  **Compression (spec 075, ADR-0031):** on a series whose metadata gives a swinging-door
+  deviation (`compression.comp_dev` above 0), linear runs are the lines retrieval draws
+  between archived points. Where the check would report, it gives one finding of severity
+  low instead of one per run: the share of samples on linear runs, their number, the
+  longest and the settings. Recorded and interpolated retrieval are not told apart, and
+  an interface dead band alone (`exc_dev`) does not explain lines.
 - **Params:** `window` 6; `max_share` 20 % (daytime for PV); `merge_gap` auto = max(1 h,
   10 × interval); `max_findings` 5; `max_listed` 10.
 - **Evidence (episode):** `samples` (`run_samples`), `runs`, `duration_ns`, `from`, `to`,
@@ -313,6 +335,9 @@ Profiles are versioned and stored; findings link to the profile they used.
   `summary_of`, `runs`, `samples`, `linear_share`, `merge_gap_ns`, `max_findings`,
   `max_listed`, `atol`, `window`, `largest_episodes` (no `run_samples`, `duration_ns`, `from`
   or `to` at the top level; each listed episode carries `samples`, `runs`, `from`, `to`).
+  **Evidence (compression, its own shape):** `explained_by_compression`, `linear_share`,
+  `linear_runs`, `longest_run_ns`, `atol` and `compression` (the settings). Metric
+  `linear_share`, and `compression_linear_share` (the same share) on a compressed series.
 - **Sources:** pvanalytics gaps.interpolation_diff; AVEVA exception/compression guidance.
 
 ### 18. `tby.level_drift` — Slow bias / trend

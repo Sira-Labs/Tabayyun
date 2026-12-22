@@ -3,12 +3,16 @@
 //!
 //! Linear runs that sit close together are one episode finding (ADR-0011, spec 074); a series
 //! with more episodes than `max_findings` reports one low summary finding with the count and
-//! the largest episodes in evidence.
+//! the largest episodes in evidence. On a compressed series (spec 075, ADR-0031) the linear
+//! runs are what retrieval draws between archived points: one low finding says so.
 
-use super::{duration_param, expected_interval, metric, run_window, Check, CheckContext, CheckOutput};
+use super::{
+    compression_words, duration_param, expected_interval, metric, run_window, Check, CheckContext,
+    CheckOutput,
+};
 use crate::error::{Error, Result};
 use crate::finding::{Dimension, Finding, Severity, Window};
-use crate::frame::SeriesFrame;
+use crate::frame::{Compression, SeriesFrame};
 use crate::profile::{linear_runs, resolution};
 use crate::time::{format_duration, NS_PER_HOUR};
 use serde::{Deserialize, Serialize};
@@ -116,7 +120,19 @@ impl Check for InterpolationArtifacts {
         let total: usize = runs.iter().map(|(s, e)| e - s).sum();
         let share = total as f64 / n as f64;
         out.metrics.push(metric(ID, &f, "linear_share", ctx.window.end, share));
+        // Spec 075: decided once; a swinging-door deviation above 0 makes the series compressed.
+        let compressed = frame.meta.compression().filter(|c| c.swinging_door().is_some()).copied();
+        if compressed.is_some() {
+            out.metrics.push(metric(ID, &f, "compression_linear_share", ctx.window.end, share));
+        }
         if share <= self.max_share {
+            return Ok(out);
+        }
+        // Spec 075, the compression rule: on a compressed series the findings below are
+        // replaced by one of low severity that says what the compression explains.
+        if let Some(c) = &compressed {
+            let lines: Vec<Window> = runs.iter().map(|&(s, e)| run_window(&f, s, e, interval)).collect();
+            out.findings = explained_by_compression(&f, c, &lines, share, atol).into_iter().collect();
             return Ok(out);
         }
         // Runs in time order; a run joins the episode when it starts within `merge_gap` of the
@@ -215,6 +231,43 @@ impl Check for InterpolationArtifacts {
     }
 }
 
+/// The one finding of a compressed series (spec 075): the linear runs are what retrieval
+/// draws between archived points. `lines` are the windows of the runs, in time order.
+fn explained_by_compression(
+    f: &SeriesFrame,
+    c: &Compression,
+    lines: &[Window],
+    share: f64,
+    atol: f64,
+) -> Option<Finding> {
+    let (first, last) = (lines.first()?, lines.last()?);
+    let longest = lines.iter().map(Window::duration).max().unwrap_or(0);
+    let straight_lines = if lines.len() == 1 {
+        "1 straight line".to_string()
+    } else {
+        format!("{} straight lines", lines.len())
+    };
+    Some(Finding::new(
+        ID,
+        &f.meta.id,
+        Dimension::Validity,
+        Severity::Low,
+        Window::new(first.start, last.end),
+        share,
+        format!(
+            "{:.0}% of the samples lie on {straight_lines} (the longest {}): on a compressed series ({}) \
+             these are the lines retrieval draws between archived points, not interpolation faults",
+            share * 100.0,
+            format_duration(longest),
+            compression_words(c)
+        ),
+        serde_json::json!({
+            "explained_by_compression": true, "compression": c, "linear_share": share,
+            "linear_runs": lines.len(), "longest_run_ns": longest, "atol": atol,
+        }),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +279,22 @@ mod tests {
         for (k, v) in f.values[from..from + len].iter_mut().enumerate() {
             *v = a + (b - a) * k as f64 / len as f64;
         }
+    }
+
+    /// `base(n)` with the samples of each `(from, to)` on the line between its ends.
+    fn with_lines(n: usize, lines: &[(usize, usize)]) -> SeriesFrame {
+        let mut f = base(n);
+        for &(from, to) in lines {
+            let (a, b) = (f.values[from], f.values[to]);
+            for (k, v) in f.values[from..to].iter_mut().enumerate() {
+                *v = a + (b - a) * k as f64 / (to - from) as f64;
+            }
+        }
+        f
+    }
+
+    fn compression(exc_dev: Option<f64>, comp_dev: Option<f64>) -> Option<Compression> {
+        Some(Compression { exc_dev, comp_dev, comp_max_ns: Some(8 * 3_600_000_000_000) })
     }
 
     #[test]
@@ -382,5 +451,71 @@ mod tests {
         assert!(ids(&out, ID).is_empty(), "{:?}", out.findings);
         let share = out.metrics.iter().find(|m| m.name == "linear_share").unwrap().value;
         assert!(share < 0.2, "share {share}");
+    }
+
+    #[test]
+    fn linear_runs_on_a_compressed_series_give_one_low_finding() {
+        let mut f = with_lines(1500, &[(100, 400), (500, 1000), (1100, 1200)]);
+        let plain = InterpolationArtifacts::default().run(&f, &ctx(&f)).unwrap();
+        assert_eq!(ids(&plain, ID).len(), 3, "{:?}", plain.findings);
+        f.meta.compression = compression(Some(0.1), Some(0.2));
+        let out = InterpolationArtifacts::default().run(&f, &ctx(&f)).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 1, "{:?}", out.findings);
+        assert_eq!(fs[0].severity, Severity::Low);
+        // From the start of the first line to the end of the last.
+        assert_eq!(
+            (fs[0].window.start, fs[0].window.end),
+            (plain.findings[0].window.start, plain.findings[2].window.end)
+        );
+        let share = plain.metrics[0].value;
+        assert!(share > 0.59 && share < 0.61, "{share}");
+        assert_eq!(fs[0].evidence["explained_by_compression"], true);
+        assert_eq!(fs[0].evidence["linear_runs"], 3);
+        assert_eq!(fs[0].evidence["linear_share"], share);
+        assert_eq!(fs[0].evidence["longest_run_ns"], plain.findings[1].window.duration());
+        assert_eq!(
+            fs[0].evidence["compression"],
+            serde_json::json!({"exc_dev": 0.1, "comp_dev": 0.2, "comp_max_ns": 28_800_000_000_000i64})
+        );
+        assert!(fs[0].evidence["atol"].as_f64().unwrap() > 0.0);
+        assert_eq!(
+            fs[0].summary,
+            format!(
+                "60% of the samples lie on 3 straight lines (the longest {}): on a compressed series \
+                 (CompDev 0.2, ExcDev 0.1, CompMax 8h) these are the lines retrieval draws between archived \
+                 points, not interpolation faults",
+                format_duration(plain.findings[1].window.duration())
+            )
+        );
+        assert!((fs[0].score_impact - 0.1 * share).abs() < 1e-12);
+        // The existing metric stays, and the share is reported under its own name too.
+        let metrics: Vec<(&str, f64)> = out.metrics.iter().map(|m| (m.name.as_str(), m.value)).collect();
+        assert_eq!(metrics, [("linear_share", share), ("compression_linear_share", share)]);
+    }
+
+    #[test]
+    fn an_interface_dead_band_alone_does_not_explain_linear_runs() {
+        // ExcDev drops samples; only the archive's swinging door (CompDev) draws lines.
+        let mut f = with_lines(1500, &[(500, 1000)]);
+        let plain = InterpolationArtifacts::default().run(&f, &ctx(&f)).unwrap();
+        for not_swinging in [compression(Some(0.1), None), compression(Some(0.1), Some(0.0))] {
+            f.meta.compression = not_swinging;
+            assert_eq!(InterpolationArtifacts::default().run(&f, &ctx(&f)).unwrap(), plain);
+        }
+        assert_eq!(ids(&plain, ID).len(), 1);
+    }
+
+    #[test]
+    fn a_compressed_series_below_the_share_gives_no_finding_but_the_metric() {
+        // 100 of 1500 samples on a line: the check would give nothing, so nothing is said.
+        let mut f = with_lines(1500, &[(500, 600)]);
+        f.meta.compression = compression(None, Some(0.2));
+        let out = InterpolationArtifacts::default().run(&f, &ctx(&f)).unwrap();
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        let names: Vec<&str> = out.metrics.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["linear_share", "compression_linear_share"]);
+        assert_eq!(out.metrics[0].value, out.metrics[1].value);
+        assert!(out.metrics[0].value > 0.05 && out.metrics[0].value < 0.08);
     }
 }
