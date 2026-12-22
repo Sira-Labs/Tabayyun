@@ -437,7 +437,8 @@ Profiles are versioned and stored; findings link to the profile they used.
   the median member's own 0 (three or more), floored at 2 × the coarsest resolution. Metric
   `max_abs_diff:<group>` per member and day.
   Growing deviation (spec 078): for each member a quiet stretch (bins within the tolerance,
-  at least two members present) is fitted over its trailing `growth_window` (at least half a
+  at least two members present; for three or more members only bins with at least three
+  present values, since with two the median is the upper one) is fitted over its trailing `growth_window` (at least half a
   window, 6 bins; at most 200 evenly thinned bins) with the Theil–Sen slope of the signed
   deviation (x − bin median; a pair's difference once, which names no suspect). One finding
   (`evidence.rule = growing_deviation`) when the fitted absolute deviation grows by at least

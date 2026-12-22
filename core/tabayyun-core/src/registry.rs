@@ -112,7 +112,7 @@ const AUTO_PARAMS: &[(&str, &str, &str, &str)] = &[
     (
         checks::redundant_disagreement::ID,
         "sis_discrepancy",
-        "metadata",
+        "baseline",
         "a discrepancy limit configured in the SIS is not in the data; when unset the learned tolerance applies",
     ),
     (

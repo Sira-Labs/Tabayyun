@@ -48,7 +48,11 @@ the group, as the existing params are).
    is within the tolerance (a bin the check already reports as a disagreement ends the
    stretch). The signed deviation is `x − bin median` for three or more members and
    `A − B` for the first member of a pair; a pair is fitted once (its difference) and cannot
-   name which member is off, like a disagreement of a pair.
+   name which member is off, like a disagreement of a pair. With three or more members a bin
+   in which fewer than three members are present does not take part in the fit (it ends the
+   stretch): the bin median of two values is the larger one, so the lower, healthy member
+   would carry the whole difference and be named as the suspect while the drifting member
+   shows 0; with two of three present the check cannot tell which of the two is off.
 3. The fit uses the last `growth_window` of the stretch (the part of it the stretch covers;
    the stretch must cover at least half the window and hold at least 6 bins): Theil–Sen slope
    of the signed deviation against time in days (at most 200 evenly thinned bins), the fitted
@@ -97,7 +101,9 @@ the group, as the existing params are).
 Unit (`checks::redundant_disagreement::tests`): `sis_discrepancy_sets_the_tolerance`,
 `sis_discrepancy_leaves_room_for_tolerance`, `growing_channel_flagged_before_the_limit`,
 `growth_silent_on_healthy_meters`, `growth_silent_on_a_daily_phase_difference`,
-`growth_of_a_pair_names_no_suspect`, `growth_min_and_short_fit`, `bad_params_are_invalid`.
+`growth_of_a_pair_names_no_suspect`, `growth_min_and_short_fit`,
+`growth_ignores_a_stretch_with_a_missing_member`, `bad_params_are_invalid`,
+`bad_growth_params_are_invalid`.
 
 ## Out of scope
 

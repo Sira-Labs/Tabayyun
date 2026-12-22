@@ -85,10 +85,12 @@ impl Default for RedundantDisagreement {
     }
 }
 
-/// Per bin: each member's signed deviation (NaN when absent) and the bin's suspect.
+/// Per bin: each member's signed deviation (NaN when absent), how many members are present,
+/// and the bin's suspect.
 struct Bin {
     ts: i64,
     deviations: Vec<f64>,
+    present: usize,
     disagrees: bool,
     suspect: Option<usize>,
 }
@@ -163,12 +165,23 @@ impl CrossCheck for RedundantDisagreement {
             check: ID.into(),
             reason: format!("group {}: {reason}", group.id),
         };
-        let min_duration = duration_param(ID, "min_duration", &p.min_duration)?;
-        let grid = if p.grid == "auto" { None } else { Some(duration_param(ID, "grid", &p.grid)?) };
+        // Param errors from the helpers name the group too, whatever closure built them.
+        let in_group = |e: Error| match e {
+            Error::InvalidParams { check, reason } if !reason.starts_with("group ") => {
+                Error::InvalidParams { check, reason: format!("group {}: {reason}", group.id) }
+            }
+            e => e,
+        };
+        let min_duration = duration_param(ID, "min_duration", &p.min_duration).map_err(in_group)?;
+        let grid = if p.grid == "auto" {
+            None
+        } else {
+            Some(duration_param(ID, "grid", &p.grid).map_err(in_group)?)
+        };
         if grid.is_some_and(|g| g <= 0) {
             return Err(invalid("grid must be positive"));
         }
-        let growth_window = duration_param(ID, "growth_window", &p.growth_window)?;
+        let growth_window = duration_param(ID, "growth_window", &p.growth_window).map_err(in_group)?;
         if growth_window <= 0 {
             return Err(invalid("growth_window must be positive"));
         }
@@ -200,10 +213,16 @@ impl CrossCheck for RedundantDisagreement {
                 let med = median(&present).unwrap_or(f64::NAN);
                 values.iter().map(|v| v - med).collect()
             };
-            bins.push(Bin { ts: aligned.ts[i], deviations, disagrees: false, suspect: None });
+            bins.push(Bin {
+                ts: aligned.ts[i],
+                deviations,
+                present: present.len(),
+                disagrees: false,
+                suspect: None,
+            });
         }
         let pooled = pooled_deviations(&bins, m);
-        let (tol, source) = p.tolerance(frames, &pooled)?;
+        let (tol, source) = p.tolerance(frames, &pooled).map_err(in_group)?;
         // A pair's auto tolerance is centred at zero, not at the typical difference, so a
         // constant bias larger than the noise is a disagreement.
         for b in &mut bins {
@@ -419,15 +438,10 @@ fn pooled_deviations(bins: &[Bin], m: usize) -> Vec<f64> {
 }
 
 /// The signed deviation of member `j`: its distance from the bin median for three or more
-/// members, the pair's difference for the first member of a pair (the second is its negative,
-/// so a growing difference is fitted once).
+/// members, the pair's difference for a pair (fitted once, for `j == 0`).
 fn signed_deviation(b: &Bin, j: usize, m: usize) -> f64 {
     if m == 2 {
-        if j == 0 {
-            b.deviations[0]
-        } else {
-            -b.deviations[0]
-        }
+        b.deviations[0]
     } else {
         b.deviations[j]
     }
@@ -481,7 +495,11 @@ fn thin<'a>(bins: &[&'a Bin], max: usize) -> Vec<&'a Bin> {
 
 /// The growing stretches of member `j` (spec 078): runs of quiet bins (the member present
 /// within the tolerance) whose trailing `growth_window` (at least half a window, 6 bins) shows
-/// a steady growth of the absolute deviation by at least `growth_min` away from zero.
+/// a steady growth of the absolute deviation by at least `growth_min` away from zero. With
+/// three or more members a bin in which fewer than three members are present is left out of
+/// the fit: the deviation is measured from the bin median, and with only two values that
+/// median is the upper of the two, so the lower, healthy member would carry the whole
+/// difference and be named as the suspect while the drifting member shows 0 (spec 078 review).
 fn growing_stretches(
     bins: &[Bin],
     j: usize,
@@ -490,15 +508,16 @@ fn growing_stretches(
     growth_min: f64,
     grid_ns: i64,
 ) -> Vec<GrowthFit> {
+    let usable = |b: &Bin| b.deviations[j].is_finite() && !b.disagrees && (m == 2 || b.present >= m.min(3));
     let mut out = Vec::new();
     let mut i = 0;
     while i < bins.len() {
-        if !bins[i].deviations[j].is_finite() || bins[i].disagrees {
+        if !usable(&bins[i]) {
             i += 1;
             continue;
         }
         let start = i;
-        while i < bins.len() && bins[i].deviations[j].is_finite() && !bins[i].disagrees {
+        while i < bins.len() && usable(&bins[i]) {
             i += 1;
         }
         let stretch = &bins[start..i];
@@ -692,7 +711,13 @@ mod tests {
 
     #[test]
     fn pooled_deviations_drop_one_median_zero_per_odd_bin() {
-        let bin = |d: &[f64]| Bin { ts: 0, deviations: d.to_vec(), disagrees: false, suspect: None };
+        let bin = |d: &[f64]| Bin {
+            ts: 0,
+            deviations: d.to_vec(),
+            present: d.iter().filter(|v| v.is_finite()).count(),
+            disagrees: false,
+            suspect: None,
+        };
         let bins = [
             bin(&[-1.0, 0.0, 2.0]),           // odd: the median member's 0 goes
             bin(&[0.0, 0.0, 0.0]),            // exact agreement keeps two real zeros
@@ -918,6 +943,28 @@ mod tests {
         let expect = T0 + 3456 * NS_PER_MIN;
         assert!(g.window.end <= expect, "the growth is reported before the crossing time");
         assert!(ds[0].window.start >= expect, "crossing at {}", ds[0].window.start);
+        // growth_severity sets the severity of the growing finding.
+        let out = run(&[&a, &b, &c], serde_json::json!({"sis_discrepancy": 1.2, "growth_severity": "high"}));
+        assert_eq!(growth(&out)[0].severity, Severity::High);
+    }
+
+    #[test]
+    fn growth_ignores_a_stretch_with_a_missing_member() {
+        // Three members, one out of service (all NaN) and another drifting: with two values
+        // the bin median is the upper one, so the healthy lower member would carry the whole
+        // difference and be named suspect. The stretch is left out of the growth fit instead.
+        let a = sensor_days("pt-101a", 1, 4, |_| 0.0);
+        let mut b = sensor_days("pt-101b", 2, 4, |_| 0.0);
+        b.values.fill(f64::NAN);
+        for sign in [1.0, -1.0] {
+            let c = sensor_days("pt-101c", 3, 4, |i| sign * 0.8 * i as f64 / 1440.0);
+            let out = run(&[&a, &b, &c], serde_json::json!({"sis_discrepancy": 1.2}));
+            assert!(
+                growth(&out).is_empty(),
+                "sign {sign}: {:?}",
+                growth(&out).iter().map(|f| (&f.series_id, &f.summary)).collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]
@@ -1013,7 +1060,9 @@ mod tests {
             let err =
                 RedundantDisagreement::default().run(&[&a, &b], &group(params.clone()), &ctx).unwrap_err();
             assert!(
-                matches!(err, Error::InvalidParams { .. }) && err.to_string().contains(message),
+                matches!(err, Error::InvalidParams { .. })
+                    && err.to_string().contains(message)
+                    && err.to_string().contains("group g:"),
                 "{params}: {err}"
             );
         }
