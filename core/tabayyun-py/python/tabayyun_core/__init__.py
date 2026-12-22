@@ -67,7 +67,8 @@ def run_checks(
 
     ``meta`` needs at least ``{"id": ...}``; optional keys: ``unit``, ``kind``,
     ``expected_interval_ns``, ``physical_min``, ``physical_max``, ``resolution``,
-    ``non_negative``. ``configs`` is a list of ``{"id": ..., "params": {...}}``; ``None`` runs
+    ``non_negative``, and those :func:`run_checks_multi` describes (``latitude`` and ``longitude``,
+    ``irradiance_component``, ``ac_capacity``, ``compression``). ``configs`` is a list of ``{"id": ..., "params": {...}}``; ``None`` runs
     every built-in check with defaults. ``ingest_col`` names an arrival-time column and
     enables the latency check.
     """
@@ -120,6 +121,10 @@ def run_checks_multi(
     neither): the PV checks need them. ``irradiance_component`` (``ghi``, ``dni``, ``dhi`` or ``poa``) says
     which irradiance a W/m² series measures. ``ac_capacity`` (a number above 0, in the series' unit) is the
     AC capacity of the PV plant a power series belongs to: the clipping check runs on series that have it.
+    ``compression`` (``{"exc_dev", "comp_dev", "comp_max_ns"}``, each optional: the historian's dead bands in
+    the series' unit, 0 or above, and the longest time without an archived point in ns, above 0; spec 075)
+    says how the historian compressed the series: ``tby.flatline``, ``tby.resolution_loss`` and
+    ``tby.interpolation_artifacts`` then say once what the compression explains.
     ``window`` is ``(start_ns, end_ns)``; without it the window spans the data. Returns
     ``{"reports": {series_id: report}, "groups_skipped": [{"group_id", "reason", "missing"}]}``
     where each report has the shape :func:`run_checks` returns.

@@ -92,6 +92,18 @@ def epoch_to_ns(column: pa.ChunkedArray | pa.Array, name: str, unit: TsUnit) -> 
     return (pa.chunked_array([ns]) if isinstance(ns, pa.Array) else ns), resolved
 
 
+class CompressionIn(BaseModel):
+    """How the historian compressed a series; mirrors ``Compression`` in the core (ADR-0031).
+
+    The deviations are in the series' unit: the interface's dead band and the archive's
+    swinging-door deviation. ``comp_max_ns`` is the longest time without an archived point.
+    """
+
+    exc_dev: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    comp_dev: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    comp_max_ns: int | None = Field(default=None, gt=0, le=2**63 - 1)
+
+
 class SeriesMetaIn(BaseModel):
     """Series metadata accepted from clients; mirrors ``SeriesMeta`` in the core."""
 
@@ -111,6 +123,8 @@ class SeriesMetaIn(BaseModel):
     irradiance_component: IrradianceComponent | None = None
     # AC capacity of the PV plant a power series belongs to, in the series' unit (ADR-0023).
     ac_capacity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    # How the historian compressed the series (ADR-0031); None: not said.
+    compression: CompressionIn | None = None
 
 
 class CheckConfigIn(BaseModel):

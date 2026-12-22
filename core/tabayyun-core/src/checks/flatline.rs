@@ -1,9 +1,12 @@
 //! `tby.flatline` — stuck / frozen values (catalogue #8).
 
-use super::{duration_param, expected_interval, metric, run_window, Check, CheckContext, CheckOutput};
+use super::{
+    compression_words, duration_param, expected_interval, metric, run_window, Check, CheckContext,
+    CheckOutput,
+};
 use crate::error::Result;
-use crate::finding::{Dimension, Finding, Severity};
-use crate::frame::{SeriesFrame, SeriesKind};
+use crate::finding::{Dimension, Finding, Severity, Window};
+use crate::frame::{Compression, SeriesFrame, SeriesKind};
 use crate::profile::resolution;
 use crate::time::{format_duration, NS_PER_HOUR};
 use serde::{Deserialize, Serialize};
@@ -156,6 +159,9 @@ impl Check for Flatline {
         let usual_floor_run = (floor_durations.len() >= self.min_floor_runs.max(1))
             .then(|| floor_durations[floor_durations.len() / 2])
             .map(|d| (d as f64 * self.floor_run_factor) as i64);
+        // The compression rule (spec 075) applies on a compressed series that has a CompMax.
+        let compressed = frame.meta.compression().filter(|c| c.comp_max_ns.is_some()).copied();
+        let mut held_back = HeldBack::default();
         let mut flat_samples = 0usize;
         let mut floor_runs = 0usize;
         for (s, e) in runs {
@@ -163,6 +169,10 @@ impl Check for Flatline {
             let resting = on_floor(s);
             if resting && usual_floor_run.is_some_and(|max| w.duration() <= max) {
                 floor_runs += 1;
+                continue;
+            }
+            if compressed.is_some_and(|c| within_comp_max(&c, w.duration(), interval)) {
+                held_back.add(w, e - s);
                 continue;
             }
             flat_samples += e - s;
@@ -195,9 +205,16 @@ impl Check for Flatline {
                     "floor": floor, "on_floor": resting, "max_floor_run_ns": usual_floor_run,
                 }),
             ));
+            if let (Some(c), Some(finding)) = (&compressed, out.findings.last_mut()) {
+                longer_than_comp_max(finding, c);
+            }
         }
         out.metrics.push(metric(ID, &f, "flat_fraction", ctx.window.end, flat_samples as f64 / n as f64));
         out.metrics.push(metric(ID, &f, "floor_runs", ctx.window.end, floor_runs as f64));
+        if let Some(c) = &compressed {
+            out.metrics.push(metric(ID, &f, "compressed_runs", ctx.window.end, held_back.runs as f64));
+            out.findings.extend(held_back.finding(&f, c, n));
+        }
         Ok(out)
     }
 }
@@ -256,6 +273,72 @@ impl Flatline {
             serde_json::json!({
                 "value": first, "run_samples": same, "usable_samples": usable,
                 "run_duration_ns": w.duration(), "atol": atol, "frozen_fraction": self.frozen_fraction,
+            }),
+        ))
+    }
+}
+
+/// Whether a flat run of `duration` ns is what a signal quieter than the dead band looks like
+/// on a compressed series (spec 075): the archive stores a point at least every CompMax, so
+/// a run of at most CompMax plus one sampling interval may hold no archived point at all.
+fn within_comp_max(c: &Compression, duration: i64, interval: i64) -> bool {
+    c.comp_max_ns.is_some_and(|max| i128::from(duration) <= i128::from(max) + i128::from(interval.max(0)))
+}
+
+/// A stuck finding on a compressed series says that the run outlasted CompMax and which
+/// settings it was judged with: the archive stored a point inside it, with the same value.
+fn longer_than_comp_max(finding: &mut Finding, c: &Compression) {
+    finding.summary.push_str(&format!(
+        ", longer than CompMax ({}): the archive stored a point inside the run and the value was the same",
+        compression_words(c)
+    ));
+    if let Some(evidence) = finding.evidence.as_object_mut() {
+        evidence.insert("compression".into(), serde_json::json!(c));
+    }
+}
+
+/// The stuck runs the compression rule held back (spec 075): how many, their samples, the
+/// longest, and the window from the first to the last.
+#[derive(Debug, Default)]
+struct HeldBack {
+    runs: usize,
+    samples: usize,
+    longest_ns: i64,
+    window: Option<Window>,
+}
+
+impl HeldBack {
+    fn add(&mut self, w: Window, samples: usize) {
+        self.runs += 1;
+        self.samples += samples;
+        self.longest_ns = self.longest_ns.max(w.duration());
+        self.window = Some(match self.window {
+            Some(all) => Window::new(all.start.min(w.start), all.end.max(w.end)),
+            None => w,
+        });
+    }
+
+    /// The one low finding of rule `compressed` for the held-back runs, when there are any.
+    fn finding(&self, f: &SeriesFrame, c: &Compression, n: usize) -> Option<Finding> {
+        let w = self.window?;
+        let runs = if self.runs == 1 { "1 flat run".to_string() } else { format!("{} flat runs", self.runs) };
+        Some(Finding::new(
+            ID,
+            &f.meta.id,
+            Dimension::Plausibility,
+            Severity::Low,
+            w,
+            self.samples as f64 / n.max(1) as f64,
+            format!(
+                "{runs} ({} samples, the longest {}) within CompMax on a compressed series ({}): a signal \
+                 quieter than the dead band looks like this, and it is no evidence of a stuck sensor",
+                self.samples,
+                format_duration(self.longest_ns),
+                compression_words(c)
+            ),
+            serde_json::json!({
+                "rule": "compressed", "explained_by_compression": true, "compression": c,
+                "compressed_runs": self.runs, "run_samples": self.samples, "longest_run_ns": self.longest_ns,
             }),
         ))
     }
@@ -466,5 +549,144 @@ mod tests {
         let c = CheckContext::from_frame(&empty).with_shut_in(shut_in(&f, 1, 2));
         let out = Flatline::default().run(&empty, &c).unwrap();
         assert!(out.metrics.is_empty() && out.findings.is_empty());
+    }
+
+    const HOUR: i64 = NS_PER_HOUR;
+
+    /// PI's defaults: ExcDev 0.1, CompDev 0.2, CompMax 8 h.
+    fn compressed(mut f: SeriesFrame, comp_max_ns: Option<i64>) -> SeriesFrame {
+        f.meta.compression = Some(Compression { exc_dev: Some(0.1), comp_dev: Some(0.2), comp_max_ns });
+        f
+    }
+
+    fn metric_of(out: &CheckOutput, name: &str) -> Option<f64> {
+        out.metrics.iter().find(|m| m.name == name).map(|m| m.value)
+    }
+
+    #[test]
+    fn a_flat_run_within_comp_max_is_explained_by_the_compression() {
+        // Two hours without a change on a tag that archives a point every 8 h at the latest.
+        let mut f = compressed(base(1440), Some(8 * HOUR));
+        inject::flatline(&mut f, 300, 120);
+        let out = Flatline::default().run(&f, &ctx(&f)).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 1, "{:?}", out.findings);
+        assert_eq!(fs[0].severity, Severity::Low);
+        assert_eq!((fs[0].window.start, fs[0].window.end), (f.ts[300], f.ts[420]));
+        assert_eq!(
+            fs[0].evidence,
+            serde_json::json!({
+                "rule": "compressed", "explained_by_compression": true, "compressed_runs": 1,
+                "run_samples": 120, "longest_run_ns": 2 * HOUR,
+                "compression": {"exc_dev": 0.1, "comp_dev": 0.2, "comp_max_ns": 8 * HOUR},
+            })
+        );
+        assert_eq!(
+            fs[0].summary,
+            "1 flat run (120 samples, the longest 2h) within CompMax on a compressed series (CompDev 0.2, \
+             ExcDev 0.1, CompMax 8h): a signal quieter than the dead band looks like this, and it is no \
+             evidence of a stuck sensor"
+        );
+        assert!((fs[0].score_impact - 0.1 * 120.0 / 1440.0).abs() < 1e-12);
+        assert_eq!(metric_of(&out, "compressed_runs"), Some(1.0));
+        // A held-back run is no stuck sample.
+        assert_eq!(metric_of(&out, "flat_fraction"), Some(0.0));
+    }
+
+    #[test]
+    fn a_run_longer_than_comp_max_is_still_stuck() {
+        // Ten hours: the archive stored a point inside the run, and it had the same value.
+        let mut f = compressed(base(1440), Some(8 * HOUR));
+        inject::flatline(&mut f, 300, 600);
+        let out = Flatline::default().run(&f, &ctx(&f)).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 1, "{:?}", out.findings);
+        assert_eq!(fs[0].severity, Severity::High);
+        assert_eq!(fs[0].evidence["run_samples"], 600);
+        assert_eq!(
+            fs[0].evidence["compression"],
+            serde_json::json!({"exc_dev": 0.1, "comp_dev": 0.2, "comp_max_ns": 8 * HOUR})
+        );
+        assert!(fs[0].evidence.get("explained_by_compression").is_none());
+        assert!(
+            fs[0].summary.starts_with("Value stuck at ")
+                && fs[0].summary.ends_with(
+                    "for 10h (600 samples), longer than CompMax (CompDev 0.2, ExcDev 0.1, CompMax 8h): the \
+                     archive stored a point inside the run and the value was the same"
+                ),
+            "{}",
+            fs[0].summary
+        );
+        assert_eq!(metric_of(&out, "compressed_runs"), Some(0.0));
+        assert_eq!(metric_of(&out, "flat_fraction"), Some(600.0 / 1440.0));
+    }
+
+    #[test]
+    fn runs_within_and_beyond_comp_max_are_told_apart() {
+        // Three days: runs of 2 h and 5 h within CompMax, one of 9 h beyond it.
+        let mut f = compressed(base(3 * 1440), Some(8 * HOUR));
+        inject::flatline(&mut f, 300, 120);
+        inject::flatline(&mut f, 1500, 540);
+        inject::flatline(&mut f, 3000, 300);
+        let out = Flatline::default().run(&f, &ctx(&f)).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 2, "{:?}", out.findings);
+        assert_eq!(
+            (fs[0].severity, &fs[0].evidence["run_samples"]),
+            (Severity::High, &serde_json::json!(540))
+        );
+        assert_eq!(fs[1].severity, Severity::Low);
+        assert_eq!(fs[1].evidence["rule"], "compressed");
+        assert_eq!(fs[1].evidence["compressed_runs"], 2);
+        assert_eq!(fs[1].evidence["longest_run_ns"], 5 * HOUR);
+        // From the first held-back run to the last.
+        assert_eq!((fs[1].window.start, fs[1].window.end), (f.ts[300], f.ts[3300]));
+        assert_eq!(metric_of(&out, "compressed_runs"), Some(2.0));
+    }
+
+    #[test]
+    fn a_run_of_comp_max_plus_one_interval_is_the_longest_held_back() {
+        // CompMax 2 h at one sample a minute: 121 samples last 2 h 1 m, 122 one minute more.
+        let mut f = compressed(base(1440), Some(2 * HOUR));
+        inject::flatline(&mut f, 300, 121);
+        let out = Flatline::default().run(&f, &ctx(&f)).unwrap();
+        assert_eq!(ids(&out, ID).iter().map(|f| f.severity).collect::<Vec<_>>(), [Severity::Low]);
+        inject::flatline(&mut f, 300, 122);
+        let out = Flatline::default().run(&f, &ctx(&f)).unwrap();
+        assert_eq!(ids(&out, ID).iter().map(|f| f.severity).collect::<Vec<_>>(), [Severity::High]);
+        // The comparison does not overflow on the longest CompMax there is.
+        let far = Compression { comp_max_ns: Some(i64::MAX), ..Compression::default() };
+        assert!(within_comp_max(&far, i64::MAX, i64::MAX));
+        assert!(!within_comp_max(&Compression::default(), 1, 1));
+    }
+
+    #[test]
+    fn without_comp_max_flatline_is_unchanged() {
+        // A compressed series that does not say how often a point is archived at the latest:
+        // there is nothing to compare a run with.
+        let mut plain = base(1440);
+        inject::flatline(&mut plain, 300, 120);
+        let f = compressed(plain.clone(), None);
+        let out = Flatline::default().run(&f, &ctx(&f)).unwrap();
+        assert_eq!(out, Flatline::default().run(&plain, &ctx(&plain)).unwrap());
+        assert_eq!(ids(&out, ID).len(), 1);
+        assert_eq!(metric_of(&out, "compressed_runs"), None);
+    }
+
+    #[test]
+    fn the_frozen_rule_and_the_floor_rule_come_before_the_compression() {
+        // A frame frozen for a day is frozen, whatever CompMax says.
+        let mut f = compressed(base(1440), Some(48 * HOUR));
+        inject::flatline(&mut f, 0, 1440);
+        let out = Flatline::default().run(&f, &ctx(&f)).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 1, "{:?}", out.findings);
+        assert!(fs[0].summary.starts_with("Series frozen") && fs[0].evidence.get("compression").is_none());
+        // Nights on the floor are resting runs, not held-back ones.
+        let f = compressed(generation_like(7), Some(24 * HOUR));
+        let out = Flatline::default().run(&f, &ctx(&f)).unwrap();
+        assert!(ids(&out, ID).is_empty(), "{:?}", out.findings);
+        assert!(metric_of(&out, "floor_runs").unwrap() >= 6.0);
+        assert_eq!(metric_of(&out, "compressed_runs"), Some(0.0));
     }
 }

@@ -1413,3 +1413,87 @@ def test_spec_070_performance_trend_runs():
         tc.run_checks_multi(
             tables, metas, [group], configs=[{"id": "energy.pv.performance_trend", "params": {"max_drop": 0}}]
         )
+
+
+def test_spec_075_compression_in_the_meta():
+    """Spec 075: a pressure tag as a client retrieves it from a compressing historian, two days at one
+    minute: flowing (noisy), steady for 3 h and 2 h, lines between archived points, and frozen for 10 h.
+    With the compression in the metadata the flat runs within CompMax and the lines are said once each."""
+    t0, step = 1_717_200_000 * 10**9, 60 * 10**9
+    knots = [0.0, 2.0, 1.0, 3.0, 0.5, 2.5, 1.5, 3.5]
+
+    def noisy(i):
+        return 180 + 0.7 * math.sin(1.7 * i) + 0.4 * math.sin(0.31 * i)
+
+    def line(i):
+        k, at = divmod(i, 30)
+        a, b = knots[k % 8], knots[(k + 1) % 8]
+        return 180 + a + (b - a) * at / 30
+
+    values = (
+        [noisy(i) for i in range(360)]
+        + [183.0] * 180
+        + [line(i) for i in range(600)]
+        + [noisy(i) for i in range(360)]
+        + [181.0] * 600
+        + [noisy(i) for i in range(300)]
+        + [183.0] * 120
+        + [line(i) for i in range(360)]
+    )
+    assert len(values) == 2880
+    table = _ns_table([t0 + i * step for i in range(len(values))], values)
+    checks = ["tby.flatline", "tby.interpolation_artifacts", "tby.resolution_loss"]
+    configs = [{"id": c} for c in checks]
+    meta = {"id": "p", "unit": "bar"}
+    compression = {"exc_dev": 0.1, "comp_dev": 0.2, "comp_max_ns": 8 * 3600 * 10**9}
+
+    def by_check(report):
+        return {c: [f for f in report["findings"] if f["check_id"] == c] for c in checks}
+
+    plain = by_check(tc.run_checks(table, meta, configs=configs))
+    assert [f["evidence"]["run_samples"] for f in plain["tby.flatline"]] == [180, 600, 120]
+    assert len(plain["tby.interpolation_artifacts"]) == 32
+    assert {f["severity"] for f in plain["tby.flatline"] + plain["tby.interpolation_artifacts"]} == {"high", "medium"}
+    assert plain["tby.resolution_loss"] == []
+
+    report = tc.run_checks(table, dict(meta, compression=compression), configs=configs)
+    found = by_check(report)
+    stuck, held_back = found["tby.flatline"]
+    assert (stuck["severity"], stuck["evidence"]["run_samples"]) == ("high", 600)
+    assert stuck["evidence"]["compression"] == compression
+    assert "for 10h (600 samples), longer than CompMax (CompDev 0.2, ExcDev 0.1, CompMax 8h)" in stuck["summary"]
+    assert held_back["severity"] == "low"
+    assert held_back["window"] == {"start": t0 + 360 * step, "end": t0 + 2520 * step}
+    assert held_back["evidence"] == {
+        "rule": "compressed",
+        "explained_by_compression": True,
+        "compression": compression,
+        "compressed_runs": 2,
+        "run_samples": 300,
+        "longest_run_ns": 3 * 3600 * 10**9,
+    }
+    assert held_back["summary"].startswith("2 flat runs (300 samples, the longest 3h) within CompMax")
+    (lines,) = found["tby.interpolation_artifacts"]
+    assert (lines["severity"], lines["evidence"]["explained_by_compression"]) == ("low", True)
+    assert lines["evidence"]["compression"] == compression
+    assert lines["evidence"]["linear_runs"] == 32
+    assert lines["evidence"]["linear_share"] == pytest.approx(960 / 2880, abs=0.01)
+    assert lines["summary"].startswith("33% of the samples lie on 32 straight lines (the longest 31m)")
+    assert found["tby.resolution_loss"] == []
+    metrics = {(m["check_id"], m["name"]): m["value"] for m in report["metrics"]}
+    assert metrics["tby.flatline", "compressed_runs"] == 2
+    assert metrics["tby.interpolation_artifacts", "compression_linear_share"] == lines["evidence"]["linear_share"]
+    assert metrics["tby.interpolation_artifacts", "linear_share"] == lines["evidence"]["linear_share"]
+
+    # A compression that does not compress is none: the report is the one without the key.
+    idle = tc.run_checks(table, dict(meta, compression={"comp_dev": 0, "comp_max_ns": 60 * 10**9}), configs=configs)
+    assert idle == tc.run_checks(table, meta, configs=configs)
+    # The same through the multi-series entry point.
+    multi = tc.run_checks_multi({"p": table}, {"p": dict(meta, compression=compression)}, configs=configs)
+    assert multi["reports"]["p"]["findings"] == report["findings"]
+    # Refused wherever a frame is built: a negative deviation, a CompMax that is not above 0.
+    for bad, field in (({"comp_dev": -0.2}, "comp_dev"), ({"exc_dev": -1}, "exc_dev"), ({"comp_max_ns": 0}, "comp_max_ns")):
+        with pytest.raises(ValueError, match=f"series p: compression.{field} must be"):
+            tc.run_checks(table, dict(meta, compression=bad), configs=configs)
+    with pytest.raises(ValueError):
+        tc.run_checks(table, dict(meta, compression={"comp_dev": "wide"}), configs=configs)
