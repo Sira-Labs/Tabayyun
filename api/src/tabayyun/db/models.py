@@ -91,6 +91,8 @@ MEMBER_ROLES = (
     "std",
     "signal",
     "state",
+    "choke",
+    "flow",
 )
 ORG_ROLES = ("owner", "admin", "member")
 WORKSPACE_ROLES = ("admin", "editor", "viewer")
