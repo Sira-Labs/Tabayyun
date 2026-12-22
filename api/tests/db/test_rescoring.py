@@ -296,6 +296,7 @@ def test_checks_across_series_are_left_out():
         "energy.wind.power_curve_outlier",
         "tby.allocation_imbalance",
         "tby.balance_residual",
+        "tby.choke_flow",
         "tby.correlation_break",
         "tby.redundant_disagreement",
         "tby.statistics_channels",

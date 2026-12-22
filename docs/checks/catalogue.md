@@ -1,4 +1,4 @@
-# Check catalogue — the first 41
+# Check catalogue — the first 42
 
 The R1 catalogue. Selection criteria: frequency in real energy/historian data × downstream
 damage × implementability in Rust without ML infrastructure. 24 generic checks that run on
@@ -19,8 +19,8 @@ key set of one kind of finding stable.
 Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned. Checks 26 and 27
 have two rows and two ids each, one for a series and one for a group
 ([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md),
-[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 43 ids are
-built for numbers 1 to 41 (28 for a series, 15 for a group). Check 30 is built without its
+[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 44 ids are
+built for numbers 1 to 42 (28 for a series, 16 for a group). Check 30 is built without its
 statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md));
 the statistics rule of the wind pack is check 38
 ([ADR-0028](../adr/0028-statistics-channel-groups.md)). Check 39 is the turbine event log
@@ -28,9 +28,10 @@ of spec 072 ([ADR-0029](../adr/0029-event-log-role-and-check-39.md)). A `well` g
 (spec 073, [ADR-0030](../adr/0030-well-state-group-and-shut-in-masking.md)) masks its `signal`
 series during shut-in for checks 8, 9 and 11 (`shut_in_fraction` metric; no check id of its
 own). Check 40 is a well group's choke against its flow (spec 077; the roles `choke` and
-`flow`, no kind of their own), check 41 the allocation imbalance of a `balance` group and
-check 42 a well test against the well's multiphase flow meter (spec 081; contractual
-tolerances, no new kind or role).
+`flow`, no kind of their own; check 22 gains the pair preset `pressure_temperature`,
+spec 077), check 41 the allocation imbalance of a `balance` group and check 42 a well test
+against the well's multiphase flow meter (spec 081; contractual tolerances, no new kind or
+role).
 
 | # | id | Title | Dim | Needs | Sev | Status |
 |---|---|---|---|---|---|---|
@@ -75,6 +76,7 @@ tolerances, no new kind or role).
 | 37 | `energy.pv.performance_trend` | Declining daily performance ratio over the window | consistency | series group (reference): `plant`, `reference` in W/m² and a `power` series with `ac_capacity`; latitude and longitude (else UTC days) | medium | ✅ |
 | 38 | `tby.statistics_channels` | Implausible statistics: min above mean, max below mean, negative std | plausibility | series group (statistics): a `mean` and at least one of `min`, `max`, `std`, in the mean's unit | medium | ✅ |
 | 39 | `energy.wind.event_log` | Turbine stoppages matched against the controller's event log | plausibility | series group (turbine): power, wind speed in m/s, an `event_log` member (codes, no unit); temperature in °C optional | low | ✅ |
+| 40 | `tby.choke_flow` | Choke open with no flow, or flow with the choke closed | consistency | series group (well) with a `choke` and a `flow` member | medium | ✅ |
 | 41 | `tby.allocation_imbalance` | Allocation does not close within its contractual tolerance | consistency | series group (balance): inputs (allocated streams) and output (measured total) | medium | ✅ |
 | 42 | `tby.well_test_vs_mpfm` | Well test and multiphase flow meter disagree beyond their tolerance | accuracy | series group (redundant): two or more members in the same rate unit | medium | ✅ |
 
@@ -425,7 +427,9 @@ Profiles are versioned and stored; findings link to the profile they used.
   to the pair's first member (`partner` names the other); metrics `rho:<partner>`,
   `lag_steps:<partner>`. Auto-suggesting related pairs is S10-2.
 - **Params:** `segment` 1d, `delta` 0.3, `min_ref` 0.5, `min_points` 24, `ref_segments` 7,
-  `max_lag` 6 steps, `lag_margin` 0.1, `grid` auto; group `params` override them.
+  `max_lag` 6 steps, `lag_margin` 0.1, `grid` auto, `preset` none (`pressure_temperature`
+  expects the pair to move together: the reference's magnitude, positive, is the direction;
+  spec 077); group `params` override them.
 - **Sources:** Timeseer broken correlations; Li 2022.
 
 ### 23. `tby.redundant_disagreement` — Redundant sensors disagree
@@ -1101,6 +1105,33 @@ irradiance a W/m² series measures.
 
 ---
 
+### 40. `tby.choke_flow` — Choke open with no flow, or flow with the choke closed
+- **Dim:** consistency. **Sev:** medium. **Needs:** series group (`well`) with a `choke`
+  member (opening, %) and a `flow` member (the flow the choke controls: gas-lift or
+  production, its own unit) beside the group's `state` (spec 073); both optional in the kind,
+  at most one each (spec 077). A group without both is not judged and not skipped.
+- **Algorithm:** the choke and the flow are aligned on the common grid (the coarsest expected
+  interval, spec 008); bins in a shut-in window of the group's `state` member are left out.
+  In a bin with both values: `flow_while_closed` when the choke is at or below `closed_at`
+  and |flow| is above `zero_flow`; `choke_open_no_flow` when the choke is above `open_at` and
+  |flow| is at or below `zero_flow`; opening between the two (throttled) is no verdict and
+  ends a run, as a bin without both values and a shut-in bin do. Consecutive bins of one rule
+  for at least `min_duration` are one finding on the choke's series, with the bin violating
+  the rule most as its worst.
+- **Params:** `open_at` 0.5 (%), `closed_at` 0.0 (%), `zero_flow` 0.0, `min_duration` `"1h"`,
+  `severity` medium.
+- **Evidence:** the group's base keys, `partner` (the flow's id), `rule`
+  (`choke_open_no_flow`, `flow_while_closed`), `samples`, `choke`, `flow`, `open_at`,
+  `closed_at`, `zero_flow`, `worst_ts`, `from`, `to`.
+- **Metrics:** per UTC day on the choke's series `choke_open_no_flow_samples` and
+  `flow_while_closed_samples`.
+- **Limits:** one choke and one flow per group, so a well with a gas-lift and a production
+  pair uses two groups; the opening is read in %, not from a valve state; the shut-in mask
+  is the group's own `state` (a well shut in by a downhole valve may keep its gas-lift choke
+  open with no flow).
+- **Sources:** research 05 §1 ("Choke vs flow"); Petrobras 3W 2.0.0 (ABER-CKGL, QGL); spec
+  077.
+
 ### 41. `tby.allocation_imbalance` — Allocation does not close within its contractual tolerance
 - **Dim:** consistency. **Sev:** medium. **Needs:** series group (`balance`) whose inputs are
   the allocated streams and whose output is the measured total.
@@ -1169,6 +1200,7 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 | 29 pv.clipping, 30 wind.power_curve_outlier | `mask.window` tagged as curtailment/clipping (excluded from performance KPIs, not treated as missing) |
 | 35 pv.reference_ratio, 36 pv.performance_ratio, 37 pv.performance_trend, 39 wind.event_log | no repair; triage decides (clean the sensor, recalibrate or accept) |
 | 38 statistics_channels | no repair; the statistics themselves are unusable, triage decides (mask the interval or fix the aggregation at the source) |
+| 40 choke_flow | no repair; triage decides (fix the tag mapping, the choke position or the meter at the source) |
 | 41 allocation_imbalance, 42 well_test_vs_mpfm | no repair; triage decides (fix the allocation factors, the tag mapping or the meter at the source) |
 
 Implemented in `core::repair` so far: `mask`, `clamp`, `dedupe`, `impute.linear`,

@@ -17,8 +17,21 @@ All notable changes to this project are documented here. The format follows
   exceeds `tolerance_pct` (default 5 %; `min_rate` leaves a shut-in well out); a suspect is
   named when three or more members are present and exactly one of them exceeds the tolerance
   in a bin — the same member in at least 80 % of the episode's bins; a pair names none. Both
-  take `min_duration`, `grid` and `severity`; the catalogue has 43 ids (28 for a series, 15
+  take `min_duration`, `grid` and `severity`; the catalogue has 44 ids (28 for a series, 16
   for a group).
+
+- **Choke-vs-flow consistency and the pressure/temperature preset (spec 077):** a `well`
+  group takes the optional roles `choke` (opening, %) and `flow` (the flow it controls),
+  at most one of each (migration 0038). Check 40 `tby.choke_flow` aligns the pair, leaves
+  out the group's shut-in windows and reports runs of `choke_open_no_flow` (choke above
+  `open_at` 0.5 % with |flow| at or below `zero_flow`) and `flow_while_closed` (choke at or
+  below `closed_at` with |flow| above `zero_flow`) of at least `min_duration` (1h) as one
+  finding per run on the choke's series, with a daily `choke_open_no_flow_samples` /
+  `flow_while_closed_samples` metric; a throttled opening, a missing value and a shut-in
+  bin end a run, and a group without both members is not judged. `tby.correlation_break`
+  gains `preset`: `pressure_temperature` expects the pair to move together (the reference
+  magnitude, positive) and reports an inverted pair as `moved against`. The catalogue has
+  44 ids (28 series, 16 group).
 - **Linear runs as episodes (spec 074):** `tby.interpolation_artifacts` keeps its run
   detection and `max_share` gate and reports them per ADR-0011: linear runs that start
   within `merge_gap` (`"auto"` = max(1 h, 10 × interval)) of an episode's end are one
