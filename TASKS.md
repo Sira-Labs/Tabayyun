@@ -1192,6 +1192,10 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       app in CapRover, its disk, its connection limit). Blocks every release and the staging
       check of every merge. Default: stories go on; pull requests are merged when their own
       checks are green, and the release and staging confirmation is left out and said so.
+- [ ] **Pillow advisory GHSA-rr9w-vmjp-9cg9** (CVE-2026-137940, 22 Dec 2026): accepted in
+      `ci.yml` and `audit.yml` with `--ignore-vuln` because no fixed Pillow exists yet and the
+      api does not use `PIL.ImageMath` (Pillow comes with ReportLab). Remove the flag and
+      bump Pillow when the fix is released; review by 2027-01-31.
 - [x] **Spec 075, historian compression in the metadata and compression-aware checks**
       (S16-2): ADR-0031. Done 22 Dec 2026.
       - The compression is metadata of the series (`SeriesMeta.compression`), not a check
