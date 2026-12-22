@@ -19,6 +19,15 @@ All notable changes to this project are documented here. The format follows
   in a bin — the same member in at least 80 % of the episode's bins; a pair names none. Both
   take `min_duration`, `grid` and `severity`; the catalogue has 44 ids (28 for a series, 16
   for a group).
+- **Redundant sensors: SIS discrepancy override and growing deviations (spec 078):**
+  `tby.redundant_disagreement` takes `sis_discrepancy`, the discrepancy limit the loop's SIS
+  is configured with: it overrides the learned tolerance (`tolerance_source: sis`; an
+  explicit `tolerance` still wins). A member whose deviation stays within the tolerance but
+  grows steadily over the trailing `growth_window` (default 24 h; Theil–Sen slope, Kendall's
+  τ ≥ 0.6) by at least `growth_min` (default a quarter of the tolerance) gives a medium
+  `growing_deviation` finding before it crosses the limit the SIS trips at; a pair's growing
+  difference is one finding on the first member with `suspect` null. No new check id
+  (catalogue stays at 41 ids).
 
 - **Choke-vs-flow consistency and the pressure/temperature preset (spec 077):** a `well`
   group takes the optional roles `choke` (opening, %) and `flow` (the flow it controls),

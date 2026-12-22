@@ -100,6 +100,10 @@ baseline items checked; one pilot installation running.
 ## R2 — Energy and oil-and-gas depth (sprints 14–18; forecast in `sprints.md`)
 
 Progress log:
+- **2026-12-22** sprint 17 (S17-1): `tby.redundant_disagreement` takes the SIS discrepancy
+  limit of the loop (`sis_discrepancy`) as its tolerance and reports a steadily growing
+  deviation as its own medium finding before it crosses the limit (spec 078) — no new check
+  id.
 - **2026-12-21** sprint 15: the statistics rule of the wind pack as check 37
   `tby.statistics_channels` on a new `statistics` group — a signal's mean with its `min`,
   `max` and `std` channels; min above mean, max below mean and a negative standard
