@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **RTU clock skew before balance checks (spec 083):** check 41 `tby.timestamp_skew` on a
+  `balance` group estimates each member's clock offset against the first input from the
+  values (correlation of the aligned bins with complementary interpolation fractions,
+  coarse over whole grid steps and refined by a ternary search, never outside `max_skew`)
+  and reports a member whose offset exceeds `tolerance` (5s) once, with `skew_seconds`,
+  `correlation` and `correlation_at_zero`; a member below `min_correlation` (0.5) or within
+  tolerance is not judged. `tby.balance_residual` gains `compensate_skew` (false) and
+  `max_skew` (`5m`): the other members' aligned columns are resampled at their estimated
+  offsets before the residual is formed, so a 30 s skew leaves no phantom imbalance on a
+  tight band. The catalogue has 43 ids (28 series, 15 group).
 - **Redundant sensors: SIS discrepancy override and growing deviations (spec 078):**
   `tby.redundant_disagreement` takes `sis_discrepancy`, the discrepancy limit the loop's SIS
   is configured with: it overrides the learned tolerance (`tolerance_source: sis`; an

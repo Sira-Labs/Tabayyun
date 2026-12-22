@@ -36,6 +36,7 @@ pub mod residual;
 pub mod scatter;
 pub mod score;
 pub mod seasonal;
+pub mod skew;
 pub mod solar;
 pub mod synth;
 pub mod time;

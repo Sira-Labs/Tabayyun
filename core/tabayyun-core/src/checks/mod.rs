@@ -42,6 +42,7 @@ pub mod staleness;
 pub mod statistics_channels;
 pub mod time_shift;
 pub mod timestamp_integrity;
+pub mod timestamp_skew;
 pub mod usage_plausibility;
 pub mod value_type;
 pub mod wind_icing;

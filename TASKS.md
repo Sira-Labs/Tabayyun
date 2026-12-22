@@ -1300,6 +1300,27 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       `test_suites_api` and `test_plugins_runs`. Open: a 3W instance measured on real data;
       the console; further correlation presets.
 
+## Sprint 17 — oil and gas pack 2 (started 22 Dec 2026)
+
+- [x] **Spec 083, RTU clock skew before balance checks** (S17-5):
+      `docs/specs/083-timestamp-skew-rtu-alignment.md`. New check 41 `tby.timestamp_skew` on
+      a `balance` group: the first input is the reference (else the first member); for every
+      other member the clock offset is estimated from the values (`skew::estimate`: the
+      aligned columns are correlated bin by bin with complementary interpolation fractions,
+      the reference at `i + (1 − f)/2` and the member at `i + (1 − f)/2 + δ`, so neither side
+      is smoothed more; coarse over whole grid steps inside the range, at most 200 lags, and a
+      40-step ternary search inside the winning step, never outside `±max_skew`) and a member
+      above `tolerance` (5 s) is reported once with `skew_seconds`, `correlation` and
+      `correlation_at_zero`; a member with correlation below `min_correlation` (0.5) or
+      within `tolerance` is not judged. `tby.balance_residual` gains `compensate_skew`
+      (false) and `max_skew` (`5m`): each other member's aligned column is resampled at
+      `i + offset / grid` (`skew::shift_column`) before the residual is formed, so a 30 s
+      offset leaves no phantom imbalance on a tight band. The catalogue has 43 ids (28
+      series, 15 group). Tests: `skew::` (7), `timestamp_skew::` (7),
+      `skew_compensation_removes_the_phantom_imbalance`, the registry count, bindings
+      catalogue block, API catalogue counts and `test_rescoring`. Open: skew kinds other than
+      `balance`; clock drift within a window.
+
 ## Later sprints
 
 - [ ] **Scores that barely move** (26 Sep, owner: backlog for S10-6): on staging, `flow-a` had

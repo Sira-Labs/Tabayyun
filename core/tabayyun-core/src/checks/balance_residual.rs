@@ -26,6 +26,7 @@ use crate::error::{Error, Result};
 use crate::finding::{Dimension, Finding, Metric, Severity};
 use crate::frame::SeriesFrame;
 use crate::profile::resolution;
+use crate::skew;
 use crate::time::{format_duration, NS_PER_DAY};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -37,6 +38,10 @@ const SUSPECT_SHARE: f64 = 0.8;
 const MIN_DELTA: f64 = 1e-9;
 /// Relative standard uncertainty of a member the `uncertainty` map does not name.
 const DEFAULT_UNCERTAINTY: f64 = 0.01;
+/// `compensate_skew`: reference samples the clock-offset estimate must rest on, and the
+/// correlation it must reach before a member's timestamps are moved (spec 083).
+const SKEW_MIN_POINTS: usize = 24;
+const SKEW_MIN_CORRELATION: f64 = 0.5;
 
 /// Relative standard uncertainty: one value for every member, or per member series id
 /// (members the map does not name use 0.01).
@@ -60,6 +65,11 @@ pub struct BalanceResidual {
     pub min_duration: String,
     /// Alignment grid: `auto` (coarsest expected interval) or a duration.
     pub grid: String,
+    /// Move each member's timestamps by its clock offset against the first member before the
+    /// bins are formed (spec 083, `tby.timestamp_skew`).
+    pub compensate_skew: bool,
+    /// Largest clock offset compensated, e.g. `5m`.
+    pub max_skew: String,
     pub severity: Severity,
 }
 
@@ -72,6 +82,8 @@ impl Default for BalanceResidual {
             loss_max: 0.05,
             min_duration: "1h".into(),
             grid: "auto".into(),
+            compensate_skew: false,
+            max_skew: "5m".into(),
             severity: Severity::High,
         }
     }
@@ -169,6 +181,10 @@ impl CrossCheck for BalanceResidual {
         if grid.is_some_and(|g| g <= 0) {
             return Err(invalid("grid must be positive".into()));
         }
+        let max_skew = duration_param(ID, "max_skew", &p.max_skew)?;
+        if max_skew <= 0 {
+            return Err(invalid("max_skew must be positive".into()));
+        }
 
         let mut out = CheckOutput::default();
         let m = frames.len();
@@ -179,7 +195,33 @@ impl CrossCheck for BalanceResidual {
             .iter()
             .map(|f| f.meta.resolution.or_else(|| resolution(&f.values)).unwrap_or(0.0))
             .collect();
-        let aligned = align(frames, grid);
+        let aligned = if p.compensate_skew && m > 1 {
+            // Each member's clock offset against the first member (spec 083): a member whose
+            // clock runs ahead holds lagging values, so its column is resampled at the offset
+            // before the residual is formed and no phantom imbalance results.
+            let mut aligned = align(frames, grid);
+            let g = aligned.grid_ns;
+            if g > 0 {
+                for j in 0..m.min(aligned.columns.len()) {
+                    if j == first_input {
+                        continue;
+                    }
+                    match skew::estimate(frames[first_input], frames[j], g, max_skew, SKEW_MIN_POINTS) {
+                        Some(e)
+                            if e.correlation >= SKEW_MIN_CORRELATION
+                                && e.offset_ns != 0
+                                && e.offset_ns.abs() <= max_skew =>
+                        {
+                            aligned.columns[j] = skew::shift_column(&aligned.columns[j], e.offset_ns, g);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            aligned
+        } else {
+            align(frames, grid)
+        };
         if aligned.is_empty() || m < 2 || sign.len() != m {
             return Ok(out);
         }
@@ -627,6 +669,7 @@ mod tests {
             (serde_json::json!({"uncertainty": {"f9": 0.02}}), "f9, which is not a member"),
             (serde_json::json!({"uncertainty": "high"}), "did not match"),
             (serde_json::json!({"grid": "0s"}), "grid must be positive"),
+            (serde_json::json!({"max_skew": "0s"}), "max_skew must be positive"),
             (serde_json::json!({"min_duration": "soon"}), "cannot parse duration"),
         ] {
             let err = check(&[&i], &[&o], params).unwrap_err();
@@ -654,5 +697,45 @@ mod tests {
         let out = Registry::run_multi(&configs, &frames, &BTreeMap::new(), &[related], &ctx).unwrap();
         assert!(out.per_series["in"].findings.is_empty());
         assert!(Registry::default_multi_configs().iter().any(|c| c.id == ID));
+    }
+
+    /// A clean meter on the regular schedule whose readings belong `lag_s` seconds earlier: an
+    /// RTU whose clock runs ahead by that much.
+    fn lagged_meter(id: &str, seed: u64, base: f64, lag_s: i64) -> SeriesFrame {
+        let _ = seed;
+        let lag_bins = lag_s as f64 * 1e9 / STEP as f64;
+        let values = (0..N)
+            .map(|i| {
+                let load = 1.0 + 0.2 * ((i as f64 - lag_bins) / 144.0 * std::f64::consts::TAU).sin();
+                base * load
+            })
+            .collect();
+        let ts = (0..N as i64).map(|i| T0 + i * STEP).collect();
+        let mut meta = SeriesMeta::new(id);
+        meta.name = Some(id.to_uppercase());
+        meta.unit = Some("MW".into());
+        meta.resolution = Some(0.001);
+        SeriesFrame::with_default_quality(meta, ts, values).unwrap()
+    }
+
+    #[test]
+    fn skew_compensation_removes_the_phantom_imbalance() {
+        // A balance that closes exactly; the outlet RTU's clock runs 30 s ahead, so its
+        // readings lag by that much. Against a tight band with precise meters the lag makes
+        // the balance miss the band; compensating the skew makes it close again.
+        let i = lagged_meter("in", 1, 100.0, 0);
+        let o = lagged_meter("out", 2, 100.0, 30);
+        let tight = serde_json::json!({
+            "loss_min": 0.0, "loss_max": 0.0002, "uncertainty": 0.00001, "min_duration": "1h"
+        });
+        let phantom = run(&[&i], &[&o], tight.clone());
+        assert!(!phantom.findings.is_empty(), "the 30 s offset leaves a phantom imbalance");
+        // Inside the default band and with default 1 % meters the offset is invisible.
+        let defaults = run(&[&i], &[&o], serde_json::Value::Null);
+        assert!(defaults.findings.is_empty(), "default parameters stay silent: {:?}", defaults.findings);
+        let mut fixed = tight.as_object().unwrap().clone();
+        fixed.insert("compensate_skew".into(), serde_json::Value::Bool(true));
+        let out = run(&[&i], &[&o], serde_json::Value::Object(fixed));
+        assert!(out.findings.is_empty(), "compensation must remove the phantom: {:?}", out.findings);
     }
 }
