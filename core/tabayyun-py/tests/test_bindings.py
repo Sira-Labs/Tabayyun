@@ -1452,7 +1452,10 @@ def test_spec_075_compression_in_the_meta():
 
     plain = by_check(tc.run_checks(table, meta, configs=configs))
     assert [f["evidence"]["run_samples"] for f in plain["tby.flatline"]] == [180, 600, 120]
-    assert len(plain["tby.interpolation_artifacts"]) == 32
+    # Spec 074 groups the linear runs within `merge_gap` (1 h here) into episodes: the two
+    # straight stretches are two episodes, not the 32 runs.
+    plain_lines = plain["tby.interpolation_artifacts"]
+    assert [(f["evidence"]["samples"], f["evidence"]["runs"]) for f in plain_lines] == [(600, 20), (360, 12)]
     assert {f["severity"] for f in plain["tby.flatline"] + plain["tby.interpolation_artifacts"]} == {"high", "medium"}
     assert plain["tby.resolution_loss"] == []
 

@@ -16,6 +16,17 @@ All notable changes to this project are documented here. The format follows
   `growing_deviation` finding before it crosses the limit the SIS trips at; a pair's growing
   difference is one finding on the first member with `suspect` null. No new check id
   (catalogue stays at 41 ids).
+- **Linear runs as episodes (spec 074):** `tby.interpolation_artifacts` keeps its run
+  detection and `max_share` gate and reports them per ADR-0011: linear runs that start
+  within `merge_gap` (`"auto"` = max(1 h, 10 × interval)) of an episode's end are one
+  finding (`samples`, `run_samples`, `runs`, `duration_ns`, `from`, `to`), and more episodes
+  than `max_findings` (5) collapse into one low summary finding with `summary_of`,
+  `largest_episodes` (at most `max_listed`, 10) and the linear share. The affected fraction of
+  an episode, and of the summary, is the linear share (`samples / n`), never the span that
+  includes the non-linear gaps, so scores do not change (ADR-0011). `max_run_findings` is
+  dropped (a stored config that carries it still loads). Parameters are validated when the
+  check is built (`InvalidParams` naming the check). The 43 straight stretches of a 3W
+  P-TPT series become at most 5 findings. No new check id (catalogue stays 41).
 - **Historian compression (spec 075, ADR-0031):** a series' metadata can say how its
   historian compressed it (`compression`: `exc_dev`, `comp_dev`, `comp_max_s`); for a PI
   point the settings the connector stored (`ExcDev`, `CompDev`, `CompMax`, `Compressing`)

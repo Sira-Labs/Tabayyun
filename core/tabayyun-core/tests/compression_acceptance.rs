@@ -124,7 +124,9 @@ fn a_compressed_pressure_tag_gives_one_low_finding_per_check_and_the_real_freeze
     let [flatline, interpolation, resolution] = findings(&plain);
     assert_eq!(flatline.len(), 9, "{flatline:#?}");
     assert!(flatline.iter().all(|f| f.severity == Severity::High));
-    assert!(interpolation.len() > 5, "{} findings", interpolation.len());
+    // Spec 074 groups the runs that sit within `merge_gap` into episodes: more than one
+    // finding, but no longer one per straight line.
+    assert!(interpolation.len() > 1, "{} findings", interpolation.len());
     assert!(interpolation.iter().all(|f| f.severity == Severity::Medium));
     assert!(resolution.is_empty(), "{resolution:#?}");
 
@@ -172,5 +174,5 @@ fn a_compressed_pressure_tag_gives_one_low_finding_per_check_and_the_real_freeze
     assert_eq!(of_three(&compressed), [(1, 1), (1, 0), (0, 0)]);
     let [(_, stuck), (_, lines), _] = of_three(&plain);
     assert_eq!(stuck, 9);
-    assert!(lines > 5, "{lines}");
+    assert!(lines > 1, "{lines}");
 }

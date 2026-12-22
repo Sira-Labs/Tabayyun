@@ -369,14 +369,20 @@
           "dimension": "validity",
           "evidence": {
             "atol": 0.000021653615949190907,
+            "duration_ns": 90060000000000,
+            "from": 1700030000000000000,
             "linear_share": 0.3474537037037037,
+            "merge_gap_ns": 3600000000000,
             "run_samples": 1501,
+            "runs": 1,
+            "samples": 1501,
+            "to": 1700120060000000000,
             "window": 6
           },
           "score_impact": 0.10423611111111111,
           "series_id": "s",
           "severity": "medium",
-          "summary": "1501 samples lie on a perfect straight line (interpolated or compressed, 35% of the window is linear)",
+          "summary": "1501 samples lie on a perfect straight line over 1d1h (interpolated or compressed, 35% of the window is linear)",
           "window": {
             "end": 1700120060000000000,
             "start": 1700030000000000000
@@ -447,14 +453,20 @@
           "dimension": "validity",
           "evidence": {
             "atol": 0.000021653615949190907,
+            "duration_ns": 90060000000000,
+            "from": 1700030000000000000,
             "linear_share": 0.3474537037037037,
+            "merge_gap_ns": 3600000000000,
             "run_samples": 1501,
+            "runs": 1,
+            "samples": 1501,
+            "to": 1700120060000000000,
             "window": 6
           },
           "score_impact": 0.10423611111111111,
           "series_id": "s",
           "severity": "medium",
-          "summary": "1501 samples lie on a perfect straight line (interpolated or compressed, 35% of the window is linear)",
+          "summary": "1501 samples lie on a perfect straight line over 1d1h (interpolated or compressed, 35% of the window is linear)",
           "window": {
             "end": 1700120060000000000,
             "start": 1700030000000000000
