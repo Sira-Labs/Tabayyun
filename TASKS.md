@@ -386,18 +386,6 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 
 ## Dependency upkeep (autonomous runs, from 14 Nov 2026)
 
-- [ ] **CI `python api` red on every new pull request: a pillow advisory with no fix yet**
-      (22 Dec): `pip-audit --skip-editable` now reports `pillow 13.0.0 CVE-2026-137940`
-      (GHSA-rr9w-vmjp-9cg9, ImageMath integer division hardware exception) with no fix version
-      (13.0.0 is the latest release; OSV lists 13.0.0 as last affected). Pillow comes in through
-      `reportlab`, which the report service needs, so it cannot be dropped. 190's `python api`
-      failed at the audit step after its tests passed (2640 passed), and the same step will fail
-      on main and on every PR until then; the last `main` run before the advisory was published
-      was green.
-      - Owner (a workflow edit, which runs do not make): add `--ignore-vuln GHSA-rr9w-vmjp-9cg9`
-        with the reason and a review date to the audit step of `.github/workflows/ci.yml` and
-        `.github/workflows/audit.yml` (spec 015's rule), or wait for the pillow release that
-        fixes it and bump the lock; either way `python api` is red until then.
 - [x] **CI audits red on every pull request** (14 Nov, no spec): `cargo audit`, `pip-audit`
       and `pnpm audit` had failed since 19 Oct on new advisories, so nothing could merge,
       Dependabot's pull requests included. Lockfiles updated within the declared ranges.
