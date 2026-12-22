@@ -84,6 +84,11 @@ into the whole-window finding and lose them.
   candidate must also have the same `group_id`, in addition to the rules above. Two groups
   sharing a series (a meter that is part of a redundant triple and of a balance) then keep
   separate findings on that series, although their evidence shapes are equal.
+- **2026-12-22, spec 076 (quality-code sub-findings).** `tby.quality_flags` reports
+  sub-findings with a `sub` kind (`manual_override`, `clamped_at_limit`, `uncertain`) that share
+  one evidence shape. When the incoming finding has a `sub`, a candidate must also have the same
+  `sub`, so a re-run whose flagged segment changes kind keeps both diagnoses instead of one
+  overwriting the other.
 - **2026-09-23, spec 009 (pair checks).** A pair check (`tby.correlation_break`) reports each
   pair of a group on the pair's first member and names the other in `partner`. When the
   incoming finding has a `partner`, a candidate must also have the same `partner`, so the pairs

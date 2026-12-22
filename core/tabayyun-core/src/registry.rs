@@ -746,6 +746,7 @@ fn empty(id: &str) -> SeriesFrame {
         values: Vec::new(),
         quality: Vec::new(),
         ingest_ts: None,
+        quality_code: None,
     }
 }
 

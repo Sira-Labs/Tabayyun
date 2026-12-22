@@ -1261,6 +1261,25 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       part B, the `reconcile.balance` repair op (spec 080) — it needs a multi-series
       correction through the repair module, the bindings and the corrections API.
 
+- [x] **Spec 076, quality-code sub-findings for OPC UA status codes** (S16-4):
+      `docs/specs/076-quality-code-subfindings.md`. The `opc_ua` connector writes the raw
+      OPC UA `StatusCode` of each row as an optional `quality_code` (uint32) column beside
+      `(ts, value, quality)`; the fetch engine keeps it, the Parquet cache stores it as a
+      nullable column (old objects and sources without codes read as none), and
+      `SeriesFrame.quality_code` carries it into the checks (found by column name, no
+      binding signature change). `tby.quality_flags` adds one sub-finding per run of samples
+      whose code is `Good_LocalOverride` (`manual_override`), `Good_Clamped`
+      (`clamped_at_limit`) or an `Uncertain_*` code other than `SubstituteValue`
+      (`uncertain`, label the OPC UA name), severity medium, independent of the share
+      limits, with `sub`, `label`, `status_code`, `run_samples`, `runs` and `share` in
+      evidence; frames without codes give exactly the findings they gave before. Tests: core
+      `opc_status_flags`, `quality_code_round_trip` (frame and cache), the legacy object
+      without the column, four `quality_flags` sub-finding cases; api
+      `test_a_day_with_quality` (raw codes) and
+      `test_overridden_node_yields_quality_flags_sub_findings` (connector → core), the db
+      `test_opc_ua_source` run. Open: sub-code tables for other sources, codes through
+      corrected layers.
+
 - [x] **Spec 077, choke-vs-flow consistency and the P/T preset** (S16-5):
       `docs/specs/077-choke-flow-consistency.md`. A `well` group takes the optional roles
       `choke` (opening, %) and `flow` (the flow it controls), at most one of each (migration
