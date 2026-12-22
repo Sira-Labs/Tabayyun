@@ -111,9 +111,21 @@ const AUTO_PARAMS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         checks::redundant_disagreement::ID,
+        "sis_discrepancy",
+        "baseline",
+        "a discrepancy limit configured in the SIS is not in the data; when unset the learned tolerance applies",
+    ),
+    (
+        checks::redundant_disagreement::ID,
         "tolerance_pct",
         "baseline",
         "learned from the members' usual spread when neither tolerance is set",
+    ),
+    (
+        checks::redundant_disagreement::ID,
+        "growth_min",
+        "baseline",
+        "a quarter of the effective tolerance per growth window",
     ),
 ];
 

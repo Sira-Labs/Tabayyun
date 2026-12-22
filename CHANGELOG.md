@@ -19,6 +19,15 @@ All notable changes to this project are documented here. The format follows
   activations of one alarm, each within 1 minute of the previous one, not bridged across an
   unknown bin) and a stale alarm (active longer than 24 h), after EEMUA 191 / ISA-18.2.
   Catalogue 44 ids (28 series, 16 group), checks 41 and 42.
+- **Redundant sensors: SIS discrepancy override and growing deviations (spec 078):**
+  `tby.redundant_disagreement` takes `sis_discrepancy`, the discrepancy limit the loop's SIS
+  is configured with: it overrides the learned tolerance (`tolerance_source: sis`; an
+  explicit `tolerance` still wins). A member whose deviation stays within the tolerance but
+  grows steadily over the trailing `growth_window` (default 24 h; Theil–Sen slope, Kendall's
+  τ ≥ 0.6) by at least `growth_min` (default a quarter of the tolerance) gives a medium
+  `growing_deviation` finding before it crosses the limit the SIS trips at; a pair's growing
+  difference is one finding on the first member with `suspect` null. No new check id
+  (catalogue stays at 41 ids).
 
 - **Choke-vs-flow consistency and the pressure/temperature preset (spec 077):** a `well`
   group takes the optional roles `choke` (opening, %) and `flow` (the flow it controls),

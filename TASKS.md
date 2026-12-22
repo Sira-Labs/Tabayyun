@@ -1256,6 +1256,24 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       without a grid, chatter not joined across an unknown bin), group validation in
       `cross.rs`, bindings
       catalogue, API group create/role rules and migration 0039.
+- [x] **Spec 078, `redundant_disagreement` SIS discrepancy override and growing-deviation
+      signature** (S17-1): `docs/specs/078-redundant-disagreement-sis-growth.md`. The check
+      takes `sis_discrepancy`, the discrepancy limit the loop's SIS is configured with: it
+      becomes the tolerance (`tolerance_source` `sis`) unless an explicit `tolerance` is set.
+      A member whose deviation stays within the tolerance but grows steadily over the trailing
+      `growth_window` (default 24 h; Theil–Sen slope of the signed deviation, Kendall's τ ≥
+      0.6, at least half a window and 6 bins, at most 200 thinned bins) by at least
+      `growth_min` (default a quarter of the effective tolerance) gives a medium finding
+      (`growth_severity`; `evidence.rule = growing_deviation`) with the growth, slope, τ and
+      current deviation, before it crosses the limit; a pair's growing difference is one
+      finding on the first member with `suspect` null. No new check id (catalogue stays 41),
+      no API, migration or binding change. Tests: 8 new cases in
+      `checks::redundant_disagreement::tests` (SIS override, growing channel flagged before
+      the crossing, healthy / constant bias / daily phase difference silent, pair without
+      suspect, `growth_min` and short fit, bad params), plus the existing suite; `cargo test
+      --workspace`, `clippy -D warnings`, `fmt --check` green. `registry.rs` `AUTO_PARAMS`
+      lists `sis_discrepancy` and `growth_min`; catalogue section 23 describes the rule.
+      Open: console display of a growing-deviation finding; the run on real 3W data.
 
 - [x] **Spec 076, quality-code sub-findings for OPC UA status codes** (S16-4):
       `docs/specs/076-quality-code-subfindings.md`. The `opc_ua` connector writes the raw

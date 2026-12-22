@@ -313,7 +313,7 @@ Goal: a pilot site can install and trust it.
 
 | ID | Story | Prio | Done when |
 |---|---|---|---|
-| S17-1 | `redundant_disagreement` SIS discrepancy override and growing-deviation signature | M | synthetic drifting channel flagged before it crosses the trip limit |
+| S17-1 | `redundant_disagreement` SIS discrepancy override and growing-deviation signature | M | synthetic drifting channel flagged before it crosses the trip limit — ✅ spec 078: `sis_discrepancy` overrides the learned tolerance and a steady growth of the deviation gives a medium `growing_deviation` finding before the limit; shown on a synthetic drifting channel |
 | S17-2 | `balance_residual` with VDI 2048-style propagated uncertainty and suspect ranking; `reconcile.balance` repair op | M | pipeline inlet/outlet fixture |
 | S17-3 | Allocation imbalance and well-test-vs-MPFM checks with contractual tolerance parameters | S | synthetic field with a 3 % imbalance flagged at a 2 % tolerance, passes at 5 % |
 | S17-4 | Meter-factor drift from proving history; alarm-rate, chattering and stale KPIs on event series (EEMUA 191 / ISA-18.2) | S | proving series with 0.06 % repeatability flagged; alarm flood (>10 in 10 min) detected on a synthetic event log — ✅ spec 082: group kind `proving` (`factor`, `min`, `max`; check 41 `tby.meter_factor_drift`: repeatability 0.05 %, jumps 0.05 %, drift over 3 provings 0.05 %) and group kind `alarm` (alarm state series; check 42 `tby.alarm_kpis`: flood >10 in 10 min, chattering 3 with each gap within 1 min, stale after 24 h), checks 41 and 42, catalogue 44 ids |
