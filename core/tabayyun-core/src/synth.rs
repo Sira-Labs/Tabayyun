@@ -221,8 +221,10 @@ pub mod inject {
         let n = f.len();
         let comp_dev = if comp_dev.is_finite() { comp_dev.max(0.0) } else { 0.0 };
         let plain = |i: usize| f.values[i].is_finite() && f.quality[i].is_usable();
-        // The elapsed time as a float; a span of the whole i64 range does not overflow.
-        let elapsed = |from: usize, to: usize| (i128::from(f.ts[to]) - i128::from(f.ts[from])) as f64;
+        // The elapsed time in whole nanoseconds; a span of the whole i64 range does not
+        // overflow. It becomes a float only for a slope: two spans a nanosecond apart can
+        // round to the same float, and CompMax is compared exactly.
+        let elapsed_ns = |from: usize, to: usize| i128::from(f.ts[to]) - i128::from(f.ts[from]);
         let mut kept: Vec<usize> = Vec::new();
         // The door: the slopes from the last kept point that stay within `comp_dev` of every
         // sample since. A sample outside it closes the door: the sample before it is kept.
@@ -234,8 +236,9 @@ pub mod inject {
                 i += 1;
                 continue;
             };
-            let dt = elapsed(last, i);
-            if !plain(i) || !plain(last) || dt <= 0.0 {
+            let apart = elapsed_ns(last, i);
+            let dt = apart as f64;
+            if !plain(i) || !plain(last) || apart <= 0 {
                 // No line to or from a sample without a value, or between two at one instant.
                 if i - 1 > last && plain(i - 1) {
                     kept.push(i - 1);
@@ -246,7 +249,7 @@ pub mod inject {
                 continue;
             }
             let slope = (f.values[i] - f.values[last]) / dt;
-            let overdue = comp_max_ns > 0 && dt > comp_max_ns as f64;
+            let overdue = comp_max_ns > 0 && apart > i128::from(comp_max_ns);
             if (slope < low || slope > high || overdue) && i - 1 > last {
                 // Start again from the sample before, and judge this one from there.
                 kept.push(i - 1);
@@ -300,7 +303,15 @@ pub mod inject {
             let value = if after < f.len() && f.ts[before] < t {
                 let span = (i128::from(f.ts[after]) - i128::from(f.ts[before])) as f64;
                 let done = (i128::from(t) - i128::from(f.ts[before])) as f64;
-                f.values[before] + (f.values[after] - f.values[before]) * (done / span)
+                let share = done / span;
+                // The difference of two huge values of opposite sign is not a number any
+                // more; the weighted form of the same line always is.
+                let direct = f.values[before] + (f.values[after] - f.values[before]) * share;
+                if direct.is_finite() {
+                    direct
+                } else {
+                    f.values[before] * (1.0 - share) + f.values[after] * share
+                }
             } else {
                 f.values[before]
             };
@@ -450,6 +461,34 @@ mod tests {
             (wide.ts.as_slice(), wide.values.as_slice()),
             (&[i64::MIN, -1, i64::MAX - 1][..], &[1.0, 1.0, 1.0][..])
         );
+    }
+
+    #[test]
+    fn compress_compares_comp_max_in_whole_nanoseconds() {
+        // Two spans a nanosecond apart round to the same float: the middle sample is the one
+        // that keeps the archive within CompMax, and it is kept.
+        let limit = 9_007_199_254_740_992i64;
+        let mut f = SeriesFrame::with_default_quality(
+            crate::frame::SeriesMeta::new("s"),
+            vec![0, limit, limit + 1],
+            vec![5.0; 3],
+        )
+        .unwrap();
+        assert_eq!(inject::compress(&mut f, 1.0, limit), vec![0, 1, 2]);
+        assert_eq!(f.ts, vec![0, limit, limit + 1]);
+    }
+
+    #[test]
+    fn interpolate_stays_finite_between_huge_values_of_opposite_sign() {
+        let mut f = SeriesFrame::with_default_quality(
+            crate::frame::SeriesMeta::new("s"),
+            vec![0, 2],
+            vec![-1e308, 1e308],
+        )
+        .unwrap();
+        inject::interpolate(&mut f, 1);
+        assert_eq!(f.ts, vec![0, 1, 2]);
+        assert_eq!(f.values, vec![-1e308, 0.0, 1e308]);
     }
 
     #[test]
