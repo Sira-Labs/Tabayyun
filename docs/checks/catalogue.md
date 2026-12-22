@@ -1,4 +1,4 @@
-# Check catalogue — the first 40
+# Check catalogue — the first 41
 
 The R1 catalogue. Selection criteria: frequency in real energy/historian data × downstream
 damage × implementability in Rust without ML infrastructure. 24 generic checks that run on
@@ -19,8 +19,8 @@ key set of one kind of finding stable.
 Status column: ✅ implemented in `core/tabayyun-core/src/checks/`, ⬜ planned. Checks 26 and 27
 have two rows and two ids each, one for a series and one for a group
 ([ADR-0021](../adr/0021-metering-groups-and-check-26-in-two-parts.md),
-[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 42 ids are
-built for numbers 1 to 40 (28 for a series, 14 for a group). Check 30 is built without its
+[ADR-0022](../adr/0022-site-location-in-series-metadata-and-irradiance-groups.md)): 43 ids are
+built for numbers 1 to 41 (28 for a series, 15 for a group). Check 30 is built without its
 statistics rule ([ADR-0023](../adr/0023-capacity-in-series-metadata-and-turbine-groups.md));
 the statistics rule of the wind pack is check 38
 ([ADR-0028](../adr/0028-statistics-channel-groups.md)). Check 39 is the turbine event log
@@ -29,7 +29,8 @@ of spec 072 ([ADR-0029](../adr/0029-event-log-role-and-check-39.md)). A `well` g
 series during shut-in for checks 8, 9 and 11 (`shut_in_fraction` metric; no check id of its
 own). Check 40 is a well group's choke against its flow (spec 077; the roles `choke` and
 `flow`, no kind of their own), and check 22 gains the pair preset `pressure_temperature`
-(spec 077).
+(spec 077). Check 41 is the clock skew between the members of a balance group (spec 083),
+with the option `compensate_skew` on the balance check.
 
 | # | id | Title | Dim | Needs | Sev | Status |
 |---|---|---|---|---|---|---|
@@ -75,6 +76,7 @@ own). Check 40 is a well group's choke against its flow (spec 077; the roles `ch
 | 38 | `tby.statistics_channels` | Implausible statistics: min above mean, max below mean, negative std | plausibility | series group (statistics): a `mean` and at least one of `min`, `max`, `std`, in the mean's unit | medium | ✅ |
 | 39 | `energy.wind.event_log` | Turbine stoppages matched against the controller's event log | plausibility | series group (turbine): power, wind speed in m/s, an `event_log` member (codes, no unit); temperature in °C optional | low | ✅ |
 | 40 | `tby.choke_flow` | Choke open with no flow, or flow with the choke closed | consistency | series group (well) with a `choke` and a `flow` member | medium | ✅ |
+| 41 | `tby.timestamp_skew` | RTU clock skew between the members of a balance | integrity | series group (balance); first member is the reference | medium | ✅ |
 
 ## Baseline profile
 
@@ -467,6 +469,9 @@ Profiles are versioned and stored; findings link to the profile they used.
 - **Params:** `k` 3, `uncertainty` 1 % (or per member), `loss_min` −1 %, `loss_max` 5 %,
   `min_duration` 1 h, `grid` auto; group `params` override them. Nodal balance 1 % (AEMO); DSO
   loss band per network (CEER 2–23 %); CGMES interchange 50/200 MW.
+- **Skew compensation (spec 083):** `compensate_skew` (false) and `max_skew` (`5m`): with it
+  each other member's aligned column is resampled at its clock offset estimated against the
+  first member (check 41) before the residual is formed.
 - **Sources:** AEMO §10.3; CEER losses; ENTSO-E QoCDC; data-reconciliation literature.
 
 ---
@@ -1137,6 +1142,32 @@ irradiance a W/m² series measures.
 
 ---
 
+### 41. `tby.timestamp_skew` — RTU clock skew between the members of a balance
+- **Dim:** integrity. **Sev:** medium. **Needs:** series group (`balance`); the first member
+  (the first input) is the reference (spec 083).
+- **Algorithm:** for every other member, the clock offset `s` is estimated from the values
+  (`skew::estimate`): the reference's usable samples `(t, x)` correlate with the member
+  interpolated linearly at `t + s`; the Pearson correlation is searched coarsely on the grid
+  (integer bins up to `ceil(max_skew / grid)`) and finely inside the winning bin by a
+  40-step ternary search. A positive offset means the member's clock runs ahead (its samples
+  are stamped late, its values lag). A member with an offset above `tolerance` is reported
+  once for the evaluated window, on its series. A member with no estimate, a correlation
+  below `min_correlation` or an offset within `tolerance` is not judged; a skew beyond
+  `max_skew` is reported at the edge of the range.
+- **Params:** `tolerance` `"5s"`, `max_skew` `"5m"`, `min_points` 24, `min_correlation` 0.5,
+  `severity` medium.
+- **Evidence:** the group's base keys, `reference`, `skew_ns`, `skew_seconds` (signed),
+  `tolerance_ns`, `max_skew_ns`, `correlation`, `correlation_at_zero`, `points`.
+- **Balance option:** `tby.balance_residual` takes `compensate_skew` (false) and `max_skew`
+  (`"5m"`): with it, each member's aligned column is resampled at `i + offset / grid` when
+  the estimate reaches correlation 0.5 over at least 24 points and `0 < |offset| ≤ max_skew`,
+  so a clock skew leaves no phantom imbalance.
+- **Limits:** one static offset per window (no clock drift); kind `balance` only; the
+  compensation is a read-time resampling, not a repair of stored data.
+- **Sources:** EEMUA 191 / ISA-18.2 timestamp discipline (research 05); spec 083.
+
+---
+
 ## Suggested repair per check
 
 Each finding offers the repair operations that make sense for it; the user or a RepairFlow
@@ -1159,6 +1190,7 @@ chooses. Operations are implemented in `core::repair` and always produce lineage
 | 35 pv.reference_ratio, 36 pv.performance_ratio, 37 pv.performance_trend, 39 wind.event_log | no repair; triage decides (clean the sensor, recalibrate or accept) |
 | 38 statistics_channels | no repair; the statistics themselves are unusable, triage decides (mask the interval or fix the aggregation at the source) |
 | 40 choke_flow | no repair; triage decides (fix the tag mapping, the choke position or the meter at the source) |
+| 41 timestamp_skew | no repair; triage decides (set the RTU clock, or set `compensate_skew` on the balance group) |
 
 Implemented in `core::repair` so far: `mask`, `clamp`, `dedupe`, `impute.linear`,
 `impute.like_day` (spec 034), `impute.seasonal` and `impute.kalman` (spec 061),

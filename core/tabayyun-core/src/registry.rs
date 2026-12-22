@@ -371,6 +371,7 @@ impl Registry {
             checks::statistics_channels::ID => d::<checks::statistics_channels::StatisticsChannels>(),
             checks::event_log::ID => d::<checks::event_log::WindEventLog>(),
             checks::choke_flow::ID => d::<checks::choke_flow::ChokeFlow>(),
+            checks::timestamp_skew::ID => d::<checks::timestamp_skew::TimestampSkew>(),
             _ => None,
         }
     }
@@ -448,6 +449,7 @@ impl Registry {
             checks::statistics_channels::ID,
             checks::event_log::ID,
             checks::choke_flow::ID,
+            checks::timestamp_skew::ID,
         ]
     }
 
@@ -529,6 +531,10 @@ impl Registry {
             }
             checks::choke_flow::ID => {
                 type T = checks::choke_flow::ChokeFlow;
+                checked(id, params, |c: &T| c.validate().map(drop))
+            }
+            checks::timestamp_skew::ID => {
+                type T = checks::timestamp_skew::TimestampSkew;
                 checked(id, params, |c: &T| c.validate().map(drop))
             }
             other => Err(Error::UnknownCheck(other.to_string())),
@@ -789,8 +795,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 42);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 14));
+        assert_eq!(catalogue.len(), 43);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 15));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);

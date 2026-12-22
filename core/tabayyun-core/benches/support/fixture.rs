@@ -145,6 +145,17 @@ pub fn case(id: &str) -> Option<Case> {
         "tby.balance_residual" => {
             grouped(GroupKind::Balance, vec![(series("in", 11), Input), (series("out", 12), Output)])
         }
+        "tby.timestamp_skew" => {
+            // The same yearly curve on both members of a balance, the second stamped 30 s per
+            // sample late: its readings belong 30 s earlier (spec 083).
+            let a = clean("in", 11);
+            let mut b = a.clone();
+            b.meta.id = "out".into();
+            for t in b.ts.iter_mut() {
+                *t += 30 * NS_PER_SEC;
+            }
+            grouped(GroupKind::Balance, vec![(a, Input), (b, Output)])
+        }
         "energy.metering.register_reconciliation" => {
             // The register is the running sum of the interval energy.
             let interval = usage();
