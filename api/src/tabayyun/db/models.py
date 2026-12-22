@@ -63,6 +63,8 @@ GROUP_KINDS = (
     "reference",
     "statistics",
     "well",
+    "proving",
+    "alarm",
 )
 BASELINE_TRIGGERS = ("schedule", "manual")
 FINDING_FEEDBACK = ("false_positive",)
@@ -91,6 +93,7 @@ MEMBER_ROLES = (
     "std",
     "signal",
     "state",
+    "factor",
 )
 ORG_ROLES = ("owner", "admin", "member")
 WORKSPACE_ROLES = ("admin", "editor", "viewer")

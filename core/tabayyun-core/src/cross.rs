@@ -43,6 +43,12 @@ pub enum GroupKind {
     /// The signals of one well and the state series that says whether it is shut in
     /// (spec 073, ADR-0030).
     Well,
+    /// A meter's proving history: the meter factor of each proving and, optionally, the
+    /// lowest and highest factor of the proving's runs (spec 082, ADR-0032).
+    Proving,
+    /// The alarm state series of one operator area: each member one alarm point, active
+    /// above a threshold (spec 082, ADR-0032).
+    Alarm,
 }
 
 impl GroupKind {
@@ -57,6 +63,8 @@ impl GroupKind {
             GroupKind::Reference => "reference",
             GroupKind::Statistics => "statistics",
             GroupKind::Well => "well",
+            GroupKind::Proving => "proving",
+            GroupKind::Alarm => "alarm",
         }
     }
 }
@@ -116,6 +124,8 @@ pub enum MemberRole {
     Signal,
     /// The shut-in state of a well: 0 is closed, 1 open (`well` groups, spec 073).
     State,
+    /// The meter factor of one proving (`proving` groups, spec 082).
+    Factor,
 }
 
 impl MemberRole {
@@ -145,6 +155,7 @@ impl MemberRole {
             MemberRole::Std => "std",
             MemberRole::Signal => "signal",
             MemberRole::State => "state",
+            MemberRole::Factor => "factor",
         }
     }
 }
@@ -297,6 +308,21 @@ impl SeriesGroup {
             }
             GroupKind::Well if count(MemberRole::State) != 1 => {
                 return bad("well groups need exactly one state series".into());
+            }
+            GroupKind::Proving
+                if count(MemberRole::Factor) + count(MemberRole::Min) + count(MemberRole::Max) != n =>
+            {
+                return bad("proving groups take roles `factor`, `min` and `max` only".into());
+            }
+            GroupKind::Proving
+                if count(MemberRole::Factor) != 1
+                    || count(MemberRole::Min) != 1
+                    || count(MemberRole::Max) != 1 =>
+            {
+                return bad("proving groups need exactly one factor, one min and one max series".into());
+            }
+            GroupKind::Alarm if count(MemberRole::Member) != n => {
+                return bad("alarm groups take role `member` only".into());
             }
             _ => {}
         }
@@ -887,6 +913,56 @@ mod tests {
         assert_eq!(serde_json::to_value(&g.members[1]).unwrap(), json!({"series_id": "s", "role": "state"}));
         // Every role of a well group is required.
         assert!(!g.is_optional(Signal) && !g.is_optional(State));
+    }
+
+    #[test]
+    fn group_validation_counts_and_roles_of_proving_and_alarm() {
+        use MemberRole::*;
+        let ok = |kind, members: &[(&str, MemberRole)]| group(kind, members).validate().is_ok();
+        assert!(ok(GroupKind::Proving, &[("f", Factor), ("lo", Min), ("hi", Max)]));
+        assert!(ok(GroupKind::Alarm, &[("a", Member), ("b", Member)]));
+        let err =
+            |kind, members: &[(&str, MemberRole)]| group(kind, members).validate().unwrap_err().to_string();
+        // A proving group needs its factor, its lowest and its highest run.
+        assert!(err(GroupKind::Proving, &[("f", Factor), ("lo", Min)])
+            .contains("exactly one factor, one min and one max"));
+        assert!(err(GroupKind::Proving, &[("f", Factor), ("m", Member)])
+            .contains("`factor`, `min` and `max` only"));
+        assert!(err(GroupKind::Proving, &[("f", Factor), ("lo", Min), ("m", Member)])
+            .contains("`factor`, `min` and `max` only"));
+        assert!(err(GroupKind::Proving, &[("f", Factor), ("lo", Min), ("hi", Min)])
+            .contains("exactly one factor, one min and one max"));
+        assert!(err(GroupKind::Proving, &[("f", Factor), ("f2", Factor), ("hi", Max)])
+            .contains("exactly one factor, one min and one max"));
+        // An alarm group takes `member` only and never the proving roles.
+        assert!(err(GroupKind::Alarm, &[("a", Member), ("f", Factor)]).contains("role `member` only"));
+        assert!(err(GroupKind::Proving, &[("a", Member), ("b", Member)])
+            .contains("`factor`, `min` and `max` only"));
+        assert!(err(GroupKind::Related, &[("a", Member), ("f", Factor)]).contains("role `member` only"));
+        assert!(err(GroupKind::Statistics, &[("a", Mean), ("f", Factor)])
+            .contains("`mean`, `min`, `max` and `std`"));
+        // The kinds and the factor role read and write as lower-case words; no role is optional.
+        let g: SeriesGroup = serde_json::from_value(json!({
+            "id": "p", "name": "Meter 7", "kind": "proving",
+            "members": [{"series_id": "f", "role": "factor"}, {"series_id": "lo", "role": "min"},
+                        {"series_id": "hi", "role": "max"}]
+        }))
+        .unwrap();
+        g.validate().unwrap();
+        assert_eq!(g.kind.as_str(), "proving");
+        assert_eq!(serde_json::to_value(g.kind).unwrap(), json!("proving"));
+        assert_eq!(serde_json::to_value(&g.members[0]).unwrap(), json!({"series_id": "f", "role": "factor"}));
+        for m in &g.members {
+            assert!(!g.is_optional(m.role));
+        }
+        let a: SeriesGroup = serde_json::from_value(json!({
+            "id": "a", "name": "Area 1", "kind": "alarm",
+            "members": [{"series_id": "x", "role": "member"}, {"series_id": "y", "role": "member"}]
+        }))
+        .unwrap();
+        a.validate().unwrap();
+        assert_eq!(a.kind.as_str(), "alarm");
+        assert_eq!(serde_json::to_value(a.kind).unwrap(), json!("alarm"));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! metadata the frame does not carry return [`Error::MissingMetadata`] so the caller can
 //! report a skip instead of a false pass.
 
+pub mod alarm_kpis;
 pub mod balance_residual;
 pub mod capacity_shift;
 pub mod changepoint;
@@ -18,6 +19,7 @@ pub mod irradiance_consistency;
 pub mod irradiance_limits;
 pub mod latency;
 pub mod level_drift;
+pub mod meter_factor_drift;
 pub mod noise_level;
 pub mod non_negative;
 pub mod operational_range;

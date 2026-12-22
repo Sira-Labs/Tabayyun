@@ -1238,6 +1238,21 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         spec 074 (#189); `tby.resolution_loss` gives nothing in the acceptance scenario and
         rests on its unit tests.
 
+## Sprint 17 — oil and gas pack 2 (started 22 Dec 2026)
+
+- [x] **Spec 082, meter-factor drift and alarm KPIs** (S17-4):
+      `docs/specs/082-meter-factor-drift-and-alarm-kpis.md`, ADR-0032. Two new group kinds
+      (migration 0038): `proving` (one `factor`, one `min`, one `max` series; role `factor`)
+      and `alarm` (2–32 alarm state series, role `member`). `tby.meter_factor_drift`
+      (check 40) flags a proving whose runs repeat wider than `repeatability_pct` (0.05 %),
+      a jump above `jump_pct` (0.05 %) from the previous proving and a drift over
+      `drift_provings` (3) provings above `drift_pct` (0.05 %). `tby.alarm_kpis` (check 41)
+      flags an alarm flood (more than `flood_count` 10 activations in `flood_window` 10m),
+      chattering (`chatter_repeats` 3 activations within `chatter_interval` 1m) and a stale
+      alarm (active longer than `stale_after` 24h). Catalogue 43 ids (28 series, 15 group),
+      checks 40 and 41. Tests: 6 + 6 core cases, group validation in `cross.rs`, bindings
+      catalogue, API group create/role rules and migration 0038.
+
 ## Later sprints
 
 - [ ] **Scores that barely move** (26 Sep, owner: backlog for S10-6): on staging, `flow-a` had

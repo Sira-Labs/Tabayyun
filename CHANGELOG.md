@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Meter-factor drift from the proving history and alarm KPIs (spec 082, ADR-0032):** two
+  new series group kinds (migration 0038): `proving` — one `factor` series (the meter factor
+  of each proving) with one `min` and one `max` series (the lowest and highest factor of its
+  runs), role `factor` — and `alarm` — the alarm state series of one operator area, one
+  `member` per alarm point. `tby.meter_factor_drift` (check 40) flags a proving whose runs
+  repeat wider than 0.05 % (`repeatability_pct`), a factor that jumps more than 0.05 %
+  (`jump_pct`) from the previous proving, or drifts over 3 provings by more than 0.05 %
+  (`drift_provings`, `drift_pct`). `tby.alarm_kpis` (check 41) flags an alarm flood (more
+  than 10 activations within 10 minutes, `flood_count`/`flood_window`), chattering (3
+  activations of one alarm within 1 minute) and a stale alarm (active longer than 24 h),
+  after EEMUA 191 / ISA-18.2. Catalogue 43 ids (28 series, 15 group), checks 40 and 41.
 - **Linear runs as episodes (spec 074):** `tby.interpolation_artifacts` keeps its run
   detection and `max_share` gate and reports them per ADR-0011: linear runs that start
   within `merge_gap` (`"auto"` = max(1 h, 10 × interval)) of an episode's end are one

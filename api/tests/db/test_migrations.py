@@ -2442,3 +2442,107 @@ def test_0037_takes_the_well_state_group_kind_and_roles(db_url, fresh_schema):
     finally:
         engine.dispose()
         fresh_schema("auto")
+
+
+def test_0038_takes_the_proving_and_alarm_group_kinds_and_the_factor_role(db_url, fresh_schema):
+    """Spec 082: 0038 lets a group's kind be `proving` or `alarm` and a member's role `factor`
+    (the `alarm` kind reuses the `member` role). Its downgrade refuses while such a group or a
+    member with the factor role exists, and restores the checks of 0037 without them."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
+    source = "00000000-0000-0000-0000-0000000038f1"
+    proving_id, alarm_id = "00000000-0000-0000-0000-0000000038f2", "00000000-0000-0000-0000-0000000038f3"
+    series = [f"00000000-0000-0000-0000-00000038a{i:03d}" for i in range(3)]
+    group = text(
+        "INSERT INTO series_groups (id, org_id, workspace_id, name, kind) "
+        "VALUES (:id, :org, :ws, :name, :kind)"
+    )
+    member = text(
+        "INSERT INTO series_group_members (group_id, org_id, series_id, role, position) "
+        "VALUES (:group, :org, :series, :role, :position)"
+    )
+
+    def checks(table: str) -> dict[str, str]:
+        return {c["name"]: c["sqltext"] for c in inspect(engine).get_check_constraints(table)}
+
+    try:
+        assert _current_revision(db_url) == migrate.head_revision()
+        kinds = checks("series_groups")["ck_series_groups_kind"]
+        roles = checks("series_group_members")["ck_series_group_members_role"]
+        assert all(word in kinds for word in ("well", "proving", "alarm"))
+        assert all(word in roles for word in ("signal", "state", "factor"))
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO sources (id, org_id, workspace_id, type, name) "
+                    "VALUES (:id, :org, :ws, 'upload', 'meters')"
+                ),
+                {"id": source, **tenant},
+            )
+            for i, sid in enumerate(series):
+                conn.execute(
+                    text(
+                        "INSERT INTO series (id, org_id, workspace_id, source_id, external_id, name) "
+                        "VALUES (:id, :org, :ws, :src, :name, :name)"
+                    ),
+                    {"id": sid, "src": source, "name": f"m-{i}", **tenant},
+                )
+            conn.execute(group, {"id": proving_id, "name": "Meter 7", "kind": "proving", **tenant})
+            for position, role in enumerate(("factor", "min", "max")):
+                conn.execute(
+                    member,
+                    {
+                        "group": proving_id,
+                        "series": series[position],
+                        "role": role,
+                        "position": position,
+                        **tenant,
+                    },
+                )
+            conn.execute(group, {"id": alarm_id, "name": "Area 1", "kind": "alarm", **tenant})
+            for position in range(2):
+                conn.execute(
+                    member,
+                    {
+                        "group": alarm_id,
+                        "series": series[position],
+                        "role": "member",
+                        "position": position,
+                        **tenant,
+                    },
+                )
+        # An unknown role and an unknown kind are still refused.
+        with pytest.raises(IntegrityError, match="ck_series_group_members_role"), engine.begin() as conn:
+            conn.execute(
+                member,
+                {"group": alarm_id, "series": series[2], "role": "driver", "position": 2, **tenant},
+            )
+        with pytest.raises(IntegrityError, match="ck_series_groups_kind"), engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO series_groups (id, org_id, workspace_id, name, kind) "
+                    "VALUES (:id, :org, :ws, 'Reservoir', 'reservoir')"
+                ),
+                {"id": "00000000-0000-0000-0000-0000000038f4", **tenant},
+            )
+        in_the_way = r"2 proving or alarm group\(s\) and 1 member\(s\) with the factor role exist"
+        with pytest.raises(RuntimeError, match=in_the_way):
+            migrate.downgrade(db_url, "0037")
+        assert _current_revision(db_url) == "0038"
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE series_group_members SET role = 'member' WHERE role = 'factor'"))
+            conn.execute(text("UPDATE series_groups SET kind = 'related' WHERE id = ANY(:ids)"), {"ids": [proving_id, alarm_id]})
+        migrate.downgrade(db_url, "0037")
+        assert _current_revision(db_url) == "0037"
+        kinds = checks("series_groups")["ck_series_groups_kind"]
+        roles = checks("series_group_members")["ck_series_group_members_role"]
+        assert "proving" not in kinds and "alarm" not in kinds and "factor" not in roles
+        assert "well" in kinds and "signal" in roles
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        assert "proving" in checks("series_groups")["ck_series_groups_kind"]
+        migrate.check(db_url)
+    finally:
+        engine.dispose()
+        fresh_schema("auto")

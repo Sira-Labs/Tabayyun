@@ -370,6 +370,8 @@ impl Registry {
             checks::performance_trend::ID => d::<checks::performance_trend::PerformanceTrend>(),
             checks::statistics_channels::ID => d::<checks::statistics_channels::StatisticsChannels>(),
             checks::event_log::ID => d::<checks::event_log::WindEventLog>(),
+            checks::meter_factor_drift::ID => d::<checks::meter_factor_drift::MeterFactorDrift>(),
+            checks::alarm_kpis::ID => d::<checks::alarm_kpis::AlarmKpis>(),
             _ => None,
         }
     }
@@ -446,6 +448,8 @@ impl Registry {
             checks::performance_trend::ID,
             checks::statistics_channels::ID,
             checks::event_log::ID,
+            checks::meter_factor_drift::ID,
+            checks::alarm_kpis::ID,
         ]
     }
 
@@ -523,6 +527,14 @@ impl Registry {
             }
             checks::event_log::ID => {
                 type T = checks::event_log::WindEventLog;
+                checked(id, params, |c: &T| c.validate().map(drop))
+            }
+            checks::meter_factor_drift::ID => {
+                type T = checks::meter_factor_drift::MeterFactorDrift;
+                checked(id, params, |c: &T| c.validate().map(drop))
+            }
+            checks::alarm_kpis::ID => {
+                type T = checks::alarm_kpis::AlarmKpis;
                 checked(id, params, |c: &T| c.validate().map(drop))
             }
             other => Err(Error::UnknownCheck(other.to_string())),
@@ -781,8 +793,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 41);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 13));
+        assert_eq!(catalogue.len(), 43);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 15));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);

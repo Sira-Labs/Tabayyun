@@ -1,0 +1,535 @@
+//! `tby.meter_factor_drift` — a fiscal meter's proving history drifts or jumps beyond the
+//! API MPMS Chapter 4 repeatability (catalogue #40, spec 082, ADR-0032).
+//!
+//! A `proving` group holds the proving history of one meter: the `factor` series is the
+//! meter factor of each proving (one sample per proving, at the proving's time), the `min`
+//! and `max` series the lowest and highest factor of that proving's five prover runs. On
+//! the aligned grid of the members (spec 008) every bin where the factor has a value is one
+//! proving; the factor values in proving order are judged by three rules:
+//!
+//! - `repeatability`: (max − min) / |factor| above `repeatability_pct` (default 0.05 %) —
+//!   the prover runs of one proving did not repeat within the API MPMS Ch. 4 limit.
+//! - `jump`: the change from the previous proving above `jump_pct` (default 0.05 %) of the
+//!   previous factor — the meter factor stepped.
+//! - `drift`: at least `drift_provings` (3) provings in a row moving in one direction, their
+//!   total change above `drift_pct` (default 0.05 %) — the meter factor walks.
+//!
+//! Consecutive flagged provings of a rule are one finding on the factor series; the window
+//! runs from the first to the last flagged proving (plus one grid step). Provings are
+//! discrete events: a change is judged against the previous proving, not across a gap of
+//! missing provings.
+
+use super::{duration_param, CheckContext, CheckOutput};
+use crate::align::align;
+use crate::cross::{
+    in_group, member_name as name, num, with_group_params, CrossCheck, GroupKind, MemberRole, SeriesGroup,
+};
+use crate::error::{Error, Result};
+use crate::finding::{Dimension, Finding, Metric, Severity, Window};
+use crate::frame::SeriesFrame;
+use crate::time::NS_PER_DAY;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const ID: &str = "tby.meter_factor_drift";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MeterFactorDrift {
+    /// Allowed spread (max − min) / |factor| of one proving's runs, in percent.
+    pub repeatability_pct: f64,
+    /// Allowed change of the factor from the previous proving, in percent.
+    pub jump_pct: f64,
+    /// Provings in a row in one direction that make a drift.
+    pub drift_provings: usize,
+    /// Total change over those provings that makes a drift, in percent.
+    pub drift_pct: f64,
+    /// Alignment grid: `auto` (coarsest expected interval) or a duration.
+    pub grid: String,
+    pub severity: Severity,
+}
+
+impl Default for MeterFactorDrift {
+    fn default() -> Self {
+        Self {
+            repeatability_pct: 0.05,
+            jump_pct: 0.05,
+            drift_provings: 3,
+            drift_pct: 0.05,
+            grid: "auto".into(),
+            severity: Severity::Medium,
+        }
+    }
+}
+
+impl MeterFactorDrift {
+    pub(crate) fn validate(&self) -> Result<()> {
+        for (param, value) in [
+            ("repeatability_pct", self.repeatability_pct),
+            ("jump_pct", self.jump_pct),
+            ("drift_pct", self.drift_pct),
+        ] {
+            if !(value.is_finite() && value > 0.0) {
+                return Err(Error::InvalidParams {
+                    check: ID.into(),
+                    reason: format!("{param} must be a positive number"),
+                });
+            }
+        }
+        if self.drift_provings < 2 {
+            return Err(Error::InvalidParams {
+                check: ID.into(),
+                reason: "drift_provings must be at least 2".into(),
+            });
+        }
+        if self.grid != "auto" && duration_param(ID, "grid", &self.grid)? <= 0 {
+            return Err(Error::InvalidParams { check: ID.into(), reason: "grid must be positive".into() });
+        }
+        Ok(())
+    }
+}
+
+/// One proving: the meter factor and the lowest and highest factor of its runs.
+struct Proving {
+    ts: i64,
+    factor: f64,
+    min: f64,
+    max: f64,
+}
+
+/// A factor with its digits: 1.0002, not 1.0.
+fn factor_str(x: f64) -> String {
+    let s = format!("{x:.6}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// A run of flagged provings: their indices in the proving list.
+struct Flagged {
+    rule: &'static str,
+    idx: Vec<usize>,
+}
+
+/// The maximal index-adjacent runs of a per-proving flag.
+fn runs_of(flags: &[bool]) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < flags.len() {
+        if !flags[i] {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i + 1 < flags.len() && flags[i + 1] {
+            i += 1;
+        }
+        out.push((s..=i).collect());
+        i += 1;
+    }
+    out
+}
+
+impl CrossCheck for MeterFactorDrift {
+    fn id(&self) -> &'static str {
+        ID
+    }
+    fn dimension(&self) -> Dimension {
+        Dimension::Accuracy
+    }
+    fn default_severity(&self) -> Severity {
+        self.severity
+    }
+    fn kinds(&self) -> &'static [GroupKind] {
+        &[GroupKind::Proving]
+    }
+
+    fn run(&self, frames: &[&SeriesFrame], group: &SeriesGroup, ctx: &CheckContext) -> Result<CheckOutput> {
+        let p = with_group_params(self, ID, group)?;
+        p.validate().map_err(in_group(group))?;
+        let grid = if p.grid == "auto" { None } else { Some(duration_param(ID, "grid", &p.grid)?) };
+
+        let mut out = CheckOutput::default();
+        let aligned = align(frames, grid);
+        let m = frames.len();
+        if aligned.is_empty() || group.members.len() != m {
+            return Ok(out);
+        }
+        let role = |r: MemberRole| group.members.iter().position(|x| x.role == r);
+        let (Some(fi), Some(lo_i), Some(hi_i)) =
+            (role(MemberRole::Factor), role(MemberRole::Min), role(MemberRole::Max))
+        else {
+            return Ok(out);
+        };
+        if fi >= m || lo_i >= m || hi_i >= m {
+            return Ok(out);
+        }
+        let grid_ns = aligned.grid_ns;
+
+        let mut provings: Vec<Proving> = Vec::new();
+        for i in 0..aligned.len() {
+            let (f, lo, hi) = (aligned.columns[fi][i], aligned.columns[lo_i][i], aligned.columns[hi_i][i]);
+            if f.is_finite() && lo.is_finite() && hi.is_finite() {
+                provings.push(Proving { ts: aligned.ts[i], factor: f, min: lo, max: hi });
+            }
+        }
+        if provings.is_empty() {
+            return Ok(out);
+        }
+        let target = frames[fi].meta.id.as_str();
+        let eval_ns = ctx.window.duration().max(1) as f64;
+
+        // Metrics: the day's mean meter factor, named after the group.
+        let mut days: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
+        for pr in &provings {
+            days.entry(pr.ts.div_euclid(NS_PER_DAY).saturating_mul(NS_PER_DAY)).or_default().push(pr.factor);
+        }
+        for (start, factors) in days {
+            out.metrics.push(Metric {
+                check_id: ID.into(),
+                series_id: target.to_string(),
+                name: format!("meter_factor:{}", group.id),
+                ts: start,
+                value: factors.iter().sum::<f64>() / factors.len() as f64,
+            });
+        }
+
+        // Per-proving flags of repeatability and jump.
+        let n = provings.len();
+        let mut repeat_flags = vec![false; n];
+        let mut repeat_value = vec![0.0_f64; n];
+        let mut jump_flags = vec![false; n];
+        let mut jump_from = vec![0.0_f64; n];
+        let mut jump_value = vec![0.0_f64; n];
+        for k in 0..n {
+            let pr = &provings[k];
+            if pr.factor != 0.0 {
+                let rep = (pr.max - pr.min) / pr.factor.abs() * 100.0;
+                repeat_value[k] = rep;
+                repeat_flags[k] = rep > p.repeatability_pct;
+            }
+            if k > 0 && provings[k - 1].factor != 0.0 {
+                let prev = provings[k - 1].factor;
+                let change = (pr.factor - prev).abs() / prev.abs() * 100.0;
+                jump_from[k] = prev;
+                jump_value[k] = change;
+                jump_flags[k] = change > p.jump_pct;
+            }
+        }
+        // Drift: runs of provings moving in one direction.
+        let mut drift_flags = vec![false; n];
+        let mut i = 1;
+        while i < n {
+            let d = provings[i].factor - provings[i - 1].factor;
+            if d == 0.0 {
+                i += 1;
+                continue;
+            }
+            let up = d > 0.0;
+            let s = i - 1;
+            let mut e = i;
+            while e + 1 < n {
+                let next = provings[e + 1].factor - provings[e].factor;
+                if next == 0.0 || (next > 0.0) != up {
+                    break;
+                }
+                e += 1;
+            }
+            let count = e - s + 1;
+            let from = provings[s].factor;
+            if count >= p.drift_provings && from != 0.0 {
+                let total = (provings[e].factor - from).abs() / from.abs() * 100.0;
+                if total > p.drift_pct {
+                    drift_flags[s..=e].iter_mut().for_each(|v| *v = true);
+                }
+            }
+            i = e + 1;
+        }
+
+        let mut flagged: Vec<Flagged> = Vec::new();
+        for idx in runs_of(&repeat_flags) {
+            flagged.push(Flagged { rule: "repeatability", idx });
+        }
+        for idx in runs_of(&jump_flags) {
+            flagged.push(Flagged { rule: "jump", idx });
+        }
+        for idx in runs_of(&drift_flags) {
+            flagged.push(Flagged { rule: "drift", idx });
+        }
+
+        for run in flagged {
+            let first = run.idx[0];
+            let last = *run.idx.last().unwrap_or(&first);
+            let window = Window::new(provings[first].ts, provings[last].ts.saturating_add(grid_ns));
+            let mut evidence = group.evidence_base();
+            let summary = match run.rule {
+                "repeatability" => {
+                    let worst = run.idx.iter().copied().max_by(|&a, &b| {
+                        repeat_value[a].partial_cmp(&repeat_value[b]).unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    let (k, rep) = worst.map(|k| (k, repeat_value[k])).unwrap_or((first, 0.0));
+                    evidence.extend(
+                        serde_json::json!({
+                            "rule": "repeatability",
+                            "repeatability_pct": rep,
+                            "limit_pct": p.repeatability_pct,
+                            "factor": provings[k].factor,
+                            "min_factor": provings[k].min,
+                            "max_factor": provings[k].max,
+                            "n_provings": run.idx.len(),
+                            "duration_ns": window.duration(),
+                        })
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                    );
+                    format!(
+                        "Meter factor {} is not repeatable: a proving's runs spread {} % (limit {} %)",
+                        name(frames[fi]),
+                        num(rep),
+                        num(p.repeatability_pct),
+                    )
+                }
+                "jump" => {
+                    let worst = run.idx.iter().copied().max_by(|&a, &b| {
+                        jump_value[a].partial_cmp(&jump_value[b]).unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    let (k, change) = worst.map(|k| (k, jump_value[k])).unwrap_or((first, 0.0));
+                    let from = jump_from[k];
+                    let to = provings[k].factor;
+                    let direction = if to >= from { "up" } else { "down" };
+                    evidence.extend(
+                        serde_json::json!({
+                            "rule": "jump",
+                            "jump_pct": change,
+                            "limit_pct": p.jump_pct,
+                            "from_factor": from,
+                            "to_factor": to,
+                            "direction": direction,
+                            "n_provings": run.idx.len(),
+                            "duration_ns": window.duration(),
+                        })
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                    );
+                    format!(
+                        "Meter factor {} jumps {} % from {} to {} (limit {} %)",
+                        name(frames[fi]),
+                        num(change),
+                        factor_str(from),
+                        factor_str(to),
+                        num(p.jump_pct),
+                    )
+                }
+                _ => {
+                    let from = provings[first].factor;
+                    let to = provings[last].factor;
+                    let total = if from != 0.0 { (to - from).abs() / from.abs() * 100.0 } else { 0.0 };
+                    let direction = if to >= from { "up" } else { "down" };
+                    evidence.extend(
+                        serde_json::json!({
+                            "rule": "drift",
+                            "drift_pct": total,
+                            "limit_pct": p.drift_pct,
+                            "from_factor": from,
+                            "to_factor": to,
+                            "direction": direction,
+                            "n_provings": run.idx.len(),
+                            "duration_ns": window.duration(),
+                        })
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                    );
+                    format!(
+                        "Meter factor {} drifts {} {} % over {} provings (limit {} %)",
+                        name(frames[fi]),
+                        direction,
+                        num(total),
+                        run.idx.len(),
+                        num(p.drift_pct),
+                    )
+                }
+            };
+            out.findings.push(Finding::new(
+                ID,
+                target,
+                Dimension::Accuracy,
+                p.severity,
+                window,
+                window.duration() as f64 / eval_ns,
+                summary,
+                serde_json::Value::Object(evidence),
+            ));
+        }
+
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cross::GroupMember;
+    use crate::frame::SeriesMeta;
+    use crate::time::NS_PER_SEC;
+
+    const T0: i64 = 1_704_067_200 * 1_000_000_000; // 2024-01-01T00:00Z
+    const WEEK: i64 = 7 * 86_400 * NS_PER_SEC;
+
+    fn factor_series(id: &str, values: &[f64]) -> SeriesFrame {
+        let ts: Vec<i64> = (0..values.len() as i64).map(|i| T0 + i * WEEK).collect();
+        let mut meta = SeriesMeta::new(id);
+        meta.name = Some(id.to_uppercase());
+        SeriesFrame::with_default_quality(meta, ts, values.to_vec()).unwrap()
+    }
+
+    /// A proving history: `factors` per proving, with the proving's run spread `spread` (as a
+    /// relative share, e.g. 0.0006 for 0.06 %) around the factor.
+    fn history(factors: &[f64], spread: f64) -> Vec<SeriesFrame> {
+        let mins: Vec<f64> = factors.iter().map(|f| f - f * spread / 2.0).collect();
+        let maxs: Vec<f64> = factors.iter().map(|f| f + f * spread / 2.0).collect();
+        vec![factor_series("mf", factors), factor_series("mf-min", &mins), factor_series("mf-max", &maxs)]
+    }
+
+    fn group(params: serde_json::Value) -> SeriesGroup {
+        SeriesGroup {
+            id: "g-mf".into(),
+            name: "Meter 7".into(),
+            kind: GroupKind::Proving,
+            members: vec![
+                GroupMember { series_id: "mf".into(), role: MemberRole::Factor },
+                GroupMember { series_id: "mf-min".into(), role: MemberRole::Min },
+                GroupMember { series_id: "mf-max".into(), role: MemberRole::Max },
+            ],
+            params,
+        }
+    }
+
+    fn run(frames: &[SeriesFrame], params: serde_json::Value) -> CheckOutput {
+        let refs: Vec<&SeriesFrame> = frames.iter().collect();
+        let ctx = CheckContext::from_frame(&frames[0]);
+        MeterFactorDrift::default().run(&refs, &group(params), &ctx).unwrap()
+    }
+
+    #[test]
+    fn a_proving_with_sixty_thousandths_percent_repeatability_is_flagged() {
+        // Spread 0.06 % on every proving: above the API MPMS 0.05 % repeatability limit.
+        let flagged = run(&history(&[1.0003; 4], 0.0006), serde_json::json!({}));
+        let rep: Vec<_> = flagged.findings.iter().filter(|f| f.evidence["rule"] == "repeatability").collect();
+        assert_eq!(rep.len(), 1, "{:?}", flagged.findings);
+        assert_eq!(rep[0].series_id, "mf");
+        assert_eq!(rep[0].evidence["n_provings"], 4);
+        assert!((rep[0].evidence["repeatability_pct"].as_f64().unwrap() - 0.06).abs() < 0.001);
+        assert!(rep[0].summary.contains("spread 0.06 % (limit 0.05 %)"), "{}", rep[0].summary);
+        // Spread 0.04 % repeats within the limit, and a flat factor has no jump or drift.
+        let quiet = run(&history(&[1.0003; 4], 0.0004), serde_json::json!({}));
+        assert!(quiet.findings.is_empty(), "{:?}", quiet.findings);
+        // A wider repeatability limit lets the 0.06 % pass.
+        assert!(run(&history(&[1.0003; 4], 0.0006), serde_json::json!({"repeatability_pct": 0.1}))
+            .findings
+            .is_empty());
+    }
+
+    #[test]
+    fn jump_between_successive_provings_is_flagged_with_direction() {
+        let frames = history(&[1.0000, 1.0000, 1.0010, 1.0010], 0.0002);
+        let out = run(&frames, serde_json::json!({}));
+        let jumps: Vec<_> = out.findings.iter().filter(|f| f.evidence["rule"] == "jump").collect();
+        assert_eq!(jumps.len(), 1, "{:?}", out.findings);
+        assert_eq!(jumps[0].evidence["direction"], "up");
+        assert!((jumps[0].evidence["jump_pct"].as_f64().unwrap() - 0.1).abs() < 0.001);
+        assert!(jumps[0].summary.contains("jumps 0.1 % from 1 to 1.001"), "{}", jumps[0].summary);
+        let down = history(&[1.0010, 1.0010, 1.0000, 1.0000], 0.0002);
+        let out = run(&down, serde_json::json!({}));
+        assert!(out
+            .findings
+            .iter()
+            .any(|f| f.evidence["rule"] == "jump" && f.evidence["direction"] == "down"));
+        // A 0.2 % jump limit passes a 0.1 % step.
+        assert!(run(&frames, serde_json::json!({"jump_pct": 0.2})).findings.is_empty());
+    }
+
+    #[test]
+    fn a_walk_of_three_provings_is_a_drift() {
+        // 0.03 % per proving: no step exceeds the 0.05 % jump limit, 0.09 % in all does drift.
+        let frames = history(&[1.0000, 1.0003, 1.0006, 1.0009], 0.0002);
+        let out = run(&frames, serde_json::json!({}));
+        let drift: Vec<_> = out.findings.iter().filter(|f| f.evidence["rule"] == "drift").collect();
+        assert_eq!(drift.len(), 1, "{:?}", out.findings);
+        assert_eq!(drift[0].evidence["n_provings"], 4);
+        assert_eq!(drift[0].evidence["direction"], "up");
+        assert!((drift[0].evidence["drift_pct"].as_f64().unwrap() - 0.09).abs() < 0.002);
+        assert!(
+            drift[0].summary.contains("drifts up 0.09 % over 4 provings (limit 0.05 %)"),
+            "{}",
+            drift[0].summary
+        );
+        // Two provings moving are not a drift (fewer than drift_provings).
+        let pair = history(&[1.0000, 1.0008], 0.0002);
+        assert!(!run(&pair, serde_json::json!({"jump_pct": 1.0}))
+            .findings
+            .iter()
+            .any(|f| f.evidence["rule"] == "drift"));
+        // A larger drift limit is silent.
+        assert!(run(&frames, serde_json::json!({"drift_pct": 0.5})).findings.is_empty());
+        // Up then down is two directions, not one walk.
+        let turn = history(&[1.0000, 1.0003, 1.0006, 1.0003, 1.0000], 0.0002);
+        let out = run(&turn, serde_json::json!({"drift_provings": 4}));
+        assert!(!out.findings.iter().any(|f| f.evidence["rule"] == "drift"), "{:?}", out.findings);
+    }
+
+    #[test]
+    fn a_proving_without_its_runs_is_not_judged() {
+        // The min series has a gap at the third proving: that proving is not judged at all,
+        // and the factor stays flat around it.
+        let mut frames = history(&[1.0000; 5], 0.0006);
+        frames[1].values[2] = f64::NAN;
+        let out = run(&frames, serde_json::json!({}));
+        // The four complete provings still flag repeatability; the gap is not one.
+        let rep: Vec<_> = out.findings.iter().filter(|f| f.evidence["rule"] == "repeatability").collect();
+        assert!(!rep.is_empty() && rep.iter().all(|f| f.evidence["n_provings"] == 4), "{:?}", out.findings);
+    }
+
+    #[test]
+    fn bad_params_are_invalid() {
+        let frames = history(&[1.0000; 3], 0.0002);
+        let refs: Vec<&SeriesFrame> = frames.iter().collect();
+        let ctx = CheckContext::from_frame(&frames[0]);
+        for (params, message) in [
+            (serde_json::json!({"repeatability_pct": 0.0}), "repeatability_pct must be a positive"),
+            (serde_json::json!({"jump_pct": -1.0}), "jump_pct must be a positive"),
+            (serde_json::json!({"drift_pct": 0.0}), "drift_pct must be a positive"),
+            (serde_json::json!({"drift_provings": 1}), "drift_provings must be at least 2"),
+            (serde_json::json!({"grid": "0s"}), "grid must be positive"),
+            (serde_json::json!({"jump_pct": "big"}), "invalid type"),
+        ] {
+            let err = MeterFactorDrift::default().run(&refs, &group(params), &ctx).unwrap_err();
+            assert!(matches!(err, Error::InvalidParams { .. }) && err.to_string().contains(message), "{err}");
+        }
+    }
+
+    #[test]
+    fn registry_runs_it_on_proving_groups_only() {
+        use crate::registry::{CheckConfig, Registry};
+        let frames = history(&[1.0003; 4], 0.0006);
+        let ctx = CheckContext::from_frame(&frames[0]);
+        let configs = vec![CheckConfig { id: ID.into(), params: serde_json::Value::Null, enabled: true }];
+        let out =
+            Registry::run_multi(&configs, &frames, &BTreeMap::new(), &[group(serde_json::Value::Null)], &ctx)
+                .unwrap();
+        assert_eq!(out.per_series["mf"].findings.len(), 1);
+        let related = SeriesGroup {
+            id: "g-mf".into(),
+            name: "Meter 7".into(),
+            kind: GroupKind::Related,
+            members: frames
+                .iter()
+                .map(|f| GroupMember { series_id: f.meta.id.clone(), role: MemberRole::Member })
+                .collect(),
+            params: serde_json::Value::Null,
+        };
+        let out = Registry::run_multi(&configs, &frames, &BTreeMap::new(), &[related], &ctx).unwrap();
+        assert!(out.per_series["mf"].findings.is_empty());
+        assert!(Registry::default_multi_configs().iter().any(|c| c.id == ID));
+    }
+}

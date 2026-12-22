@@ -5,8 +5,10 @@ quantity), a `balance` (inputs minus outputs closes within a loss band), `meteri
 interval, register and reactive series of one meter; spec 042), `irradiance` (the global,
 direct and diffuse irradiance of one site; spec 043), `turbine` (the power of a wind turbine
 and the wind speed at it; spec 044), `reference` (a plant's sensor and a reference; spec 067),
-`statistics` (the mean of a signal and its min, max and std channels; spec 071) or `well`
-(a well's signals and the state series that says whether it is shut in; spec 073). The structural
+`statistics` (the mean of a signal and its min, max and std channels; spec 071), `well`
+(a well's signals and the state series that says whether it is shut in; spec 073), `proving`
+(a meter's factor per proving with the lowest and highest factor of its runs; spec 082) or
+`alarm` (the alarm state series of one operator area; spec 082). The structural
 rules match `SeriesGroup::validate` in the core; this module checks them with field names for
 422 responses and also checks that every member exists in the workspace.
 """
@@ -145,6 +147,13 @@ def validate_members(kind: str, members: Sequence[MemberIn]) -> None:
             raise GroupError("members", "well groups take roles `signal` and `state` only")
         if roles.count("state") != 1:
             raise GroupError("members", "well groups need exactly one state series")
+    if kind == "proving":
+        if any(r not in ("factor", "min", "max") for r in roles):
+            raise GroupError("members", "proving groups take roles `factor`, `min` and `max` only")
+        if roles.count("factor") != 1 or roles.count("min") != 1 or roles.count("max") != 1:
+            raise GroupError("members", "proving groups need exactly one factor, one min and one max series")
+    if kind == "alarm" and any(r != "member" for r in roles):
+        raise GroupError("members", "alarm groups take role `member` only")
 
 
 def validate_params(params: dict[str, Any]) -> None:
