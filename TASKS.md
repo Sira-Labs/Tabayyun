@@ -1211,6 +1211,10 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       app in CapRover, its disk, its connection limit). Blocks every release and the staging
       check of every merge. Default: stories go on; pull requests are merged when their own
       checks are green, and the release and staging confirmation is left out and said so.
+      Seen again 22 Dec 22:19 UTC: the api now answers 502 (no api container at all), the
+      web is on `86da1ac`, and the six releases since `1c36c50` all failed at the deploy.
+- [~] **Spec 085, write-back to PI and OPC UA as publish targets** (S18-2). In progress on
+      `claude/spec-085-historian-write-back`.
 - [ ] **Pillow advisory GHSA-rr9w-vmjp-9cg9** (CVE-2026-137940, 22 Dec 2026): accepted in
       `ci.yml` and `audit.yml` with `--ignore-vuln` because no fixed Pillow exists yet and the
       api does not use `PIL.ImageMath` (Pillow comes with ReportLab). Remove the flag and
