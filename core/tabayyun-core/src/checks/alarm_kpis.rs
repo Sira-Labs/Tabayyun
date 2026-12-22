@@ -13,7 +13,7 @@
 //!   `flood_window` (10m) — the research 05 §7 alarm flood. Marked activations closer than
 //!   `flood_window` merge into one episode, reported on the member with the most of them.
 //! - `chattering`: `chatter_repeats` (3) or more activations of one member, each within
-//!   `chatter_interval` (1m) of the previous one.
+//!   `chatter_interval` (1m) of the previous one (every gap, not the whole span).
 //! - `stale`: one member active without a break for longer than `stale_after` (24h).
 //!
 //! A member without an active or unknown bin between two runs breaks them: the rules never
@@ -178,10 +178,15 @@ impl CrossCheck for AlarmKpis {
         }
 
         // --- flood: mark every activation that lies in a window with too many of them.
+        // The right boundary only moves forward: the events are sorted, so the window end
+        // grows with `a` and each activation is visited O(1) times overall.
         let mut marked = vec![false; events.len()];
+        let mut b = 0;
         for a in 0..events.len() {
             let end = events[a].0.saturating_add(flood_window);
-            let mut b = a;
+            if b < a {
+                b = a;
+            }
             while b < events.len() && events[b].0 < end {
                 b += 1;
             }
@@ -251,19 +256,29 @@ impl CrossCheck for AlarmKpis {
 
         // --- chattering and stale: per member.
         for (j, state) in states.iter().enumerate() {
-            let ts: Vec<i64> = (0..n)
-                .filter(|&i| state[i] == Some(true) && (i == 0 || state[i - 1] != Some(true)))
-                .map(|i| aligned.ts[i])
-                .collect();
+            // Activations with their segment: an unknown bin breaks the sequence of chatter
+            // gaps, so two activations on either side of one are never joined.
+            let mut acts: Vec<(i64, usize)> = Vec::new();
+            let mut seg = 0usize;
+            for i in 0..n {
+                if state[i].is_none() {
+                    seg += 1;
+                } else if state[i] == Some(true) && (i == 0 || state[i - 1] != Some(true)) {
+                    acts.push((aligned.ts[i], seg));
+                }
+            }
             let mut k = 0;
-            while k < ts.len() {
+            while k < acts.len() {
                 let s = k;
-                while k + 1 < ts.len() && ts[k + 1].saturating_sub(ts[k]) <= chatter_interval {
+                while k + 1 < acts.len()
+                    && acts[k + 1].1 == acts[k].1
+                    && acts[k + 1].0.saturating_sub(acts[k].0) <= chatter_interval
+                {
                     k += 1;
                 }
                 let count = k - s + 1;
                 if count >= p.chatter_repeats {
-                    let window = crate::finding::Window::new(ts[s], ts[k].saturating_add(grid_ns));
+                    let window = crate::finding::Window::new(acts[s].0, acts[k].0.saturating_add(grid_ns));
                     let mut evidence = group.evidence_base();
                     evidence.extend(
                         serde_json::json!({
@@ -447,6 +462,31 @@ mod tests {
         let pair = [state("a", vec![100, 102]), state("b", vec![])];
         let refs: Vec<&SeriesFrame> = pair.iter().collect();
         let out = run(&refs, serde_json::json!({"chatter_repeats": 2}));
+        assert_eq!(out.findings.iter().filter(|f| f.evidence["rule"] == "chattering").count(), 1);
+    }
+
+    #[test]
+    fn chatter_is_not_joined_across_an_unknown_bin() {
+        // a is active at 100, 102 and 104 with unknown bins at both 101 and 103: three
+        // activations, but each in its own segment, so no chatter.
+        let mut a = state("a", vec![100, 102, 104]);
+        a.values[101] = f64::NAN;
+        a.values[103] = f64::NAN;
+        let b = state("b", vec![]);
+        let refs = [&a, &b];
+        let out = run(&refs, serde_json::json!({}));
+        assert!(!out.findings.iter().any(|f| f.evidence["rule"] == "chattering"), "{:?}", out.findings);
+        // One unknown bin at 101 splits the activations at 100 and 102-104: the known
+        // inactive bin 103 still lets 102 and 104 chatter, but that is only two.
+        let mut a = state("a", vec![100, 102, 104]);
+        a.values[101] = f64::NAN;
+        let refs = [&a, &b];
+        let out = run(&refs, serde_json::json!({}));
+        assert!(!out.findings.iter().any(|f| f.evidence["rule"] == "chattering"), "{:?}", out.findings);
+        // With bin 101 inactive the same three activations are one chattering run.
+        let a = state("a", vec![100, 102, 104]);
+        let refs = [&a, &b];
+        let out = run(&refs, serde_json::json!({}));
         assert_eq!(out.findings.iter().filter(|f| f.evidence["rule"] == "chattering").count(), 1);
     }
 

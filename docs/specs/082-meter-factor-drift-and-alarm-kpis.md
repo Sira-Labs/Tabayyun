@@ -63,9 +63,12 @@ all have a usable finite value is one **proving**. The provings are judged in ti
 
 Consecutive flagged provings of one rule are one finding on the factor series; its window
 runs from the first to the last flagged proving plus one grid step. A proving missing a value
-is not judged and is absent from the sequence (a change is judged against the previous judged
-proving). A factor of 0 has no relative change: repeatability is not judged and a change from
-or to it does not jump or drift.
+is not judged and breaks the sequence: it is skipped, not bridged — a jump or drift step is
+judged only between adjacent provings, and a run of flagged provings does not continue across
+the gap. When no grid can be chosen from the members (no expected interval and fewer than
+three timestamps), the three members are joined on exact timestamps. A factor of 0 has no
+relative change: repeatability is not judged and a change from or to it does not jump or
+drift.
 
 | Param | Default | Meaning |
 |---|---|---|
@@ -142,7 +145,10 @@ acceptance scenarios (a proving history with 0.06 % repeatability flagged at the
 and silent at 0.04 % or with a 0.1 % limit; 11 alarms of three series within 10 minutes are a
 flood and 10 are not; a 0.1 % jump up or down with its direction; a walk of four provings at
 0.03 % each is a drift and two provings are not; chattering of three activations 20 s apart;
-a stale alarm active for 25 h; a healthy area silent), missing data skipped, bad parameters
+a stale alarm active for 25 h; a healthy area silent), missing data skipped (a missing
+proving breaks the sequence; chatter is not joined across an unknown bin), opposite drift
+runs as separate findings, a factor of 0 having no relative change, a short proving history
+without a grid still judged, bad parameters
 (`InvalidParams` with the message), and the registry running each check on its own group kind
 only. Group validation tests in `cross.rs` (`proving` roles and counts, `alarm` role
 `member`, lower-case serde words, no optional role). Registry catalogue count 43

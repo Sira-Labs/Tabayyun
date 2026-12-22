@@ -17,7 +17,8 @@
 //! Consecutive flagged provings of a rule are one finding on the factor series; the window
 //! runs from the first to the last flagged proving (plus one grid step). Provings are
 //! discrete events: a change is judged against the previous proving, not across a gap of
-//! missing provings.
+//! missing provings. A proving missing one of its three values is not judged and breaks the
+//! sequence: it is skipped, never bridged. A factor of 0 has no relative change.
 
 use super::{duration_param, CheckContext, CheckOutput};
 use crate::align::align;
@@ -91,6 +92,9 @@ impl MeterFactorDrift {
 
 /// One proving: the meter factor and the lowest and highest factor of its runs.
 struct Proving {
+    /// Index of the proving's bin on the aligned grid (consecutive provings have consecutive
+    /// bins; a missing proving leaves a gap that breaks the sequence).
+    bin: usize,
     ts: i64,
     factor: f64,
     min: f64,
@@ -109,8 +113,8 @@ struct Flagged {
     idx: Vec<usize>,
 }
 
-/// The maximal index-adjacent runs of a per-proving flag.
-fn runs_of(flags: &[bool]) -> Vec<Vec<usize>> {
+/// The maximal runs of a per-proving flag, split where the sequence breaks (a missing proving).
+fn runs_of(flags: &[bool], seg: &[usize]) -> Vec<Vec<usize>> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < flags.len() {
@@ -119,7 +123,7 @@ fn runs_of(flags: &[bool]) -> Vec<Vec<usize>> {
             continue;
         }
         let s = i;
-        while i + 1 < flags.len() && flags[i + 1] {
+        while i + 1 < flags.len() && flags[i + 1] && seg[i + 1] == seg[i] {
             i += 1;
         }
         out.push((s..=i).collect());
@@ -150,7 +154,7 @@ impl CrossCheck for MeterFactorDrift {
         let mut out = CheckOutput::default();
         let aligned = align(frames, grid);
         let m = frames.len();
-        if aligned.is_empty() || group.members.len() != m {
+        if group.members.len() != m {
             return Ok(out);
         }
         let role = |r: MemberRole| group.members.iter().position(|x| x.role == r);
@@ -162,13 +166,55 @@ impl CrossCheck for MeterFactorDrift {
         if fi >= m || lo_i >= m || hi_i >= m {
             return Ok(out);
         }
-        let grid_ns = aligned.grid_ns;
 
         let mut provings: Vec<Proving> = Vec::new();
-        for i in 0..aligned.len() {
-            let (f, lo, hi) = (aligned.columns[fi][i], aligned.columns[lo_i][i], aligned.columns[hi_i][i]);
-            if f.is_finite() && lo.is_finite() && hi.is_finite() {
-                provings.push(Proving { ts: aligned.ts[i], factor: f, min: lo, max: hi });
+        let grid_ns;
+        if aligned.is_empty() {
+            if aligned.grid_ns != 0 {
+                return Ok(out);
+            }
+            // No grid can be chosen (no expected interval and fewer than three timestamps):
+            // join the three members on exact timestamps so a short history is still judged.
+            grid_ns = 0;
+            let usable = |j: usize, i: usize| {
+                let f = frames[j];
+                f.values[i].is_finite() && f.quality[i].is_usable()
+            };
+            let mut at: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
+            for (i, &t) in frames[lo_i].ts.iter().enumerate() {
+                if usable(lo_i, i) {
+                    at.entry(t).or_insert((0.0, f64::NAN)).0 = frames[lo_i].values[i];
+                }
+            }
+            for (i, &t) in frames[hi_i].ts.iter().enumerate() {
+                if usable(hi_i, i) {
+                    at.entry(t).or_insert((f64::NAN, 0.0)).1 = frames[hi_i].values[i];
+                }
+            }
+            for (i, &t) in frames[fi].ts.iter().enumerate() {
+                if !usable(fi, i) {
+                    continue;
+                }
+                if let Some(&(lo, hi)) = at.get(&t) {
+                    if lo.is_finite() && hi.is_finite() {
+                        provings.push(Proving {
+                            bin: provings.len(),
+                            ts: t,
+                            factor: frames[fi].values[i],
+                            min: lo,
+                            max: hi,
+                        });
+                    }
+                }
+            }
+        } else {
+            grid_ns = aligned.grid_ns;
+            for i in 0..aligned.len() {
+                let (f, lo, hi) =
+                    (aligned.columns[fi][i], aligned.columns[lo_i][i], aligned.columns[hi_i][i]);
+                if f.is_finite() && lo.is_finite() && hi.is_finite() {
+                    provings.push(Proving { bin: i, ts: aligned.ts[i], factor: f, min: lo, max: hi });
+                }
             }
         }
         if provings.is_empty() {
@@ -192,8 +238,13 @@ impl CrossCheck for MeterFactorDrift {
             });
         }
 
-        // Per-proving flags of repeatability and jump.
+        // Per-proving flags of repeatability and jump. A change is judged only between two
+        // adjacent complete provings: a missing proving breaks the sequence and is not bridged.
         let n = provings.len();
+        let mut seg = vec![0usize; n];
+        for k in 1..n {
+            seg[k] = seg[k - 1] + usize::from(provings[k].bin != provings[k - 1].bin + 1);
+        }
         let mut repeat_flags = vec![false; n];
         let mut repeat_value = vec![0.0_f64; n];
         let mut jump_flags = vec![false; n];
@@ -206,7 +257,7 @@ impl CrossCheck for MeterFactorDrift {
                 repeat_value[k] = rep;
                 repeat_flags[k] = rep > p.repeatability_pct;
             }
-            if k > 0 && provings[k - 1].factor != 0.0 {
+            if k > 0 && seg[k] == seg[k - 1] && provings[k - 1].factor != 0.0 && pr.factor != 0.0 {
                 let prev = provings[k - 1].factor;
                 let change = (pr.factor - prev).abs() / prev.abs() * 100.0;
                 jump_from[k] = prev;
@@ -214,44 +265,46 @@ impl CrossCheck for MeterFactorDrift {
                 jump_flags[k] = change > p.jump_pct;
             }
         }
-        // Drift: runs of provings moving in one direction.
-        let mut drift_flags = vec![false; n];
+        // Drift: runs of adjacent provings moving in one direction; each run is its own finding.
+        let mut drift_runs: Vec<Vec<usize>> = Vec::new();
         let mut i = 1;
         while i < n {
-            let d = provings[i].factor - provings[i - 1].factor;
-            if d == 0.0 {
+            let a = provings[i - 1].factor;
+            let b = provings[i].factor;
+            let d = b - a;
+            if seg[i] != seg[i - 1] || a == 0.0 || b == 0.0 || d == 0.0 {
                 i += 1;
                 continue;
             }
             let up = d > 0.0;
             let s = i - 1;
             let mut e = i;
-            while e + 1 < n {
-                let next = provings[e + 1].factor - provings[e].factor;
-                if next == 0.0 || (next > 0.0) != up {
+            while e + 1 < n && seg[e + 1] == seg[e] {
+                let cur = provings[e].factor;
+                let nxt = provings[e + 1].factor;
+                let next = nxt - cur;
+                if cur == 0.0 || nxt == 0.0 || next == 0.0 || (next > 0.0) != up {
                     break;
                 }
                 e += 1;
             }
             let count = e - s + 1;
             let from = provings[s].factor;
-            if count >= p.drift_provings && from != 0.0 {
-                let total = (provings[e].factor - from).abs() / from.abs() * 100.0;
-                if total > p.drift_pct {
-                    drift_flags[s..=e].iter_mut().for_each(|v| *v = true);
-                }
+            let total = (provings[e].factor - from).abs() / from.abs() * 100.0;
+            if count >= p.drift_provings && total > p.drift_pct {
+                drift_runs.push((s..=e).collect());
             }
             i = e + 1;
         }
 
         let mut flagged: Vec<Flagged> = Vec::new();
-        for idx in runs_of(&repeat_flags) {
+        for idx in runs_of(&repeat_flags, &seg) {
             flagged.push(Flagged { rule: "repeatability", idx });
         }
-        for idx in runs_of(&jump_flags) {
+        for idx in runs_of(&jump_flags, &seg) {
             flagged.push(Flagged { rule: "jump", idx });
         }
-        for idx in runs_of(&drift_flags) {
+        for idx in drift_runs {
             flagged.push(Flagged { rule: "drift", idx });
         }
 
@@ -480,14 +533,70 @@ mod tests {
 
     #[test]
     fn a_proving_without_its_runs_is_not_judged() {
-        // The min series has a gap at the third proving: that proving is not judged at all,
-        // and the factor stays flat around it.
+        // The min series has a gap at the third proving: that proving is not judged at all
+        // and breaks the sequence, so the complete provings on either side are two runs.
         let mut frames = history(&[1.0000; 5], 0.0006);
         frames[1].values[2] = f64::NAN;
         let out = run(&frames, serde_json::json!({}));
-        // The four complete provings still flag repeatability; the gap is not one.
         let rep: Vec<_> = out.findings.iter().filter(|f| f.evidence["rule"] == "repeatability").collect();
-        assert!(!rep.is_empty() && rep.iter().all(|f| f.evidence["n_provings"] == 4), "{:?}", out.findings);
+        assert_eq!(rep.len(), 2, "{:?}", out.findings);
+        assert!(rep.iter().all(|f| f.evidence["n_provings"] == 2), "{:?}", out.findings);
+    }
+
+    #[test]
+    fn a_missing_proving_is_not_bridged_by_a_jump() {
+        // The second proving is missing its runs: the factor 1.0 (before) and 1.008 (after)
+        // would be a 0.8 % jump if the gap were bridged; it is skipped instead.
+        let mut frames = history(&[1.0, 1.0, 1.004, 1.008], 0.0002);
+        frames[1].values[2] = f64::NAN;
+        let out = run(&frames, serde_json::json!({}));
+        assert!(!out.findings.iter().any(|f| f.evidence["rule"] == "jump"), "{:?}", out.findings);
+    }
+
+    #[test]
+    fn a_change_from_or_to_zero_does_not_jump_or_drift() {
+        let to_zero = history(&[1.0, 0.0], 0.0);
+        let out = run(&to_zero, serde_json::json!({}));
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        let from_zero = history(&[0.0, 1.0], 0.0);
+        assert!(run(&from_zero, serde_json::json!({})).findings.is_empty());
+        // A walk that ends at zero flags only the nonzero provings before it.
+        let ends_at_zero = history(&[1.0, 1.0003, 1.0006, 0.0], 0.0002);
+        let out = run(&ends_at_zero, serde_json::json!({}));
+        let drift: Vec<_> = out.findings.iter().filter(|f| f.evidence["rule"] == "drift").collect();
+        assert_eq!(drift.len(), 1, "{:?}", out.findings);
+        assert_eq!(drift[0].evidence["n_provings"], 3);
+        assert_eq!(drift[0].evidence["to_factor"], 1.0006);
+    }
+
+    #[test]
+    fn opposite_drift_runs_are_separate_findings() {
+        // Up over three provings, then down over three: each run keeps its own excursion
+        // instead of one merged finding with zero net change.
+        let frames = history(&[1.0, 1.0003, 1.0006, 1.0003, 1.0], 0.0002);
+        let out = run(&frames, serde_json::json!({}));
+        let drift: Vec<_> = out.findings.iter().filter(|f| f.evidence["rule"] == "drift").collect();
+        assert_eq!(drift.len(), 2, "{:?}", out.findings);
+        assert_eq!(drift[0].evidence["direction"], "up");
+        assert_eq!(drift[1].evidence["direction"], "down");
+        for f in &drift {
+            assert_eq!(f.evidence["n_provings"], 3);
+            assert!(f.evidence["drift_pct"].as_f64().unwrap() > 0.05, "{:?}", f.evidence);
+        }
+    }
+
+    #[test]
+    fn a_short_history_without_a_grid_is_still_judged() {
+        // One proving has too few timestamps for a grid: repeatability is still checked.
+        let frames = history(&[1.0], 0.0006);
+        let out = run(&frames, serde_json::json!({}));
+        let rep: Vec<_> = out.findings.iter().filter(|f| f.evidence["rule"] == "repeatability").collect();
+        assert_eq!(rep.len(), 1, "{:?}", out.findings);
+        assert!((rep[0].evidence["repeatability_pct"].as_f64().unwrap() - 0.06).abs() < 0.001);
+        // Two provings: the factor stepping 0.1 % is a jump.
+        let two = history(&[1.0, 1.001], 0.0002);
+        let out = run(&two, serde_json::json!({}));
+        assert!(out.findings.iter().any(|f| f.evidence["rule"] == "jump"), "{:?}", out.findings);
     }
 
     #[test]

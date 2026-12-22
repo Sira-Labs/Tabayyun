@@ -1248,9 +1248,13 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       a jump above `jump_pct` (0.05 %) from the previous proving and a drift over
       `drift_provings` (3) provings above `drift_pct` (0.05 %). `tby.alarm_kpis` (check 42)
       flags an alarm flood (more than `flood_count` 10 activations in `flood_window` 10m),
-      chattering (`chatter_repeats` 3 activations within `chatter_interval` 1m) and a stale
+      chattering (`chatter_repeats` 3 activations, each within `chatter_interval` 1m of the
+      previous one) and a stale
       alarm (active longer than `stale_after` 24h). Catalogue 44 ids (28 series, 16 group),
-      checks 41 and 42. Tests: 6 + 6 core cases, group validation in `cross.rs`, bindings
+      checks 41 and 42. Tests: 10 + 7 core cases (also a missing proving breaks the sequence,
+      opposite drift runs stay separate, a factor of 0 has no relative change, a short history
+      without a grid, chatter not joined across an unknown bin), group validation in
+      `cross.rs`, bindings
       catalogue, API group create/role rules and migration 0038.
 
 - [x] **Spec 077, choke-vs-flow consistency and the P/T preset** (S16-5):

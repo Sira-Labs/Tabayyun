@@ -1142,10 +1142,13 @@ irradiance a W/m² series measures.
   MPMS Chapter 4 limit for five consecutive prover runs); `jump` when the factor changes
   from the previous proving by more than `jump_pct` (0.05 %) of the previous factor;
   `drift` when at least `drift_provings` (3) provings in a row move in one direction and
-  their total change exceeds `drift_pct` (0.05 %). Consecutive flagged provings of a rule
-  are one finding on the factor series; its window runs from the first to the last flagged
-  proving plus one grid step. A proving missing any of its three values is not judged and
-  breaks the sequence (a change is judged against the previous judged proving).
+  their total change exceeds `drift_pct` (0.05 %); each directional run is its own finding.
+  Consecutive flagged provings of a rule are one finding on the factor series; its window
+  runs from the first to the last flagged proving plus one grid step. A proving missing any of
+  its three values is not judged and breaks the sequence: it is skipped, not bridged (a jump
+  or drift step is judged only between adjacent provings, and a run of flagged provings ends
+  at the gap). When no grid can be chosen from the members, the three are joined on exact
+  timestamps. A factor of 0 has no relative change.
 - **Params:** `repeatability_pct` 0.05, `jump_pct` 0.05, `drift_provings` 3, `drift_pct`
   0.05, `grid` `auto`, `severity` medium.
 - **Evidence:** the group's base keys, `rule` (`repeatability`, `jump`, `drift`); for

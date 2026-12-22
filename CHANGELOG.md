@@ -16,8 +16,9 @@ All notable changes to this project are documented here. The format follows
   (`jump_pct`) from the previous proving, or drifts over 3 provings by more than 0.05 %
   (`drift_provings`, `drift_pct`). `tby.alarm_kpis` (check 42) flags an alarm flood (more
   than 10 activations within 10 minutes, `flood_count`/`flood_window`), chattering (3
-  activations of one alarm within 1 minute) and a stale alarm (active longer than 24 h),
-  after EEMUA 191 / ISA-18.2. Catalogue 44 ids (28 series, 16 group), checks 41 and 42.
+  activations of one alarm, each within 1 minute of the previous one, not bridged across an
+  unknown bin) and a stale alarm (active longer than 24 h), after EEMUA 191 / ISA-18.2.
+  Catalogue 44 ids (28 series, 16 group), checks 41 and 42.
 
 - **Choke-vs-flow consistency and the pressure/temperature preset (spec 077):** a `well`
   group takes the optional roles `choke` (opening, %) and `flow` (the flow it controls),
