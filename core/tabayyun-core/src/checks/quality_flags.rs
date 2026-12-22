@@ -5,12 +5,16 @@
 //! duplicated here. Since spec 076 the check also emits **sub-findings** for the raw OPC UA
 //! status codes beside `uncertain`: `Good_LocalOverride` (manual override), `Good_Clamped`
 //! (clamped at limit) and `Uncertain_*` (uncertain status), one finding per run of samples.
+//! Since spec 084 a series whose metadata names `status_codes: c37_118` has its
+//! `quality_code` read as the IEEE C37.118.2 PMU STAT word: one sub-finding per run of samples
+//! with a set STAT flag (`pmu_error`, `test_mode`, `sync_error`, `unlocked_time`,
+//! `sorted_by_arrival`, `config_change`, `data_modified`).
 
 use super::{expected_interval, metric, run_window, runs_where, Check, CheckContext, CheckOutput};
 use crate::error::Result;
 use crate::finding::{Dimension, Finding, Severity};
-use crate::frame::SeriesFrame;
-use crate::quality::{opc_status_flag, Quality};
+use crate::frame::{SeriesFrame, StatusCodes};
+use crate::quality::{opc_status_flag, pmu_stat_flag, pmu_stat_quality, Quality, StatusFlag};
 use serde::{Deserialize, Serialize};
 
 pub const ID: &str = "tby.quality_flags";
@@ -90,7 +94,10 @@ impl Check for QualityFlags {
         }
         if let Some(codes) = &f.quality_code {
             if codes.len() == n {
-                self.sub_findings(&f, codes, interval, &mut out);
+                match f.meta.status_codes.unwrap_or_default() {
+                    StatusCodes::OpcUa => self.sub_findings(&f, codes, interval, &mut out),
+                    StatusCodes::C37_118 => self.pmu_sub_findings(&f, codes, interval, &mut out),
+                }
             }
         }
         Ok(out)
@@ -157,6 +164,86 @@ impl QualityFlags {
                 }),
             ));
         }
+    }
+
+    /// The PMU STAT word sub-findings (spec 084): one finding per contiguous run of samples
+    /// whose `quality_code` is a STAT word with a set flag, in time order, at most
+    /// `max_run_findings` in the frame. A code above 0xFFFF is not a STAT word and gives no
+    /// sub-finding. Independent of the share thresholds, as the OPC UA sub-findings are.
+    fn pmu_sub_findings(&self, f: &SeriesFrame, codes: &[u32], interval: i64, out: &mut CheckOutput) {
+        const PMU_KINDS: [&str; 7] = [
+            "pmu_error",
+            "test_mode",
+            "sync_error",
+            "unlocked_time",
+            "sorted_by_arrival",
+            "config_change",
+            "data_modified",
+        ];
+        let n = f.len();
+        let flags: Vec<Option<StatusFlag>> =
+            codes.iter().map(|c| u16::try_from(*c).ok().and_then(pmu_stat_flag)).collect();
+        let kind_index = |kind: &str| PMU_KINDS.iter().position(|k| *k == kind).unwrap_or(0);
+        let mut runs: Vec<(usize, usize, &'static str, &'static str)> = Vec::new();
+        let mut totals = [(0usize, 0usize); 7];
+        let mut i = 0usize;
+        while i < n {
+            let Some(flag) = flags[i] else {
+                i += 1;
+                continue;
+            };
+            let start = i;
+            while i < n && flags[i].is_some_and(|fl| fl.kind == flag.kind) {
+                i += 1;
+            }
+            runs.push((start, i, flag.kind, flag.label));
+            let t = &mut totals[kind_index(flag.kind)];
+            t.0 += 1;
+            t.1 += i - start;
+        }
+        for (start, end, kind, label) in runs.into_iter().take(self.max_run_findings) {
+            let (runs, in_kind) = totals[kind_index(kind)];
+            let run = end - start;
+            let code = codes[start] as u16;
+            let why = match kind {
+                "pmu_error" => "the PMU reported an error and the values cannot be used",
+                "test_mode" => "the PMU is in test mode and the values must not be used",
+                "sync_error" => "the PMU is not in sync with a UTC-traceable time source",
+                "unlocked_time" => "the time source was unlocked, so the timestamps may be off",
+                "sorted_by_arrival" => "the timestamp was replaced by the arrival order",
+                "config_change" => "the configuration changes within a minute",
+                _ => "the data was modified downstream (PDC)",
+            };
+            out.findings.push(Finding::new(
+                ID,
+                &f.meta.id,
+                Dimension::Validity,
+                Severity::Medium,
+                run_window(f, start, end, interval),
+                run as f64 / n as f64,
+                format!("{run} samples flagged '{label}' by the PMU STAT word (0x{code:04X}): {why}"),
+                serde_json::json!({
+                    "sub": kind,
+                    "label": label,
+                    "status_code": code,
+                    "quality": quality_name(pmu_stat_quality(code)),
+                    "protocol": "c37_118",
+                    "run_samples": run,
+                    "runs": runs,
+                    "share": in_kind as f64 / n as f64,
+                }),
+            ));
+        }
+    }
+}
+
+/// The quality name as the API and the evidence use it.
+fn quality_name(q: Quality) -> &'static str {
+    match q {
+        Quality::Good => "good",
+        Quality::Uncertain => "uncertain",
+        Quality::Bad => "bad",
+        Quality::Estimated => "estimated",
     }
 }
 
@@ -289,5 +376,127 @@ mod tests {
         let zeros = plain.clone().with_quality_code(vec![0; plain.len()]).unwrap();
         let out = QualityFlags::default().run(&zeros, &ctx(&zeros)).unwrap();
         assert_eq!(out.findings, before.findings);
+    }
+
+    fn pmu_frame(n: usize) -> SeriesFrame {
+        let mut f = base(n);
+        f.meta.status_codes = Some(StatusCodes::C37_118);
+        f
+    }
+
+    #[test]
+    fn pmu_stat_sub_findings_from_codes() {
+        let mut f = pmu_frame(1000);
+        let mut codes = vec![0u32; f.len()];
+        codes[100] = 0x2000; // sync error
+        codes[101] = 0x2000;
+        codes[102] = 0x2000;
+        codes[200] = 0x8000; // test mode
+        codes[300] = 0x0400; // configuration change (quality stays good)
+        codes[400] = 0x0030; // unlocked for more than 1000 s
+        codes[500] = 0x0010 | 0x1000; // unlocked 10-100 s, then arrived out of order
+        codes[600] = 0x0000; // good
+        codes[601] = 0x0801; // trigger bit and reason: no flag
+        codes[700] = 0x0001_2000; // above 0xFFFF: not a STAT word
+        f.quality_code = Some(codes);
+        let out = QualityFlags::default().run(&f, &ctx(&f)).unwrap();
+        let fs = sub_ids(&out);
+        let subs: Vec<&str> = fs.iter().map(|x| x.evidence["sub"].as_str().unwrap()).collect();
+        assert_eq!(
+            subs,
+            ["sync_error", "test_mode", "config_change", "unlocked_time", "unlocked_time"],
+            "{fs:?}"
+        );
+        assert_eq!(fs[0].evidence["label"], "no time sync");
+        assert_eq!(fs[0].evidence["status_code"], 0x2000u32);
+        assert_eq!(fs[0].evidence["protocol"], "c37_118");
+        assert_eq!(fs[0].evidence["quality"], "uncertain");
+        assert_eq!(fs[0].evidence["run_samples"], 3);
+        assert_eq!(fs[0].evidence["runs"], 1);
+        assert_eq!(fs[0].window.start, f.ts[100]);
+        assert_eq!(fs[0].window.end, f.ts[103]);
+        assert_eq!(fs[1].evidence["quality"], "uncertain");
+        assert_eq!(fs[2].evidence["quality"], "good");
+        assert_eq!(fs[3].evidence["label"], "time unlocked over 1000 s");
+        assert_eq!(fs[4].evidence["label"], "time unlocked 10–100 s");
+        assert_eq!(fs[4].evidence["run_samples"], 1); // bit 12 ends nothing: same kind
+                                                      // No share finding: three sync errors of 1000 are below 5 %.
+        assert_eq!(ids(&out, ID).len(), 5);
+    }
+
+    #[test]
+    fn pmu_stat_pmu_error_is_bad_and_carries_its_quality() {
+        let mut f = pmu_frame(500);
+        let mut codes = vec![0u32; f.len()];
+        codes[10] = 0x4000; // PMU error
+        codes[11] = 0x4000 | 0x0800; // with the trigger bit set
+        codes[20] = 0xC000; // PMU error, do not use the values
+        f.quality_code = Some(codes);
+        let out = QualityFlags::default().run(&f, &ctx(&f)).unwrap();
+        let fs = sub_ids(&out);
+        assert_eq!(fs.len(), 2, "{fs:?}");
+        assert_eq!(fs[0].evidence["sub"], "pmu_error");
+        assert_eq!(fs[0].evidence["label"], "PMU error");
+        assert_eq!(fs[0].evidence["quality"], "bad");
+        assert_eq!(fs[0].evidence["run_samples"], 2);
+        assert_eq!(fs[1].evidence["status_code"], 0xC000u32);
+    }
+
+    #[test]
+    fn pmu_stat_runs_split_by_kind_and_are_capped() {
+        let mut f = pmu_frame(1000);
+        let mut codes = vec![0u32; f.len()];
+        codes[10] = 0x2000; // sync error
+        codes[11] = 0x0400; // adjacent config change: another kind, two runs
+        codes[20] = 0x2000;
+        codes[22] = 0x2000; // a good sample between: a second sync run
+        f.quality_code = Some(codes);
+        let out = QualityFlags::default().run(&f, &ctx(&f)).unwrap();
+        let fs = sub_ids(&out);
+        let subs: Vec<&str> = fs.iter().map(|x| x.evidence["sub"].as_str().unwrap()).collect();
+        assert_eq!(subs, ["sync_error", "config_change", "sync_error", "sync_error"]);
+        assert_eq!(fs[0].evidence["runs"], 3);
+        // Two kinds in one word: the most severe one names the run (`sync_error` above the
+        // configuration change), so a run of such words is one finding of that kind.
+        let mut g = pmu_frame(500);
+        let mut mixed = vec![0u32; g.len()];
+        mixed[10] = 0x2400;
+        g.quality_code = Some(mixed);
+        let out = QualityFlags::default().run(&g, &ctx(&g)).unwrap();
+        let fs = sub_ids(&out);
+        assert_eq!(fs.len(), 1);
+        assert_eq!(fs[0].evidence["sub"], "sync_error");
+
+        let mut h = pmu_frame(1000);
+        let mut many = vec![0u32; h.len()];
+        for i in 0..50 {
+            many[10 + i * 10] = 0x2000;
+        }
+        h.quality_code = Some(many);
+        let check = QualityFlags { max_run_findings: 3, ..QualityFlags::default() };
+        let out = check.run(&h, &ctx(&h)).unwrap();
+        let fs = sub_ids(&out);
+        assert_eq!(fs.len(), 3);
+        assert_eq!(fs[0].evidence["runs"], 50);
+    }
+
+    #[test]
+    fn pmu_codes_need_the_c37_118_metadata() {
+        // The same words read as OPC UA codes carry no flag: no sub-finding.
+        let mut f = base(1000);
+        let mut codes = vec![0u32; f.len()];
+        codes[100] = 0x2000;
+        codes[200] = 0x8000;
+        f.quality_code = Some(codes);
+        let out = QualityFlags::default().run(&f, &ctx(&f)).unwrap();
+        assert!(sub_ids(&out).is_empty());
+        // A word with only trigger bits and reserved bits is no flag either.
+        let mut g = pmu_frame(500);
+        let mut clean = vec![0u32; g.len()];
+        clean[10] = 0x080F;
+        clean[20] = 0x090F;
+        g.quality_code = Some(clean);
+        let out = QualityFlags::default().run(&g, &ctx(&g)).unwrap();
+        assert!(sub_ids(&out).is_empty());
     }
 }

@@ -21,6 +21,7 @@ __all__ = [
     "check_catalogue",
     "compare_series",
     "downsample_m4",
+    "pmu_stat_quality",
     "profile",
     "repair",
     "residual",
@@ -46,6 +47,12 @@ def check_catalogue() -> list[dict[str, Any]]:
     return list(json.loads(_native.check_catalogue()))
 
 
+def pmu_stat_quality(stat: int) -> str:
+    """The quality of an IEEE C37.118.2 PMU STAT word (0..0xFFFF, spec 084): ``good``,
+    ``uncertain`` or ``bad``. Raises ``ValueError`` for a value outside 0..0xFFFF."""
+    return _native.pmu_stat_quality(stat)
+
+
 def validate_configs(configs: list[dict[str, Any]]) -> None:
     """Raise ``ValueError`` when a configured check does not exist or refuses its parameters."""
     _native.validate_configs(json.dumps(configs))
@@ -68,7 +75,7 @@ def run_checks(
     ``meta`` needs at least ``{"id": ...}``; optional keys: ``unit``, ``kind``,
     ``expected_interval_ns``, ``physical_min``, ``physical_max``, ``resolution``,
     ``non_negative``, and those :func:`run_checks_multi` describes (``latitude`` and ``longitude``,
-    ``irradiance_component``, ``ac_capacity``, ``compression``). ``configs`` is a list of ``{"id": ..., "params": {...}}``; ``None`` runs
+    ``irradiance_component``, ``ac_capacity``, ``compression``, ``status_codes``). ``configs`` is a list of ``{"id": ..., "params": {...}}``; ``None`` runs
     every built-in check with defaults. ``ingest_col`` names an arrival-time column and
     enables the latency check.
     """
@@ -125,6 +132,9 @@ def run_checks_multi(
     the series' unit, 0 or above, and the longest time without an archived point in ns, above 0; spec 075)
     says how the historian compressed the series: ``tby.flatline``, ``tby.resolution_loss`` and
     ``tby.interpolation_artifacts`` then say once what the compression explains.
+    ``status_codes`` (``opc_ua`` or ``c37_118``; spec 084) says which vocabulary the raw
+    ``quality_code`` column speaks: OPC UA status codes (the default) or the IEEE C37.118.2 PMU
+    STAT word, whose bits ``tby.quality_flags`` reports as sub-findings.
     ``window`` is ``(start_ns, end_ns)``; without it the window spans the data. Returns
     ``{"reports": {series_id: report}, "groups_skipped": [{"group_id", "reason", "missing"}]}``
     where each report has the shape :func:`run_checks` returns.

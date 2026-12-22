@@ -7,6 +7,18 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Grid pack 1: PMU STAT words, NASPI completeness attributes, market-interval counts
+  (spec 084):** the IEEE C37.118.2 STAT word is decoded into the four-state quality (data
+  error `01`/`11` bad, test mode, sync, unlocked time and sorting by arrival uncertain;
+  configuration change and modified data keep the quality). A series' metadata key
+  `status_codes: c37_118` makes `tby.quality_flags` read its raw `quality_code` as STAT words
+  and report one sub-finding per run of a set flag (`pmu_error`, `test_mode`, `sync_error`,
+  `unlocked_time`, `sorted_by_arrival`, `config_change`, `data_modified`) with the word in the
+  evidence; a `csv_dir` source takes `stat_column` (decimal or `0x` hex) and decodes the
+  quality from it, keeping the word as `quality_code` in the cache. `tby.completeness` adds
+  the NASPI PARTF attributes `gap_rate`, `mean_gap_ns` and `largest_gap_ns` as metrics and in
+  the summary finding's evidence. Market-interval counts (95 of 96 intervals, hourly 23 of 24)
+  are judged by `tby.sampling_regularity` as before. No new check id (catalogue stays at 42).
 - **Redundant sensors: SIS discrepancy override and growing deviations (spec 078):**
   `tby.redundant_disagreement` takes `sis_discrepancy`, the discrepancy limit the loop's SIS
   is configured with: it overrides the learned tolerance (`tolerance_source: sis`; an

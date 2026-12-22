@@ -1512,3 +1512,67 @@ def test_spec_075_compression_in_the_meta():
             tc.run_checks(table, dict(meta, compression=bad), configs=configs)
     with pytest.raises(ValueError):
         tc.run_checks(table, dict(meta, compression={"comp_dev": "wide"}), configs=configs)
+
+
+def test_spec_084_pmu_stat_words_and_naspi_completeness():
+    """Spec 084: the STAT word of a PMU (C37.118.2) maps to the four-state quality and gives
+    `tby.quality_flags` sub-findings when the series says `status_codes: c37_118`; the
+    completeness check reports the NASPI gap rate, mean gap and largest gap."""
+    assert tc.pmu_stat_quality(0x0000) == "good"
+    assert tc.pmu_stat_quality(0x4000) == "bad"
+    assert tc.pmu_stat_quality(0xC000) == "bad"
+    assert tc.pmu_stat_quality(0x8000) == "uncertain"
+    assert tc.pmu_stat_quality(0x2000) == "uncertain"
+    assert tc.pmu_stat_quality(0x0010) == "uncertain"
+    assert tc.pmu_stat_quality(0x0400) == "good"
+    with pytest.raises(ValueError):
+        tc.pmu_stat_quality(0x1_0000)
+
+    t0, step, n = 1_717_200_000 * 10**9, 15 * 60 * 10**9, 240
+    ts = [t0 + i * step for i in range(n)]
+    codes = [0] * n
+    for i in range(100, 105):
+        codes[i] = 0x2000  # five frames without a time sync
+    codes[200] = 0x4000  # one PMU error
+    table = pa.table(
+        {
+            "ts": pa.array(ts, pa.timestamp("ns", tz="UTC")),
+            "value": pa.array([1.0] * n, pa.float64()),
+            "quality": pa.array(["good"] * n, pa.string()),
+            "quality_code": pa.array(codes, pa.uint32()),
+        }
+    )
+    configs = [{"id": "tby.quality_flags"}, {"id": "tby.completeness"}]
+    meta = {"id": "pmu", "status_codes": "c37_118"}
+    report = tc.run_checks(table, meta, configs=configs, quality_col="quality")
+    subs = [f for f in report["findings"] if f["check_id"] == "tby.quality_flags" and "sub" in f["evidence"]]
+    assert len(subs) == 2, subs
+    assert (subs[0]["evidence"]["sub"], subs[0]["evidence"]["status_code"]) == ("sync_error", 0x2000)
+    assert (subs[0]["evidence"]["run_samples"], subs[0]["evidence"]["quality"]) == (5, "uncertain")
+    assert subs[0]["evidence"]["protocol"] == "c37_118"
+    assert "PMU STAT word" in subs[0]["summary"]
+    assert (subs[1]["evidence"]["sub"], subs[1]["evidence"]["quality"]) == ("pmu_error", "bad")
+
+    # The same words without the metadata are OPC UA codes: no sub-finding.
+    plain = tc.run_checks(table, {"id": "pmu"}, configs=configs, quality_col="quality")
+    assert not [f for f in plain["findings"] if f["check_id"] == "tby.quality_flags" and "sub" in f["evidence"]]
+    with pytest.raises(ValueError):
+        tc.run_checks(table, {"id": "pmu", "status_codes": "modbus"}, configs=configs, quality_col="quality")
+
+    # The NASPI completeness attributes: a quarter-hour series two days long with 24 samples
+    # missing in the middle (three hours).
+    ts2 = [t0 + i * step for i in range(n)]
+    keep = [i for i in range(n) if not (96 <= i < 120)]
+    gap_table = pa.table(
+        {
+            "ts": pa.array([ts2[i] for i in keep], pa.timestamp("ns", tz="UTC")),
+            "value": [1.0] * len(keep),
+        }
+    )
+    out = tc.run_checks(gap_table, {"id": "m"}, configs=[{"id": "tby.completeness"}])
+    metrics = {m["name"]: m["value"] for m in out["metrics"] if m["check_id"] == "tby.completeness"}
+    assert metrics["gap_rate"] == pytest.approx(1 - metrics["completeness"])
+    assert metrics["gap_count"] == 1
+    # The gap runs from the sample before the hole to the one after it: 25 intervals.
+    assert metrics["largest_gap_ns"] == 25 * step
+    assert metrics["mean_gap_ns"] == 25 * step

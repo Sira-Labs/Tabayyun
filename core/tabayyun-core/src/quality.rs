@@ -112,6 +112,81 @@ pub fn opc_status_flag(code: u32) -> Option<StatusFlag> {
     }
 }
 
+/// The IEEE C37.118.2 STAT word (spec 084): a 16-bit field in every data frame of a PMU.
+///
+/// Bits 15-14 are the data-error field: `00` good measurement data, `01` PMU error (no
+/// information about the data), `10` PMU in test mode / absent data tags inserted, `11` PMU
+/// error (do not use the values). Bit 13 is the sync flag (1 = not in sync with a UTC-traceable
+/// time source), bit 12 data sorting (1 = by arrival, the timestamp was replaced), bit 11 a
+/// trigger (an event, not a quality problem), bit 10 a pending configuration change, bit 9
+/// data modified downstream (PDC), bits 5-4 the unlocked time (00 locked or < 10 s, 01 up to
+/// 100 s, 10 up to 1000 s, 11 above), bits 3-0 the trigger reason.
+pub const PMU_STAT_DATA_ERROR_MASK: u16 = 0xC000;
+pub const PMU_STAT_SYNC: u16 = 0x2000;
+pub const PMU_STAT_SORTED_BY_ARRIVAL: u16 = 0x1000;
+pub const PMU_STAT_TRIGGER: u16 = 0x0800;
+pub const PMU_STAT_CONFIG_CHANGE: u16 = 0x0400;
+pub const PMU_STAT_DATA_MODIFIED: u16 = 0x0200;
+pub const PMU_STAT_UNLOCKED_TIME_MASK: u16 = 0x0030;
+
+/// The four-state quality an IEEE C37.118.2 STAT word stands for (spec 084).
+///
+/// `bad` for the data-error field `01` (PMU error, no information about the data) and `11`
+/// (PMU error, do not use the values); `uncertain` for `10` (test mode / absent data tags),
+/// the sync flag, an unlocked time other than `00` and data sorted by arrival (the timestamp is
+/// artificial). A configuration change (bit 10) and data modified downstream (bit 9) leave the
+/// quality alone: they are flags, as are the trigger bits, which are events and not flagged.
+pub fn pmu_stat_quality(stat: u16) -> Quality {
+    match stat & PMU_STAT_DATA_ERROR_MASK {
+        0x4000 | 0xC000 => return Quality::Bad,
+        0x8000 => return Quality::Uncertain,
+        _ => {}
+    }
+    if stat & (PMU_STAT_SYNC | PMU_STAT_SORTED_BY_ARRIVAL | PMU_STAT_UNLOCKED_TIME_MASK) != 0 {
+        return Quality::Uncertain;
+    }
+    Quality::Good
+}
+
+/// Every flag a PMU STAT word carries (spec 084), most severe first: one per set condition.
+/// The kinds are, in this order, `pmu_error`, `test_mode`, `sync_error`, `unlocked_time`,
+/// `sorted_by_arrival`, `config_change` and `data_modified`; a word can hold several (e.g. a
+/// sync error while the configuration changes). The trigger bits (11 and 3-0) are events, not
+/// flags.
+pub fn pmu_stat_flags(stat: u16) -> Vec<StatusFlag> {
+    let mut flags = Vec::new();
+    match stat & PMU_STAT_DATA_ERROR_MASK {
+        0x4000 | 0xC000 => flags.push(StatusFlag { kind: "pmu_error", label: "PMU error" }),
+        0x8000 => flags.push(StatusFlag { kind: "test_mode", label: "test mode" }),
+        _ => {}
+    }
+    if stat & PMU_STAT_SYNC != 0 {
+        flags.push(StatusFlag { kind: "sync_error", label: "no time sync" });
+    }
+    match stat & PMU_STAT_UNLOCKED_TIME_MASK {
+        0x0010 => flags.push(StatusFlag { kind: "unlocked_time", label: "time unlocked 10–100 s" }),
+        0x0020 => flags.push(StatusFlag { kind: "unlocked_time", label: "time unlocked 100–1000 s" }),
+        0x0030 => flags.push(StatusFlag { kind: "unlocked_time", label: "time unlocked over 1000 s" }),
+        _ => {}
+    }
+    if stat & PMU_STAT_SORTED_BY_ARRIVAL != 0 {
+        flags.push(StatusFlag { kind: "sorted_by_arrival", label: "sorted by arrival" });
+    }
+    if stat & PMU_STAT_CONFIG_CHANGE != 0 {
+        flags.push(StatusFlag { kind: "config_change", label: "configuration change" });
+    }
+    if stat & PMU_STAT_DATA_MODIFIED != 0 {
+        flags.push(StatusFlag { kind: "data_modified", label: "data modified" });
+    }
+    flags
+}
+
+/// The most severe flag a PMU STAT word carries (spec 084): the first of [`pmu_stat_flags`],
+/// `None` for a word whose only set bits are the trigger bits.
+pub fn pmu_stat_flag(stat: u16) -> Option<StatusFlag> {
+    pmu_stat_flags(stat).into_iter().next()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +221,44 @@ mod tests {
         assert_eq!(f(0x0000_0200), None);
         assert_eq!(f(0x808B_0000), None);
         assert_eq!(f(0xC000_0000), None);
+    }
+
+    #[test]
+    fn pmu_stat_quality_and_flags() {
+        // Word 0x0000: every flag clear.
+        assert_eq!(pmu_stat_quality(0x0000), Quality::Good);
+        assert!(pmu_stat_flags(0x0000).is_empty());
+        // Data-error field: 01 and 11 are bad, 10 (test mode) is uncertain.
+        assert_eq!(pmu_stat_quality(0x4000), Quality::Bad);
+        assert_eq!(pmu_stat_quality(0xC000), Quality::Bad);
+        assert_eq!(pmu_stat_quality(0x8000), Quality::Uncertain);
+        assert_eq!(pmu_stat_quality(0x080F), Quality::Good); // trigger bit and trigger reason
+                                                             // Sync flag, unlocked time (any of the three ranges) and sorting by arrival: uncertain.
+        assert_eq!(pmu_stat_quality(0x2000), Quality::Uncertain);
+        assert_eq!(pmu_stat_quality(0x0010), Quality::Uncertain);
+        assert_eq!(pmu_stat_quality(0x0020), Quality::Uncertain);
+        assert_eq!(pmu_stat_quality(0x0030), Quality::Uncertain);
+        assert_eq!(pmu_stat_quality(0x1000), Quality::Uncertain);
+        // Configuration change and modified data leave the quality alone.
+        assert_eq!(pmu_stat_quality(0x0400), Quality::Good);
+        assert_eq!(pmu_stat_quality(0x0200), Quality::Good);
+        let kinds = |stat: u16| pmu_stat_flags(stat).iter().map(|f| f.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(0x0000), Vec::<&str>::new());
+        assert_eq!(kinds(0x080F), Vec::<&str>::new()); // trigger bit and trigger reason
+        assert_eq!(kinds(0x4000), vec!["pmu_error"]);
+        assert_eq!(kinds(0x8000), vec!["test_mode"]);
+        assert_eq!(kinds(0x2000), vec!["sync_error"]);
+        assert_eq!(kinds(0x0010), vec!["unlocked_time"]);
+        assert_eq!(kinds(0x1000), vec!["sorted_by_arrival"]);
+        assert_eq!(kinds(0x0400), vec!["config_change"]);
+        assert_eq!(kinds(0x0200), vec!["data_modified"]);
+        // Several at once: most severe first, every set condition reported.
+        assert_eq!(kinds(0x2400), vec!["sync_error", "config_change"]);
+        assert_eq!(kinds(0x1000 | 0x0200), vec!["sorted_by_arrival", "data_modified"]);
+        // Labels: unlocked time names its range, the primary flag is the first flag.
+        assert_eq!(pmu_stat_flags(0x0020)[0].label, "time unlocked 100–1000 s");
+        assert_eq!(pmu_stat_flags(0x0030)[0].label, "time unlocked over 1000 s");
+        assert_eq!(pmu_stat_flag(0x6000).map(|f| f.kind), Some("pmu_error"));
+        assert_eq!(pmu_stat_flag(0x0801), None);
     }
 }

@@ -1300,6 +1300,35 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       `test_suites_api` and `test_plugins_runs`. Open: a 3W instance measured on real data;
       the console; further correlation presets.
 
+## Sprint 18 — grid pack, write-back, benchmark corpus (started 22 Dec 2026)
+
+- [x] **Spec 084, grid pack 1: PMU STAT words, NASPI completeness attributes, market-interval
+      counts** (S18-1): `docs/specs/084-grid-pmu-stat-completeness.md`. The IEEE C37.118.2 STAT
+      word is decoded in `quality.rs` (`pmu_stat_quality`, `pmu_stat_flags`,
+      `pmu_stat_flag`): data-error field `01`/`11` bad, `10` (test mode) and sync, unlocked
+      time and data sorted by arrival uncertain; configuration change (bit 10) and modified
+      data (bit 9) keep the quality and are flags only; trigger bits (11, 3–0) are events.
+      A series' metadata key `status_codes` (`opc_ua` the default, `c37_118`; validated on
+      PATCH, passed by `meta_for_core`) makes `tby.quality_flags` read `quality_code` as STAT
+      words: one sub-finding per run of the same primary flag (`pmu_error`, `test_mode`,
+      `sync_error`, `unlocked_time` with the range in the label, `sorted_by_arrival`,
+      `config_change`, `data_modified`), evidence with `protocol: c37_118` and the decoded
+      `quality`, capped at `max_run_findings`; frames without the key are OPC UA as before.
+      The `csv_dir` source takes `stat_column` (long layout only, not with `quality_column`):
+      the reader decodes the quality with the core and writes the word into `quality_code`
+      (uint32) so it reaches the cache and the check; cells may be decimal or `0x` hex,
+      a bad cell is refused naming the column. `tby.completeness` adds the NASPI PARTF
+      attributes as metrics and summary evidence: `gap_rate` (`1 − completeness`),
+      `mean_gap_ns`, `largest_gap_ns`. Market-interval counts need no change:
+      `tby.sampling_regularity` judges the local days (96/92/100 quarter-hours, spec 058);
+      an hourly market day with 23 instead of 24 intervals is tested beside them. No new
+      check id (catalogue stays 42). Tests: core `pmu_stat_quality_and_flags`, four
+      `quality_flags` PMU cases, two `completeness` attribute cases, the hourly market day;
+      bindings `test_spec_084_pmu_stat_words_and_naspi_completeness`; api `test_csv_dir`
+      (`stat_column`) and `test_status_codes`. `cargo test --workspace` (652 lib tests),
+      clippy, fmt, ruff/mypy, api suite 1610 passed (DB tests skipped locally) green.
+      Open: a console view of the sub-findings; a binary C37.118 frame parser.
+
 ## Later sprints
 
 - [ ] **Scores that barely move** (26 Sep, owner: backlog for S10-6): on staging, `flow-a` had

@@ -28,6 +28,16 @@ from tabayyun.connectors.csv_dir.config import CsvDirConfig
 MAX_SERIES_ID = 256
 NULL_VALUES = ["", "NA", "NaN", "nan", "null"]
 TIMESTAMP_PARSERS = [pacsv.ISO8601, "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"]
+# A long table whose rows carry the PMU STAT word: the quality column is decoded from it and
+# the raw word travels to the cache as `quality_code` (spec 084).
+STAT_SCHEMA = pa.schema(
+    [
+        ("ts", pa.int64()),
+        ("value", pa.float64()),
+        ("quality", pa.string()),
+        ("quality_code", pa.uint32()),
+    ]
+)
 
 
 class FileReadError(Exception):
@@ -79,6 +89,8 @@ def _needed(config: CsvDirConfig) -> list[str]:
     columns = [config.ts_column, config.series_column, config.value_column]
     if config.quality_column is not None:
         columns.append(config.quality_column)
+    if config.stat_column is not None:
+        columns.append(config.stat_column)
     return [c for c in columns if c is not None]
 
 
@@ -102,6 +114,9 @@ def _read_csv(path: Path, config: CsvDirConfig) -> pa.Table:
         column_types = {config.series_column: pa.string(), config.value_column: pa.float64()}
         if config.quality_column is not None:
             column_types[config.quality_column] = pa.string()
+        if config.stat_column is not None:
+            # Read as text: the STAT word is decimal or 0x-prefixed hexadecimal.
+            column_types[config.stat_column] = pa.string()
     try:
         return pacsv.read_csv(
             path,
@@ -162,6 +177,62 @@ def _series_id(value: str) -> str:
     return value
 
 
+def _stat_word_int(value: object) -> int | None:
+    """A STAT word from one CSV cell or number, 0..0xFFFF; None for an empty cell."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{value!r} is not a STAT word")
+    if isinstance(value, int):
+        word = value
+    elif isinstance(value, float) and value.is_integer():
+        word = int(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        word = int(text, 16) if text.lower().startswith("0x") else int(text, 10)
+    else:
+        raise ValueError(f"{value!r} is not a STAT word")
+    if not 0 <= word <= 0xFFFF:
+        raise ValueError(f"{word} is outside the 16-bit STAT word (0..0xFFFF)")
+    return word
+
+
+def _pmu_stat(column: pa.ChunkedArray, name: str) -> tuple[pa.ChunkedArray, pa.ChunkedArray]:
+    """The quality text and raw code (uint32) of each row's PMU STAT word (spec 084).
+
+    An integer column holds the word as a number, a text column in decimal or `0x`-prefixed
+    hexadecimal. The quality is the core's decoding of the word (`good`, `uncertain`, `bad`);
+    a row without a word has neither a code nor quality text, as a row without quality cell.
+    """
+    if pa.types.is_integer(column.type):
+        ints = pc.cast(column, pa.int64())
+        bounds = pc.min_max(pc.drop_null(ints))
+        low, high = bounds["min"].as_py(), bounds["max"].as_py()
+        if (low is not None and low < 0) or (high is not None and high > 0xFFFF):
+            raise FileReadError(f"column {name!r} holds values outside the 16-bit STAT word (0..0xFFFF)")
+        codes = pc.cast(ints, pa.uint32())
+    elif pa.types.is_string(column.type) or pa.types.is_large_string(column.type):
+        text = pc.utf8_trim_whitespace(pc.cast(column, pa.string()))
+        unique_text = [v for v in pc.unique(text).to_pylist() if v is not None]
+        lookup = {v: _stat_word_int(v) for v in unique_text}
+        if any(word is None for word in lookup.values()):
+            raise FileReadError(f"column {name!r} holds a value that is not a STAT word (0..0xFFFF)")
+        keys = pa.array(list(lookup.keys()), pa.string())
+        words = pa.array(list(lookup.values()), pa.uint32())
+        index = pc.index_in(text, value_set=keys)
+        if pc.any(pc.and_(pc.is_valid(text), pc.is_null(index))).as_py():
+            raise FileReadError(f"column {name!r} holds a value that is not a STAT word (0..0xFFFF)")
+        codes = pc.take(words, index)
+    else:
+        raise FileReadError(f"column {name!r} is not a STAT word column")
+    present = pc.unique(pc.drop_null(codes))
+    labels = pa.array([core.pmu_stat_quality(int(v)) for v in present.to_pylist()], pa.string())
+    quality = pc.take(labels, pc.index_in(codes, value_set=present))
+    return quality, codes
+
+
 def _long(table: pa.Table, config: CsvDirConfig) -> dict[str, pa.Table]:
     """Split a long table by its series column."""
     assert config.series_column is not None and config.value_column is not None
@@ -170,22 +241,32 @@ def _long(table: pa.Table, config: CsvDirConfig) -> dict[str, pa.Table]:
     if empty:
         raise FileReadError(f"{empty} row(s) have no series id in column {config.series_column!r}")
     values = _values(table.column(config.value_column), config.value_column)
-    if config.quality_column is not None:
-        quality = pc.cast(table.column(config.quality_column), pa.string())
+    columns = {"id": ids, "ts": table.column(config.ts_column), "value": values}
+    if config.stat_column is not None:
+        try:
+            quality, codes = _pmu_stat(table.column(config.stat_column), config.stat_column)
+        except ValueError as exc:
+            raise FileReadError(f"column {config.stat_column!r}: {exc}") from None
+        columns["quality"] = quality
+        columns["quality_code"] = codes
+    elif config.quality_column is not None:
+        columns["quality"] = pc.cast(table.column(config.quality_column), pa.string())
     else:
-        quality = pa.chunked_array([pa.nulls(table.num_rows, pa.string())])
-    samples = pa.table({"id": ids, "ts": table.column(config.ts_column), "value": values, "quality": quality})
+        columns["quality"] = pa.chunked_array([pa.nulls(table.num_rows, pa.string())])
+    samples = pa.table(columns)
     unique = pc.unique(samples.column("id")).to_pylist()
     if len(unique) > config.max_series_per_file:
         raise _too_many(len(unique), config)
     ordered = samples.take(pc.sort_indices(samples, [("id", "ascending"), ("ts", "ascending")]))
     counts = pc.value_counts(ordered.column("id"))
+    kept = ["ts", "value", "quality"] + (["quality_code"] if config.stat_column is not None else [])
+    schema = STAT_SCHEMA if config.stat_column is not None else BATCH_SCHEMA
     out: dict[str, pa.Table] = {}
     offset = 0
     for item in counts.to_pylist():
         name, n = item["values"], item["counts"]
-        part = ordered.slice(offset, n).select(["ts", "value", "quality"])
-        out[_series_id(name)] = part.cast(BATCH_SCHEMA)
+        part = ordered.slice(offset, n).select(kept)
+        out[_series_id(name)] = part.cast(schema)
         offset += n
     return out
 

@@ -323,7 +323,7 @@ Goal: a pilot site can install and trust it.
 
 | ID | Story | Prio | Done when |
 |---|---|---|---|
-| S18-1 | Grid: PMU STAT-word decoding, NASPI completeness attributes, market-interval counts | S | C37.118 fixture decoded; a day with 95 instead of 96 intervals flagged |
+| S18-1 | Grid: PMU STAT-word decoding, NASPI completeness attributes, market-interval counts | S | C37.118 fixture decoded; a day with 95 instead of 96 intervals flagged ✅ spec 084: the C37.118.2 STAT word decoded into the four-state quality and `tby.quality_flags` sub-findings (`status_codes: c37_118`, `csv_dir` `stat_column`); `tby.completeness` metrics `gap_rate`, `mean_gap_ns`, `largest_gap_ns`; market-interval counts judged by `tby.sampling_regularity` (96/92/100 quarter-hours, hourly day tested) |
 | S18-2 | PI and OPC write-back publish targets to separate tags | S | corrected values land in the mapped tag; a test proves the source tag is never written |
 | S18-3 | Threshold suggestions from false-positive feedback | S | three false-positive marks on one check produce a suggestion the editor can accept |
 | S18-4 | Public labelled benchmark corpus (synthetic + PVDAQ, Kelmarsh/Penmanshiel, OPSD, Elia, 3W) under CC-BY with expected findings | C | repository published |

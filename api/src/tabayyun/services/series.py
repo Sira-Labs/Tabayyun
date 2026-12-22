@@ -49,6 +49,10 @@ COMPRESSION_KEY = "compression"
 # Key under which the PI Web API connector's metadata import keeps a point's attributes; the
 # compression is derived from them when the series has no `compression` key of its own.
 PI_KEY = "pi_web_api"
+# Key of a series' `metadata` object that says which vocabulary its raw source codes
+# (`quality_code`, spec 076) speak (spec 084): OPC UA `StatusCode`s or the PMU STAT word.
+STATUS_CODES_KEY = "status_codes"
+STATUS_CODES = ("opc_ua", "c37_118")
 I64_MAX = 2**63 - 1
 # Upload form fields that are series facts: saved on the series when a run succeeds.
 UPLOAD_METADATA_FIELDS = ("unit", "physical_min", "physical_max")
@@ -288,6 +292,25 @@ def irradiance_component_of(metadata: Any) -> core.IrradianceComponent | None:
     return None
 
 
+def validate_status_codes(metadata: Mapping[str, Any]) -> None:
+    """`status_codes` of a metadata object, when present: `opc_ua` or `c37_118` (spec 084).
+
+    Raises MetadataError naming the key (`metadata.status_codes`).
+    """
+    if STATUS_CODES_KEY in metadata and metadata[STATUS_CODES_KEY] not in STATUS_CODES:
+        raise MetadataError(f"metadata.{STATUS_CODES_KEY}", f"must be one of {', '.join(STATUS_CODES)}")
+
+
+def status_codes_of(metadata: Any) -> core.StatusCodes | None:
+    """The code vocabulary of a stored metadata object, or None when it names no valid one (as
+    `irradiance_component_of`: a stored value refused on write is absent, and the codes are
+    read as OPC UA status codes rather than the run failed)."""
+    value = metadata.get(STATUS_CODES_KEY) if isinstance(metadata, dict) else None
+    if isinstance(value, str) and value in STATUS_CODES:
+        return cast("core.StatusCodes", value)
+    return None
+
+
 def location_of(metadata: Any) -> tuple[float, float] | None:
     """`(latitude, longitude)` of a stored metadata object, or None when it holds no valid one.
 
@@ -352,7 +375,8 @@ def meta_for_core(external_id: str, values: Mapping[str, Any]) -> core.SeriesMet
     The site's location comes from the keys `latitude` and `longitude` of the series'
     `metadata` object (ADR-0022), the irradiance component from its key `irradiance_component`,
     the plant's AC capacity from its key `ac_capacity` (ADR-0023), the historian's compression
-    from its key `compression` or the PI connector's point attributes (ADR-0031).
+    from its key `compression` or the PI connector's point attributes (ADR-0031), and the code
+    vocabulary from its key `status_codes` (spec 084).
     """
     latitude, longitude = location_of(values.get("metadata")) or (None, None)
     return core.SeriesMetaIn(
@@ -370,6 +394,7 @@ def meta_for_core(external_id: str, values: Mapping[str, Any]) -> core.SeriesMet
         irradiance_component=irradiance_component_of(values.get("metadata")),
         ac_capacity=capacity_of(values.get("metadata")),
         compression=compression_of(values.get("metadata"), series_id=external_id),
+        status_codes=status_codes_of(values.get("metadata")),
     )
 
 
@@ -618,6 +643,7 @@ async def patch_series(
         validate_location(changes["metadata"])
         validate_irradiance_component(changes["metadata"])
         validate_capacity(changes["metadata"])
+        validate_status_codes(changes["metadata"])
     validate_limits({**_values(series), **changes}, changed=list(changes))
     for field, value in changes.items():
         setattr(series, "metadata_" if field == "metadata" else field, value)
