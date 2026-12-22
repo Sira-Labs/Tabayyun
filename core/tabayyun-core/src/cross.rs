@@ -116,6 +116,11 @@ pub enum MemberRole {
     Signal,
     /// The shut-in state of a well: 0 is closed, 1 open (`well` groups, spec 073).
     State,
+    /// The opening of a well's choke, in % (`well` groups, optional, spec 077).
+    Choke,
+    /// The flow a well's choke controls, gas-lift or production flow (`well` groups,
+    /// optional, spec 077).
+    Flow,
 }
 
 impl MemberRole {
@@ -145,6 +150,8 @@ impl MemberRole {
             MemberRole::Std => "std",
             MemberRole::Signal => "signal",
             MemberRole::State => "state",
+            MemberRole::Choke => "choke",
+            MemberRole::Flow => "flow",
         }
     }
 }
@@ -183,7 +190,8 @@ impl SeriesGroup {
     /// role; a `reference` group has exactly one `plant` and one `reference` and at most one
     /// `power` and no other role; a `statistics` group has exactly one `mean` and at most one
     /// each of `min`, `max` and `std`, at least one of them, and no other role; a `well` group
-    /// has exactly one `state` and at least one `signal` and no other role; `params` is an
+    /// has exactly one `state`, any number of `signal`s and at most one `choke` and one `flow`
+    /// and no other role; `params` is an
     /// object or null.
     pub fn validate(&self) -> Result<()> {
         let bad = |reason: String| Err(Error::InvalidGroup { group: self.id.clone(), reason });
@@ -292,11 +300,20 @@ impl SeriesGroup {
             {
                 return bad("statistics groups take at most one min, one max and one std series".into());
             }
-            GroupKind::Well if count(MemberRole::Signal) + count(MemberRole::State) != n => {
-                return bad("well groups take roles `signal` and `state` only".into());
+            GroupKind::Well
+                if count(MemberRole::Signal)
+                    + count(MemberRole::State)
+                    + count(MemberRole::Choke)
+                    + count(MemberRole::Flow)
+                    != n =>
+            {
+                return bad("well groups take roles `signal`, `state`, `choke` and `flow` only".into());
             }
             GroupKind::Well if count(MemberRole::State) != 1 => {
                 return bad("well groups need exactly one state series".into());
+            }
+            GroupKind::Well if count(MemberRole::Choke) > 1 || count(MemberRole::Flow) > 1 => {
+                return bad("well groups take at most one choke and one flow series".into());
             }
             _ => {}
         }
@@ -309,8 +326,9 @@ impl SeriesGroup {
     /// Whether a member with `role` is optional in this kind of group: the group is judged
     /// also when such a member has no data, by the rules that do not need it. A meter's
     /// register and reactive series are, a site's direct and diffuse irradiance, a turbine's
-    /// ambient temperature, air pressure, wind direction and status and its event log, and a
-    /// reference group's power; every member of the other kinds is required, a turbine's
+    /// ambient temperature, air pressure, wind direction and status and its event log, a
+    /// reference group's power and a well's choke and flow; every member of the other kinds
+    /// is required, a turbine's
     /// power and wind speed among them.
     pub fn is_optional(&self, role: MemberRole) -> bool {
         matches!(
@@ -327,6 +345,7 @@ impl SeriesGroup {
                 )
                 | (GroupKind::Reference, MemberRole::Power)
                 | (GroupKind::Statistics, MemberRole::Min | MemberRole::Max | MemberRole::Std)
+                | (GroupKind::Well, MemberRole::Choke | MemberRole::Flow)
         )
     }
 
@@ -866,27 +885,43 @@ mod tests {
             group(GroupKind::Well, members).validate().unwrap_err().to_string()
         };
         assert!(err(&[("s", State)]).contains("2 to 32"));
-        assert!(err(&[("p", Signal), ("m", Member)]).contains("`signal` and `state` only"));
-        assert!(err(&[("p", Signal), ("q", Power)]).contains("`signal` and `state` only"));
+        assert!(err(&[("p", Signal), ("m", Member)]).contains("`signal`, `state`, `choke` and `flow` only"));
+        assert!(err(&[("p", Signal), ("q", Power)]).contains("`signal`, `state`, `choke` and `flow` only"));
         assert!(err(&[("p", Signal), ("q", Signal)]).contains("exactly one state series"));
         assert!(err(&[("s", State), ("t", State)]).contains("exactly one state series"));
+        // Spec 077: at most one choke and one flow, both optional members.
+        assert!(ok(&[("s", State), ("c", Choke), ("f", Flow)]));
+        assert!(ok(&[("s", State), ("p", Signal), ("c", Choke), ("f", Flow)]));
+        assert!(err(&[("s", State), ("c", Choke), ("c2", Choke)])
+            .contains("at most one choke and one flow series"));
+        assert!(
+            err(&[("s", State), ("f", Flow), ("f2", Flow)]).contains("at most one choke and one flow series")
+        );
+        assert!(group(GroupKind::Well, &[("s", State), ("c", Choke)]).is_optional(Choke));
+        assert!(group(GroupKind::Well, &[("s", State), ("c", Choke)]).is_optional(Flow));
         // The other kinds do not take the well roles.
         let other = |kind, members: &[(&str, MemberRole)]| group(kind, members).validate().is_err();
         assert!(other(GroupKind::Related, &[("a", Member), ("s", State)]));
         assert!(other(GroupKind::Statistics, &[("a", Mean), ("s", State)]));
         assert!(other(GroupKind::Well, &[("a", Signal), ("s", Ghi)]));
+        assert!(other(GroupKind::Related, &[("a", Member), ("c", Choke)]));
+        assert!(other(GroupKind::Turbine, &[("p", Power), ("w", WindSpeed), ("c", Choke)]));
         // The kind and the roles read and write as lower-case words.
         let g: SeriesGroup = serde_json::from_value(json!({
             "id": "w", "name": "Well 3W-1", "kind": "well",
-            "members": [{"series_id": "p", "role": "signal"}, {"series_id": "s", "role": "state"}]
+            "members": [{"series_id": "p", "role": "signal"}, {"series_id": "s", "role": "state"},
+                        {"series_id": "c", "role": "choke"}, {"series_id": "q", "role": "flow"}]
         }))
         .unwrap();
         g.validate().unwrap();
         assert_eq!(g.kind.as_str(), "well");
         assert_eq!(serde_json::to_value(g.kind).unwrap(), json!("well"));
+        assert_eq!(serde_json::to_value(&g.members[2]).unwrap(), json!({"series_id": "c", "role": "choke"}));
+        assert_eq!(serde_json::to_value(&g.members[3]).unwrap(), json!({"series_id": "q", "role": "flow"}));
         assert_eq!(serde_json::to_value(&g.members[1]).unwrap(), json!({"series_id": "s", "role": "state"}));
-        // Every role of a well group is required.
+        // `signal` and `state` are required; `choke` and `flow` are optional (spec 077).
         assert!(!g.is_optional(Signal) && !g.is_optional(State));
+        assert!(g.is_optional(Choke) && g.is_optional(Flow));
     }
 
     #[test]
