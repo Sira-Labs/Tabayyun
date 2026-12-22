@@ -419,11 +419,19 @@ impl SeriesFrame {
         if let Some(c) = ingest_col {
             frame = frame.with_ingest_ts(timestamps_from_column(column(batch, c)?)?)?;
         }
-        if let Some(col) = batch.column_by_name("quality_code") {
-            let codes = quality_codes_from_column(col)?;
-            // All-zero codes (or none at all) mean the source kept no codes.
-            if codes.iter().any(|c| *c != 0) {
-                frame = frame.with_quality_code(codes)?;
+        // A column named `quality_code` that the caller configured as ts, value, quality or
+        // ingest is that column, not raw status codes (a CSV may name its quality column so).
+        let reserved = [Some(ts_col), Some(value_col), quality_col, ingest_col]
+            .into_iter()
+            .flatten()
+            .any(|name| name == "quality_code");
+        if !reserved {
+            if let Some(col) = batch.column_by_name("quality_code") {
+                let codes = quality_codes_from_column(col)?;
+                // All-zero codes (or none at all) mean the source kept no codes.
+                if codes.iter().any(|c| *c != 0) {
+                    frame = frame.with_quality_code(codes)?;
+                }
             }
         }
         Ok(frame)
@@ -747,6 +755,35 @@ mod tests {
         )
         .unwrap();
         let g = SeriesFrame::from_record_batch(SeriesMeta::new("t"), &int8, "ts", "value", None).unwrap();
+        assert_eq!(g.quality_code, None);
+    }
+
+    #[test]
+    fn a_configured_column_named_quality_code_is_not_raw_codes() {
+        // A CSV whose quality column is named `quality_code` (string) must still load (spec 076).
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("ts", DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into())), false),
+                Field::new("value", DataType::Float64, true),
+                Field::new("quality_code", DataType::Utf8, true),
+            ])),
+            vec![
+                Arc::new(TimestampNanosecondArray::from(vec![1i64]).with_timezone("UTC")),
+                Arc::new(Float64Array::from(vec![Some(1.0)])),
+                Arc::new(StringArray::from(vec![Some("bad")])),
+            ],
+        )
+        .unwrap();
+        let g = SeriesFrame::from_record_batch_ext(
+            SeriesMeta::new("t"),
+            &batch,
+            "ts",
+            "value",
+            Some("quality_code"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(g.quality, vec![Quality::Bad]);
         assert_eq!(g.quality_code, None);
     }
 

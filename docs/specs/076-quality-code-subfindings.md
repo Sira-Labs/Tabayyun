@@ -42,7 +42,8 @@ good-looking reading that is not a measurement.
   codes. `normalized` keeps the codes of the rows it keeps (an exact duplicate needs the same
   code too).
 - **Cache (spec 006).** The Parquet objects gain a nullable `quality_code` (`uint32`) column at
-  the end of the schema. New objects always write it (null for a row without a code); an
+  the end of the schema. New objects always write it (0 for a row without a code; a null
+  reads back as 0); an
   object written before this spec has no such column and reads as 0. A series whose rows all
   read as 0 (no codes at all) has `quality_code: None`, so a frame round-trips through the
   cache unchanged.
@@ -162,10 +163,9 @@ Unit (Rust, `tabayyun-core`):
 
 Unit (Python, `api/tests`):
 
-- `test_opc_ua_status.py`: `quality_code` of `convert`? (no) — `test_opc_ua_connector.py`:
-  `test_a_day_with_quality` also asserts the `quality_code` column carries the raw codes
-  (`0x00960000` at 100, `0x00300000` at 200, `0x40910000` at 300, `0x40900000` at 400,
-  `0x808B0000` at 500, `0` elsewhere).
+- `test_opc_ua_connector.py::test_a_day_with_quality` also asserts the `quality_code`
+  column carries the raw codes (`0x00960000` at 100, `0x00300000` at 200, `0x40910000` at
+  300, `0x40900000` at 400, `0x808C0000` at 500, `0` elsewhere).
 - `test_opc_ua_connector.py::test_overridden_node_yields_quality_flags_sub_findings`: the
   fixture's fetched table through `tabayyun_core.run_checks_multi` with only
   `tby.quality_flags` enabled yields the `manual_override`, `clamped_at_limit` and

@@ -202,7 +202,8 @@ async def _scores(cache: RunCache, inputs: _Inputs, max_rows: int) -> tuple[core
         CacheError: the store cannot be opened or read.
     """
     window = (inputs.start_ns, inputs.end_ns)
-    raw = await corrections.read_composed(cache, inputs.series, [], *window)
+    # The raw baseline keeps the raw status codes so its sub-findings match a dataset run's.
+    raw = await corrections.read_raw(cache, inputs.series, *window)
     # Coverage spreads a range's rows evenly; the limit is on what is read.
     if raw is not None and raw.num_rows > max_rows:
         return "too_large"

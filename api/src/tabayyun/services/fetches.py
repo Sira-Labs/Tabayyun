@@ -515,7 +515,12 @@ def _checked(table: pa.Table) -> pa.Table:
     try:
         base = table.select(["ts", "value", "quality"]).cast(BATCH_SCHEMA)
         if has_code:
-            base = base.append_column("quality_code", table.column("quality_code").cast(pa.uint32()))
+            codes = table.column("quality_code")
+            # Only an integer column carries raw status codes; a float or string column named
+            # `quality_code` would be cast silently (spec 076, behaviour 2).
+            if not pa.types.is_integer(codes.type):
+                raise StopError("connector returned a malformed batch", retryable=False)
+            base = base.append_column("quality_code", codes.cast(pa.uint32()))
     except (KeyError, pa.ArrowInvalid, pa.ArrowNotImplementedError, ValueError):
         raise StopError("connector returned a malformed batch", retryable=False) from None
     unknown = set(base.column("quality").unique().to_pylist()) - set(QUALITIES)

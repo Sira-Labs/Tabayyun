@@ -21,7 +21,8 @@ pub struct QualityFlags {
     pub max_bad: f64,
     pub max_uncertain: f64,
     pub max_estimated: f64,
-    /// Cap on per-run findings; the rest is covered by the share finding.
+    /// Cap on per-run sub-findings (spec 076); the rest is covered by the counts in each
+    /// emitted sub-finding's evidence.
     pub max_run_findings: usize,
     pub severity: Severity,
 }

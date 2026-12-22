@@ -225,7 +225,7 @@ async def test_failed_rescoring_leaves_the_approval(lab, monkeypatch):  # noqa: 
         async def unreadable(*args, **kwargs):
             raise CacheError("store down at s3://secret-bucket")
 
-        monkeypatch.setattr(corrections, "read_composed", unreadable)
+        monkeypatch.setattr(corrections, "_read", unreadable)
         answer = await c.post(f"/api/corrections/{made['id']}/approve")
         assert (answer.status_code, answer.json()["status"]) == (200, "approved")
         assert corrected_rows(lab) == []
