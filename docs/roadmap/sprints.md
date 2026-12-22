@@ -307,7 +307,7 @@ Goal: a pilot site can install and trust it.
 | S16-2 | PI `ExcDev`/`CompDev`/`CompMax` from the connector into series metadata; compression-aware `flatline`, `interpolation_artifacts`, `resolution_loss` | M | compressed 3W tags produce one informational finding per window |
 | S16-3 | `interpolation_artifacts` aggregated into episodes per ADR-0011 | M | ≤ 5 findings per 3W series |
 | S16-4 | Quality-code sub-findings for OPC `Good_LocalOverride`, `Good_Clamped`, `Uncertain_*` | S | asyncua fixture with overridden node yields a `quality_flags` sub-finding |
-| S16-5 | Choke-vs-flow consistency rule; P/T consistency pairs as `correlation_break` presets | C | 3W instance with choke open and zero gas-lift flow is flagged |
+| S16-5 | Choke-vs-flow consistency rule; P/T consistency pairs as `correlation_break` presets | C | 3W instance with choke open and zero gas-lift flow is flagged ✅ spec 077: `tby.choke_flow` on a `well` group's optional `choke` and `flow` members (migration 0038; a synthetic well with the choke open and no flow is flagged on the choke's series) and the `pressure_temperature` preset of `tby.correlation_break` (an inverted P/T pair flagged from its first judged segment); the run on a real 3W instance stays open |
 
 ## Sprint 17 — oil and gas pack 2
 

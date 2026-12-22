@@ -710,7 +710,7 @@ def test_run_checks_multi_with_a_capacity_and_a_turbine_group():
 def test_check_catalogue_and_validate_configs():
     catalogue = tc.check_catalogue()
     assert [c["id"] for c in catalogue][:28] == tc.builtin_checks()
-    assert len(catalogue) == 41 and {c["scope"] for c in catalogue[28:]} == {"group"}
+    assert len(catalogue) == 42 and {c["scope"] for c in catalogue[28:]} == {"group"}
     assert {c["scope"] for c in catalogue[:28]} == {"series"}
     by_id = {c["id"]: c for c in catalogue}
     spikes = by_id["tby.spikes"]

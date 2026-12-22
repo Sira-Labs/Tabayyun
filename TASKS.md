@@ -386,6 +386,18 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 
 ## Dependency upkeep (autonomous runs, from 14 Nov 2026)
 
+- [ ] **CI `python api` red on every new pull request: a pillow advisory with no fix yet**
+      (22 Dec): `pip-audit --skip-editable` now reports `pillow 13.0.0 CVE-2026-137940`
+      (GHSA-rr9w-vmjp-9cg9, ImageMath integer division hardware exception) with no fix version
+      (13.0.0 is the latest release; OSV lists 13.0.0 as last affected). Pillow comes in through
+      `reportlab`, which the report service needs, so it cannot be dropped. 190's `python api`
+      failed at the audit step after its tests passed (2640 passed), and the same step will fail
+      on main and on every PR until then; the last `main` run before the advisory was published
+      was green.
+      - Owner (a workflow edit, which runs do not make): add `--ignore-vuln GHSA-rr9w-vmjp-9cg9`
+        with the reason and a review date to the audit step of `.github/workflows/ci.yml` and
+        `.github/workflows/audit.yml` (spec 015's rule), or wait for the pillow release that
+        fixes it and bump the lock; either way `python api` is red until then.
 - [x] **CI audits red on every pull request** (14 Nov, no spec): `cargo audit`, `pip-audit`
       and `pnpm audit` had failed since 19 Oct on new advisories, so nothing could merge,
       Dependabot's pull requests included. Lockfiles updated within the declared ranges.
@@ -1184,6 +1196,27 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       green, 0037 up and down green (the suites tests fail on the container's Berlin
       timezone rendering, unrelated). Open: the rest of S16-1 (a 3W instance measured on real
       data), the console, masking other checks.
+
+- [x] **Spec 077, choke-vs-flow consistency and the P/T preset** (S16-5):
+      `docs/specs/077-choke-flow-consistency.md`. A `well` group takes the optional roles
+      `choke` (opening, %) and `flow` (the flow it controls), at most one of each (migration
+      0038 replaces the role check; the core, the API and the database agree). Check 40
+      `tby.choke_flow` aligns the pair (shut-in windows of the group's `state` left out) and
+      flags runs of `choke_open_no_flow` (opening above `open_at` 0.5 %, |flow| at or below
+      `zero_flow` 0) and `flow_while_closed` (opening at or below `closed_at` 0, |flow| above
+      `zero_flow`), at least `min_duration` (1 h) long, one finding per run on the choke's
+      series with the worst bin's values and `choke_open_no_flow_samples` /
+      `flow_while_closed_samples` per day; a throttled opening, a missing value and a
+      shut-in bin end a run; a group without both members is not judged. `tby.correlation_break`
+      gains `preset`: `none` (as before) or `pressure_temperature` (the pair is expected to
+      move together; an inverted pair is reported as `moved against` from its first judged
+      segment, `rho_ref` is the positive magnitude, `preset` in the evidence). The catalogue
+      has 42 ids (28 series, 14 group). Tests: core 12 `choke_flow` cases, the `correlation_break`
+      preset test, `cross.rs` well role rules, the registry multi-run routing and absent
+      optional members; api `test_groups_api` (choke/flow, a group of state, choke and flow,
+      two chokes refused), `test_migrations` 0038 up and down, the catalogue counts in
+      `test_suites_api` and `test_plugins_runs`. Open: a 3W instance measured on real data;
+      the console; further correlation presets.
 
 ## Later sprints
 

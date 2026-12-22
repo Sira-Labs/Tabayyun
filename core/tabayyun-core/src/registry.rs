@@ -368,6 +368,7 @@ impl Registry {
             checks::performance_trend::ID => d::<checks::performance_trend::PerformanceTrend>(),
             checks::statistics_channels::ID => d::<checks::statistics_channels::StatisticsChannels>(),
             checks::event_log::ID => d::<checks::event_log::WindEventLog>(),
+            checks::choke_flow::ID => d::<checks::choke_flow::ChokeFlow>(),
             _ => None,
         }
     }
@@ -444,6 +445,7 @@ impl Registry {
             checks::performance_trend::ID,
             checks::statistics_channels::ID,
             checks::event_log::ID,
+            checks::choke_flow::ID,
         ]
     }
 
@@ -521,6 +523,10 @@ impl Registry {
             }
             checks::event_log::ID => {
                 type T = checks::event_log::WindEventLog;
+                checked(id, params, |c: &T| c.validate().map(drop))
+            }
+            checks::choke_flow::ID => {
+                type T = checks::choke_flow::ChokeFlow;
                 checked(id, params, |c: &T| c.validate().map(drop))
             }
             other => Err(Error::UnknownCheck(other.to_string())),
@@ -779,8 +785,8 @@ mod tests {
         let expected: Vec<&str> =
             Registry::builtin_ids().iter().chain(Registry::cross_builtin_ids()).copied().collect();
         assert_eq!(ids, expected);
-        assert_eq!(catalogue.len(), 41);
-        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 13));
+        assert_eq!(catalogue.len(), 42);
+        assert_eq!((Registry::builtin_ids().len(), Registry::cross_builtin_ids().len()), (28, 14));
         for info in &catalogue {
             let group = Registry::cross_builtin_ids().contains(&info.id.as_str());
             assert_eq!(info.scope == CheckScope::Group, group, "{}", info.id);
@@ -1041,6 +1047,62 @@ mod tests {
         let err = Registry::run_multi(&configs, &frames, &none, &[bad], &ctx).unwrap_err();
         assert!(matches!(err, Error::InvalidParams { .. }), "{err}");
         assert!(err.to_string().contains("group well-1"), "{err}");
+    }
+
+    #[test]
+    fn choke_flow_runs_on_a_well_group_and_files_its_finding_on_the_choke() {
+        let n = 24usize;
+        let ts: Vec<i64> =
+            (0..n as i64).map(|i| 1_700_000_000_000_000_000 / HOUR * HOUR + i * HOUR).collect();
+        let mk = |id: &str, values: Vec<f64>| {
+            SeriesFrame::with_default_quality(SeriesMeta::new(id), ts.clone(), values).unwrap()
+        };
+        let frames = vec![mk("choke", vec![30.0; n]), mk("flow", vec![0.0; n]), mk("state", vec![1.0; n])];
+        let ctx = CheckContext::from_frame(&frames[0]);
+        let well = SeriesGroup {
+            id: "well-cf".into(),
+            name: "Well 3W-1".into(),
+            kind: GroupKind::Well,
+            members: vec![
+                GroupMember { series_id: "choke".into(), role: MemberRole::Choke },
+                GroupMember { series_id: "flow".into(), role: MemberRole::Flow },
+                GroupMember { series_id: "state".into(), role: MemberRole::State },
+            ],
+            params: serde_json::json!({}),
+        };
+        let configs = vec![CheckConfig {
+            id: checks::choke_flow::ID.into(),
+            params: serde_json::Value::Null,
+            enabled: true,
+        }];
+        let out = Registry::run_multi(&configs, &frames, &none(), std::slice::from_ref(&well), &ctx).unwrap();
+        assert_eq!(out.per_series["choke"].findings.len(), 1);
+        let f = &out.per_series["choke"].findings[0];
+        assert_eq!(f.check_id, checks::choke_flow::ID);
+        assert_eq!(
+            (f.evidence["group_id"].as_str(), f.evidence["rule"].as_str()),
+            (Some("well-cf"), Some("choke_open_no_flow"))
+        );
+        assert!(out.per_series["flow"].findings.is_empty() && out.per_series["state"].findings.is_empty());
+        // The choke and the flow are optional: a well group whose member series have no data
+        // still runs (no group skip), and the check is silent on it.
+        let mut optional = well.clone();
+        optional.members = vec![
+            GroupMember { series_id: "sig".into(), role: MemberRole::Signal },
+            GroupMember { series_id: "state".into(), role: MemberRole::State },
+            GroupMember { series_id: "choke".into(), role: MemberRole::Choke },
+            GroupMember { series_id: "flow".into(), role: MemberRole::Flow },
+        ];
+        let two = vec![mk("sig", vec![1.0; n]), mk("state", vec![1.0; n])];
+        let out = Registry::run_multi(&configs, &two, &none(), &[optional], &ctx).unwrap();
+        assert!(out.groups_skipped.is_empty());
+        assert!(out.per_series.values().all(|o| o.findings.is_empty() && o.skipped.is_empty()));
+        // Bad params of the group are refused naming the group before any check runs.
+        let mut bad = well;
+        bad.params = serde_json::json!({"open_at": 0.0});
+        let err = Registry::run_multi(&configs, &frames, &none(), &[bad], &ctx).unwrap_err();
+        assert!(matches!(err, Error::InvalidParams { .. }), "{err}");
+        assert!(err.to_string().contains("group well-cf"), "{err}");
     }
 
     #[test]
