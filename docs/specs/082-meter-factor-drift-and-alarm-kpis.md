@@ -69,7 +69,9 @@ or drift step is judged only between adjacent provings, and a run of flagged pro
 not continue across the gap. When no grid can be chosen from the members (no expected
 interval and fewer than three timestamps), the three members are joined on exact timestamps
 in time order. A factor of 0 has no relative change: repeatability is not judged and a
-change from or to it does not jump or drift.
+change from or to it does not jump or drift. When the aligned grid would need more than
+`MAX_CELLS` cells, the check reports itself skipped (`the aligned grid would need too many
+cells`).
 
 | Param | Default | Meaning |
 |---|---|---|
@@ -116,7 +118,9 @@ independent rules, each finding with `rule` in the evidence:
 An unknown bin breaks a stale run and a sequence of chatter gaps and is never an activation.
 When no grid can be chosen from the members (no expected interval and fewer than three
 timestamps), the check reports itself skipped (`expected_interval_ns`) in the output and
-gives no findings, like the other group checks on an absent grid (spec 008).
+gives no findings, like the other group checks on an absent grid (spec 008). When the
+aligned grid would need more than `MAX_CELLS` cells, it reports itself skipped (`the aligned
+grid would need too many cells`) likewise.
 
 | Param | Default | Meaning |
 |---|---|---|

@@ -2679,11 +2679,10 @@ def test_0039_takes_proving_alarm_kinds_and_the_factor_role(db_url, fresh_schema
         migrate.check(db_url)
         # The tables go with 0003: a factor member stops no downgrade past it.
         with engine.begin() as conn:
+            conn.execute(text("UPDATE series_groups SET kind = 'proving' WHERE id = :g"), {"g": proving_id})
             conn.execute(
-                text(
-                    "UPDATE series_group_members SET role = 'factor' WHERE group_id = :g AND role = 'signal'"
-                ),
-                {"g": well_id},
+                text("UPDATE series_group_members SET role = 'factor' WHERE group_id = :g AND position = 0"),
+                {"g": proving_id},
             )
         migrate.downgrade(db_url, "0002")
         assert _current_revision(db_url) == "0002"

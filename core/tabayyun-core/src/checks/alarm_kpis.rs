@@ -30,6 +30,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const ID: &str = "tby.alarm_kpis";
+/// Why the check did not run: the aligned grid would need more than `align::MAX_CELLS`.
+pub const TOO_MANY_CELLS: &str = "the aligned grid would need too many cells";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -138,10 +140,12 @@ impl CrossCheck for AlarmKpis {
             return Ok(out);
         }
         if aligned.is_empty() {
-            // No grid can be chosen (no expected interval and fewer than three timestamps):
-            // report the check as skipped instead of an empty result that reads as clean.
+            // No bins: either no grid can be chosen (no expected interval and fewer than
+            // three timestamps) or the cap of `align` was hit for a grid that was chosen.
             if aligned.grid_ns == 0 {
                 out.skipped.push((ID.into(), "expected_interval_ns".into()));
+            } else if frames.iter().any(|f| !f.ts.is_empty()) {
+                out.skipped.push((ID.into(), TOO_MANY_CELLS.into()));
             }
             return Ok(out);
         }
@@ -547,6 +551,22 @@ mod tests {
         // A fixed grid judges the same data: one alarm is not a flood.
         let out = run(&refs, serde_json::json!({"grid": "10s"}));
         assert!(out.skipped.is_empty() && out.findings.is_empty());
+    }
+
+    #[test]
+    fn a_grid_over_the_cell_cap_reports_itself_skipped() {
+        // Two members 200 days apart on a 1 s grid need more cells than `align` builds.
+        let far = 200 * 86_400 * NS_PER_SEC;
+        let pair = |id: &str, v: f64| {
+            let mut meta = SeriesMeta::new(id);
+            meta.name = Some(id.to_uppercase());
+            SeriesFrame::with_default_quality(meta, vec![T0, T0 + far], vec![v, v]).unwrap()
+        };
+        let frames = [pair("a", 1.0), pair("b", 0.0)];
+        let refs: Vec<&SeriesFrame> = frames.iter().collect();
+        let out = run(&refs, serde_json::json!({"grid": "1s"}));
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert_eq!(out.skipped, vec![(ID.to_string(), TOO_MANY_CELLS.to_string())]);
     }
 
     #[test]

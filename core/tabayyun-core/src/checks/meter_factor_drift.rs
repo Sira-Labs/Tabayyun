@@ -34,6 +34,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const ID: &str = "tby.meter_factor_drift";
+/// Why the check did not run: the aligned grid would need more than `align::MAX_CELLS`.
+pub const TOO_MANY_CELLS: &str = "the aligned grid would need too many cells";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -172,6 +174,11 @@ impl CrossCheck for MeterFactorDrift {
         let grid_ns;
         if aligned.is_empty() {
             if aligned.grid_ns != 0 {
+                // A grid was chosen but align gives no bins: its cap was hit, not an absent
+                // grid. Say so instead of returning an empty, clean-looking result.
+                if frames.iter().any(|f| !f.ts.is_empty()) {
+                    out.skipped.push((ID.into(), TOO_MANY_CELLS.into()));
+                }
                 return Ok(out);
             }
             // No grid can be chosen (no expected interval and fewer than three timestamps):
@@ -659,6 +666,23 @@ mod tests {
         assert!((clipped - unclipped).abs() > 0.1, "the test needs a real clip");
         let share = rep[0].score_impact / rep[0].severity.weight();
         assert!((share - clipped).abs() < 1e-6, "share {share}, expected {clipped}");
+    }
+
+    #[test]
+    fn a_grid_over_the_cell_cap_reports_itself_skipped() {
+        // Three members 200 days apart on a 1 s grid need more cells than `align` builds.
+        let far = 200 * 86_400 * NS_PER_SEC;
+        let frames: Vec<SeriesFrame> = ["mf", "mf-min", "mf-max"]
+            .iter()
+            .map(|id| {
+                let mut meta = SeriesMeta::new(*id);
+                meta.name = Some(id.to_string());
+                SeriesFrame::with_default_quality(meta, vec![T0, T0 + far], vec![1.0, 1.0]).unwrap()
+            })
+            .collect();
+        let out = run(&frames, serde_json::json!({"grid": "1s"}));
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert_eq!(out.skipped, vec![(ID.to_string(), TOO_MANY_CELLS.to_string())]);
     }
 
     #[test]
