@@ -647,7 +647,7 @@ impl Registry {
         }
         // Well-state companion groups (spec 073) mask their signal series before the checks
         // run: a shut-in window comes from the group's state member, so the whole group has to
-        // be known first. A group whose members are not all in this run masks nothing.
+        // be known first. A group whose required members are not all in this run masks nothing.
         let masks = Self::shut_in_masks(groups, &by_id)?;
         for frame in frames {
             let configs = per_series.get(&frame.meta.id).map_or(configs, Vec::as_slice);
@@ -711,12 +711,13 @@ impl Registry {
         for group in groups.iter().filter(|g| g.kind == crate::cross::GroupKind::Well) {
             group.validate()?;
             let params = crate::cross::well_params(crate::cross::WELL_CHECK_ID, group)?;
-            // A group is skipped as "members without data" when any of its members is absent
-            // or empty; it then masks nothing, so a skipped group's signals keep their findings.
-            let has_data = |m: &crate::cross::GroupMember| {
-                by_id.get(m.series_id.as_str()).is_some_and(|f| !f.is_empty())
-            };
-            if !group.members.iter().all(has_data) {
+            // A group is skipped as "members without data" only when a required member is
+            // absent or empty (the same rule `run_multi` uses); an absent optional member
+            // (a well's choke or flow, spec 077) does not stop the mask. A skipped group
+            // masks nothing, so its signals keep their findings.
+            let without_data =
+                |m: &crate::cross::GroupMember| by_id.get(m.series_id.as_str()).is_none_or(|f| f.is_empty());
+            if group.members.iter().any(|m| without_data(m) && !group.is_optional(m.role)) {
                 continue;
             }
             let state_id = group
@@ -1066,6 +1067,16 @@ mod tests {
         assert_eq!(out.groups_skipped.len(), 1);
         assert_eq!((negatives(&out, "sig"), negatives(&out, "other")), (1, 1));
         assert!(out.per_series["sig"].metrics.iter().all(|m| m.name != "shut_in_fraction"));
+        // An absent optional choke/flow member (spec 077) does not stop the mask: the group
+        // runs on its required members and its signal is still masked.
+        let mut with_choke = well.clone();
+        with_choke.members.push(GroupMember { series_id: "choke".into(), role: MemberRole::Choke });
+        let out = Registry::run_multi(&configs, &frames, &none, &[with_choke], &ctx).unwrap();
+        assert!(out.groups_skipped.is_empty());
+        assert_eq!((negatives(&out, "sig"), negatives(&out, "other")), (0, 1));
+        let share =
+            out.per_series["sig"].metrics.iter().find(|m| m.name == "shut_in_fraction").unwrap().value;
+        assert!((share - 7.0 / 48.0).abs() < 1e-9, "{share}");
         // state_max 0.5 keeps the closed zeros as closed, as 0 does; bad params are refused
         // before any check runs, naming the group.
         let mut loose = well.clone();
