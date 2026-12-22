@@ -319,20 +319,30 @@ Profiles are versioned and stored; findings link to the profile they used.
   `largest_step`, `dead_band`, `step_factor` and `compression` (the settings).
 
 ### 17. `tby.interpolation_artifacts` — Linear runs from compression/interpolation
-- **Dim:** validity. **Sev:** medium.
+- **Dim:** validity. **Sev:** medium (summary finding: low).
 - **Algorithm:** second difference ≈ 0 for ≥ `window` consecutive samples marks a linear
   run (pvanalytics `interpolation_diff`); share of samples in linear runs > `max_share`.
+  Also compare IAT to scan rate for deadband-compressed sources (IAT ≫ scan rate with
+  perfectly linear segments = over-aggressive CompDev). **Episodes (spec 074, ADR-0011):**
+  runs whose windows start within `merge_gap` of an episode's end are one episode finding
+  (samples, run count, duration); more episodes than `max_findings` collapse into one
+  low summary finding (`summary_of`, `largest_episodes`).
   **Compression (spec 075, ADR-0031):** on a series whose metadata gives a swinging-door
   deviation (`compression.comp_dev` above 0), linear runs are the lines retrieval draws
   between archived points. Where the check would report, it gives one finding of severity
   low instead of one per run: the share of samples on linear runs, their number, the
   longest and the settings. Recorded and interpolated retrieval are not told apart, and
   an interface dead band alone (`exc_dev`) does not explain lines.
-- **Params:** `window` 6; `max_share` 20 % (daytime for PV).
-- **Evidence:** per run `run_samples`, `linear_share`, `atol`, `window`. On the low finding
-  of a compressed series: `explained_by_compression`, `linear_share`, `linear_runs`,
-  `longest_run_ns`, `atol` and `compression` (the settings). Metric `linear_share`, and
-  `compression_linear_share` (the same share) on a compressed series.
+- **Params:** `window` 6; `max_share` 20 % (daytime for PV); `merge_gap` auto = max(1 h,
+  10 × interval); `max_findings` 5; `max_listed` 10.
+- **Evidence (episode):** `samples` (`run_samples`), `runs`, `duration_ns`, `from`, `to`,
+  `linear_share`, `atol`, `window`, `merge_gap_ns`. **Evidence (summary, a separate shape):**
+  `summary_of`, `runs`, `samples`, `linear_share`, `merge_gap_ns`, `max_findings`,
+  `max_listed`, `atol`, `window`, `largest_episodes` (no `run_samples`, `duration_ns`, `from`
+  or `to` at the top level; each listed episode carries `samples`, `runs`, `from`, `to`).
+  **Evidence (compression, its own shape):** `explained_by_compression`, `linear_share`,
+  `linear_runs`, `longest_run_ns`, `atol` and `compression` (the settings). Metric
+  `linear_share`, and `compression_linear_share` (the same share) on a compressed series.
 - **Sources:** pvanalytics gaps.interpolation_diff; AVEVA exception/compression guidance.
 
 ### 18. `tby.level_drift` — Slow bias / trend
