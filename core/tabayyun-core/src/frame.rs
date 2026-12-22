@@ -34,6 +34,19 @@ pub enum IrradianceComponent {
     Poa,
 }
 
+/// Which vocabulary the raw `quality_code` of a series speaks (spec 084): OPC UA `StatusCode`s
+/// (the default: spec 076) or the IEEE C37.118.2 PMU STAT word (a 16-bit field). A series says
+/// so in its metadata (`status_codes`); every other series, and one without the key, reads its
+/// codes as OPC UA status codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusCodes {
+    #[default]
+    OpcUa,
+    #[serde(rename = "c37_118")]
+    C37_118,
+}
+
 /// How the historian compressed the series (spec 075, ADR-0031): PI's exception and
 /// compression settings or another historian's equivalents, deviations in the series' unit.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
@@ -131,6 +144,10 @@ pub struct SeriesMeta {
     /// `tby.resolution_loss` and `tby.interpolation_artifacts` read it.
     #[serde(default)]
     pub compression: Option<Compression>,
+    /// Which vocabulary the raw `quality_code` of the series speaks (spec 084); `None` and
+    /// `opc_ua` read the codes as OPC UA status codes, `c37_118` as PMU STAT words.
+    #[serde(default)]
+    pub status_codes: Option<StatusCodes>,
 }
 
 impl SeriesMeta {

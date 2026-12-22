@@ -108,7 +108,10 @@ Profiles are versioned and stored; findings link to the profile they used.
   counting only raw (non-interpolated) samples if the source marks them.
 - **Params:** `gap_factor` 3; `min_gap` 5 min; `min_completeness` 0.95 per day; for PV
   daytime-only windows use `daylight_only: true`.
-- **Evidence:** list of gaps (start, end, duration), completeness per window, expected_interval.
+- **Evidence:** list of gaps (start, end, duration), completeness per window, expected_interval;
+  the NASPI PARTF attributes (spec 084): metric `gap_rate` (share of the expected samples that
+  did not arrive, `1 − completeness`), `mean_gap_ns` and `largest_gap_ns` (mean and longest gap,
+  0 without a gap), the three also in the summary finding's evidence.
 - **Sources:** arXiv 2501.07154; AEMO §10.2(d); NASPI PARTF (gap rate, mean gap, largest gap);
   pvanalytics `gaps.complete(0.333)`.
 
@@ -154,7 +157,8 @@ Profiles are versioned and stored; findings link to the profile they used.
   workspace's zone here unless the suite sets one itself, spec 060).
 - **Evidence:** regularity, old/new interval; per day: `day` (day start, ns UTC), `local_date`,
   `observed`, `expected`, `timezone`, `day_seconds`, `interval_ns`; metric `day_intervals` per
-  judged day, `regularity` per run.
+  judged day, `regularity` per run. Market time units are judged the same way (spec 084: a
+  quarter-hour market day has 96 intervals, 92/100 on a clock-change day, an hourly day 24).
 - **Sources:** arXiv 2501.07154; BDEW MaBiS 96/92/100; OPSD DST notes; Streamkap DST artefacts.
 
 ### 6. `tby.quality_flags` — Flag share and frozen-good
@@ -169,11 +173,16 @@ Profiles are versioned and stored; findings link to the profile they used.
   `Good_LocalOverride` ("manual override"), `Good_Clamped` ("clamped at limit") or an
   `Uncertain_*` code other than `SubstituteValue` ("uncertain status"), independent of the
   share limits and capped at `max_run_findings`; the evidence names the kind, label and raw
-  status code.
+  status code. **PMU STAT words (spec 084):** a series whose metadata says `status_codes:
+  c37_118` has its codes read as the IEEE C37.118.2 STAT word: one sub-finding per run of the
+  same primary flag — `pmu_error` (bad), `test_mode` (uncertain), `sync_error` (uncertain),
+  `unlocked_time` (uncertain; the label names the range), `sorted_by_arrival` (uncertain),
+  `config_change` and `data_modified` (quality unchanged); the evidence adds
+  `protocol: c37_118` and the decoded `quality`.
 - **Params:** `max_bad` 1 %; `max_uncertain` 5 %; `max_estimated` 10 %/month;
   `max_estimated_runs` 3/year.
 - **Evidence:** mix, worst windows, mapping used; sub-findings: `sub`, `label`,
-  `status_code`, `quality`, `run_samples`, `runs`, `share`.
+  `status_code`, `quality`, `run_samples`, `runs`, `share` (and `protocol` for a PMU word).
 - **Sources:** OPC UA Part 8; Canary/Cognite status codes; UBP ≤10 %/month, ≤3 estimations/12 months; IEEE C37.118.2 STAT bits.
 
 ### 7. `tby.value_type` — NaN, Inf, non-numeric, dtype change

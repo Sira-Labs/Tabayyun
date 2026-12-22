@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 SeriesKind = Literal["measurement", "counter", "setpoint", "status"]
 TsUnit = Literal["auto", "s", "ms", "us", "ns"]
 IrradianceComponent = Literal["ghi", "dni", "dhi", "poa"]
+StatusCodes = Literal["opc_ua", "c37_118"]
 
 # Epoch integer timestamps (ADR-0014): the unit is declared or inferred from the magnitude of
 # the median value with the same thresholds as `tabayyun_core::time::infer_epoch_unit`, then
@@ -125,6 +126,8 @@ class SeriesMetaIn(BaseModel):
     ac_capacity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     # How the historian compressed the series (ADR-0031); None: not said.
     compression: CompressionIn | None = None
+    # Which vocabulary the raw source codes speak (spec 084); None: OPC UA status codes.
+    status_codes: StatusCodes | None = None
 
 
 class CheckConfigIn(BaseModel):
@@ -175,6 +178,11 @@ class CheckReport(BaseModel):
 def builtin_checks() -> list[str]:
     """Ids of the checks the core ships."""
     return list(tc.builtin_checks())
+
+
+def pmu_stat_quality(stat: int) -> str:
+    """Quality (`good`, `uncertain` or `bad`) of an IEEE C37.118.2 PMU STAT word (spec 084)."""
+    return str(tc.pmu_stat_quality(stat))
 
 
 def run_checks(

@@ -402,6 +402,26 @@ mod tests {
     }
 
     #[test]
+    fn hourly_market_day_with_23_intervals_is_flagged() {
+        // An hourly market series (MTU 60 min) in Europe/Berlin: three days, one hour missing
+        // in the middle day (spec 084: market-interval counts).
+        let mut f =
+            series(midnight("Europe/Berlin", 2026, 1, 5), midnight("Europe/Berlin", 2026, 1, 8), NS_PER_HOUR);
+        assert_eq!(f.len(), 3 * 24);
+        let drop = 24 + 7;
+        f.ts.remove(drop);
+        f.values.remove(drop);
+        f.quality.remove(drop);
+        let out = berlin().run(&f, &ctx(&f)).unwrap();
+        let fs = ids(&out, ID);
+        assert_eq!(fs.len(), 1, "{:?}", out.findings);
+        assert_eq!(fs[0].evidence["local_date"], "2026-01-06");
+        assert_eq!(fs[0].evidence["observed"], 23);
+        assert_eq!(fs[0].evidence["expected"], 24);
+        assert!(fs[0].summary.contains("23") && fs[0].summary.contains("24"));
+    }
+
+    #[test]
     fn spring_forward_day_padded_to_96_is_flagged() {
         // A spring-forward day wrongly padded to 96 samples: 96 vs the 92 the 23 h day holds.
         let day29 = midnight("Europe/Berlin", 2026, 3, 29);

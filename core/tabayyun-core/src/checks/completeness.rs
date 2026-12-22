@@ -81,8 +81,16 @@ impl Check for Completeness {
         let completeness = (present.iter().filter(|t| **t >= win.start && **t < win.end).count() as f64
             / expected_n)
             .min(1.0);
+        // The NASPI PARTF completeness attributes (spec 084): the gap rate (share of the
+        // expected samples that did not arrive), the mean gap size and the largest gap.
+        let gap_rate = (1.0 - completeness).clamp(0.0, 1.0);
+        let mean_gap = if gaps.is_empty() { 0 } else { gap_total / gaps.len() as i64 };
+        let largest_gap = gaps.iter().map(|(s, e)| e.saturating_sub(*s)).max().unwrap_or(0);
         out.metrics.push(metric(ID, &f, "completeness", win.end, completeness));
         out.metrics.push(metric(ID, &f, "gap_count", win.end, gaps.len() as f64));
+        out.metrics.push(metric(ID, &f, "gap_rate", win.end, gap_rate));
+        out.metrics.push(metric(ID, &f, "mean_gap_ns", win.end, mean_gap as f64));
+        out.metrics.push(metric(ID, &f, "largest_gap_ns", win.end, largest_gap as f64));
 
         for (i, (s, e)) in gaps.iter().enumerate() {
             if i >= self.max_gap_findings {
@@ -126,6 +134,7 @@ impl Check for Completeness {
                 serde_json::json!({
                     "completeness": completeness, "min_completeness": self.min_completeness,
                     "gap_count": gaps.len(), "gap_total_ns": gap_total, "expected_samples": expected_n,
+                    "gap_rate": gap_rate, "mean_gap_ns": mean_gap, "largest_gap_ns": largest_gap,
                 }),
             ));
         }
@@ -155,6 +164,41 @@ mod tests {
         assert_eq!(g.len(), 1, "{:?}", out.findings);
         assert_eq!(g[0].window, Window::new(s - 60 * crate::time::NS_PER_SEC, e));
         assert!(g[0].score_impact > 0.0);
+    }
+
+    #[test]
+    fn naspi_completeness_attributes_are_metrics() {
+        let mut f = base(600);
+        let (s, e) = inject::gap(&mut f, 200, 60); // 90 % complete: a summary finding too
+        let out = Completeness::default().run(&f, &ctx(&f)).unwrap();
+        let m = |name: &str| out.metrics.iter().find(|m| m.name == name).map(|m| m.value).unwrap();
+        let completeness = m("completeness");
+        assert!(completeness < 0.95 && completeness > 0.85, "{completeness}");
+        assert!((m("gap_rate") - (1.0 - completeness)).abs() < 1e-9);
+        assert_eq!(m("gap_count"), 1.0);
+        let gap_ns = (e - (s - 60 * crate::time::NS_PER_SEC)) as f64;
+        assert_eq!(m("largest_gap_ns"), gap_ns);
+        assert_eq!(m("mean_gap_ns"), gap_ns); // one gap: the mean is the largest
+                                              // The summary finding carries the same attributes in its evidence.
+        let summary = ids(&out, ID).into_iter().find(|x| x.evidence.get("gap_rate").is_some()).unwrap();
+        assert!((summary.evidence["gap_rate"].as_f64().unwrap() - (1.0 - completeness)).abs() < 1e-9);
+        assert_eq!(summary.evidence["largest_gap_ns"].as_f64().unwrap(), gap_ns);
+        assert_eq!(summary.evidence["mean_gap_ns"].as_f64().unwrap(), gap_ns);
+    }
+
+    #[test]
+    fn detected_gap_attributes_mean_and_largest_over_two_gaps() {
+        let mut f = base(600);
+        let (s1, e1) = inject::gap(&mut f, 100, 10);
+        let (s2, e2) = inject::gap(&mut f, 300, 40);
+        let out = Completeness::default().run(&f, &ctx(&f)).unwrap();
+        let m = |name: &str| out.metrics.iter().find(|m| m.name == name).map(|m| m.value).unwrap();
+        let one = (e1 - (s1 - 60 * crate::time::NS_PER_SEC)) as f64;
+        let two = (e2 - (s2 - 60 * crate::time::NS_PER_SEC)) as f64;
+        assert_eq!(m("gap_count"), 2.0);
+        assert_eq!(m("largest_gap_ns"), two.max(one));
+        assert_eq!(m("mean_gap_ns"), (one + two) / 2.0);
+        assert!(m("gap_rate") > 0.0);
     }
 
     #[test]

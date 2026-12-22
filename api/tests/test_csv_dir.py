@@ -103,6 +103,55 @@ def test_long_without_a_quality_column_reads_good(tmp_path):
     assert rows.series["flow"].column("quality").null_count == 2
 
 
+def test_stat_column_decodes_the_pmu_stat_word(tmp_path):
+    """Spec 084: a long CSV with the C37.118.2 STAT word decodes the quality from it and keeps
+    the word as quality_code."""
+    text = (
+        "ts,series,value,stat\n"
+        "2026-01-01T00:00:00Z,pmu1,1.0,0x0000\n"
+        "2026-01-01T00:01:00Z,pmu1,1.1,0x2000\n"  # no time sync
+        "2026-01-01T00:02:00Z,pmu1,1.2,0x4000\n"  # PMU error
+        "2026-01-01T00:03:00Z,pmu1,1.3,2048\n"  # the trigger bit alone: 0x0800
+        "2026-01-01T00:04:00Z,pmu1,1.4,\n"  # no word: no code, no quality text
+        "2026-01-01T00:00:00Z,pmu2,2.0,0x0800\n"
+    )
+    rows = read_file(write(tmp_path / "pmu.csv", text), config(stat_column="stat"))
+    assert set(rows.series) == {"pmu1", "pmu2"}
+    pmu = rows.series["pmu1"]
+    assert pmu.schema.names == ["ts", "value", "quality", "quality_code"]
+    assert pmu.column("quality_code").type == pa.uint32()
+    assert pmu.column("quality").to_pylist() == ["good", "uncertain", "bad", "good", None]
+    assert pmu.column("quality_code").to_pylist() == [0x0000, 0x2000, 0x4000, 0x0800, None]
+    assert rows.series["pmu2"].column("quality").to_pylist() == ["good"]
+    # A Parquet file with an integer STAT column reads the same way.
+    pq.write_table(
+        pa.table({"ts": ["2026-01-01T00:00:00Z"], "series": ["p"], "value": [1.0], "stat": [0x2000]}),
+        tmp_path / "pmu.parquet",
+    )
+    rows = read_file(tmp_path / "pmu.parquet", config(stat_column="stat"))
+    assert rows.series["p"].column("quality").to_pylist() == ["uncertain"]
+    assert rows.series["p"].column("quality_code").to_pylist() == [0x2000]
+
+
+def test_stat_column_rules_and_refused_words(tmp_path):
+    with pytest.raises(ValidationError, match="stat_column and quality_column"):
+        config(stat_column="stat", quality_column="quality")
+    with pytest.raises(ValidationError, match="stat_column needs the long layout"):
+        config(layout="wide", series_column=None, value_column=None, stat_column="stat")
+    with pytest.raises(ValidationError, match="must differ"):
+        config(stat_column="value")
+    assert config(stat_column="stat").stat_column == "stat"
+    for bad in ("nope", "70000", "-1"):
+        text = f"ts,series,value,stat\n2026-01-01T00:00:00Z,a,1.0,{bad}\n"
+        with pytest.raises(FileReadError, match="stat"):
+            read_file(write(tmp_path / f"bad-{bad}.csv", text), config(stat_column="stat"))
+    with pytest.raises(FileReadError, match="missing"):
+        read_file(
+            write(tmp_path / "nostat.csv", "ts,series,value\n2026-01-01T00:00:00Z,a,1.0\n"),
+            config(stat_column="stat"),
+        )
+
+
 def test_wide_csv_with_semicolons_drops_empty_cells(tmp_path):
     text = "ts;P1;P2\n1767225600;1;\n1767225660;2;3\n"
     rows = read_file(write(tmp_path / "w.csv", text), config(layout="wide", delimiter=";", ts_unit="s"))

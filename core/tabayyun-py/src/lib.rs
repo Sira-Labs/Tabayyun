@@ -709,6 +709,19 @@ fn builtin_checks() -> Vec<String> {
     Registry::builtin_ids().iter().map(|s| s.to_string()).collect()
 }
 
+/// The four-state quality of an IEEE C37.118.2 PMU STAT word (spec 084): `good`, `uncertain`
+/// or `bad`. Raises `ValueError` for a value outside 0..0xFFFF.
+#[pyfunction]
+fn pmu_stat_quality(stat: i64) -> PyResult<&'static str> {
+    let word = u16::try_from(stat).map_err(|_| err(format!("STAT word {stat} is outside 0..0xFFFF")))?;
+    Ok(match tabayyun_core::quality::pmu_stat_quality(word) {
+        Quality::Good => "good",
+        Quality::Uncertain => "uncertain",
+        Quality::Bad => "bad",
+        Quality::Estimated => "estimated",
+    })
+}
+
 /// Every built-in check with its scope, default parameters and run-time parameters, as JSON
 /// (spec 027).
 #[pyfunction]
@@ -737,6 +750,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(validate_repair, m)?)?;
     m.add_function(wrap_pyfunction!(synth, m)?)?;
     m.add_function(wrap_pyfunction!(builtin_checks, m)?)?;
+    m.add_function(wrap_pyfunction!(pmu_stat_quality, m)?)?;
     m.add_function(wrap_pyfunction!(check_catalogue, m)?)?;
     m.add_function(wrap_pyfunction!(validate_configs, m)?)?;
     m.add_class::<PyCache>()?;
