@@ -34,6 +34,60 @@ pub enum IrradianceComponent {
     Poa,
 }
 
+/// How the historian compressed the series (spec 075, ADR-0031): PI's exception and
+/// compression settings or another historian's equivalents, deviations in the series' unit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub struct Compression {
+    /// Dead band of the interface: a value within it of the last sent one is not sent.
+    /// 0 or above.
+    #[serde(default)]
+    pub exc_dev: Option<f64>,
+    /// Swinging-door deviation of the archive: the archived points reconstruct the signal
+    /// within it by linear interpolation. 0 or above.
+    #[serde(default)]
+    pub comp_dev: Option<f64>,
+    /// A point is archived at least this often, in ns. Above 0.
+    #[serde(default)]
+    pub comp_max_ns: Option<i64>,
+}
+
+impl Compression {
+    /// Whether the settings drop samples at all: a deviation that is a number above 0.
+    pub fn compresses(&self) -> bool {
+        self.dead_band().is_some()
+    }
+
+    /// The swinging-door deviation when it is a number above 0: linear runs between archived
+    /// points are then the archive's drawing.
+    pub fn swinging_door(&self) -> Option<f64> {
+        self.comp_dev.filter(|d| d.is_finite() && *d > 0.0)
+    }
+
+    /// The larger of the two deviations when one is a number above 0: a signal that moves
+    /// less than this is not recorded.
+    pub fn dead_band(&self) -> Option<f64> {
+        let above_0 = |d: Option<f64>| d.filter(|d| d.is_finite() && *d > 0.0);
+        match (above_0(self.comp_dev), above_0(self.exc_dev)) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn validate(&self) -> std::result::Result<(), &'static str> {
+        let deviation = |d: Option<f64>| d.is_none_or(|d| d.is_finite() && d >= 0.0);
+        if !deviation(self.exc_dev) {
+            return Err("compression.exc_dev must be a number of 0 or above");
+        }
+        if !deviation(self.comp_dev) {
+            return Err("compression.comp_dev must be a number of 0 or above");
+        }
+        if self.comp_max_ns.is_some_and(|ns| ns <= 0) {
+            return Err("compression.comp_max_ns must be above 0");
+        }
+        Ok(())
+    }
+}
+
 /// Series metadata. Everything optional except `id`; checks fall back to the baseline
 /// [`crate::Profile`] when a field is missing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -73,6 +127,10 @@ pub struct SeriesMeta {
     /// (ADR-0023). It is what says "this power series is a PV plant's" to the clipping check.
     #[serde(default)]
     pub ac_capacity: Option<f64>,
+    /// How the historian compressed the series (ADR-0031); `None`: not said. `tby.flatline`,
+    /// `tby.resolution_loss` and `tby.interpolation_artifacts` read it.
+    #[serde(default)]
+    pub compression: Option<Compression>,
 }
 
 impl SeriesMeta {
@@ -93,10 +151,20 @@ impl SeriesMeta {
         self.ac_capacity.filter(|c| c.is_finite() && *c > 0.0)
     }
 
+    /// The historian's compression settings when the metadata carries some that compress (a
+    /// deviation above 0); settings that drop nothing are no compression.
+    pub fn compression(&self) -> Option<&Compression> {
+        self.compression.as_ref().filter(|c| c.validate().is_ok() && c.compresses())
+    }
+
     /// What the metadata must hold wherever it enters the core: latitude and longitude come
-    /// together, as numbers within −90..90 and −180..180; a capacity is a number above 0.
+    /// together, as numbers within −90..90 and −180..180; a capacity is a number above 0; a
+    /// compression's deviations are numbers of 0 or above and its `comp_max_ns` is above 0.
     pub fn validate(&self) -> Result<()> {
         self.validate_location()?;
+        if let Some(Err(reason)) = self.compression.as_ref().map(Compression::validate) {
+            return Err(Error::InvalidFrame(format!("series {}: {reason}", self.id)));
+        }
         if self.ac_capacity.is_some() && self.capacity().is_none() {
             return Err(Error::InvalidFrame(format!(
                 "series {}: ac_capacity must be a number above 0",
@@ -605,6 +673,59 @@ mod tests {
         assert_eq!(serde_json::to_value(&m).unwrap()["ac_capacity"], 250.0);
         assert_eq!(serde_json::from_str::<SeriesMeta>(r#"{"id": "pv"}"#).unwrap().ac_capacity, None);
         assert!(serde_json::from_str::<SeriesMeta>(r#"{"id": "pv", "ac_capacity": "big"}"#).is_err());
+    }
+
+    #[test]
+    fn compression_is_validated_and_only_counts_when_it_compresses() {
+        let meta = |exc_dev: Option<f64>, comp_dev: Option<f64>, comp_max_ns: Option<i64>| SeriesMeta {
+            compression: Some(Compression { exc_dev, comp_dev, comp_max_ns }),
+            ..SeriesMeta::new("p")
+        };
+        // Refused: a value that is not finite, a negative deviation, a CompMax not above 0.
+        for (bad, field) in [
+            (meta(Some(f64::NAN), None, None), "exc_dev"),
+            (meta(Some(f64::INFINITY), None, None), "exc_dev"),
+            (meta(Some(-0.1), None, None), "exc_dev"),
+            (meta(None, Some(f64::NAN), None), "comp_dev"),
+            (meta(None, Some(f64::NEG_INFINITY), None), "comp_dev"),
+            (meta(None, Some(-1e-9), None), "comp_dev"),
+            (meta(None, Some(0.2), Some(0)), "comp_max_ns"),
+            (meta(None, Some(0.2), Some(-1)), "comp_max_ns"),
+            (meta(None, None, Some(i64::MIN)), "comp_max_ns"),
+        ] {
+            let message = bad.validate().unwrap_err().to_string();
+            assert!(message.contains("series p") && message.contains(field), "{message}");
+            assert!(bad.compression().is_none());
+            assert!(SeriesFrame::with_default_quality(bad, vec![0], vec![1.0]).is_err());
+        }
+        // Accepted, and compressing when a deviation is above 0.
+        let pi = meta(Some(0.1), Some(0.2), Some(28_800_000_000_000));
+        pi.validate().unwrap();
+        let c = pi.compression().unwrap();
+        assert_eq!((c.dead_band(), c.swinging_door()), (Some(0.2), Some(0.2)));
+        let interface_only = meta(Some(0.5), Some(0.0), None);
+        let c = interface_only.compression().unwrap();
+        assert_eq!((c.dead_band(), c.swinging_door()), (Some(0.5), None));
+        assert_eq!(meta(Some(0.5), Some(0.2), None).compression().unwrap().dead_band(), Some(0.5));
+        // Accepted, but no compression: nothing set, zero dead bands, CompMax alone.
+        for idle in [meta(None, None, None), meta(Some(0.0), Some(0.0), None), meta(None, None, Some(1))] {
+            idle.validate().unwrap();
+            assert!(idle.compression.is_some() && idle.compression().is_none());
+        }
+        assert!(SeriesMeta::new("p").compression().is_none());
+        // JSON: absent by default, the three keys optional, unknown shapes refused.
+        let parsed: SeriesMeta = serde_json::from_str(
+            r#"{"id":"p","compression":{"exc_dev":0.1,"comp_dev":0.2,"comp_max_ns":28800000000000}}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed, pi);
+        let parsed: SeriesMeta =
+            serde_json::from_str(r#"{"id":"p","compression":{"comp_dev":0.2}}"#).unwrap();
+        assert_eq!(parsed, meta(None, Some(0.2), None));
+        assert_eq!(serde_json::from_str::<SeriesMeta>(r#"{"id":"p"}"#).unwrap().compression, None);
+        assert!(
+            serde_json::from_str::<SeriesMeta>(r#"{"id":"p","compression":{"comp_dev":"wide"}}"#).is_err()
+        );
     }
 
     #[test]

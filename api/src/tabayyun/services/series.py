@@ -43,6 +43,13 @@ IRRADIANCE_COMPONENTS = ("ghi", "dni", "dhi", "poa")
 # Key of a series' `metadata` object that holds the AC capacity of the PV plant a power series
 # belongs to, in the series' unit, above 0 (ADR-0023): the clipping check runs on series with it.
 CAPACITY_KEY = "ac_capacity"
+# Key of a series' `metadata` object that says how the historian compressed the series, in the
+# series' unit and in seconds (ADR-0031): `{"exc_dev": 0.1, "comp_dev": 0.2, "comp_max_s": 28800}`.
+COMPRESSION_KEY = "compression"
+# Key under which the PI Web API connector's metadata import keeps a point's attributes; the
+# compression is derived from them when the series has no `compression` key of its own.
+PI_KEY = "pi_web_api"
+I64_MAX = 2**63 - 1
 # Upload form fields that are series facts: saved on the series when a run succeeds.
 UPLOAD_METADATA_FIELDS = ("unit", "physical_min", "physical_max")
 # Series columns a PATCH may set.
@@ -192,6 +199,86 @@ def capacity_of(metadata: Any) -> float | None:
     return float(metadata[CAPACITY_KEY])
 
 
+def _number(value: Any) -> float | None:
+    """`value` as a float when it is a JSON number (not a boolean) a float can hold; NaN and
+    infinity pass, for the caller to refuse."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        return float(value)
+    except OverflowError:  # an integer too large for a float (JSON allows 10**400)
+        return math.inf
+
+
+def compression_of(metadata: Any, *, series_id: str | None = None) -> core.CompressionIn | None:
+    """How the historian compressed a series, from its stored metadata object (spec 075).
+
+    The key `compression` wins when it is an object: `exc_dev` and `comp_dev` in the series'
+    unit, `comp_max_s` in seconds; a key that is no number is ignored. Without it the PI Web
+    API connector's point attributes are read (`metadata.pi_web_api`): `excdev`, `compdev`,
+    `compmax` in seconds; `compressing` 0 or false means the archive does not compress, and
+    only the interface's dead band remains. The percent attributes are not used (they refer
+    to the point's span).
+
+    A value the core would refuse (not finite, a negative deviation, a `comp_max` that is not
+    above 0 or too long for nanoseconds in 64 bits) is dropped on its own and logged as
+    `series.compression_ignored`: a run never fails on this metadata. None when nothing is left.
+    """
+    if not isinstance(metadata, dict):
+        return None
+    own, pi = metadata.get(COMPRESSION_KEY), metadata.get(PI_KEY)
+    if isinstance(own, dict):
+        source = COMPRESSION_KEY
+        exc_dev, comp_dev, comp_max_s = own.get("exc_dev"), own.get("comp_dev"), own.get("comp_max_s")
+    elif isinstance(pi, dict):
+        source = PI_KEY
+        compressing = pi.get("compressing")
+        # PI gives 0 or 1; anything else (a missing attribute too) leaves the archive compressing.
+        off = isinstance(compressing, bool | int | float) and compressing == 0
+        exc_dev = pi.get("excdev")
+        comp_dev, comp_max_s = (None, None) if off else (pi.get("compdev"), pi.get("compmax"))
+    else:
+        return None
+
+    def ignored(key: str, value: float, reason: str) -> None:
+        log.warning(
+            "series.compression_ignored",
+            series_id=series_id,
+            source=source,
+            key=key,
+            value=value,
+            reason=reason,
+        )
+
+    def deviation(key: str, value: Any) -> float | None:
+        number = _number(value)
+        if number is None:
+            return None
+        if not math.isfinite(number) or number < 0:
+            ignored(key, number, "must be a finite number of 0 or above")
+            return None
+        return number
+
+    def comp_max_ns(value: Any) -> int | None:
+        seconds = _number(value)
+        if seconds is None:
+            return None
+        scaled = seconds * 1e9
+        if not math.isfinite(scaled) or not 0 < round(scaled) <= I64_MAX:
+            ignored("comp_max", seconds, "must be above 0 seconds and fit in 64-bit nanoseconds")
+            return None
+        return round(scaled)
+
+    found = core.CompressionIn(
+        exc_dev=deviation("exc_dev", exc_dev),
+        comp_dev=deviation("comp_dev", comp_dev),
+        comp_max_ns=comp_max_ns(comp_max_s),
+    )
+    if found.exc_dev is None and found.comp_dev is None and found.comp_max_ns is None:
+        return None
+    return found
+
+
 def irradiance_component_of(metadata: Any) -> core.IrradianceComponent | None:
     """The irradiance component of a stored metadata object, or None when it names no valid one
     (as `location_of`: stored objects are not trusted to be valid)."""
@@ -264,7 +351,8 @@ def meta_for_core(external_id: str, values: Mapping[str, Any]) -> core.SeriesMet
 
     The site's location comes from the keys `latitude` and `longitude` of the series'
     `metadata` object (ADR-0022), the irradiance component from its key `irradiance_component`,
-    the plant's AC capacity from its key `ac_capacity` (ADR-0023).
+    the plant's AC capacity from its key `ac_capacity` (ADR-0023), the historian's compression
+    from its key `compression` or the PI connector's point attributes (ADR-0031).
     """
     latitude, longitude = location_of(values.get("metadata")) or (None, None)
     return core.SeriesMetaIn(
@@ -281,6 +369,7 @@ def meta_for_core(external_id: str, values: Mapping[str, Any]) -> core.SeriesMet
         longitude=longitude,
         irradiance_component=irradiance_component_of(values.get("metadata")),
         ac_capacity=capacity_of(values.get("metadata")),
+        compression=compression_of(values.get("metadata"), series_id=external_id),
     )
 
 

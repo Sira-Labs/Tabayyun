@@ -19,6 +19,15 @@ All notable changes to this project are documented here. The format follows
   gains `preset`: `pressure_temperature` expects the pair to move together (the reference
   magnitude, positive) and reports an inverted pair as `moved against`. The catalogue has
   42 ids (28 series, 14 group).
+- **Historian compression (spec 075, ADR-0031):** a series' metadata can say how its
+  historian compressed it (`compression`: `exc_dev`, `comp_dev`, `comp_max_s`); for a PI
+  point the settings the connector stored (`ExcDev`, `CompDev`, `CompMax`, `Compressing`)
+  are used without anyone setting them. On such a series `tby.flatline` holds back flat runs
+  within CompMax, `tby.interpolation_artifacts` the straight lines retrieval draws between
+  archived points and `tby.resolution_loss` steps of the dead band's size: each gives at
+  most one finding of low severity that names the settings, and a run longer than CompMax
+  is still reported as stuck. On a synthetic compressed pressure signal a run goes from 69
+  findings to 8. `"compression": {}` in a series' metadata switches the rule off.
 - **A well's shut-in state masks flatline, negative and range findings (spec 073):** a new
   group kind `well` names a well's measured `signal` series and the `state` series that says
   whether it is shut in (exactly one state, at least one signal; migration 0037). A usable
