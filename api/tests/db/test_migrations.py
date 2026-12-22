@@ -2532,7 +2532,10 @@ def test_0038_takes_the_proving_and_alarm_group_kinds_and_the_factor_role(db_url
         assert _current_revision(db_url) == "0038"
         with engine.begin() as conn:
             conn.execute(text("UPDATE series_group_members SET role = 'member' WHERE role = 'factor'"))
-            conn.execute(text("UPDATE series_groups SET kind = 'related' WHERE id = ANY(:ids)"), {"ids": [proving_id, alarm_id]})
+            conn.execute(
+                text("UPDATE series_groups SET kind = 'related' WHERE id = ANY(:ids)"),
+                {"ids": [proving_id, alarm_id]},
+            )
         migrate.downgrade(db_url, "0037")
         assert _current_revision(db_url) == "0037"
         kinds = checks("series_groups")["ck_series_groups_kind"]
