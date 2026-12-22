@@ -2543,6 +2543,17 @@ def test_0038_takes_the_choke_and_flow_roles(db_url, fresh_schema):
         roles = checks("series_group_members")["ck_series_group_members_role"]
         assert "choke" in roles and "flow" in roles
         migrate.check(db_url)
+        # The tables go with 0003: a choke/flow member stops no downgrade past it.
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE series_group_members SET role = 'choke' WHERE group_id = :g AND role = 'signal'"
+                ),
+                {"g": group_id},
+            )
+        migrate.downgrade(db_url, "0002")
+        assert _current_revision(db_url) == "0002"
+        assert "series_groups" not in inspect(engine).get_table_names()
     finally:
         engine.dispose()
         fresh_schema("auto")

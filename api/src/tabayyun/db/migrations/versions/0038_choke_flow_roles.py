@@ -27,19 +27,8 @@ down_revision: str | None = "0037"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-KIND_CHECK = "ck_series_groups_kind"
+# The kind check (`ck_series_groups_kind`) is intentionally not changed by 0038.
 ROLE_CHECK = "ck_series_group_members_role"
-KINDS = (
-    "related",
-    "redundant",
-    "balance",
-    "metering",
-    "irradiance",
-    "turbine",
-    "reference",
-    "statistics",
-    "well",
-)
 OLD_ROLES = (
     "member",
     "input",
