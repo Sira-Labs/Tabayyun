@@ -35,9 +35,11 @@ A `well` group keeps exactly one `state`, any number of `signal`s and takes at m
 `choke` and at most one `flow`; a group without a `signal` (state, choke and flow alone) is
 valid. `choke` and `flow` are optional members (`SeriesGroup::is_optional`): a group whose
 choke or flow series has no data still runs, and the rules that do not need it are judged.
-The core (`cross.rs`), the API's `validate_members` and the database (migration 0038 replaces
-the role check constraint, keeping every role of 0037 and refusing to downgrade while a
-member holds one of the new roles) carry the same rules.
+The core (`cross.rs`) and the API's `validate_members` carry the same rules (a `well` group,
+at most one of each). Migration 0038 only widens the `role` check constraint to include
+`choke` and `flow` (keeping every role of 0037 and refusing to downgrade while a member
+holds one of the new roles); it does not check the kind or uniqueness, which the core and
+the API enforce.
 
 ### `tby.choke_flow` (check 40, catalogue 42 ids)
 
@@ -50,7 +52,7 @@ windows are built here from its `state` member with the group's `state_max` and 
 A bin where both values are finite (usable quality) and the well is not shut in is one of
 two faults, or none:
 
-| Rule | Choke opening | |flow| | Finding |
+| Rule | Choke opening | \|flow\| | Finding |
 |---|---|---|---|
 | `choke_open_no_flow` | above `open_at` | at or below `zero_flow` | one finding per run of bins |
 | `flow_while_closed` | at or below `closed_at` | above `zero_flow` | one finding per run of bins |
@@ -101,7 +103,8 @@ evidence keys of spec 009 stay as they were (no `preset` key). Any other value o
 ## Behaviour
 
 1. A `well` group with a `choke` and a `flow` member validates; two chokes or two flows are
-   refused by the core, the API and the database; the other kinds do not take the roles.
+   refused by the core and the API, and the other kinds do not take the roles. The database
+   (migration 0038) checks only that `role` is an allowed value, not the kind or uniqueness.
 2. Migration 0038 adds `choke` and `flow` to the role check; its downgrade refuses while a
    member holds one of them, and a downgrade below 0003 drops the tables as before. The kind
    check is untouched.

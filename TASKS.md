@@ -1222,7 +1222,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 - [x] **Spec 077, choke-vs-flow consistency and the P/T preset** (S16-5):
       `docs/specs/077-choke-flow-consistency.md`. A `well` group takes the optional roles
       `choke` (opening, %) and `flow` (the flow it controls), at most one of each (migration
-      0038 replaces the role check; the core, the API and the database agree). Check 40
+      0038 replaces the role check; the core and the API check the kind and at most one of each,
+      while the database checks only the role values). Check 40
       `tby.choke_flow` aligns the pair (shut-in windows of the group's `state` left out) and
       flags runs of `choke_open_no_flow` (opening above `open_at` 0.5 %, |flow| at or below
       `zero_flow` 0) and `flow_while_closed` (opening at or below `closed_at` 0, |flow| above
