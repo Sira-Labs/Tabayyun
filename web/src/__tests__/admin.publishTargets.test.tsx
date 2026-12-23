@@ -44,6 +44,7 @@ function route(state: State): Route {
 
 const PI_SOURCE = "50000000-0000-4000-8000-000000000001";
 const UA_SOURCE = "50000000-0000-4000-8000-000000000002";
+const OTHER_PI = "50000000-0000-4000-8000-000000000004";
 const SOURCES = [
   { id: PI_SOURCE, type: "pi_web_api", name: "Plant PI" },
   { id: UA_SOURCE, type: "opc_ua", name: "SCADA" },
@@ -221,6 +222,57 @@ describe("admin.publishTargets", () => {
     );
     expect(suffix.getAttribute("aria-invalid")).toBeNull();
     expect(state.targets).toEqual([]);
+  });
+
+  it("keeps a field's refusal until that field is edited, and no longer", async () => {
+    const state: State = { targets: [], requests: [], sources: [...SOURCES, { id: OTHER_PI, type: "pi_web_api", name: "Plant PI 2" }] };
+    stubFetch(route(state));
+    const user = userEvent.setup();
+    renderApp("/admin?tab=publish");
+    const form = await screen.findByRole("form", { name: "Add a target" });
+    const name = within(form).getByRole("textbox", { name: "Name" });
+    await user.type(name, "PI corrected");
+    await user.selectOptions(within(form).getByRole("combobox", { name: "Type" }), "pi_web_api");
+    const source = await within(form).findByRole("combobox", { name: "Source" });
+    await waitFor(() => expect(within(source).getAllByRole("option")).toHaveLength(3));
+    await user.selectOptions(source, PI_SOURCE);
+    const suffix = within(form).getByRole("textbox", { name: "Tag suffix" });
+    await user.type(suffix, ".CORR");
+    const add = within(form).getByRole("button", { name: "Add target" });
+
+    // The suffix: its message stays while another field changes, and goes when it is edited.
+    state.onCreate = () => json({ detail: "invalid_suffix" }, 422);
+    await user.click(add);
+    expect((await screen.findByRole("alert")).textContent).toBe(PUBLISH_ERROR_TEXT.invalid_suffix);
+    await user.type(name, " 2");
+    await user.selectOptions(source, OTHER_PI);
+    expect(screen.getByRole("alert").textContent).toBe(PUBLISH_ERROR_TEXT.invalid_suffix);
+    expect(suffix.getAttribute("aria-invalid")).toBe("true");
+    await user.type(suffix, "2");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(suffix.getAttribute("aria-invalid")).toBeNull();
+    expect(suffix.getAttribute("aria-describedby")).toBe("add-target-historian-hint");
+    // Asked again with the new value, the API's answer is shown again.
+    await user.click(add);
+    expect((await screen.findByRole("alert")).textContent).toBe(PUBLISH_ERROR_TEXT.invalid_suffix);
+    expect(suffix.getAttribute("aria-invalid")).toBe("true");
+
+    // The source: the same, the other way round.
+    state.onCreate = () => json({ detail: "unknown_source" }, 422);
+    await user.click(add);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(PUBLISH_ERROR_TEXT.unknown_source));
+    expect(source.getAttribute("aria-invalid")).toBe("true");
+    await user.type(suffix, "3");
+    expect(screen.getByRole("alert").textContent).toBe(PUBLISH_ERROR_TEXT.unknown_source);
+    await user.selectOptions(source, PI_SOURCE);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(source.getAttribute("aria-invalid")).toBeNull();
+    expect(source.getAttribute("aria-describedby")).toBe("add-target-historian-hint");
+
+    state.onCreate = undefined;
+    await user.click(add);
+    expect(await screen.findByRole("listitem", { name: "PI corrected 2" })).toBeTruthy();
+    expect(state.requests.at(-1)?.body).toEqual({ name: "PI corrected 2", type: "pi_web_api", config: { source_id: PI_SOURCE, suffix: ".CORR23" } });
   });
 
   it("lists a historian target with its source, and says when the source is gone", async () => {

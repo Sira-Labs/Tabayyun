@@ -102,6 +102,14 @@ per-series `tags` map is API-only in this spec.
    counts as `skipped`. Quality: good → good; uncertain → questionable (PI) /
    `Uncertain` (OPC UA); bad → not good (PI) / `Bad`; estimated → substituted (PI) /
    `Good_LocalOverride` would say something else, so `Uncertain_SubstituteValue` (OPC UA).
+
+   *Edited after review:* for PI, estimated → questionable, not substituted. `Substituted` is
+   a bit the PI archive sets itself and takes from no client, so sending it would have left
+   an estimated row reading back as good. `Questionable` is the flag a client can set that
+   says "do not take this as a measurement"; `Substituted` is not sent at all. The cost:
+   in the corrected PI tag an estimated value and an uncertain one are not told apart, and
+   the archive may by itself mark a value that replaced another as substituted, also one
+   Tabayyun wrote as good. None of this was checked against a PI server.
 4. **PI**: the tag must exist (`tag_not_found` otherwise; Tabayyun creates no points).
    Values go to the point's recorded values with replace semantics for an existing
    timestamp, at most 10 000 per request, through the source's session (its pacing, its
@@ -223,6 +231,12 @@ Decisions that are not in the text above:
   a suffix); a key the config does not have is `invalid_config` (spec 038's code).
 - `other_source` can also be a publication's error, when a target's config changes between
   the request and the job.
+- Added after review: the final check reads the source's row `FOR SHARE` and the connector
+  is built from that row (and its credentials, also `FOR SHARE`) in the transaction that
+  writes. A change of the source committed before that read is what the publication meets;
+  a later one waits until the publication is over. A 202 or 204 to a write is a success
+  whatever its body holds. An OPC UA node id whose namespace index is outside UInt16 or
+  whose numeric identifier is outside UInt32 is no tag (`invalid_tags`, `no_tag`).
 - Two targets that name one tag write it one after the other (an advisory lock on the
   source and the tag's normal form).
 - Rows that share a timestamp at the historian's resolution (PI 100 ns, asyncua's
@@ -238,8 +252,10 @@ Not verified:
 
 - Against a real PI Web API: that `POST streams/{webId}/recorded` with `updateOption=Replace`
   and `bufferOption=DoNotBuffer` behaves as its reference says, that a success is 202 or 204
-  without a body, that a partial failure is 207 with items, that the `Substituted` flag of a
-  written value is kept, and what compression does to written values. The fake PI server was
+  without a body, that a partial failure is 207 with one substatus per value in the order sent
+  (its accepted values count as written; a 207 of any other shape counts none), which flags
+  the archive keeps and when it sets `Substituted` itself, and what compression does to
+  written values. The fake PI server was
   written from the reference's shapes, not recorded from a server.
 - Against a real OPC UA historian: everything about how a server answers HistoryUpdate. The
   tests prove that the connector sends a well-formed insert-or-replace for the node it was

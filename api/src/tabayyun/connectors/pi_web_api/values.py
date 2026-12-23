@@ -141,12 +141,15 @@ def read_page(
     return rows, Cursor(last, sum(1 for ts in stamps if ts == last))
 
 
-# A row's quality as the flags of a value PI Web API takes (spec 085); `convert` reads them back.
+# A row's quality as the flags of a value PI Web API takes (spec 085). `Substituted` is never
+# sent: the archive sets that bit itself (on a value that replaced another) and takes it from
+# no client. An estimate is therefore questionable, the flag a client can set that says "do
+# not take this as a measurement"; in PI it cannot be told from an uncertain value.
 WRITE_FLAGS: Mapping[str, Mapping[str, bool]] = {
-    "good": {"Good": True, "Questionable": False, "Substituted": False},
-    "uncertain": {"Good": True, "Questionable": True, "Substituted": False},
-    "bad": {"Good": False, "Questionable": False, "Substituted": False},
-    "estimated": {"Good": True, "Questionable": False, "Substituted": True},
+    "good": {"Good": True, "Questionable": False},
+    "uncertain": {"Good": True, "Questionable": True},
+    "bad": {"Good": False, "Questionable": False},
+    "estimated": {"Good": True, "Questionable": True},
 }
 
 

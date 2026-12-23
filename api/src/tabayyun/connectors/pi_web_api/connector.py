@@ -75,6 +75,7 @@ PI_POINT_REFERENCE = "PI Point"
 WRITE_CHUNK = 10_000
 # Replace: a value at an existing timestamp is overwritten. DoNotBuffer: the archive's answer
 # comes with the request, so a refusal is seen here and not in a buffer's log.
+MULTI_STATUS = 207
 WRITE_PARAMS = {"updateOption": "Replace", "bufferOption": "DoNotBuffer"}
 # WebIds go into URL paths; anything but PI's URL-safe base64 alphabet is refused.
 WEB_ID = re.compile(r"^[A-Za-z0-9_-]{1,512}$")
@@ -115,6 +116,23 @@ def _text(value: Any) -> str | None:
 def _items(body: Any) -> list[Mapping[str, Any]]:
     items = body.get("Items") if isinstance(body, Mapping) else None
     return [i for i in items if isinstance(i, Mapping)] if isinstance(items, list) else []
+
+
+def _accepted(answer: Any, sent: int) -> int:
+    """How many values of a request a 207 answer says were taken. Its items are substatuses in
+    the order of the values sent; they are counted only when there is one for every value and
+    each is a status code. Any other body says nothing that can be relied on: none is counted,
+    though the archive may have taken some."""
+    raw = answer.get("Items") if isinstance(answer, Mapping) else None
+    if not isinstance(raw, list) or len(raw) != sent:
+        return 0
+    taken = 0
+    for item in raw:
+        status = item.get("Substatus") if isinstance(item, Mapping) else None
+        if not isinstance(status, int) or isinstance(status, bool):
+            return 0
+        taken += 200 <= status < 300
+    return taken
 
 
 def _wildcard(query: str) -> str:
@@ -346,7 +364,7 @@ class PiWebApiConnector(Connector):
         Raises:
             WriteRefusedError: `tag_not_found` (no such point; none is created),
                 `not_writable` (401, 403, or the tag is not a PI point), `rejected` (any other
-                refusal, also a multi-status answer).
+                refusal, also a multi-status answer, whose accepted values count as written).
             WriteInterruptedError: PI Web API stopped answering after some requests.
             ConnectorError: it could not be reached.
         """
@@ -362,11 +380,11 @@ class PiWebApiConnector(Connector):
                     raise WriteRefusedError("tag_not_found", str(web_id))
                 for offset in range(0, len(items), WRITE_CHUNK):
                     chunk = items[offset : offset + WRITE_CHUNK]
-                    answer = await pi.post_values(
+                    status, answer = await pi.post_values(
                         f"streams/{web_id}/recorded", WRITE_PARAMS, chunk, what="recorded values"
                     )
-                    if answer is not None and _items(answer):
-                        # 207: PI names the values it did not take; how many it took is not known.
+                    if status == MULTI_STATUS:
+                        written += _accepted(answer, len(chunk))
                         raise WriteRefusedError("rejected", "PI Web API took only some values of a request")
                     written += len(chunk)
             except WriteRefusedError as exc:

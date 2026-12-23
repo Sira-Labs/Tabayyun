@@ -48,6 +48,7 @@ from tabayyun.db.models import (
     PublishTarget,
     Series,
     Source,
+    SourceCredentials,
     User,
 )
 from tabayyun.jobs.names import PUBLISH_CORRECTION_TASK, PUBLISH_SERIES_TASK, RUNS_QUEUE
@@ -218,9 +219,19 @@ async def _folder_taken(
 
 
 async def _source(
-    session: AsyncSession, org_id: uuid.UUID, workspace_id: uuid.UUID, type_: str, config: Mapping[str, Any]
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    type_: str,
+    config: Mapping[str, Any],
+    *,
+    lock: bool = False,
 ) -> Source | None:
-    """The source a historian target's config names: of the target's type, in the workspace."""
+    """The source a historian target's config names: of the target's type, in the workspace.
+
+    With `lock` the row is read `FOR SHARE`: until the caller's transaction ends, a change of
+    the source (its config, `enabled`) waits, so what was read is what the source is.
+    """
     try:
         source_id = uuid.UUID(str(config.get("source_id")))
     except ValueError:
@@ -231,6 +242,8 @@ async def _source(
         Source.workspace_id == workspace_id,
         Source.type == type_,
     )
+    if lock:
+        stmt = stmt.with_for_update(read=True)
     # As the row is now, also when this session has read the source before.
     return (await session.execute(stmt.execution_options(populate_existing=True))).scalar_one_or_none()
 
@@ -521,14 +534,17 @@ def publication_to_dict(
 # Publications: the historian's tag (spec 085)
 
 
-async def _tag_of(session: AsyncSession, target: PublishTarget, series: Series) -> tuple[Source, str]:
-    """The source a historian target writes through and the tag its mapping gives the series.
+async def _tag_of(
+    session: AsyncSession, target: PublishTarget, series: Series, *, lock: bool = False
+) -> tuple[Source, str]:
+    """The source a historian target writes through and the tag its mapping gives the series;
+    `lock` as for `_source`.
 
     Raises:
         _FailedError: `unknown_source` (no such source of the target's type in its
             workspace), `other_source` (the series is not of that source), `no_tag`.
     """
-    source = await _source(session, target.org_id, target.workspace_id, target.type, target.config)
+    source = await _source(session, target.org_id, target.workspace_id, target.type, target.config, lock=lock)
     if source is None:
         raise _FailedError(UNKNOWN_SOURCE)
     if series.source_id != source.id or series.workspace_id != source.workspace_id:
@@ -539,15 +555,18 @@ async def _tag_of(session: AsyncSession, target: PublishTarget, series: Series) 
     return source, tag
 
 
-async def _guarded_tag(session: AsyncSession, target: PublishTarget, series: Series) -> tuple[Source, str]:
+async def _guarded_tag(
+    session: AsyncSession, target: PublishTarget, series: Series, *, lock: bool = False
+) -> tuple[Source, str]:
     """The tag a publication may write: the mapping's tag, refused when it is one any series
     of the source is read from, the series' own included (the second guard of spec 085). The
-    series are read now, so one registered after the target was saved counts.
+    series are read now, so one registered after the target was saved counts. With `lock` the
+    source it answers cannot change before the caller's transaction ends (`_source`).
 
     Raises:
         _FailedError: as `_tag_of`; `would_write_source`.
     """
-    source, tag = await _tag_of(session, target, series)
+    source, tag = await _tag_of(session, target, series, lock=lock)
     if publish_tags.reads_from(target.type, source.config, tag, await _read_tags(session, source)):
         raise _FailedError(WOULD_WRITE_SOURCE)
     return source, tag
@@ -555,7 +574,8 @@ async def _guarded_tag(session: AsyncSession, target: PublishTarget, series: Ser
 
 async def _connector(session: AsyncSession, deps: Deps, source: Source, run_log: Any) -> connectors.Connector:
     """The source's connector as a fetch builds it: its config, its stored credentials and
-    the install's network policy.
+    the install's network policy. The credentials' row is read `FOR SHARE`, so that the ones
+    the connector is built with are the source's until the caller's transaction ends.
 
     Raises:
         _FailedError: `source_unreachable` (the source is disabled, its credentials cannot
@@ -567,6 +587,11 @@ async def _connector(session: AsyncSession, deps: Deps, source: Source, run_log:
         )
         raise _FailedError(SOURCE_UNREACHABLE)
     try:
+        await session.execute(
+            select(SourceCredentials.source_id)
+            .where(SourceCredentials.source_id == source.id)
+            .with_for_update(read=True)
+        )
         credentials = await secrets.load(session, deps.keyring, org_id=source.org_id, source_id=source.id)
         connector = connectors.build(source.type, source.config, credentials, deps.net)
     except (secrets.CredentialsUnavailableError, secrets.CredentialsError, ConnectorError) as exc:
@@ -602,15 +627,18 @@ async def _write_historian(
     deps: Deps,
     target: PublishTarget,
     series: Series,
-    source: Source,
     batch: pa.RecordBatch,
     run_log: Any,
 ) -> tuple[int, str]:
-    """Write the rows into the tag the target's mapping gives the series, through `source`;
-    the rows the historian took and the tag.
+    """Write the rows into the tag the target's mapping gives the series, through the
+    target's source; the rows the historian took and the tag.
 
-    The connector is given the tag `_guarded_tag` answered and nothing else: no external id
-    of a series reaches `write`.
+    The source's row is read once, `FOR SHARE`, for the guard; the connector is built from
+    that row and its credentials after the guard, and the write happens in the same
+    transaction. A change of the source (its config, disabling it, its credentials) either
+    committed before that read, and is what the guard and the write both see, or waits for
+    the publication to end. The connector is given the tag `_guarded_tag` answered and nothing
+    else: no external id of a series reaches `write`.
 
     Raises:
         _FailedError: as `_guarded_tag` and `_connector`; the connector's refusal
@@ -618,9 +646,9 @@ async def _write_historian(
             `source_unreachable`, with the rows written before it.
     """
     rows = _historian_rows(batch)
+    # Immediately before the write, against the source and the series as they are now.
+    source, tag = await _guarded_tag(session, target, series, lock=True)
     connector = await _connector(session, deps, source, run_log)
-    # Immediately before the write, against the series as they are now.
-    _, tag = await _guarded_tag(session, target, series)
     try:
         result = await connector.write(tag, rows)
     except WriteRefusedError as exc:
@@ -788,9 +816,9 @@ async def _attempt(session: AsyncSession, publication_id: uuid.UUID, deps: Deps,
     if not target.enabled:
         raise _FailedError(TARGET_DISABLED)
     run_log = log.bind(publication_id=str(publication_id), target_type=target.type)
-    source: Source | None = None
+    historian = target.type in publish_tags.HISTORIAN_TYPES
     path: Path | None = None
-    if target.type in publish_tags.HISTORIAN_TYPES:
+    if historian:
         # Before anything is read: a publication that may not write ends here. Two targets
         # that name one tag write it one after the other.
         source, tag = await _guarded_tag(session, target, series)
@@ -833,9 +861,9 @@ async def _attempt(session: AsyncSession, publication_id: uuid.UUID, deps: Deps,
     if batch.num_rows > deps.max_rows:
         raise _FailedError(TOO_LARGE, version)
     try:
-        if source is not None:
+        if historian:
             try:
-                rows, where = await _write_historian(session, deps, target, series, source, batch, run_log)
+                rows, where = await _write_historian(session, deps, target, series, batch, run_log)
             except _FailedError as exc:
                 # The guards and the connector know no version; the publication names it.
                 raise _FailedError(exc.code, version, exc.rows) from exc

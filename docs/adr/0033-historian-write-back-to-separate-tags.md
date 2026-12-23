@@ -54,7 +54,11 @@ types, whatever is registered later, and whatever a bug elsewhere does.
   passes only that. No code path hands `write` the external id of a series.
 - **PI: recorded values with replace.** `POST streams/{webId}/recorded` with
   `updateOption=Replace` and `bufferOption=DoNotBuffer`, at most 10 000 values a request.
-  The point must exist. Not buffering means a refusal comes back with the request.
+  The point must exist. Not buffering means a refusal comes back with the request. Quality
+  goes out in the two flags a client can set: uncertain and estimated as questionable, bad
+  as not good. `Substituted` is not sent: the archive sets that bit itself, so in PI an
+  estimate is not told apart from an uncertain value (OPC UA keeps them apart, as `Uncertain`
+  and `UncertainSubstituteValue`).
 - **OPC UA: the HistoryUpdate service only**, `UpdateDataDetails` with
   `PerformInsertReplace = Update` (insert, or replace at the timestamp). The node's access
   level must offer history write. The Write service is never called: a corrected past value

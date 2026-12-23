@@ -33,6 +33,8 @@ from tabayyun.connectors.plan import Pacer
 
 RETRYABLE = frozenset({429, 500, 502, 503, 504})
 MAX_MESSAGE = 200
+# A write's statuses that say every value was taken (the answer has no body to read).
+ACCEPTED = frozenset({202, 204})
 Params = Mapping[str, str | int | list[str]]
 
 
@@ -106,11 +108,21 @@ class PiClient:
         """POST JSON to `path` relative to the base URL."""
         return await self._send("POST", path, what=what, json=body)
 
-    async def post_values(self, path: str, params: Params, body: Any, *, what: str) -> Any:
-        """POST JSON to `path` with a query; a success without a body (202, 204) is None."""
-        return await self._send("POST", path, what=what, params=params, json=body, empty_ok=True)
+    async def post_values(self, path: str, params: Params, body: Any, *, what: str) -> tuple[int, Any]:
+        """POST values to `path` with a query; the status and the answer's JSON.
 
-    async def _send(self, method: str, path: str, *, what: str, empty_ok: bool = False, **kwargs: Any) -> Any:
+        202 and 204 mean the values were taken, whatever the body holds: it is not read and
+        the answer is None. Any other success (207 names each value's own status) is decoded.
+        """
+        response = await self._request("POST", path, what=what, params=params, json=body)
+        if response.status_code in ACCEPTED:
+            return response.status_code, None
+        return response.status_code, self._decode(response, what)
+
+    async def _send(self, method: str, path: str, *, what: str, **kwargs: Any) -> Any:
+        return self._decode(await self._request(method, path, what=what, **kwargs), what)
+
+    async def _request(self, method: str, path: str, *, what: str, **kwargs: Any) -> httpx.Response:
         await self._pacer.wait()
         try:
             response = await self._http.request(method, path, **kwargs)
@@ -123,12 +135,14 @@ class PiClient:
                     retryable=False,
                 ) from None
             raise ConnectorError(f"cannot reach PI Web API ({type(exc).__name__})", retryable=True) from None
+        return response
+
+    @staticmethod
+    def _decode(response: httpx.Response, what: str) -> Any:
         try:
             body = response.json()
         except ValueError:
             raise_for(response.status_code, None, what)
-            if empty_ok and not response.content:
-                return None
             raise ConnectorError(
                 f"PI Web API answered something other than JSON for {what}", retryable=False
             ) from None

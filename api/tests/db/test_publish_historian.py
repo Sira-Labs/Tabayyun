@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from admin_support import ADAM, BOB, ORG_B
 from opcua_server import DAY0 as UA_DAY0
@@ -195,10 +196,12 @@ async def test_a_pi_publication_writes_the_corrected_values_to_the_mapped_tag(pi
             assert written[stamp(minute)]["Value"] == pytest.approx(10 * raw[minute])
         for minute in (30, 60, 119):  # outside the correction: the raw value
             assert written[stamp(minute)]["Value"] == raw[minute]
-        good = {"Good": True, "Questionable": False, "Substituted": False}
-        assert {k: written[stamp(60)][k] for k in good} == good
+        flags = {"Good": True, "Questionable": False}
+        assert {k: written[stamp(60)][k] for k in flags} == flags
         # Minute 100 is questionable in PI, so uncertain in Tabayyun, so questionable again.
-        assert {k: written[stamp(100)][k] for k in good} == good | {"Questionable": True}
+        assert {k: written[stamp(100)][k] for k in flags} == flags | {"Questionable": True}
+        # `Substituted` is the archive's own bit: no request carried it.
+        assert not any("Substituted" in item for _, _, sent in fake.writes for item in sent)
 
         # By hand: the same rows again, replaced at their timestamps.
         second = await lab.publish(c, flow, target)
@@ -368,6 +371,74 @@ async def test_each_refusal_of_the_historian_is_a_recorded_failure(pi, monkeypat
     assert len(fake.requests) == requests
     no_source_tag_was_written(fake, since=published_from)
     assert lab.env.scalar("SELECT count(*) FROM corrections WHERE status = 'approved'") == 1
+
+
+async def test_the_write_uses_the_source_as_the_guard_read_it(pi, monkeypatch):
+    """A source disabled, or pointed elsewhere, after the publication started and before its
+    final check is what the publication meets: nothing is sent. Once that check has read the
+    source, a change of it waits until the publication is over."""
+    lab, fake = pi
+    fake.add_point(CORR, CORR_ID)
+    flow = lab.series[FLOW]
+    rows_of_layer = publishing._historian_rows
+    change: dict[str, str] = {}
+
+    def then_change(batch):
+        # The layer is read and the first check has passed; the final one comes next.
+        if change:
+            lab.env.sql(change.pop("sql"), s=lab.source)
+        return rows_of_layer(batch)
+
+    monkeypatch.setattr(publishing, "_historian_rows", then_change)
+    async with lab.client() as c:
+        target = await lab.target(c, "PI corrected", "pi_web_api", source_id=lab.source, suffix=".CORR")
+        before = len(fake.requests)
+
+        change["sql"] = "UPDATE sources SET enabled = false WHERE id = :s"
+        made = await lab.publish(c, flow, target)
+        assert (made["status"], made["error"], made["rows"]) == ("failed", "source_unreachable", None)
+        assert fake.requests[before:] == []
+        lab.env.sql("UPDATE sources SET enabled = true WHERE id = :s", s=lab.source)
+
+        # Another address: the connector is built from the row the check read, not an earlier one.
+        change["sql"] = (
+            "UPDATE sources SET config = jsonb_set(config, '{base_url}', "
+            "'\"https://moved.example.com/piwebapi\"') WHERE id = :s"
+        )
+        made = await lab.publish(c, flow, target)
+        assert (made["status"], made["error"]) == ("failed", "source_unreachable")
+        assert fake.requests[before:] == [] and fake.writes == []
+        lab.env.sql(
+            "UPDATE sources SET config = jsonb_set(config, '{base_url}', CAST(:u AS jsonb)) WHERE id = :s",
+            u=json.dumps(CONFIG["base_url"]),
+            s=lab.source,
+        )
+
+        # While the values are on their way, the source's row and its credentials are held.
+        waited: list[str] = []
+
+        def try_to_change() -> None:
+            for statement in (
+                "UPDATE sources SET enabled = false WHERE id = :s",
+                "DELETE FROM source_credentials WHERE source_id = :s",
+            ):
+                lab.env.sql("SET lock_timeout = '200ms'")
+                try:
+                    lab.env.sql(statement, s=lab.source)
+                except OperationalError as exc:
+                    waited.append(type(exc.orig).__name__)
+                finally:
+                    lab.env.sql("RESET lock_timeout")
+
+        fake.on_write = try_to_change
+        made = await lab.publish(c, flow, target)
+        fake.on_write = None
+        assert (made["status"], made["rows"]) == ("published", MINUTES)
+        assert waited == ["LockNotAvailable", "LockNotAvailable"]
+        assert lab.env.scalar("SELECT enabled FROM sources WHERE id = :s", s=lab.source) is True
+        # The publication is over: the same change goes through.
+        lab.env.sql("UPDATE sources SET enabled = false WHERE id = :s", s=lab.source)
+    no_source_tag_was_written(fake, since=before)
 
 
 async def test_no_tag_other_source_and_unknown_source(pi):

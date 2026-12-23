@@ -38,6 +38,8 @@ HISTORIAN_TYPES = (PI, OPC_UA)
 MAX_SUFFIX = 64
 MAX_TAGS = 5000
 MAX_TAG = 1000
+MAX_NAMESPACE = 0xFFFF
+MAX_NUMERIC = 0xFFFFFFFF
 KEYS = frozenset({"source_id", "suffix", "tags"})
 _LETTERS = {
     ua.NodeIdType.TwoByte: "i",
@@ -114,6 +116,22 @@ def _node(text: str) -> ua.NodeId | None:
         return None
 
 
+def _local_node(text: str) -> ua.NodeId | None:
+    """A node id of the server's own namespaces that can be sent: a namespace index that fits
+    a UInt16 and, for a numeric id, an identifier that fits a UInt32. asyncua parses values
+    outside these ranges and fails only when it encodes them."""
+    node = _node(text)
+    if node is None or isinstance(node, ua.ExpandedNodeId) or node.NodeIdType not in _LETTERS:
+        return None
+    if not 0 <= node.NamespaceIndex <= MAX_NAMESPACE:
+        return None
+    if _LETTERS[node.NodeIdType] == "i" and (
+        not isinstance(node.Identifier, int) or not 0 <= node.Identifier <= MAX_NUMERIC
+    ):
+        return None
+    return node
+
+
 def _identifier(node: ua.NodeId) -> str:
     """`<letter>=<identifier>` of a node id, the same text for every spelling of one identifier."""
     letter = _LETTERS[node.NodeIdType]
@@ -148,10 +166,8 @@ def normal_form(type_: str, source_config: Mapping[str, Any], tag: str) -> str |
     none (see the module's rules). Two tags with one normal form are one point."""
     if type_ == PI:
         return _pi_point(tag, _data_server(source_config))
-    node = _node(tag.strip())
-    if node is None or isinstance(node, ua.ExpandedNodeId) or node.NodeIdType not in _LETTERS:
-        return None
-    return f"ns={node.NamespaceIndex};{_identifier(node)}"
+    node = _local_node(tag.strip())
+    return None if node is None else f"ns={node.NamespaceIndex};{_identifier(node)}"
 
 
 def well_formed(type_: str, source_config: Mapping[str, Any], tag: str) -> bool:
@@ -164,8 +180,8 @@ def _suffixed(type_: str, external_id: str, suffix: str) -> str | None:
     of a string node id; None where there is no such form."""
     if type_ == PI:
         return f"{external_id}{suffix}"
-    node = _node(external_id)
-    if node is None or isinstance(node, ua.ExpandedNodeId) or node.NodeIdType != ua.NodeIdType.String:
+    node = _local_node(external_id)
+    if node is None or node.NodeIdType != ua.NodeIdType.String:
         return None
     return f"ns={node.NamespaceIndex};s={node.Identifier!s}{suffix}"
 

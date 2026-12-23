@@ -82,16 +82,14 @@ def test_write_items_maps_quality_skips_rows_without_a_value_and_keeps_the_last_
         ("2026-09-01T00:00:00.0000004Z", 6.0),
         ("2026-09-01T00:00:00.0000005Z", 7.0),
     ]
-    flags = [(i["Good"], i["Questionable"], i["Substituted"]) for i in items]
-    assert flags == [
-        (True, True, False),
-        (True, True, False),
-        (False, False, False),
-        (True, False, True),
-        (False, False, False),
-    ]
-    # What is written reads back as the quality it had (a code that is none of the four: bad).
-    assert [convert(i)[1] for i in items] == ["uncertain", "uncertain", "bad", "estimated", "bad"]
+    flags = [(i["Good"], i["Questionable"]) for i in items]
+    # An estimate is questionable, as an uncertain value is: the one flag a client can set
+    # that says "not a measurement". A code that is none of the four is not good.
+    assert flags == [(True, True), (True, True), (False, False), (True, True), (False, False)]
+    # `Substituted` is the archive's own bit and is never sent.
+    assert all(set(i) == {"Timestamp", "Value", "Good", "Questionable"} for i in items)
+    # So an estimate reads back as uncertain; the others as the quality they had.
+    assert [convert(i)[1] for i in items] == ["uncertain", "uncertain", "bad", "uncertain", "bad"]
 
 
 def test_a_write_replaces_recorded_values_in_chunks_through_the_sources_session(fake, monkeypatch):
@@ -113,7 +111,10 @@ def test_a_write_replaces_recorded_values_in_chunks_through_the_sources_session(
     assert all(r.headers["authorization"].startswith("Basic ") for r in fake.requests)
     stored = fake.written[CORR_ID]
     assert [stored[k]["Value"] for k in sorted(stored)] == values
-    assert stored["2026-09-01T00:09:00.0000000Z"]["Substituted"] is True
+    # The estimated row went out as questionable, and no request carried `Substituted`.
+    assert stored["2026-09-01T00:09:00.0000000Z"]["Questionable"] is True
+    assert stored["2026-09-01T00:08:00.0000000Z"]["Questionable"] is False
+    assert not any("Substituted" in item for _, _, sent in fake.writes for item in sent)
     assert untouched(fake)
     # Writing again replaces: one value per timestamp.
     again = asyncio.run(make(fake).write(CORR, rows([v + 100 for v in values])))
@@ -174,6 +175,55 @@ def test_any_other_refusal_is_rejected_with_pis_first_error_line_and_no_value(fa
         ]
     )
     assert "123456" not in str(error)
+
+
+def test_an_accepted_write_with_a_body_that_is_not_json_is_a_success(fake, monkeypatch):
+    """202 and 204 say the values were taken; a proxy's text in the body changes nothing."""
+    monkeypatch.setattr(pi_connector, "WRITE_CHUNK", 2)
+    fake.accepted_text = "Accepted"
+    result = asyncio.run(make(fake).write(CORR, rows([1.0, 2.0, 3.0])))
+    assert (result.written, result.skipped) == (3, 0)
+    assert len(fake.writes) == 2 and len(fake.written[CORR_ID]) == 3
+
+
+def test_a_multi_status_answer_counts_the_values_it_says_were_taken(fake, monkeypatch):
+    """Two chunks taken whole, then a 207 with two values accepted and one refused: the
+    refusal is `rejected` and all eight accepted values are written."""
+    monkeypatch.setattr(pi_connector, "WRITE_CHUNK", 3)
+    fake.refused_values = {7.0}
+    with pytest.raises(WriteRefusedError) as exc:
+        asyncio.run(make(fake).write(CORR, rows([float(i) for i in range(10)])))
+    assert (exc.value.code, exc.value.written) == ("rejected", 8)
+    assert sorted(v["Value"] for v in fake.written[CORR_ID].values()) == [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0,
+        8.0,
+    ]
+    # The request after the refused one is not sent.
+    assert len(fake.writes) == 3
+
+
+@pytest.mark.parametrize(
+    "reshape",
+    [
+        lambda items: items[:-1],  # fewer substatuses than values
+        lambda items: [{"Message": "no substatus"} for _ in items],
+        lambda items: [{**i, "Substatus": str(i["Substatus"])} for i in items],
+        lambda items: "not a list",
+    ],
+)
+def test_a_multi_status_answer_that_cannot_be_read_counts_none_of_its_values(fake, monkeypatch, reshape):
+    monkeypatch.setattr(pi_connector, "WRITE_CHUNK", 3)
+    fake.refused_values = {4.0}
+    fake.partial_items = reshape
+    with pytest.raises(WriteRefusedError) as exc:
+        asyncio.run(make(fake).write(CORR, rows([float(i) for i in range(6)])))
+    assert (exc.value.code, exc.value.written) == ("rejected", 3)
 
 
 def test_an_outage_after_some_requests_says_how_many_rows_were_taken(fake, monkeypatch):

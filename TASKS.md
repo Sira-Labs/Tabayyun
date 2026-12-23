@@ -1228,6 +1228,12 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         written. asyncua's own server does not implement that service, so the tests put a
         handler for it in front of the server: the client side and the wire are real, the
         server side is ours.
+      - PI quality (review of #199): `Substituted` is not sent, because the archive sets
+        that bit itself; estimated and uncertain both go out as questionable and are not
+        told apart in PI. Not checked against a server.
+      - The source row and its credentials are read `FOR SHARE` for the final guard and held
+        through the write, so an edit or a disable of the source waits for the publication
+        instead of slipping between the check and the write.
       - PI: `streams/{webId}/recorded` with `updateOption=Replace` and
         `bufferOption=DoNotBuffer`, 10 000 values a request. These shapes are from the PI Web
         API reference as remembered, not from a server; the fake's write route was written
@@ -1239,8 +1245,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - Not verified: any real PI Web API or OPC UA historian, the form in a browser, the
         diagrams as GitHub renders them.
 - [ ] **Try spec 085 against a real historian** before anyone relies on it: a PI Web API
-      (the write request's shape, the `Substituted` flag, what compression on the corrected
-      tag does) and an OPC UA server with HistoryUpdate (status codes for "unsupported",
+      (the write request's shape, the 207 answer's items, which quality flags the archive
+      keeps, what compression on the corrected tag does) and an OPC UA server with HistoryUpdate (status codes for "unsupported",
       the access-level bits).
 - [ ] **Follow-ups of spec 085**: timestamps a correction removed stay in the corrected tag
       from an earlier publication; the per-series `tags` map has no editor in the web; a

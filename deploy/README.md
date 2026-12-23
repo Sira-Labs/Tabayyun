@@ -270,8 +270,11 @@ is added. The target names the source and how the tag of a series is found: a su
   (`updateOption=Replace`, not buffered). Only PI points are written, as `\\SERVER\TAG` or a
   bare tag name on the source's data server; an AF attribute is not accepted. Turn compression
   and exception reporting off on a corrected point, or the archive keeps fewer values than
-  were written. Quality: uncertain is written as questionable, bad as not good, estimated as
-  substituted (whether the archive keeps a substituted flag it was sent is its own matter).
+  were written. Quality: uncertain and estimated are both written as questionable (PI lets
+  a client set no "substituted" flag: the archive sets it itself, and may set it on a value
+  that replaced another, so a reader of the corrected point cannot tell an estimate from an
+  uncertain value there, and may see "substituted" on values Tabayyun wrote as good); bad is
+  written as not good. This was not checked against a PI server.
 - **OPC UA:** values go through the HistoryUpdate service (insert, or replace at the
   timestamp); the node's present value is never written. The node's access level must offer
   history write, to the server and to the user. Many servers do not implement HistoryUpdate

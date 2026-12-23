@@ -171,3 +171,31 @@ def test_an_opc_ua_tag_of_its_own_is_not_read_from():
         assert not reads_from("opc_ua", UA, tag, read), tag
     assert normal_form("opc_ua", UA, "s=FI101") == "ns=0;s=FI101"
     assert normal_form("opc_ua", UA, "ns=2;i=5") == "ns=2;i=5"
+
+
+@pytest.mark.parametrize(
+    "tag",
+    ["ns=65536;s=FI101.CORR", "ns=-1;s=FI101.CORR", "ns=2;i=4294967296", "ns=2;i=-1", "ns=70000;i=5"],
+)
+def test_a_node_id_that_cannot_be_encoded_is_no_tag(tag):
+    """asyncua parses a namespace index beyond UInt16 and a numeric identifier beyond UInt32;
+    neither can be sent, so neither is a tag: `invalid_tags` in a map, `no_tag` by the suffix."""
+    assert normal_form("opc_ua", UA, tag) is None
+    assert not publish_tags.well_formed("opc_ua", UA, tag)
+    assert resolve("opc_ua", UA, {"tags": {str(SERIES): tag}}, SERIES, "ns=2;s=FI101") is None
+    assert reads_from("opc_ua", UA, tag, [])
+
+
+def test_node_ids_at_the_edges_of_their_ranges_are_tags():
+    for tag in (
+        "ns=65535;s=FI101.CORR",
+        "ns=0;s=FI101.CORR",
+        "ns=2;i=4294967295",
+        "ns=2;i=0",
+        "ns=65535;i=4294967295",
+    ):
+        assert normal_form("opc_ua", UA, tag) == tag, tag
+    suffix = {"suffix": ".CORR"}
+    assert resolve("opc_ua", UA, suffix, SERIES, "ns=65535;s=FI101") == "ns=65535;s=FI101.CORR"
+    assert resolve("opc_ua", UA, suffix, SERIES, "ns=65536;s=FI101") is None
+    assert resolve("opc_ua", UA, suffix, SERIES, "ns=-1;s=FI101") is None

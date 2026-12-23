@@ -131,6 +131,10 @@ function AddTarget() {
   const [sourceId, setSourceId] = useState("");
   const [suffix, setSuffix] = useState("");
   const [added, setAdded] = useState("");
+  // Fields changed since the API was last asked: its refusal of their old value is stale and
+  // stays hidden until a request carries the new one.
+  const [unsent, setUnsent] = useState<ReadonlySet<"source" | "suffix">>(new Set());
+  const edit = (field: "source" | "suffix") => setUnsent((seen) => new Set(seen).add(field));
   const typeId = useId();
   const folderId = useId();
   const sourceFieldId = useId();
@@ -146,7 +150,10 @@ function AddTarget() {
   };
   const create = useMutation({
     mutationFn: () => publishingApi.createTarget({ name: name.trim(), type, config: config() }),
-    onMutate: () => setAdded(""),
+    onMutate: () => {
+      setAdded("");
+      setUnsent(new Set());
+    },
     onSuccess: (made) => {
       setAdded(`Added ${made.name}.`);
       setName("");
@@ -162,9 +169,12 @@ function AddTarget() {
   const refusal = create.error instanceof ApiError ? create.error.message : "";
   // A folder another target has is said at the folder, where it is put right.
   const folderTaken = type === "parquet" && refusal === "folder_taken";
-  const sourceRefused = historian && SOURCE_CODES.includes(refusal);
-  const suffixRefused = historian && SUFFIX_CODES.includes(refusal);
-  const atField = folderTaken || sourceRefused || suffixRefused;
+  const ofSource = historian && SOURCE_CODES.includes(refusal);
+  const ofSuffix = historian && SUFFIX_CODES.includes(refusal);
+  const sourceRefused = ofSource && !unsent.has("source");
+  const suffixRefused = ofSuffix && !unsent.has("suffix");
+  // A refusal that belongs to a field is said there or, once the field was edited, nowhere.
+  const atField = folderTaken || ofSource || ofSuffix;
   return (
     <section aria-labelledby="add-target-heading" className={`${panelClass} space-y-3`}>
       <h2 id="add-target-heading" className="font-semibold">
@@ -226,7 +236,10 @@ function AddTarget() {
                 aria-describedby={sourceRefused ? `${sourceFieldId}-error add-target-historian-hint` : "add-target-historian-hint"}
                 aria-invalid={sourceRefused || undefined}
                 value={sourceId}
-                onChange={(e) => setSourceId(e.target.value)}
+                onChange={(e) => {
+                  setSourceId(e.target.value);
+                  edit("source");
+                }}
               >
                 <option value="">Choose a source…</option>
                 {choices.map((s) => (
@@ -252,7 +265,10 @@ function AddTarget() {
                 aria-describedby={suffixRefused ? `${suffixId}-error add-target-historian-hint` : "add-target-historian-hint"}
                 aria-invalid={suffixRefused || undefined}
                 value={suffix}
-                onChange={(e) => setSuffix(e.target.value)}
+                onChange={(e) => {
+                  setSuffix(e.target.value);
+                  edit("suffix");
+                }}
               />
               {suffixRefused && (
                 <p id={`${suffixId}-error`} role="alert" className="text-sm text-red-700 dark:text-red-400">
