@@ -1,12 +1,14 @@
-"""Threshold suggestions (spec 039): what people decide about findings, counted per series
-and check, and the suggestion "this check looks too sensitive here" where they contradict
-it often enough.
+"""Threshold suggestions (spec 039, spec 086): what people decide about findings, counted per
+series and check, the suggestion "this check looks too sensitive here" where they contradict
+it often enough, the value that would loosen it, and accepting that value into the suite.
 
 A signal is a decision of a person inside the window: a finding marked as a false positive,
 a rejected correction that answers a finding (both contradict the check), or an approved
 one (somebody found the finding worth a repair; it counts against the others). `refresh`
-makes the open suggestions of one org agree with the signals; it computes no new value and
-changes no suite (S18-3). The counting is pure (`tally`, `qualifies`, `evidence_of`); the
+makes the open suggestions of one org agree with the signals and, for the checks of
+`suggestion_values.RULES`, fills in the parameter, its current and suggested value and the
+effect; it changes no suite. `accept` does, on an editor's request: it writes the value as a
+rule for the one series. The counting is pure (`tally`, `qualifies`, `evidence_of`); the
 rest reads and writes inside the org's row-level security.
 """
 
@@ -19,13 +21,28 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import structlog
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import and_, delete, func, null, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from tabayyun import core
 from tabayyun.authz.scope import Scope
-from tabayyun.db.models import Correction, Finding, Series, ThresholdSuggestion, User
+from tabayyun.db.models import (
+    CheckSuite,
+    Correction,
+    DatasetSeries,
+    Finding,
+    Run,
+    Series,
+    ThresholdSuggestion,
+    User,
+)
 from tabayyun.plugins import is_plugin_id
+from tabayyun.plugins.registry import Registry
+from tabayyun.services import suggestion_values as values
+from tabayyun.services import suite_rules, suites
+from tabayyun.services.dataset_runs import series_facts
+from tabayyun.services.pagination import decode_keyset, encode_keyset
 
 log = structlog.get_logger()
 
@@ -41,18 +58,69 @@ REFRESH_LOCK_SQL = text(
 )
 
 SignalKind = Literal["false_positive", "rejected", "approved"]
-StatusFilter = Literal["open", "dismissed", "all"]
+StatusFilter = Literal["open", "dismissed", "accepted", "all"]
+# The statuses a person gave a suggestion; the job leaves such a suggestion alone.
+DECIDED = ("dismissed", "accepted")
+GLOB_CHARACTERS = ("*", "?")
 # A series and one of the catalogue's checks.
 Pair = tuple[uuid.UUID, str]
 
 
-class NotOpenError(Exception):
-    """Only an open suggestion can be dismissed."""
+class SuggestionError(Exception):
+    """A decision about a suggestion that cannot be made; `code` is what the API answers."""
 
-    code = "not_open"
+    code = "error"
 
     def __init__(self) -> None:
         super().__init__(self.code)
+
+
+class NotOpenError(SuggestionError):
+    """Only an open suggestion can be dismissed or accepted (409)."""
+
+    code = "not_open"
+
+
+class NoValueError(SuggestionError):
+    """The suggestion has no value to accept (422)."""
+
+    code = "no_value"
+
+
+class SuiteGoneError(SuggestionError):
+    """The suite the value was computed for no longer exists (409)."""
+
+    code = "suite_gone"
+
+
+class StaleError(SuggestionError):
+    """The suite's value for the series is no longer the one the suggestion was computed
+    from (409): the check or a rule changed, was switched off or skips the series now."""
+
+    code = "stale"
+
+
+class TooManyRulesError(SuggestionError):
+    """The check already has as many rules as a suite stores (422)."""
+
+    code = "too_many_rules"
+
+
+class AmbiguousSeriesError(SuggestionError):
+    """A rule by the series' external id would decide for more than that series (422)."""
+
+    code = "ambiguous_series"
+
+
+class RuleRefusedError(SuggestionError):
+    """The suite with the new rule does not pass the suite's own validation (422); `reason`
+    is what that validation says."""
+
+    code = "rule_refused"
+
+    def __init__(self, reason: str) -> None:
+        super().__init__()
+        self.reason = reason
 
 
 # Counting (pure)
@@ -177,14 +245,15 @@ async def _signals(session: AsyncSession, since: datetime, now: datetime) -> lis
 
 
 async def _last_dismissals(session: AsyncSession) -> dict[Pair, datetime]:
-    """The newest dismissal per series and check."""
+    """The newest decision per series and check: a dismissal, or an accept, after which the
+    pair is treated as after a dismissal (spec 086)."""
     rows = await session.execute(
         select(
             ThresholdSuggestion.series_id,
             ThresholdSuggestion.check_id,
             func.max(ThresholdSuggestion.decided_at),
         )
-        .where(ThresholdSuggestion.status == "dismissed", ThresholdSuggestion.decided_at.is_not(None))
+        .where(ThresholdSuggestion.status.in_(DECIDED), ThresholdSuggestion.decided_at.is_not(None))
         .group_by(ThresholdSuggestion.series_id, ThresholdSuggestion.check_id)
     )
     return {(series_id, check_id): at for series_id, check_id, at in rows.all() if at is not None}
@@ -194,36 +263,231 @@ def _rowcount(result: Any) -> int:
     return int(getattr(result, "rowcount", 0) or 0)
 
 
-async def _insert(session: AsyncSession, wanted: Mapping[Pair, dict[str, Any]]) -> int:
-    """An open suggestion per pair; a pair another run opened meanwhile is skipped (the unique
-    index of open suggestions). Returns how many were inserted."""
-    if not wanted:
-        return 0
-    rows = await session.execute(
-        select(Series.id, Series.org_id, Series.workspace_id).where(Series.id.in_({s for s, _ in wanted}))
+# The value (spec 086)
+
+
+@dataclass(frozen=True)
+class ValueFields:
+    """The columns of a suggestion that say what to change: the suite the value is for, the
+    parameter, its value for the series now, the suggested one and its effect. Without a
+    suite there is no value; with a suite and no value the other four are null."""
+
+    suite_id: uuid.UUID | None = None
+    param: str | None = None
+    current_value: Any = None
+    suggested_value: Any = None
+    effect: dict[str, Any] | None = None
+
+    @classmethod
+    def of(cls, suggestion: ThresholdSuggestion) -> ValueFields:
+        """The fields as a suggestion row holds them."""
+        return cls(
+            suggestion.suite_id,
+            suggestion.param,
+            suggestion.current_value,
+            suggestion.suggested_value,
+            suggestion.effect,
+        )
+
+    def columns(self) -> dict[str, Any]:
+        """The fields by column name, for a statement. A JSON column without a value gets
+        SQL NULL: a plain None would be stored as the JSON value `null`."""
+
+        def stored(value: Any) -> Any:
+            return null() if value is None else value
+
+        return {
+            "suite_id": self.suite_id,
+            "param": self.param,
+            "current_value": stored(self.current_value),
+            "suggested_value": stored(self.suggested_value),
+            "effect": stored(self.effect),
+        }
+
+
+NO_VALUE = ValueFields()
+
+
+@dataclass(frozen=True)
+class Applied:
+    """How a suite's check runs on one series now: the check's place in the suite, the check,
+    the rule that decides for the series and the value of the one parameter."""
+
+    index: int
+    check: dict[str, Any]
+    decision: suite_rules.Decision
+    value: Any
+
+
+def applied(rule: values.Rule, checks: Sequence[dict[str, Any]], series: Series) -> Applied | None:
+    """The rule's parameter for the series as a run of the suite resolves it (spec 047): the
+    first matching rule's params over the check's params over the check's default. None when
+    the check is not in the suite, is switched off, or a rule skips the series."""
+    for index, check in enumerate(checks):
+        if check.get("id") != rule.check_id:
+            continue
+        if not check.get("enabled", True):
+            return None
+        decision = suite_rules.decide(check, series_facts(series))
+        if decision.params is None:
+            return None
+        defaults = suites.catalogue()[rule.check_id]["defaults"]
+        return Applied(index, check, decision, decision.params.get(rule.param, defaults.get(rule.param)))
+    return None
+
+
+async def _in_dataset(session: AsyncSession, suite: CheckSuite, series: Series) -> bool:
+    """Whether the series is one of the suite's dataset, so that a run of the suite checks it."""
+    if suite.dataset_id is None:
+        return False
+    member = await session.execute(
+        select(DatasetSeries.series_id).where(
+            DatasetSeries.dataset_id == suite.dataset_id, DatasetSeries.series_id == series.id
+        )
     )
-    tenants = {series_id: (org_id, workspace_id) for series_id, org_id, workspace_id in rows.all()}
-    values = [
+    return member.first() is not None
+
+
+async def _suite_of_newest_false_positive(
+    session: AsyncSession, series: Series, check_id: str, since: datetime, now: datetime
+) -> CheckSuite | None:
+    """The suite of the last run of the newest false positive in the window, or None: the
+    finding came from a one-off run, or the suite is gone. Looked up in the series' workspace."""
+    in_workspace = Run.workspace_id == series.workspace_id
+    newest = await session.execute(
+        select(Run.suite_id)
+        .select_from(Finding)
+        .outerjoin(Run, and_(Run.id == Finding.last_run_id, in_workspace))
+        .where(
+            Finding.series_id == series.id,
+            Finding.check_id == check_id,
+            Finding.feedback == "false_positive",
+            Finding.feedback_at >= since,
+            Finding.feedback_at <= now,
+        )
+        .order_by(Finding.feedback_at.desc(), Finding.id.desc())
+        .limit(1)
+    )
+    suite_id = newest.scalar_one_or_none()
+    if suite_id is None:
+        return None
+    suite: CheckSuite | None = await session.scalar(
+        select(CheckSuite).where(CheckSuite.id == suite_id, CheckSuite.workspace_id == series.workspace_id)
+    )
+    return suite
+
+
+async def _value_for(
+    session: AsyncSession, series: Series, check_id: str, since: datetime, now: datetime
+) -> ValueFields:
+    """What an open suggestion for the series and check says to change (spec 086, behaviour
+    1 to 4 and 8), from the findings of the suite's runs. Everything is read in the series'
+    workspace, inside the session's org."""
+    rule = values.RULES.get(check_id)
+    if rule is None:
+        return NO_VALUE
+    suite = await _suite_of_newest_false_positive(session, series, check_id, since, now)
+    if suite is None:
+        return NO_VALUE
+    without = ValueFields(suite_id=suite.id)
+    found = applied(rule, suite.checks, series)
+    if found is None or not await _in_dataset(session, suite, series):
+        return without
+    marked_in_window = and_(
+        Finding.feedback == "false_positive", Finding.feedback_at >= since, Finding.feedback_at <= now
+    )
+    run_in_window = and_(Run.created_at >= since, Run.created_at <= now)
+    rows = (
+        await session.execute(
+            select(
+                Finding.id, Finding.evidence, marked_in_window.label("marked"), run_in_window.label("recent")
+            )
+            .join(Run, Run.id == Finding.last_run_id)
+            .where(
+                Finding.series_id == series.id,
+                Finding.check_id == check_id,
+                Run.suite_id == suite.id,
+                Run.workspace_id == series.workspace_id,
+                or_(marked_in_window, run_in_window),
+            )
+            .order_by(Finding.feedback_at.desc().nulls_last(), Finding.id.desc())
+        )
+    ).all()
+    marked = [values.statistic(rule, row.evidence) for row in rows if row.marked]
+    # The threshold the newest usable false positive was judged with: the current value
+    # where the stored one is `auto`.
+    effective = next(
+        (
+            values.compared(rule, row.evidence)
+            for row in rows
+            if row.marked and values.statistic(rule, row.evidence) is not None
+        ),
+        None,
+    )
+    current = values.current_number(rule, found.value, effective)
+    if current is None:
+        return without
+    recent = [row for row in rows if row.recent]
+    confirmed: set[uuid.UUID] = set()
+    if recent:
+        # `corrections.finding_id` is no foreign key; the series ties it to this workspace.
+        answered = await session.execute(
+            select(Correction.finding_id).where(
+                Correction.series_id == series.id,
+                Correction.status == "approved",
+                Correction.finding_id.in_([row.id for row in recent]),
+            )
+        )
+        confirmed = {finding_id for finding_id in answered.scalars() if finding_id is not None}
+    suggested = values.suggest(
+        rule,
+        current,
+        marked,
+        [values.statistic(rule, row.evidence) for row in recent],
+        [values.statistic(rule, row.evidence) for row in recent if row.id in confirmed],
+    )
+    if suggested is None:
+        return without
+    try:
+        # The check must accept the value together with what else applies to the series.
+        core.validate_configs(
+            [{"id": check_id, "params": {**(found.decision.params or {}), rule.param: suggested.value}}]
+        )
+    except ValueError:
+        return without
+    return ValueFields(suite.id, rule.param, found.value, suggested.value, suggested.effect)
+
+
+async def _insert(
+    session: AsyncSession,
+    wanted: Mapping[Pair, tuple[dict[str, Any], ValueFields]],
+    series: Mapping[uuid.UUID, Series],
+) -> int:
+    """An open suggestion per pair, with its counts and value; a pair another run opened
+    meanwhile is skipped (the unique index of open suggestions). Returns how many were
+    inserted."""
+    rows = [
         {
             "id": uuid.uuid4(),
-            "org_id": tenants[series_id][0],
-            "workspace_id": tenants[series_id][1],
+            "org_id": series[series_id].org_id,
+            "workspace_id": series[series_id].workspace_id,
             "series_id": series_id,
             "check_id": check_id,
             "direction": "loosen",
             "status": "open",
             "evidence": evidence,
+            **fields.columns(),
         }
-        for (series_id, check_id), evidence in sorted(
+        for (series_id, check_id), (evidence, fields) in sorted(
             wanted.items(), key=lambda item: (str(item[0][0]), item[0][1])
         )
-        if series_id in tenants
+        if series_id in series
     ]
-    if not values:
+    if not rows:
         return 0
     made = await session.execute(
         pg_insert(ThresholdSuggestion)
-        .values(values)
+        .values(rows)
         .on_conflict_do_nothing(index_elements=["series_id", "check_id"], index_where=OPEN_ONLY)
         .returning(ThresholdSuggestion.id)
     )
@@ -236,8 +500,9 @@ async def refresh(
     """Make the open suggestions of the factory's org agree with the signals of the
     `window_days` before `now`, in one transaction and one refresh of the org at a time
     (an advisory lock held to its end): insert one for each qualifying series and
-    check without it, update the counts that changed, delete the open ones that no longer
-    qualify. Dismissed suggestions stay as they are. Writes no audit event: no user acted.
+    check without it, update the counts and the value (spec 086) that changed, delete the
+    open ones that no longer qualify. Dismissed and accepted suggestions stay as they are.
+    Writes no audit event and changes no suite: no user acted.
 
     Returns `{"inserted", "updated", "deleted"}`.
     """
@@ -251,26 +516,27 @@ async def refresh(
         # statements below leave it alone); read the other way round it would be seen as
         # neither, and the pair would get a new suggestion from the signals it was dismissed
         # with.
-        rows = await session.execute(
-            select(
-                ThresholdSuggestion.id,
-                ThresholdSuggestion.series_id,
-                ThresholdSuggestion.check_id,
-                ThresholdSuggestion.evidence,
-            ).where(ThresholdSuggestion.status == "open")
-        )
+        rows = await session.execute(select(ThresholdSuggestion).where(ThresholdSuggestion.status == "open"))
         existing = {
-            (series_id, check_id): (id_, evidence) for id_, series_id, check_id, evidence in rows.all()
+            (row.series_id, row.check_id): (row.id, row.evidence, ValueFields.of(row))
+            for row in rows.scalars()
         }
         dismissed = await _last_dismissals(session)
-        wanted = {
+        counted = {
             pair: evidence_of(counted, window_days)
             for pair, counted in tallies.items()
             if qualifies(counted, min_signals, dismissed.get(pair))
         }
-        # The statements name `status = 'open'` again: a suggestion somebody dismissed since
-        # the read is theirs.
-        stale = [id_ for pair, (id_, _evidence) in existing.items() if pair not in wanted]
+        found = await session.execute(select(Series).where(Series.id.in_({s for s, _ in counted})))
+        series = {row.id: row for row in found.scalars()}
+        wanted = {
+            pair: (evidence, await _value_for(session, series[pair[0]], pair[1], since, now))
+            for pair, evidence in counted.items()
+            if pair[0] in series
+        }
+        # The statements name `status = 'open'` again: a suggestion somebody dismissed or
+        # accepted since the read is theirs.
+        stale = [id_ for pair, (id_, _evidence, _fields) in existing.items() if pair not in wanted]
         if stale:
             counts["deleted"] = _rowcount(
                 await session.execute(
@@ -279,35 +545,62 @@ async def refresh(
                     )
                 )
             )
-        for pair, (id_, evidence) in existing.items():
-            if pair in wanted and evidence != wanted[pair]:
+        for pair, (id_, evidence, fields) in existing.items():
+            if pair in wanted and (evidence, fields) != wanted[pair]:
                 counts["updated"] += _rowcount(
                     await session.execute(
                         update(ThresholdSuggestion)
                         .where(ThresholdSuggestion.id == id_, ThresholdSuggestion.status == "open")
-                        .values(evidence=wanted[pair], updated_at=func.now())
+                        .values(evidence=wanted[pair][0], updated_at=func.now(), **wanted[pair][1].columns())
                     )
                 )
         counts["inserted"] = await _insert(
-            session, {pair: evidence for pair, evidence in wanted.items() if pair not in existing}
+            session, {pair: item for pair, item in wanted.items() if pair not in existing}, series
         )
     if any(counts.values()):
         log.info("suggestions.refreshed", **counts)
     return counts
 
 
-# Reads and the dismissal
+# Reads and the decisions
 
 
 async def list_for_series(
     session: AsyncSession, series_id: uuid.UUID, status: StatusFilter = "open"
 ) -> list[ThresholdSuggestion]:
-    """The series' suggestions, newest first; `status` keeps the open or the dismissed ones."""
+    """The series' suggestions, newest first; `status` keeps the open, the dismissed or the
+    accepted ones."""
     stmt = select(ThresholdSuggestion).where(ThresholdSuggestion.series_id == series_id)
     if status != "all":
         stmt = stmt.where(ThresholdSuggestion.status == status)
     stmt = stmt.order_by(ThresholdSuggestion.created_at.desc(), ThresholdSuggestion.id.desc())
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def list_for_workspace(
+    session: AsyncSession, scope: Scope, *, status: StatusFilter = "open", limit: int, cursor: str | None
+) -> tuple[list[ThresholdSuggestion], str | None]:
+    """One page of the workspace's suggestions, newest first, and the cursor of the next page
+    (keyset pagination).
+
+    Raises:
+        ValueError: the cursor is not one this list gave.
+    """
+    stmt = select(ThresholdSuggestion).where(ThresholdSuggestion.workspace_id == scope.workspace_id)
+    if status != "all":
+        stmt = stmt.where(ThresholdSuggestion.status == status)
+    if cursor is not None:
+        ts, last_id = decode_keyset(cursor)
+        stmt = stmt.where(
+            (ThresholdSuggestion.created_at < ts)
+            | ((ThresholdSuggestion.created_at == ts) & (ThresholdSuggestion.id < last_id))
+        )
+    stmt = stmt.order_by(ThresholdSuggestion.created_at.desc(), ThresholdSuggestion.id.desc()).limit(
+        limit + 1
+    )
+    rows = list((await session.execute(stmt)).scalars())
+    next_cursor = encode_keyset(rows[limit - 1].created_at, rows[limit - 1].id) if len(rows) > limit else None
+    return rows[:limit], next_cursor
 
 
 async def get_suggestion(
@@ -328,6 +621,24 @@ def _note(note: str | None) -> str | None:
     return trimmed[:MAX_NOTE] or None
 
 
+async def _decide(
+    session: AsyncSession,
+    suggestion: ThresholdSuggestion,
+    status: Literal["dismissed", "accepted"],
+    *,
+    user_id: uuid.UUID | None,
+    note: str | None,
+) -> None:
+    """`open` → `status`, with who, when (the database's clock) and the note."""
+    now: datetime = (await session.execute(select(func.clock_timestamp()))).scalar_one()
+    suggestion.status = status
+    suggestion.decided_by = user_id
+    suggestion.decided_at = now
+    suggestion.decision_note = _note(note)
+    suggestion.updated_at = now
+    await session.flush()
+
+
 async def dismiss(
     session: AsyncSession, suggestion: ThresholdSuggestion, *, user_id: uuid.UUID | None, note: str | None
 ) -> ThresholdSuggestion:
@@ -335,51 +646,191 @@ async def dismiss(
     holds the row's lock (`get_suggestion(..., lock=True)`).
 
     Raises:
-        NotOpenError: the suggestion is dismissed already.
+        NotOpenError: the suggestion is dismissed or accepted already.
     """
     if suggestion.status != "open":
         raise NotOpenError
-    now: datetime = (await session.execute(select(func.clock_timestamp()))).scalar_one()
-    suggestion.status = "dismissed"
-    suggestion.decided_by = user_id
-    suggestion.decided_at = now
-    suggestion.decision_note = _note(note)
-    suggestion.updated_at = now
-    await session.flush()
+    await _decide(session, suggestion, "dismissed", user_id=user_id, note=note)
     log.info("suggestion.dismissed", suggestion_id=str(suggestion.id), check_id=suggestion.check_id)
     return suggestion
+
+
+@dataclass(frozen=True)
+class Accepted:
+    """What an accept did: the suite it changed and what `suites.patch_suite` reports as
+    changed, for the suite's audit event."""
+
+    suite: CheckSuite
+    changed: dict[str, Any]
+
+
+async def _ambiguous(session: AsyncSession, suite: CheckSuite, series: Series) -> bool:
+    """Whether a rule `where: {name: <external id>}` would decide for more than this series
+    in the suite's dataset: the external id reads as a glob, or another member carries it as
+    its name or external id (a rule's `name` matches either, spec 047)."""
+    external_id = series.external_id
+    if any(c in external_id for c in GLOB_CHARACTERS):
+        return True
+    other = await session.execute(
+        select(Series.id)
+        .join(DatasetSeries, DatasetSeries.series_id == Series.id)
+        .where(
+            DatasetSeries.dataset_id == suite.dataset_id,
+            Series.workspace_id == series.workspace_id,
+            Series.id != series.id,
+            or_(Series.name == external_id, Series.external_id == external_id),
+        )
+        .limit(1)
+    )
+    return other.first() is not None
+
+
+async def accept(
+    session: AsyncSession,
+    scope: Scope,
+    suggestion: ThresholdSuggestion,
+    series: Series,
+    *,
+    user_id: uuid.UUID | None,
+    note: str | None,
+    now: datetime,
+    plugins: Registry = suites.NO_PLUGINS,
+) -> Accepted:
+    """Write the suggested value into its suite as a rule for the one series, and make the
+    suggestion `accepted` (spec 086, behaviour 6), all in the caller's transaction.
+
+    The caller holds the suggestion's lock (`get_suggestion(..., lock=True)`) and passes its
+    series, read in the same scope. The suite's row is locked here, after the suggestion's:
+    every writer that takes both takes them in this order (`suites.delete_suite` locks the
+    suggestions that name the suite before it deletes), and a suite update takes the suite's
+    row only, so no two of them wait for each other. Under the lock the value the series has
+    in the suite is resolved again; the check's entry then gets a new first rule
+    `{"where": {"name": <external id>}, "params": {...}}` whose params are those of the rule
+    that matched the series before, with the suggested value laid over. The changed checks
+    go through `suites.patch_suite`, so through the validation of the suite API. No finding
+    is touched: the next run uses the rule.
+
+    Raises:
+        NotOpenError: the suggestion is decided already.
+        NoValueError: it has no value.
+        SuiteGoneError: its suite was deleted.
+        StaleError: the series' value in the suite is no longer the recorded current value
+            (also: the check is gone, switched off or skipped for the series, or the series
+            left the suite's dataset).
+        AmbiguousSeriesError: a rule by the external id would decide for other series too.
+        TooManyRulesError: the check has no room for another rule.
+        RuleRefusedError: the suite's validation refuses the changed checks.
+    """
+    if suggestion.status != "open":
+        raise NotOpenError
+    rule = values.RULES.get(suggestion.check_id)
+    if rule is None or suggestion.param != rule.param or suggestion.suggested_value is None:
+        raise NoValueError
+    if suggestion.suite_id is None:
+        raise SuiteGoneError
+    suite = (
+        await session.execute(
+            select(CheckSuite)
+            .where(CheckSuite.id == suggestion.suite_id, CheckSuite.workspace_id == scope.workspace_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if suite is None:
+        raise SuiteGoneError
+    found = applied(rule, suite.checks, series)
+    if (
+        found is None
+        or found.value != suggestion.current_value
+        or not await _in_dataset(session, suite, series)
+    ):
+        raise StaleError
+    if await _ambiguous(session, suite, series):
+        raise AmbiguousSeriesError
+    rules = list(found.check.get("rules") or [])
+    if len(rules) >= suite_rules.MAX_RULES:
+        raise TooManyRulesError
+    earlier = {} if found.decision.rule is None else dict(rules[found.decision.rule].get("params") or {})
+    first = {
+        "where": {"name": series.external_id},
+        "params": {**earlier, rule.param: suggestion.suggested_value},
+    }
+    checks = [dict(check) for check in suite.checks]
+    checks[found.index] = {**found.check, "rules": [first, *rules]}
+    try:
+        changed = await suites.patch_suite(
+            session, scope, suite, {"checks": checks}, now=now, plugins=plugins
+        )
+    except suites.SuiteError as exc:
+        raise RuleRefusedError(exc.message) from exc
+    await _decide(session, suggestion, "accepted", user_id=user_id, note=note)
+    log.info(
+        "suggestion.accepted",
+        suggestion_id=str(suggestion.id),
+        check_id=suggestion.check_id,
+        suite_id=str(suite.id),
+    )
+    return Accepted(suite=suite, changed=changed)
 
 
 # Serialisation
 
 
-async def user_names(
-    session: AsyncSession, suggestions: Sequence[ThresholdSuggestion]
-) -> dict[uuid.UUID, str]:
-    """Display names of the people who dismissed the suggestions."""
-    ids = {s.decided_by for s in suggestions if s.decided_by is not None}
-    if not ids:
-        return {}
-    rows = await session.execute(select(User.id, User.display_name).where(User.id.in_(ids)))
-    return {user_id: name for user_id, name in rows.all()}
+@dataclass(frozen=True)
+class Names:
+    """What a suggestion's answer names beside its own columns."""
+
+    users: Mapping[uuid.UUID, str]
+    series: Mapping[uuid.UUID, str]
+    suites: Mapping[uuid.UUID, str]
 
 
-def to_dict(suggestion: ThresholdSuggestion, names: Mapping[uuid.UUID, str]) -> dict[str, Any]:
-    """The API's form of a suggestion."""
+async def names_for(session: AsyncSession, suggestions: Sequence[ThresholdSuggestion]) -> Names:
+    """The display names of the people who decided the suggestions, and the names of their
+    series and suites. A suite that is not found (deleted, or not the session's) has none."""
+
+    async def named(model: Any, column: Any, ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
+        if not ids:
+            return {}
+        rows = await session.execute(select(model.id, column).where(model.id.in_(ids)))
+        return {row_id: name for row_id, name in rows.all()}
+
+    return Names(
+        users=await named(User, User.display_name, {s.decided_by for s in suggestions if s.decided_by}),
+        series=await named(Series, Series.name, {s.series_id for s in suggestions}),
+        suites=await named(CheckSuite, CheckSuite.name, {s.suite_id for s in suggestions if s.suite_id}),
+    )
+
+
+def to_dict(suggestion: ThresholdSuggestion, names: Names) -> dict[str, Any]:
+    """The API's form of a suggestion. `acceptable`: it is open, has a value and its suite
+    exists."""
     by = suggestion.decided_by
+    suite_id = suggestion.suite_id
+    suite = (
+        {"id": str(suite_id), "name": names.suites[suite_id]}
+        if suite_id is not None and suite_id in names.suites
+        else None
+    )
     return {
         "id": str(suggestion.id),
         "series_id": str(suggestion.series_id),
+        "series_name": names.series.get(suggestion.series_id),
         "check_id": suggestion.check_id,
         "direction": suggestion.direction,
         "status": suggestion.status,
         "evidence": suggestion.evidence,
+        "suite": suite,
         "param": suggestion.param,
         "current_value": suggestion.current_value,
         "suggested_value": suggestion.suggested_value,
+        "effect": suggestion.effect,
+        "acceptable": suggestion.status == "open"
+        and suggestion.suggested_value is not None
+        and suite is not None,
         "created_at": suggestion.created_at,
         "updated_at": suggestion.updated_at,
-        "decided_by": None if by is None else {"id": str(by), "name": names.get(by)},
+        "decided_by": None if by is None else {"id": str(by), "name": names.users.get(by)},
         "decided_at": suggestion.decided_at,
         "decision_note": suggestion.decision_note,
     }
@@ -392,5 +843,21 @@ def audit_details(suggestion: ThresholdSuggestion, series: Series) -> dict[str, 
         "series": series.name,
         "check_id": suggestion.check_id,
         "evidence": suggestion.evidence,
+        "note": suggestion.decision_note,
+    }
+
+
+def accepted_details(suggestion: ThresholdSuggestion, series: Series, suite: CheckSuite) -> dict[str, Any]:
+    """What the audit event of an accept says: series, check, the parameter, its value before
+    and after, the suite and the note."""
+    return {
+        "series_id": str(series.id),
+        "series": series.name,
+        "check_id": suggestion.check_id,
+        "param": suggestion.param,
+        "from": suggestion.current_value,
+        "to": suggestion.suggested_value,
+        "suite_id": str(suite.id),
+        "suite": suite.name,
         "note": suggestion.decision_note,
     }

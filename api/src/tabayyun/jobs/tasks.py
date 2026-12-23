@@ -334,7 +334,8 @@ async def publish_series(publication_id: str, org_id: str) -> None:
 @app.task(queue=MAINTENANCE_QUEUE, name=SUGGEST_THRESHOLDS_TASK, retry=False)
 async def suggest_thresholds(timestamp: int) -> None:
     """Once a day: bring each org's threshold suggestions in line with what people decided
-    about its findings (spec 039). Each org is done inside its own row-level security; one
+    about its findings (spec 039), with the value that would loosen each check where one can
+    be computed (spec 086); no suite is changed. Each org is done inside its own row-level security; one
     that fails is logged and the others still run. Not retried: tomorrow's run counts again."""
     settings = get_settings()
     now = runs_service.utc_now()

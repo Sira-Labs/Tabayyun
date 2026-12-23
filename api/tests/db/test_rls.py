@@ -598,6 +598,8 @@ ROUTES = [
     # Spec 039: threshold suggestions.
     ("GET", "/api/series/{series_id}/threshold-suggestions", "series", None),
     ("POST", "/api/threshold-suggestions/{suggestion_id}/dismiss", "threshold_suggestion", {"note": "x"}),
+    # Spec 086: accepting a suggestion's value into its suite.
+    ("POST", "/api/threshold-suggestions/{suggestion_id}/accept", "threshold_suggestion", {"note": "x"}),
     # Spec 040: the management routes of shares.
     ("GET", "/api/shares/{share_id}", "share", None),
     ("PATCH", "/api/shares/{share_id}", "share", {"label": "taken over"}),
@@ -714,6 +716,7 @@ LISTS = [
     "/api/shares",
     "/api/reports",
     "/api/repair-flows",
+    "/api/threshold-suggestions",
 ]
 
 
@@ -855,14 +858,19 @@ async def test_other_org_cannot_touch_findings_in_bulk_or_filters(seed, app_for)
 
 
 async def test_other_org_neither_sees_nor_dismisses_a_suggestion(seed, app_for):
-    """Spec 039: org B lists only its own suggestion, and org A's stays open whatever B sends."""
+    """Spec 039, spec 086: org B lists only its own suggestion, and org A's stays open
+    whatever B sends."""
     b = app_for(USER_B, ORG_B, WORKSPACE_B)
     url = "/api/series/{}/threshold-suggestions?status=all"
     assert (await _call(b, "GET", url.format(seed.a["series"]))).status_code == 404
     mine = (await _call(b, "GET", url.format(seed.b["series"]))).json()["items"]
     assert [s["id"] for s in mine] == [seed.b["threshold_suggestion"]]
-    r = await _call(b, "POST", f"/api/threshold-suggestions/{seed.a['threshold_suggestion']}/dismiss")
-    assert r.status_code == 404, r.text
+    for decision in ("dismiss", "accept"):
+        r = await _call(b, "POST", f"/api/threshold-suggestions/{seed.a['threshold_suggestion']}/{decision}")
+        assert r.status_code == 404, r.text
+    # Spec 086: the workspace's list is org B's own, whatever status it asks for.
+    listed = (await _call(b, "GET", "/api/threshold-suggestions?status=all")).json()["items"]
+    assert [s["id"] for s in listed] == [seed.b["threshold_suggestion"]]
     owner_a = app_for(BOOTSTRAP_USER_ID)
     theirs = (await _call(owner_a, "GET", url.format(seed.a["series"]))).json()["items"]
     assert [(s["id"], s["status"]) for s in theirs] == [(seed.a["threshold_suggestion"], "open")]

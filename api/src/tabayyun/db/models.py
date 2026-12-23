@@ -640,13 +640,14 @@ class RepairFlowRun(TenantMixin, Base):
 
 
 SUGGESTION_DIRECTIONS = ("loosen",)
-SUGGESTION_STATUSES = ("open", "dismissed")
+SUGGESTION_STATUSES = ("open", "dismissed", "accepted")
 
 
 class ThresholdSuggestion(TenantMixin, Base):
     """A check that people contradict often enough on one series (spec 039): "this check looks
     too sensitive here", with the counts behind it. Written by the `suggest_thresholds` job;
-    a person dismisses it. A new value and "accept" come with S18-3."""
+    a person dismisses it, or accepts its value into the suite as a rule for the series
+    (spec 086)."""
 
     __tablename__ = "threshold_suggestions"
     __table_args__ = (
@@ -676,15 +677,23 @@ class ThresholdSuggestion(TenantMixin, Base):
     # `{"window_days", "false_positives", "rejected_corrections", "approved_corrections",
     # "last_signal_at"}` as the job last counted them.
     evidence: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
-    # Null in spec 039; S18-3 fills the parameter and its values.
+    # The parameter to loosen, its value for the series in the suite and the suggested one
+    # (spec 086); all null where no value can be computed.
     param: Mapped[str | None] = mapped_column(Text)
     current_value: Mapped[Any | None] = mapped_column(JSONB)
     suggested_value: Mapped[Any | None] = mapped_column(JSONB)
+    # The suite the value was computed for: that of the newest false positive's last run.
+    suite_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("check_suites.id", ondelete="SET NULL")
+    )
+    # `{"findings", "silenced", "silenced_confirmed", "capped"}`: what the suggested value
+    # would do to the series' findings of the check from the suite's runs in the window.
+    effect: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
-    # Who dismissed it, when and with which note.
+    # Who dismissed or accepted it, when and with which note.
     decided_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
