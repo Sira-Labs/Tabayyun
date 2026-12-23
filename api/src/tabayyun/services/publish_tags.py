@@ -239,6 +239,16 @@ def _loose(type_: str, text: str) -> str | None:
     return None if node is None or node.NodeIdType not in _LETTERS else _identifier(node)
 
 
+def lock_identity(type_: str, tag: str) -> str:
+    """What names a tag for the lock under which publications write it one after the other:
+    the identity the guard compares by across sources (`_loose`), so that two targets on two
+    sources of the type that name one point take one lock, whatever server name or namespace
+    index each spells it with. The tag's own text, trimmed and in lower case, for what has
+    no such form: a lock too many only makes two writes wait for each other."""
+    loose = _loose(type_, tag)
+    return loose if loose is not None else tag.strip().lower()
+
+
 def reads_from(
     type_: str,
     source_config: Mapping[str, Any],

@@ -250,3 +250,26 @@ def test_across_opc_ua_sources_type_and_case_of_the_identifier_still_count():
     for tag in ("ns=2;s=fi101.corr", "ns=2;s=1001", "ns=2;i=1002", "ns=2;s=FI101.COR"):
         assert not reads_from("opc_ua", UA, tag, [], elsewhere), tag
     assert reads_from("opc_ua", UA, "ns=2;s=FI101.CORR", [], ["nsu=urn:plant;s=FI101.CORR"])
+
+
+@pytest.mark.parametrize(
+    ("type_", "one", "other"),
+    [
+        ("pi_web_api", "\\\\PI\\FI-101.CORR", "fi-101.corr"),
+        ("pi_web_api", "\\\\A\\FI-101.CORR", "\\\\B\\FI-101.Corr"),
+        ("opc_ua", "ns=2;s=FI101.CORR", "ns=7;s=FI101.CORR"),
+    ],
+)
+def test_one_point_has_one_lock_identity_whatever_source_spells_it(type_: str, one: str, other: str) -> None:
+    """Two targets on two sources of the type that name one point take one lock (review of
+    spec 085): the identity is the one the guard compares by across sources."""
+    assert publish_tags.lock_identity(type_, one) == publish_tags.lock_identity(type_, other)
+
+
+def test_different_points_have_different_lock_identities() -> None:
+    assert publish_tags.lock_identity("pi_web_api", "FI-101.CORR") != publish_tags.lock_identity(
+        "pi_web_api", "FI-102.CORR"
+    )
+    assert publish_tags.lock_identity("opc_ua", "ns=2;s=A") != publish_tags.lock_identity(
+        "opc_ua", "ns=2;s=B"
+    )

@@ -847,12 +847,14 @@ async def _attempt(session: AsyncSession, publication_id: uuid.UUID, deps: Deps,
     path: Path | None = None
     if historian:
         # Before anything is read: a publication that may not write ends here. The source's
-        # row is held from here to the end of the transaction, so the key below comes from
-        # the config every other publication of this source sees: two targets that name one
-        # tag write it one after the other. Order everywhere: source row, then this lock.
-        source, tag = await _guarded_tag(session, target, series, lock=True)
-        form = publish_tags.normal_form(target.type, source.config, tag)
-        await session.execute(LOCK_SQL, {"key": f"publish-tag:{source.id}:{form}"})
+        # rows are held from here to the end of the transaction. The key below names the
+        # point as the guard compares it across sources, not the source: two targets that
+        # name one tag write it one after the other, also through two sources of the type
+        # that reach one historian. Order everywhere: source rows, then this lock.
+        _source, tag = await _guarded_tag(session, target, series, lock=True)
+        point = publish_tags.lock_identity(target.type, tag)
+        key = f"publish-tag:{target.org_id}:{target.workspace_id}:{target.type}:{point}"
+        await session.execute(LOCK_SQL, {"key": key})
     elif target.type != SQL_TABLE:
         try:
             path = _destination(deps, target, series)
