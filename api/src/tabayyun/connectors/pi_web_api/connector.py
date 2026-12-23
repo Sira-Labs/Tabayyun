@@ -35,6 +35,7 @@ from tabayyun.connectors.base import (
 )
 from tabayyun.connectors.errors import AuthError, ConnectorError, WriteInterruptedError, WriteRefusedError
 from tabayyun.connectors.pi_web_api.client import (
+    MULTI_STATUS,
     PiAnswerError,
     PiClient,
     PiNotFoundError,
@@ -75,7 +76,6 @@ PI_POINT_REFERENCE = "PI Point"
 WRITE_CHUNK = 10_000
 # Replace: a value at an existing timestamp is overwritten. DoNotBuffer: the archive's answer
 # comes with the request, so a refusal is seen here and not in a buffer's log.
-MULTI_STATUS = 207
 WRITE_PARAMS = {"updateOption": "Replace", "bufferOption": "DoNotBuffer"}
 # WebIds go into URL paths; anything but PI's URL-safe base64 alphabet is refused.
 WEB_ID = re.compile(r"^[A-Za-z0-9_-]{1,512}$")

@@ -10,12 +10,14 @@ are refused.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 from sqlalchemy.exc import OperationalError
 
@@ -23,7 +25,8 @@ from admin_support import ADAM, BOB, ORG_B
 from opcua_server import DAY0 as UA_DAY0
 from opcua_server import net_policy as ua_policy
 from opcua_server import running_server
-from pi_fake import CONFIG, CREDENTIALS, FLOW, LEVEL, FakePiWebApi, net_policy
+from pi_fake import CONFIG, CREDENTIALS, FLOW, LEVEL, PUBLIC_IP, FakePiWebApi, net_policy
+from tabayyun.connectors import NetPolicy
 from tabayyun.connectors.opc_ua import connector as opc_connector
 from tabayyun.connectors.pi_web_api import connector as pi_connector
 from tabayyun.db import for_org
@@ -373,40 +376,70 @@ async def test_each_refusal_of_the_historian_is_a_recorded_failure(pi, monkeypat
     assert lab.env.scalar("SELECT count(*) FROM corrections WHERE status = 'approved'") == 1
 
 
-async def test_the_write_uses_the_source_as_the_guard_read_it(pi, monkeypatch):
-    """A source disabled, or pointed elsewhere, after the publication started and before its
-    final check is what the publication meets: nothing is sent. Once that check has read the
-    source, a change of it waits until the publication is over."""
+def paused_writes(lab: Lab, fake: FakePiWebApi) -> tuple[asyncio.Event, asyncio.Event, list[str]]:
+    """Put a transport in front of the fake that holds every write request until `release` is
+    set: `arrived` is set when one comes in, and each one's path is kept in the list."""
+    arrived, release = asyncio.Event(), asyncio.Event()
+    seen: list[str] = []
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/recorded"):
+            seen.append(request.url.path)
+            arrived.set()
+            await release.wait()
+        return fake.handler(request)
+
+    async def resolve(host: str, port: int) -> list[str]:
+        return [PUBLIC_IP]
+
+    lab.app.state.net_policy = NetPolicy(resolver=resolve, transport=httpx.MockTransport(slow))
+    return arrived, release, seen
+
+
+def refused_by_a_lock(lab: Lab, statement: str, **params) -> bool:
+    """Whether another connection's statement waits for a row lock (for 200 ms, then gives up)."""
+    lab.env.sql("SET lock_timeout = '200ms'")
+    try:
+        lab.env.sql(statement, **params)
+    except OperationalError as exc:
+        return type(exc.orig).__name__ == "LockNotAvailable"
+    finally:
+        lab.env.sql("RESET lock_timeout")
+    return False
+
+
+async def test_the_write_uses_the_source_as_the_publication_read_it(pi, monkeypatch):
+    """A source disabled, or pointed elsewhere, before a queued publication runs is what the
+    publication meets: nothing is sent. From its first check on, the publication holds the
+    source's row and its credentials: a change of them waits until it is over."""
     lab, fake = pi
     fake.add_point(CORR, CORR_ID)
     flow = lab.series[FLOW]
-    rows_of_layer = publishing._historian_rows
-    change: dict[str, str] = {}
-
-    def then_change(batch):
-        # The layer is read and the first check has passed; the final one comes next.
-        if change:
-            lab.env.sql(change.pop("sql"), s=lab.source)
-        return rows_of_layer(batch)
-
-    monkeypatch.setattr(publishing, "_historian_rows", then_change)
-    async with lab.client() as c:
+    async with lab.client(inline_jobs=False) as c:
         target = await lab.target(c, "PI corrected", "pi_web_api", source_id=lab.source, suffix=".CORR")
+        factory = for_org(lab.app.state.session_factory, DEFAULT_ORG_ID)
         before = len(fake.requests)
 
-        change["sql"] = "UPDATE sources SET enabled = false WHERE id = :s"
-        made = await lab.publish(c, flow, target)
-        assert (made["status"], made["error"], made["rows"]) == ("failed", "source_unreachable", None)
-        assert fake.requests[before:] == []
+        async def run_queued() -> str | None:
+            queued = await lab.publish(c, flow, target)
+            assert queued["status"] == "queued"
+            return queued["id"]
+
+        first = await run_queued()
+        lab.env.sql("UPDATE sources SET enabled = false WHERE id = :s", s=lab.source)
+        outcome = await publishing.publish(factory, uuid.UUID(first), deps_of(lab.app.state))
+        assert outcome == "source_unreachable" and fake.requests[before:] == []
         lab.env.sql("UPDATE sources SET enabled = true WHERE id = :s", s=lab.source)
 
-        # Another address: the connector is built from the row the check read, not an earlier one.
-        change["sql"] = (
-            "UPDATE sources SET config = jsonb_set(config, '{base_url}', "
-            "'\"https://moved.example.com/piwebapi\"') WHERE id = :s"
+        # Another address: the connector is built from the row the publication locked.
+        second = await run_queued()
+        lab.env.sql(
+            "UPDATE sources SET config = jsonb_set(config, '{base_url}', CAST(:u AS jsonb)) WHERE id = :s",
+            u=json.dumps("https://moved.example.com/piwebapi"),
+            s=lab.source,
         )
-        made = await lab.publish(c, flow, target)
-        assert (made["status"], made["error"]) == ("failed", "source_unreachable")
+        outcome = await publishing.publish(factory, uuid.UUID(second), deps_of(lab.app.state))
+        assert outcome == "source_unreachable"
         assert fake.requests[before:] == [] and fake.writes == []
         lab.env.sql(
             "UPDATE sources SET config = jsonb_set(config, '{base_url}', CAST(:u AS jsonb)) WHERE id = :s",
@@ -414,31 +447,124 @@ async def test_the_write_uses_the_source_as_the_guard_read_it(pi, monkeypatch):
             s=lab.source,
         )
 
-        # While the values are on their way, the source's row and its credentials are held.
-        waited: list[str] = []
+        # Held from the first check (the layer is not read yet) to the last value.
+        disable = "UPDATE sources SET enabled = false WHERE id = :s"
+        forget = "DELETE FROM source_credentials WHERE source_id = :s"
+        waited: list[bool] = []
+        rows_of_layer = publishing._historian_rows
 
-        def try_to_change() -> None:
-            for statement in (
-                "UPDATE sources SET enabled = false WHERE id = :s",
-                "DELETE FROM source_credentials WHERE source_id = :s",
-            ):
-                lab.env.sql("SET lock_timeout = '200ms'")
-                try:
-                    lab.env.sql(statement, s=lab.source)
-                except OperationalError as exc:
-                    waited.append(type(exc.orig).__name__)
-                finally:
-                    lab.env.sql("RESET lock_timeout")
+        def while_preparing(batch):
+            waited.append(refused_by_a_lock(lab, disable, s=lab.source))
+            return rows_of_layer(batch)
 
-        fake.on_write = try_to_change
-        made = await lab.publish(c, flow, target)
+        def while_writing() -> None:
+            waited.append(refused_by_a_lock(lab, disable, s=lab.source))
+            waited.append(refused_by_a_lock(lab, forget, s=lab.source))
+
+        monkeypatch.setattr(publishing, "_historian_rows", while_preparing)
+        fake.on_write = while_writing
+        third = await run_queued()
+        outcome = await publishing.publish(factory, uuid.UUID(third), deps_of(lab.app.state))
         fake.on_write = None
-        assert (made["status"], made["rows"]) == ("published", MINUTES)
-        assert waited == ["LockNotAvailable", "LockNotAvailable"]
+        assert outcome == "published" and waited == [True, True, True]
         assert lab.env.scalar("SELECT enabled FROM sources WHERE id = :s", s=lab.source) is True
         # The publication is over: the same change goes through.
-        lab.env.sql("UPDATE sources SET enabled = false WHERE id = :s", s=lab.source)
+        assert not refused_by_a_lock(lab, disable, s=lab.source)
     no_source_tag_was_written(fake, since=before)
+
+
+async def test_a_series_cannot_be_registered_on_a_tag_while_it_is_written(pi):
+    """With a publication's write on its way, registering a series with the destination tag
+    waits; it goes through when the publication is over, and the next publication to that tag
+    is `would_write_source` without another request."""
+    lab, fake = pi
+    fake.add_point(CORR, CORR_ID)
+    flow = lab.series[FLOW]
+    async with lab.client(inline_jobs=False) as c:
+        target = await lab.target(c, "PI corrected", "pi_web_api", source_id=lab.source, suffix=".CORR")
+        factory = for_org(lab.app.state.session_factory, DEFAULT_ORG_ID)
+        arrived, release, seen = paused_writes(lab, fake)
+        queued = await lab.publish(c, flow, target)
+        writing = asyncio.create_task(
+            publishing.publish(factory, uuid.UUID(queued["id"]), deps_of(lab.app.state))
+        )
+        await asyncio.wait_for(arrived.wait(), 20)
+
+        # Through the API, as an admin would, and straight into the table from elsewhere.
+        point = [{"external_id": CORR, "name": "corrected flow"}]
+        registering = asyncio.create_task(c.post(f"/api/sources/{lab.source}/series", json=point))
+        await asyncio.sleep(0.6)
+        assert not registering.done() and not writing.done()
+        assert refused_by_a_lock(lab, "SELECT id FROM sources WHERE id = :s FOR NO KEY UPDATE", s=lab.source)
+        assert lab.env.scalar("SELECT count(*) FROM series WHERE external_id = :e", e=CORR) == 0
+        # A series that is already there needs no lock: registering it again does not wait.
+        again = await c.post(
+            f"/api/sources/{lab.source}/series", json=[{"external_id": FLOW, "name": "flow"}]
+        )
+        assert again.status_code == 200 and again.json()["created"] == 0
+
+        release.set()
+        assert await asyncio.wait_for(writing, 20) == "published"
+        registered = await asyncio.wait_for(registering, 20)
+        assert registered.status_code == 200 and registered.json()["created"] == 1
+        assert len(fake.written[CORR_ID]) == MINUTES and len(seen) == 1
+
+        requests = len(fake.requests)
+        after = await lab.publish(c, flow, target)
+        outcome = await publishing.publish(factory, uuid.UUID(after["id"]), deps_of(lab.app.state))
+        assert outcome == "would_write_source"
+        assert len(fake.requests) == requests and len(seen) == 1 and fake.source_writes == []
+
+
+async def test_two_publications_to_one_point_write_one_after_the_other(pi, monkeypatch):
+    """Two targets name one point in two spellings. While the first publication writes, the
+    source's data server (which decides whether the spellings are one point) cannot be
+    changed, so the second computes the same key and waits for the first."""
+    lab, fake = pi
+    fake.add_point(CORR, CORR_ID)
+    flow = lab.series[FLOW]
+    async with lab.client(inline_jobs=False) as c:
+        full = await lab.target(c, "Full path", "pi_web_api", source_id=lab.source, suffix=".CORR")
+        bare = await lab.target(
+            c, "Bare name", "pi_web_api", source_id=lab.source, tags={flow: "FIC101.PV.CORR"}
+        )
+        factory = for_org(lab.app.state.session_factory, DEFAULT_ORG_ID)
+        arrived, release, seen = paused_writes(lab, fake)
+        first, second = [await lab.publish(c, flow, t) for t in (full, bare)]
+
+        # With another data server the bare name would be another point, and another key.
+        rename = (
+            "UPDATE sources SET config = jsonb_set(config, '{data_server}', CAST(:d AS jsonb)) WHERE id = :s"
+        )
+        other = json.dumps("\\\\OTHER")
+        held: list[bool] = []
+        rows_of_layer = publishing._historian_rows
+
+        def after_the_key(batch):
+            # The first publication has computed its key and not yet made its final check.
+            if not held:
+                held.append(refused_by_a_lock(lab, rename, d=other, s=lab.source))
+            return rows_of_layer(batch)
+
+        monkeypatch.setattr(publishing, "_historian_rows", after_the_key)
+        one = asyncio.create_task(publishing.publish(factory, uuid.UUID(first["id"]), deps_of(lab.app.state)))
+        await asyncio.wait_for(arrived.wait(), 20)
+        assert held == [True]
+        assert refused_by_a_lock(lab, rename, d=other, s=lab.source)
+        two = asyncio.create_task(
+            publishing.publish(factory, uuid.UUID(second["id"]), deps_of(lab.app.state))
+        )
+        await asyncio.sleep(0.8)
+        # The second has not sent anything: it waits for the first.
+        assert not two.done() and len(seen) == 1 and fake.writes == []
+
+        release.set()
+        assert await asyncio.wait_for(one, 20) == "published"
+        assert await asyncio.wait_for(two, 20) == "published"
+        assert len(seen) == 2 and len(fake.written[CORR_ID]) == MINUTES
+        stored = [p["location"] for p in await lab.publications(c, flow)]
+        assert sorted(stored) == sorted([CORR, "FIC101.PV.CORR"])
+    assert fake.source_writes == []
 
 
 async def test_no_tag_other_source_and_unknown_source(pi):

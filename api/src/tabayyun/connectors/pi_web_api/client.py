@@ -35,6 +35,7 @@ RETRYABLE = frozenset({429, 500, 502, 503, 504})
 MAX_MESSAGE = 200
 # A write's statuses that say every value was taken (the answer has no body to read).
 ACCEPTED = frozenset({202, 204})
+MULTI_STATUS = 207
 Params = Mapping[str, str | int | list[str]]
 
 
@@ -112,11 +113,18 @@ class PiClient:
         """POST values to `path` with a query; the status and the answer's JSON.
 
         202 and 204 mean the values were taken, whatever the body holds: it is not read and
-        the answer is None. Any other success (207 names each value's own status) is decoded.
+        the answer is None. 207 names each value's own status in its body; one that is not
+        JSON is None as well, and the status still says that not everything was taken. Any
+        other answer is decoded as every answer is.
         """
         response = await self._request("POST", path, what=what, params=params, json=body)
         if response.status_code in ACCEPTED:
             return response.status_code, None
+        if response.status_code == MULTI_STATUS:
+            try:
+                return MULTI_STATUS, response.json()
+            except ValueError:
+                return MULTI_STATUS, None
         return response.status_code, self._decode(response, what)
 
     async def _send(self, method: str, path: str, *, what: str, **kwargs: Any) -> Any:

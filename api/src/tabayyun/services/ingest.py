@@ -44,6 +44,7 @@ from tabayyun.db.models import Series, SourceFetch, SourceFile
 from tabayyun.services import coverage as coverage_service
 from tabayyun.services.cache import CacheError, CacheWrite, RunCache
 from tabayyun.services.fetches import FetchDeps, FetchOutcome, JobPlan, StopError, finish, prepare
+from tabayyun.services.series import lock_source_for_new_series
 from tabayyun.services.timeconv import datetime_to_ns, ns_to_datetime, ns_to_datetime_ceil
 
 log = structlog.get_logger()
@@ -302,6 +303,12 @@ async def _series(
     source = plan.source_id
     for lo in range(0, len(external_ids), SERIES_CHUNK):
         chunk = external_ids[lo : lo + SERIES_CHUNK]
+        known = await session.execute(
+            select(Series.external_id).where(Series.source_id == source, Series.external_id.in_(chunk))
+        )
+        if set(chunk) - set(known.scalars()):
+            # Only when a series is new (spec 085: the lock a new series of a source takes).
+            await lock_source_for_new_series(session, source)
         stmt = (
             insert(Series)
             .values(

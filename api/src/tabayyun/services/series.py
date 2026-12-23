@@ -373,6 +373,22 @@ def meta_for_core(external_id: str, values: Mapping[str, Any]) -> core.SeriesMet
     )
 
 
+async def lock_source_for_new_series(session: AsyncSession, source_id: uuid.UUID) -> None:
+    """Take the source's row lock that a new series of the source needs, until the caller's
+    transaction ends. Every path that inserts a series calls this first, and only when it is
+    about to insert one.
+
+    A publication into a historian (spec 085) holds the source's row `FOR SHARE` from its
+    check that the tag it writes is no series' external id until the write is over. This
+    lock (`FOR NO KEY UPDATE`) waits for that one, so a series cannot be registered on a tag
+    while it is being written; the next publication to that tag then finds the series and
+    is refused. It is the weakest lock that conflicts with `FOR SHARE`: it does not block the
+    `FOR KEY SHARE` that foreign keys to the source take, so rows that reference the source
+    (fetches, files, other series' checks) are inserted as before.
+    """
+    await session.execute(select(Source.id).where(Source.id == source_id).with_for_update(key_share=True))
+
+
 async def upsert_upload_series(
     session: AsyncSession, scope: Scope, external_id: str, overrides: Mapping[str, Any], *, now: datetime
 ) -> Series:
@@ -396,6 +412,9 @@ async def upsert_upload_series(
         .on_conflict_do_nothing(index_elements=["workspace_id", "name"])
     )
     source_id = await uploads_source_id(session, scope)
+    known = select(Series.id).where(Series.source_id == source_id, Series.external_id == external_id)
+    if source_id is not None and (await session.execute(known)).first() is None:
+        await lock_source_for_new_series(session, source_id)
     await session.execute(
         pg_insert(Series)
         .values(

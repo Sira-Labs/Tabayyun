@@ -231,10 +231,17 @@ Decisions that are not in the text above:
   a suffix); a key the config does not have is `invalid_config` (spec 038's code).
 - `other_source` can also be a publication's error, when a target's config changes between
   the request and the job.
-- Added after review: the final check reads the source's row `FOR SHARE` and the connector
-  is built from that row (and its credentials, also `FOR SHARE`) in the transaction that
-  writes. A change of the source committed before that read is what the publication meets;
-  a later one waits until the publication is over. A 202 or 204 to a write is a success
+- Added after review: a publication reads the source's row `FOR SHARE` at its first check,
+  before the key of the per-tag lock is computed, and holds it to the end of the transaction
+  that writes; the connector is built from that row (and its credentials, also `FOR SHARE`).
+  A change of the source committed before that read is what the publication meets; a later
+  one waits until the publication is over. Every path that inserts a series (registering
+  points of a connector source, a file drop's ingest, an upload's first run) first takes
+  `FOR NO KEY UPDATE` on the source's row, and only when a series is new: it waits for a
+  running publication, so no series appears on a tag between the check and the write, and
+  the next publication to that tag is `would_write_source`. Lock order everywhere: the
+  source's row, then the tag's advisory lock. A 207 whose body cannot be read is `rejected`
+  and counts none of its values. A 202 or 204 to a write is a success
   whatever its body holds. An OPC UA node id whose namespace index is outside UInt16 or
   whose numeric identifier is outside UInt32 is no tag (`invalid_tags`, `no_tag`).
 - Two targets that name one tag write it one after the other (an advisory lock on the
@@ -262,5 +269,6 @@ Not verified:
   given and nothing else, and how it maps the status codes; no server product was used.
 - What the comparison cannot see (ADR-0033, consequences): references and aliases of one
   point under two names. The account's rights are the guard there.
-- A series registered on the tag between the worker's check and the historian taking the
-  values (milliseconds) is not excluded by a lock.
+- While a large layer is read and written, a change of the source and the registration of a
+  new series on it wait (for as long as the publication takes); how long that is on a real
+  historian was not measured.

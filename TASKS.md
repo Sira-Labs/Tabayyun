@@ -1231,9 +1231,12 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - PI quality (review of #199): `Substituted` is not sent, because the archive sets
         that bit itself; estimated and uncertain both go out as questionable and are not
         told apart in PI. Not checked against a server.
-      - The source row and its credentials are read `FOR SHARE` for the final guard and held
-        through the write, so an edit or a disable of the source waits for the publication
-        instead of slipping between the check and the write.
+      - A publication holds the source row `FOR SHARE` from its first read to the end of the
+        write, and its credentials row during the write. An edit or a disable of the source
+        waits for it, and so does every path that inserts a new series on a source
+        (`FOR NO KEY UPDATE`, only when a series is new): a series cannot appear on a tag
+        while it is written. The cost: a fetch's health and poll-time update of that source
+        also waits for a running publication.
       - PI: `streams/{webId}/recorded` with `updateOption=Replace` and
         `bufferOption=DoNotBuffer`, 10 000 values a request. These shapes are from the PI Web
         API reference as remembered, not from a server; the fake's write route was written
@@ -1249,9 +1252,9 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       keeps, what compression on the corrected tag does) and an OPC UA server with HistoryUpdate (status codes for "unsupported",
       the access-level bits).
 - [ ] **Follow-ups of spec 085**: timestamps a correction removed stay in the corrected tag
-      from an earlier publication; the per-series `tags` map has no editor in the web; a
-      series registered on the tag between the worker's check and the write is not excluded
-      by a lock.
+      from an earlier publication; the per-series `tags` map has no editor in the web; how
+      long a real publication holds the source row, and what that delay does to fetches of
+      the same source, is not measured.
 - [ ] **Pillow advisory GHSA-rr9w-vmjp-9cg9** (CVE-2026-137940, 22 Dec 2026): accepted in
       `ci.yml` and `audit.yml` with `--ignore-vuln` because no fixed Pillow exists yet and the
       api does not use `PIL.ImageMath` (Pillow comes with ReportLab). Remove the flag and

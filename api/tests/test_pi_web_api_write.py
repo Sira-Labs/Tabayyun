@@ -226,6 +226,22 @@ def test_a_multi_status_answer_that_cannot_be_read_counts_none_of_its_values(fak
     assert (exc.value.code, exc.value.written) == ("rejected", 3)
 
 
+@pytest.mark.parametrize(("refused", "written"), [(1.0, 0), (4.0, 3), (7.0, 6)])
+def test_a_multi_status_answer_without_a_json_body_is_rejected_and_counts_none(
+    fake, monkeypatch, refused, written
+):
+    """A 207 says that not everything was taken, also when its body cannot be read: in the
+    first chunk and in a later one it is `rejected`, never an unreachable source, and the
+    chunk adds nothing to what the earlier ones wrote."""
+    monkeypatch.setattr(pi_connector, "WRITE_CHUNK", 3)
+    fake.refused_values = {refused}
+    fake.partial_text = "<html>Multi-Status</html>"
+    with pytest.raises(WriteRefusedError) as exc:
+        asyncio.run(make(fake).write(CORR, rows([float(i) for i in range(9)])))
+    assert (exc.value.code, exc.value.written) == ("rejected", written)
+    assert len(fake.writes) == written // 3 + 1
+
+
 def test_an_outage_after_some_requests_says_how_many_rows_were_taken(fake, monkeypatch):
     monkeypatch.setattr(pi_connector, "WRITE_CHUNK", 3)
     fake.writes_until_outage = 2

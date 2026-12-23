@@ -22,9 +22,10 @@ a write: a request to one of them that is not a GET is refused and kept in `sour
 to be empty. `read_only` WebIds answer 403, `rejecting` ones 400, and
 `writes_until_outage` requests succeed before every later write is a 503. A request with a
 value in `refused_values` is answered 207 with a substatus per value, in their order (202 for
-those it took, 400 for the others; `partial_items` reshapes that list); `accepted_text` is the
-body of a 202 (PI Web API sends none, a proxy might). The fake keeps no `Substituted` flag a
-client sends. `on_write` is called when a write request arrives, before it is answered.
+those it took, 400 for the others; `partial_items` reshapes that list, `partial_text`
+replaces the whole body with text); `accepted_text` is the body of a 202 (PI Web API sends
+none, a proxy might). The fake keeps no `Substituted` flag a client sends. `on_write` is called
+when a write request arrives, before it is answered.
 """
 
 from __future__ import annotations
@@ -105,6 +106,7 @@ class FakePiWebApi:
         self.writes_until_outage: int | None = None
         self.refused_values: set[float] = set()
         self.accepted_text: str | None = None
+        self.partial_text: str | None = None
         self.partial_items: Callable[[list[dict[str, Any]]], Any] = lambda items: items
         self.on_write: Callable[[], None] | None = None
         self.streams: dict[str, Callable[[int], Iterator[dict[str, Any]]]] = {
@@ -243,6 +245,8 @@ class FakePiWebApi:
             self.written[web_id][item["Timestamp"]] = {**item, "Substituted": False}
             substatuses.append({"Substatus": 202, "Message": None, "Errors": None})
         if any(s["Substatus"] != 202 for s in substatuses):
+            if self.partial_text is not None:
+                return 207, self.partial_text
             return 207, {"Items": self.partial_items(substatuses)}
         return 202, self.accepted_text
 

@@ -36,7 +36,12 @@ types, whatever is registered later, and whatever a bug elsewhere does.
   2. *In the worker, immediately before the write*, the resolved tag is compared again with
      the external ids of all series the workspace has on the source as they are then, the
      series' own included, and refused as `would_write_source`. This catches a suffix that
-     lands on another series' tag and a series registered after the target was saved.
+     lands on another series' tag and a series registered after the target was saved. The
+     check holds until the write is over: the publication keeps the source's row locked
+     (`FOR SHARE`) from its first check, and whatever inserts a series of a source takes a
+     conflicting lock on that row first (`FOR NO KEY UPDATE`, the weakest that conflicts;
+     foreign-key inserts are not blocked by it). A registration therefore waits for a running
+     publication, and a change of the source's config, `enabled` or credentials does too.
   3. *The historian account's own rights*: the deployment gives it write access to the
      corrected tags only. This is the one guard that also holds against what the comparison
      cannot see (below), and it is the operator's.
@@ -105,6 +110,11 @@ flowchart TD
   historian target exists.
 - An approval publishes a series to the historian targets of its own source only; a target
   on another source is not an attempt and leaves no failed publication.
+- While a publication into a historian runs (from its first check to its last value),
+  everything that updates its source's row waits: a change of the source by an admin, the
+  registration of a new series, and also the health and poll time a fetch of that source
+  writes when it ends. They go through when the publication is over; nothing waits for them
+  in turn, so there is no deadlock, but a long publication delays them by its length.
 - A disabled source is not written through (`source_unreachable`): disabling a source means
   Tabayyun does not talk to it.
 - Timestamps a later correction removed stay in the corrected tag from an earlier

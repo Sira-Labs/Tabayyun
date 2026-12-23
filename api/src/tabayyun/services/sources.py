@@ -24,6 +24,7 @@ from tabayyun import connectors, secrets
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import Series, Source, SourceFetch, SourceFile
 from tabayyun.services import fetches
+from tabayyun.services import series as series_service
 from tabayyun.services.admin import audit
 from tabayyun.services.pagination import decode_keyset, encode_keyset
 
@@ -316,6 +317,19 @@ async def register_series(
     """
     source = await get_source(session, scope, source_id)
     require_connector(source)
+    wanted = [item["external_id"] for item in items]
+    known = set(
+        (
+            await session.execute(
+                select(Series.external_id).where(
+                    Series.source_id == source.id, Series.external_id.in_(wanted)
+                )
+            )
+        ).scalars()
+    )
+    if set(wanted) - known:
+        # A new series: waits for a publication that is writing through this source (spec 085).
+        await series_service.lock_source_for_new_series(session, source.id)
     created = 0
     for item in items:
         stmt = (

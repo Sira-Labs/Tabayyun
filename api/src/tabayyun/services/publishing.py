@@ -819,9 +819,11 @@ async def _attempt(session: AsyncSession, publication_id: uuid.UUID, deps: Deps,
     historian = target.type in publish_tags.HISTORIAN_TYPES
     path: Path | None = None
     if historian:
-        # Before anything is read: a publication that may not write ends here. Two targets
-        # that name one tag write it one after the other.
-        source, tag = await _guarded_tag(session, target, series)
+        # Before anything is read: a publication that may not write ends here. The source's
+        # row is held from here to the end of the transaction, so the key below comes from
+        # the config every other publication of this source sees: two targets that name one
+        # tag write it one after the other. Order everywhere: source row, then this lock.
+        source, tag = await _guarded_tag(session, target, series, lock=True)
         form = publish_tags.normal_form(target.type, source.config, tag)
         await session.execute(LOCK_SQL, {"key": f"publish-tag:{source.id}:{form}"})
     elif target.type != SQL_TABLE:
