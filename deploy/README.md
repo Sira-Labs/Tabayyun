@@ -261,9 +261,14 @@ is added. The target names the source and how the tag of a series is found: a su
 - **Give the source's account write access to the corrected tags only, and none to the tags
   that are read.** Tabayyun refuses a tag that is the external id of a series of the source,
   when the target is saved (`maps_to_source`) and again before every write
-  (`would_write_source`), but it compares names. It cannot see that two names are one point:
-  an AF attribute that references a source point, a server known under two names, a variable
-  that two OPC UA namespaces hold. The account's rights are the guard that holds there. In PI
+  (`would_write_source`). It also refuses a tag named like a point that another source of the
+  same type in the workspace reads (for PI the tag name whatever the server, for OPC UA the
+  identifier whatever the namespace), because two sources can be one historian; if that
+  refuses a tag on a historian that really is another one, choose another suffix. But it
+  compares names, within one workspace. It cannot see that two names are one point: an AF
+  attribute that references a source point, a server known under two names, a variable that
+  two OPC UA namespaces hold; and it does not see a source of another workspace or org that
+  reads the same historian. The account's rights are the guard that holds there. In PI
   that is the data access of the corrected points (PI point security); on an OPC UA server
   the user's history-write right on the corrected nodes.
 - **PI:** values go to the point's recorded values and replace what is at their timestamp
@@ -285,7 +290,10 @@ is added. The target names the source and how the tag of a series is found: a su
   later correction removed stays in the tag from an earlier publication. A publication that
   stops half-way is `failed` with the rows written so far; publishing again replaces them. A
   disabled source is not written through. An approval publishes a series only to the
-  historian targets of its own source.
+  historian targets of its own source. While publications into a historian run, changes of
+  the workspace's sources of that type, new series on them, new sources of the type and the
+  health update at the end of their fetches wait; with publications following one another
+  closely that wait has no fixed bound.
 - **Failures** are on the publication (`no_tag`, `would_write_source`, `tag_not_found`,
   `not_writable`, `history_update_unsupported`, `rejected`, `source_unreachable`); the
   historian's own error line is in the worker's log (`publish.write_refused`,

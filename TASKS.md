@@ -1231,6 +1231,16 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       - PI quality (review of #199): `Substituted` is not sent, because the archive sets
         that bit itself; estimated and uncertain both go out as questionable and are not
         told apart in PI. Not checked against a server.
+      - The guards compare with the series of every source of the same connector type in the
+        workspace (review of #199), not only the publishing one: two sources can be one
+        historian. Across sources PI compares the tag name without the server, OPC UA the
+        identifier in any namespace, so a like-named tag on a truly other historian is
+        refused too and the admin picks another suffix. A source of another workspace or
+        org on the same historian is not seen.
+      - A publication locks all those source rows (shared, by id) and a per-workspace
+        advisory lock that creating such a source takes exclusively; the wait this causes
+        for source edits, new series and fetches' health updates is not bounded by one
+        publication.
       - A publication holds the source row `FOR SHARE` from its first read to the end of the
         write, and its credentials row during the write. An edit or a disable of the source
         waits for it, and so does every path that inserts a new series on a source

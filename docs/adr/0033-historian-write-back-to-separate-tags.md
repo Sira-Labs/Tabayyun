@@ -32,19 +32,34 @@ types, whatever is registered later, and whatever a bug elsewhere does.
   published (`no_tag`). Tabayyun never chooses a tag by itself and never creates one.
 - **Three guards keep a source tag out of a write**, and the first two are code:
   1. *When the target is saved*, a mapped tag that is the external id of any series of the
-     source is refused (`maps_to_source`).
+     source, or names a point any series of another source of the same connector type in
+     the workspace reads, is refused (`maps_to_source`).
   2. *In the worker, immediately before the write*, the resolved tag is compared again with
-     the external ids of all series the workspace has on the source as they are then, the
-     series' own included, and refused as `would_write_source`. This catches a suffix that
-     lands on another series' tag and a series registered after the target was saved. The
-     check holds until the write is over: the publication keeps the source's row locked
-     (`FOR SHARE`) from its first check, and whatever inserts a series of a source takes a
-     conflicting lock on that row first (`FOR NO KEY UPDATE`, the weakest that conflicts;
-     foreign-key inserts are not blocked by it). A registration therefore waits for a running
-     publication, and a change of the source's config, `enabled` or credentials does too.
+     the external ids of all series the workspace has on the source and on its other sources
+     of that type, as they are then, the series' own included, and refused as
+     `would_write_source`. This catches a suffix that lands on another series' tag and a
+     series registered after the target was saved. The check holds until the write is over:
+     from its first check the publication keeps every source of that type in the workspace
+     locked (`FOR SHARE`, the rows in the order of their ids, after a shared advisory lock
+     that the creation of a source of the type takes exclusively), and whatever inserts a
+     series of a source takes a conflicting lock on that source's row first
+     (`FOR NO KEY UPDATE`, the weakest that conflicts; foreign-key inserts are not blocked
+     by it). A registration on any of them therefore waits for a running publication, and so
+     does a change of such a source's config or `enabled`, of the publishing source's
+     credentials, and a new source of the type. Every publication takes these locks in the
+     same order (the advisory lock, the rows by id, then its tag's lock, then the
+     credentials) and all but the tag's lock shared, so two publications cannot deadlock on
+     them; a registration or a change holds one row and waits for nothing else.
   3. *The historian account's own rights*: the deployment gives it write access to the
      corrected tags only. This is the one guard that also holds against what the comparison
      cannot see (below), and it is the operator's.
+- **Another source may be the same historian.** Two sources with different addresses can
+  reach one archive, and nothing tells Tabayyun so. Against the series of other sources
+  the comparison is therefore wider than within the source: a PI tag is the same point
+  when the tag names match without the server and without regard to case; an OPC UA node
+  when the identifiers match in any namespace (indexes are each server's own). This refuses
+  a like-named tag on a historian that really is another one; the admin picks another
+  suffix or tag.
 - **Comparison is by a normal form**, so that two spellings of one point are one point: PI
   paths without regard to case, `\\SERVER\TAG` on the source's data server equal to the bare
   `TAG`; OPC UA node ids as `ns=<index>;<type>=<identifier>` with the default namespace
@@ -110,15 +125,24 @@ flowchart TD
   historian target exists.
 - An approval publishes a series to the historian targets of its own source only; a target
   on another source is not an attempt and leaves no failed publication.
-- While a publication into a historian runs (from its first check to its last value),
-  everything that updates its source's row waits: a change of the source by an admin, the
-  registration of a new series, and also the health and poll time a fetch of that source
-  writes when it ends. They go through when the publication is over; nothing waits for them
-  in turn, so there is no deadlock, but a long publication delays them by its length.
+- While publications into a historian run, everything that updates the row of *any* source
+  of that connector type in the workspace waits: a change of such a source by an admin, the
+  registration of a new series on it, the health and poll time a fetch of it writes when it
+  ends, and the creation of another source of the type. Nothing waits for them in turn, so
+  there is no deadlock, but there is no bound of "one publication" on the wait either:
+  publications hold the rows shared, several can hold them at once (one waiting for
+  another's tag lock, or writing other tags), and a publication that starts while a writer
+  waits is let in before it, so a steady stream of publications can keep a writer waiting
+  for as long as it lasts. A gate per source, or a limit on concurrent publications, would
+  bound this; neither is built.
 - A disabled source is not written through (`source_unreachable`): disabling a source means
   Tabayyun does not talk to it.
 - Timestamps a later correction removed stay in the corrected tag from an earlier
   publication: replace does not delete. Recorded as open.
+- The guards look at the workspace's sources of the target's connector type. A source of
+  another workspace or another org that reads the same historian is not seen (tenants do
+  not see each other's series), nor is a source of another connector type that reaches the
+  same data.
 - The guards compare names. They do not see an AF attribute that references a source point
   (not accepted as a tag, but a *source series* read through an attribute hides the point it
   reads), two PI Web API paths of one point on servers known by two names, or two OPC UA

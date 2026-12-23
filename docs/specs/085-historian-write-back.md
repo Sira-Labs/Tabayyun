@@ -97,6 +97,17 @@ per-series `tags` map is API-only in this spec.
    through the suffix, because the point it writes cannot be told from its path. An OPC UA
    tag is a node id with a namespace index; `nsu=` and `srv=` forms are `invalid_tags`, and a
    *series* read through such an id is compared by its identifier in every namespace.
+   *Edited after review:* "any series the workspace has on that source" was too narrow: a
+   second source of the workspace can read the same historian under another address, and a
+   target on the first could then overwrite what the second reads. Both checks now compare
+   the tag with the series of every source of the same connector type in the workspace. Against
+   another source's series the comparison is wider, because nothing says whether two sources
+   are one historian: for PI the tag names without the server and without regard to case, for
+   OPC UA the identifier in every namespace. A like-named tag on a truly different historian
+   is refused too; the admin picks another suffix. In the worker every source of the type in
+   the workspace is locked (`FOR SHARE`, by id) before the series are read, so a registration
+   on any of them waits. Not seen: a source of another workspace or org on the same
+   historian, and references or aliases of one point; there the account's rights hold.
 3. **What is written**: the whole corrected layer of the series at its highest approved
    version (spec 038), in time order, in chunks. A row without a value is not written and
    counts as `skipped`. Quality: good → good; uncertain → questionable (PI) /
@@ -269,6 +280,10 @@ Not verified:
   given and nothing else, and how it maps the status codes; no server product was used.
 - What the comparison cannot see (ADR-0033, consequences): references and aliases of one
   point under two names. The account's rights are the guard there.
-- While a large layer is read and written, a change of the source and the registration of a
-  new series on it wait (for as long as the publication takes); how long that is on a real
-  historian was not measured.
+- While publications into a historian run, a change of any source of that connector type in
+  the workspace, the registration of a new series on one, a fetch's end-of-run health update
+  and the creation of another such source wait. The wait is not bounded by one publication:
+  several can hold the rows shared at once, and one that starts while a writer waits is let
+  in before it, so a steady stream of publications can keep a writer waiting. A gate per
+  source or a limit on concurrent publications would bound it; neither is built, and how
+  long the waits are on a real historian was not measured.

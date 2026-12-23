@@ -19,7 +19,7 @@ import asyncio
 import contextlib
 import json
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -53,6 +53,7 @@ from tabayyun.db.models import (
 )
 from tabayyun.jobs.names import PUBLISH_CORRECTION_TASK, PUBLISH_SERIES_TASK, RUNS_QUEUE
 from tabayyun.services import corrections, publish_files, publish_tags, series_chart
+from tabayyun.services import series as series_service
 from tabayyun.services.cache import CacheError, RunCache
 from tabayyun.services.runs import DEFER_JOB_SQL
 
@@ -248,15 +249,33 @@ async def _source(
     return (await session.execute(stmt.execution_options(populate_existing=True))).scalar_one_or_none()
 
 
-async def _read_tags(session: AsyncSession, source: Source) -> list[str]:
-    """The external ids of every series the source's workspace has on the source, as they are
-    now: the tags that are read, and so never written."""
-    stmt = select(Series.external_id).where(
-        Series.source_id == source.id,
-        Series.org_id == source.org_id,
-        Series.workspace_id == source.workspace_id,
+async def _read_tags(session: AsyncSession, source: Source) -> tuple[list[str], list[str]]:
+    """The tags that are read, and so never written, as they are now: the external ids of
+    every series the source's workspace has on the source, and those of the series on the
+    workspace's other sources of the same type (which may reach the same historian)."""
+    stmt = (
+        select(Series.external_id, Series.source_id)
+        .join(Source, Source.id == Series.source_id)
+        .where(
+            Source.org_id == source.org_id,
+            Source.workspace_id == source.workspace_id,
+            Source.type == source.type,
+            Series.org_id == source.org_id,
+            Series.workspace_id == source.workspace_id,
+        )
     )
-    return list((await session.execute(stmt)).scalars())
+    own: list[str] = []
+    elsewhere: list[str] = []
+    for external_id, source_id in (await session.execute(stmt)).all():
+        (own if source_id == source.id else elsewhere).append(external_id)
+    return own, elsewhere
+
+
+async def _is_read(session: AsyncSession, source: Source, tags: Iterable[str]) -> bool:
+    """Whether one of `tags`, written through `source`, is a tag a series is read from: on the
+    source, or on another source of its type in the workspace."""
+    own, elsewhere = await _read_tags(session, source)
+    return any(publish_tags.reads_from(source.type, source.config, tag, own, elsewhere) for tag in tags)
 
 
 async def _historian_config(
@@ -292,8 +311,7 @@ async def _historian_config(
         raise TargetError("invalid_tags")
     if not all(publish_tags.well_formed(type_, source.config, tag) for tag in tags.values()):
         raise TargetError("invalid_tags")
-    read = await _read_tags(session, source)
-    if any(publish_tags.reads_from(type_, source.config, tag, read) for tag in tags.values()):
+    if await _is_read(session, source, tags.values()):
         raise TargetError("maps_to_source")
     return stored
 
@@ -559,15 +577,24 @@ async def _guarded_tag(
     session: AsyncSession, target: PublishTarget, series: Series, *, lock: bool = False
 ) -> tuple[Source, str]:
     """The tag a publication may write: the mapping's tag, refused when it is one any series
-    of the source is read from, the series' own included (the second guard of spec 085). The
-    series are read now, so one registered after the target was saved counts. With `lock` the
-    source it answers cannot change before the caller's transaction ends (`_source`).
+    is read from, the series' own included, on the source or on another source of its type in
+    the workspace (the second guard of spec 085). The series are read now, so one registered
+    after the target was saved counts.
+
+    With `lock` nothing that was compared can change before the caller's transaction ends:
+    every source of the type in the workspace is held (`lock_sources_for_publication`: none
+    is added, none changes, no series is registered on any), the rows in the order of their
+    ids. Every publication takes them in that order and before its tag lock.
 
     Raises:
         _FailedError: as `_tag_of`; `would_write_source`.
     """
+    if lock:
+        await series_service.lock_sources_for_publication(
+            session, target.org_id, target.workspace_id, target.type
+        )
     source, tag = await _tag_of(session, target, series, lock=lock)
-    if publish_tags.reads_from(target.type, source.config, tag, await _read_tags(session, source)):
+    if await _is_read(session, source, [tag]):
         raise _FailedError(WOULD_WRITE_SOURCE)
     return source, tag
 

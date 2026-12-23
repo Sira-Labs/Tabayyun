@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Any, cast
 
 import structlog
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, select, text, tuple_
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -387,6 +387,39 @@ async def lock_source_for_new_series(session: AsyncSession, source_id: uuid.UUID
     (fetches, files, other series' checks) are inserted as before.
     """
     await session.execute(select(Source.id).where(Source.id == source_id).with_for_update(key_share=True))
+
+
+# Held shared by a publication into a historian, exclusively by the creation of a source.
+_SOURCES_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+_SOURCES_SHARED = text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))")
+
+
+def _sources_key(workspace_id: uuid.UUID, source_type: str) -> dict[str, str]:
+    return {"key": f"sources:{workspace_id}:{source_type}"}
+
+
+async def lock_for_new_source(session: AsyncSession, workspace_id: uuid.UUID, source_type: str) -> None:
+    """Called before a source of a type that can be written is inserted: waits for the
+    publications that are checking or writing against the workspace's sources of that type
+    (spec 085), which could not lock a row that did not exist yet."""
+    await session.execute(_SOURCES_LOCK, _sources_key(workspace_id, source_type))
+
+
+async def lock_sources_for_publication(
+    session: AsyncSession, org_id: uuid.UUID, workspace_id: uuid.UUID, source_type: str
+) -> list[uuid.UUID]:
+    """Hold the workspace's sources of the type as they are until the caller's transaction
+    ends: no new one (the shared side of `lock_for_new_source`), and every row `FOR SHARE`,
+    taken in the order of their ids, so that no series is registered on any of them
+    (`lock_source_for_new_series`) and none is changed. The ids, in that order."""
+    await session.execute(_SOURCES_SHARED, _sources_key(workspace_id, source_type))
+    stmt = (
+        select(Source.id)
+        .where(Source.org_id == org_id, Source.workspace_id == workspace_id, Source.type == source_type)
+        .order_by(Source.id)
+        .with_for_update(read=True)
+    )
+    return list((await session.execute(stmt)).scalars())
 
 
 async def upsert_upload_series(

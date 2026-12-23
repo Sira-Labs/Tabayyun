@@ -199,3 +199,54 @@ def test_node_ids_at_the_edges_of_their_ranges_are_tags():
     assert resolve("opc_ua", UA, suffix, SERIES, "ns=65535;s=FI101") == "ns=65535;s=FI101.CORR"
     assert resolve("opc_ua", UA, suffix, SERIES, "ns=65536;s=FI101") is None
     assert resolve("opc_ua", UA, suffix, SERIES, "ns=-1;s=FI101") is None
+
+
+# Another source of the type in the workspace
+
+
+@pytest.mark.parametrize(
+    ("tag", "elsewhere"),
+    [
+        ("\\\\PISRV01\\FI-101", "FI-101"),
+        ("\\\\PISRV01\\FI-101", "\\\\B\\fi-101"),
+        ("fi-101", "\\\\B\\FI-101"),
+        ("\\\\C\\FI-101", "\\\\B\\FI-101"),
+        ("FI-101", "  \\\\PISRV01\\FI-101 "),
+    ],
+)
+def test_a_pi_tag_named_like_a_point_another_source_reads_is_read_from(tag, elsewhere):
+    """Two sources may be one archive under two addresses: across sources the server part
+    does not count, only the tag name, without regard to case."""
+    assert not reads_from("pi_web_api", PI, tag, [FLOW])
+    assert reads_from("pi_web_api", PI, tag, [FLOW], ["\\\\B\\LI-201", elsewhere])
+
+
+def test_across_pi_sources_only_the_whole_tag_name_counts():
+    elsewhere = ["\\\\B\\FI-101", "\\\\AFSRV01\\Plant\\Area1\\FI-101.CORR|Flow"]
+    for tag in ("FI-101.CORR", "\\\\B\\FI-1010", "\\\\PISRV01\\FI-10"):
+        assert not reads_from("pi_web_api", PI, tag, [], elsewhere), tag
+    # Within the source the server still counts: the same name on another server is another point.
+    assert not reads_from("pi_web_api", PI, "\\\\OTHER\\FIC101.PV", [FLOW])
+    assert reads_from("pi_web_api", PI, "\\\\OTHER\\FIC101.PV", [], [FLOW])
+
+
+@pytest.mark.parametrize(
+    ("tag", "elsewhere"),
+    [
+        ("ns=2;s=FI101.CORR", "ns=7;s=FI101.CORR"),
+        ("ns=2;s=FI101.CORR", "s=FI101.CORR"),
+        ("ns=2;i=1001", "ns=3;i=1001"),
+        ("ns=2;g=09087E75-8E5E-499B-954F-F2A9603DB28A", "ns=5;g=09087e75-8e5e-499b-954f-f2a9603db28a"),
+    ],
+)
+def test_an_opc_ua_tag_with_the_identifier_of_a_node_another_source_reads_is_read_from(tag, elsewhere):
+    """Namespace indexes are each server's own: across sources the identifier alone counts."""
+    assert not reads_from("opc_ua", UA, tag, [elsewhere])
+    assert reads_from("opc_ua", UA, tag, [], ["ns=1;s=other", elsewhere])
+
+
+def test_across_opc_ua_sources_type_and_case_of_the_identifier_still_count():
+    elsewhere = ["ns=7;s=FI101.CORR", "ns=7;i=1001", "not a node id"]
+    for tag in ("ns=2;s=fi101.corr", "ns=2;s=1001", "ns=2;i=1002", "ns=2;s=FI101.COR"):
+        assert not reads_from("opc_ua", UA, tag, [], elsewhere), tag
+    assert reads_from("opc_ua", UA, "ns=2;s=FI101.CORR", [], ["nsu=urn:plant;s=FI101.CORR"])

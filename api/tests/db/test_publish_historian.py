@@ -567,6 +567,96 @@ async def test_two_publications_to_one_point_write_one_after_the_other(pi, monke
     assert fake.source_writes == []
 
 
+async def test_a_tag_another_source_of_the_type_reads_is_never_written(pi):
+    """A second PI source of the workspace may be the same archive under another address: a
+    tag named like a point it reads is refused when the target is saved and, when the series
+    is registered later, by the worker; while a publication writes, a registration on that
+    other source (and a new source of the type) waits. A source of another connector type,
+    another workspace or another org is not looked at."""
+    lab, fake = pi
+    fake.add_point(CORR, CORR_ID)
+    flow = lab.series[FLOW]
+    second = uuid.uuid4()
+    lab.env.sql(
+        "INSERT INTO workspaces (id, org_id, name) VALUES (:id, :o, 'second')", id=second, o=DEFAULT_ORG_ID
+    )
+    async with lab.client(headers={"X-Tabayyun-Workspace": str(second)}) as other_ws:
+        theirs = await lab.add_source(other_ws, "pi_web_api", "PI second", CONFIG, CREDENTIALS)
+        await lab.register(other_ws, theirs, ["\\\\PISRV01\\TI-970"])
+    async with lab.client(BOB, org=ORG_B) as bob:
+        bobs = (
+            await bob.post("/api/sources", json={"type": "pi_web_api", "name": "PI B", "config": CONFIG})
+        ).json()
+        await lab.register(bob, bobs["id"], ["\\\\PISRV01\\TI-980"])
+
+    async with lab.client(inline_jobs=False) as c:
+        elsewhere = {**CONFIG, "base_url": "https://pi.example.com/piwebapi", "data_server": "\\\\PIALIAS"}
+        other = await lab.add_source(c, "pi_web_api", "PI by another name", elsewhere, CREDENTIALS)
+        await lab.register(c, other, ["\\\\PIALIAS\\TI-900"])
+        ua = await c.post(
+            "/api/sources",
+            json={
+                "type": "opc_ua",
+                "name": "UA",
+                "config": {"endpoint_url": "opc.tcp://ua.example.com:4840"},
+            },
+        )
+        await lab.register(c, ua.json()["id"], ["TI-960"])
+        before = len(fake.requests)
+
+        # At save: the other source's point in every spelling of its name.
+        for tag in ("TI-900", "ti-900", "\\\\PISRV01\\TI-900", "\\\\PIALIAS\\ti-900", "\\\\THIRD\\TI-900"):
+            body = {
+                "name": "x",
+                "type": "pi_web_api",
+                "config": {"source_id": lab.source, "tags": {flow: tag}},
+            }
+            assert await refused(c, body) == "maps_to_source", tag
+        # Not looked at: an OPC UA source, another workspace's source, another org's source.
+        for n, tag in enumerate(("TI-960", "TI-970", "TI-980", "TI-9000")):
+            made = await lab.target(c, f"Fine {n}", "pi_web_api", source_id=lab.source, tags={flow: tag})
+            assert (await c.delete(f"{TARGETS}/{made}")).status_code == 204
+
+        target = await lab.target(c, "PI corrected", "pi_web_api", source_id=lab.source, suffix=".CORR")
+        factory = for_org(lab.app.state.session_factory, DEFAULT_ORG_ID)
+        arrived, release, seen = paused_writes(lab, fake)
+        queued = await lab.publish(c, flow, target)
+        writing = asyncio.create_task(
+            publishing.publish(factory, uuid.UUID(queued["id"]), deps_of(lab.app.state))
+        )
+        await asyncio.wait_for(arrived.wait(), 20)
+
+        # While the values are on their way: the other source takes no new series, is not
+        # changed, and no further source of the type appears.
+        point = [{"external_id": "\\\\PIALIAS\\fic101.pv.corr", "name": "corrected flow, read"}]
+        registering = asyncio.create_task(c.post(f"/api/sources/{other}/series", json=point))
+        third = {"type": "pi_web_api", "name": "PI 3", "config": CONFIG}
+        adding = asyncio.create_task(c.post("/api/sources", json=third))
+        await asyncio.sleep(0.6)
+        assert not registering.done() and not adding.done() and not writing.done()
+        assert refused_by_a_lock(lab, "UPDATE sources SET enabled = false WHERE id = :s", s=other)
+        # A source of another type and one of another workspace are not held.
+        for free in (ua.json()["id"], theirs, bobs["id"]):
+            assert not refused_by_a_lock(
+                lab, "SELECT id FROM sources WHERE id = :s FOR NO KEY UPDATE", s=free
+            )
+
+        release.set()
+        assert await asyncio.wait_for(writing, 20) == "published"
+        registered = await asyncio.wait_for(registering, 20)
+        assert registered.status_code == 200 and registered.json()["created"] == 1
+        assert (await asyncio.wait_for(adding, 20)).status_code == 201
+        assert len(seen) == 1 and len(fake.written[CORR_ID]) == MINUTES
+
+        # The other source reads the corrected tag now: the worker refuses the next write.
+        requests = len(fake.requests)
+        again = await lab.publish(c, flow, target)
+        outcome = await publishing.publish(factory, uuid.UUID(again["id"]), deps_of(lab.app.state))
+        assert outcome == "would_write_source"
+        assert len(fake.requests) == requests and len(seen) == 1
+    no_source_tag_was_written(fake, since=before)
+
+
 async def test_no_tag_other_source_and_unknown_source(pi):
     """A series the mapping gives no tag, a series of another source, and a target whose
     source is not (or no longer) a source of its type in the workspace."""
@@ -799,6 +889,26 @@ async def test_an_opc_ua_publication_lands_in_the_mapped_nodes_history(opc, monk
         assert (unsupported["status"], unsupported["error"]) == ("failed", "history_update_unsupported")
         refused_write = await lab.publish(c, flow, becomes_source)
         assert (refused_write["status"], refused_write["error"]) == ("failed", "would_write_source")
+
+        # A second OPC UA source of the workspace reads a node with the identifier of
+        # `TI102.CORR` in another namespace index (indexes are each server's own): a map to it
+        # is refused at save, and the target that was saved before fails in the worker.
+        again = await c.post(
+            "/api/sources",
+            json={
+                "type": "opc_ua",
+                "name": "SCADA 2",
+                "config": {"endpoint_url": "opc.tcp://ua2.example.com:4840"},
+            },
+        )
+        await lab.register(c, again.json()["id"], ["ns=7;s=TI102.CORR"])
+        body = {"name": "x", "type": "opc_ua", "config": {"source_id": lab.source}}
+        body["config"]["tags"] = {flow: server.node_id("TI102.CORR")}
+        assert await refused(c, body) == "maps_to_source"
+        updates = list(server.updates)
+        elsewhere = await lab.publish(c, flow, no_history)
+        assert (elsewhere["status"], elsewhere["error"]) == ("failed", "would_write_source")
+        assert server.updates == updates
 
     # Every HistoryUpdate the server got was for the corrected node.
     assert {node for node, _count in server.updates} == {corr_node}

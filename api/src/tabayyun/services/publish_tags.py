@@ -13,7 +13,10 @@ Comparison is by a normal form, so that two spellings of one point are one point
 - PI: without regard to case, and `\\SERVER\TAG` on the source's data server is the bare
   `TAG`. Only PI points are written; an AF attribute is a reference whose point cannot be
   told from its path, so it is no tag (`well_formed` refuses it).
-- OPC UA: `ns=<index>;<i|s|g|b>=<identifier>` with the namespace index written out. A node id
+  Against the series of the workspace's *other* PI sources only the tag name counts, whatever
+  the server: two sources may be one archive.
+- OPC UA: `ns=<index>;<i|s|g|b>=<identifier>` with the namespace index written out. Against
+  the series of other OPC UA sources only the identifier counts, in every namespace. A node id
   that names its namespace by URI (`nsu=`) or another server (`srv=`) cannot be compared by
   index and is no tag; a *series* read through such an id is compared by its identifier alone,
   in every namespace.
@@ -224,15 +227,42 @@ def _read_forms(
     return None, _identifier(node)
 
 
-def reads_from(type_: str, source_config: Mapping[str, Any], tag: str, external_ids: Iterable[str]) -> bool:
-    """Whether writing `tag` would write a point one of `external_ids` (the series of the
-    source) is read from. A tag that has no normal form is answered True: it is not written.
+def _loose(type_: str, text: str) -> str | None:
+    """What a tag or an external id is compared by across two sources, which may or may not
+    reach the same historian under different names: a PI point's tag name without its server
+    and without regard to case, an OPC UA node's identifier without its namespace (indexes are
+    each server's own). None for what has no such form (an AF attribute, no node id)."""
+    if type_ == PI:
+        point = _pi_point(text, "")
+        return None if point is None else point.rsplit("\\", 1)[-1]
+    node = _node(text.strip())
+    return None if node is None or node.NodeIdType not in _LETTERS else _identifier(node)
 
-    The texts themselves are compared too (for PI without regard to case), so an external id
-    that has no normal form is still never equal to a tag.
+
+def reads_from(
+    type_: str,
+    source_config: Mapping[str, Any],
+    tag: str,
+    external_ids: Iterable[str],
+    elsewhere: Iterable[str] = (),
+) -> bool:
+    """Whether writing `tag` through the source would write a point that is read:
+    one of `external_ids` (the series of that source), or one of `elsewhere` (the series of
+    the workspace's other sources of the type). A tag that has no normal form is answered
+    True: it is not written.
+
+    Within the source the normal forms are compared, and the texts themselves too (for PI
+    without regard to case), so an external id that has no normal form is still never equal
+    to a tag. Against another source the comparison is `_loose`: two sources can be one
+    historian under two addresses, so a like-named tag there counts as the same point. That
+    refuses a tag of the same name on a historian that really is another one; the admin
+    picks another suffix.
     """
     form = normal_form(type_, source_config, tag)
     if form is None:
+        return True
+    loose = _loose(type_, tag)
+    if any(_loose(type_, external_id) == loose for external_id in elsewhere):
         return True
     raw = _raw(type_, tag)
     any_namespace = form.split(";", 1)[1] if type_ == OPC_UA else None

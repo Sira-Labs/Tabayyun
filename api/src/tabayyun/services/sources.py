@@ -123,6 +123,10 @@ async def create(
         SourceError: 422 for a non-connector type or an invalid config, 409 `name_taken`.
     """
     normalised = validate_config(source_type, config)
+    cls = connectors.get(source_type)
+    if cls is not None and cls.supports("write"):
+        # A publication into a historian checks every source of the type (spec 085).
+        await series_service.lock_for_new_source(session, scope.workspace_id, source_type)
     source = Source(
         org_id=scope.org_id,
         workspace_id=scope.workspace_id,
