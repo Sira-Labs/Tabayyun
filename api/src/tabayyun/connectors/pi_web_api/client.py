@@ -9,7 +9,8 @@ the pinned client of the network policy. Responses map to connector errors:
   concerned;
 - 429, 500, 502, 503, 504, timeouts and connection errors: retryable;
 - a TLS verification failure: not retryable, naming `ca_pem`;
-- other 4xx and answers that are not JSON: not retryable, with PI's first error message.
+- other 4xx and answers that are not JSON: not retryable, with PI's first error message
+  (`PiAnswerError`, which keeps the status for the callers that tell refusals apart).
 
 A 2xx answer carrying a `WebException` is treated as the status it names. Messages never carry
 credentials: only PI's own error text, cut to 200 characters.
@@ -32,6 +33,9 @@ from tabayyun.connectors.plan import Pacer
 
 RETRYABLE = frozenset({429, 500, 502, 503, 504})
 MAX_MESSAGE = 200
+# A write's statuses that say every value was taken (the answer has no body to read).
+ACCEPTED = frozenset({202, 204})
+MULTI_STATUS = 207
 Params = Mapping[str, str | int | list[str]]
 
 
@@ -40,6 +44,15 @@ class PiNotFoundError(ConnectorError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message, retryable=False)
+
+
+class PiAnswerError(ConnectorError):
+    """PI Web API answered a status that is neither a success, a refusal of the credentials nor
+    a missing item; `status` is that status."""
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message, retryable=status in RETRYABLE)
+        self.status = status
 
 
 def _first_error(body: Any) -> str | None:
@@ -63,7 +76,7 @@ def raise_for(status: int, body: Any, what: str) -> None:
         raise AuthError("PI Web API refused the credentials")
     if status in (404, 410):
         raise PiNotFoundError(f"{what} not found{suffix}")
-    raise ConnectorError(f"PI Web API answered {status} for {what}{suffix}", retryable=status in RETRYABLE)
+    raise PiAnswerError(f"PI Web API answered {status} for {what}{suffix}", status)
 
 
 def _tls_failure(exc: httpx.HTTPError) -> bool:
@@ -96,7 +109,28 @@ class PiClient:
         """POST JSON to `path` relative to the base URL."""
         return await self._send("POST", path, what=what, json=body)
 
+    async def post_values(self, path: str, params: Params, body: Any, *, what: str) -> tuple[int, Any]:
+        """POST values to `path` with a query; the status and the answer's JSON.
+
+        202 and 204 mean the values were taken, whatever the body holds: it is not read and
+        the answer is None. 207 names each value's own status in its body; one that is not
+        JSON is None as well, and the status still says that not everything was taken. Any
+        other answer is decoded as every answer is.
+        """
+        response = await self._request("POST", path, what=what, params=params, json=body)
+        if response.status_code in ACCEPTED:
+            return response.status_code, None
+        if response.status_code == MULTI_STATUS:
+            try:
+                return MULTI_STATUS, response.json()
+            except ValueError:
+                return MULTI_STATUS, None
+        return response.status_code, self._decode(response, what)
+
     async def _send(self, method: str, path: str, *, what: str, **kwargs: Any) -> Any:
+        return self._decode(await self._request(method, path, what=what, **kwargs), what)
+
+    async def _request(self, method: str, path: str, *, what: str, **kwargs: Any) -> httpx.Response:
         await self._pacer.wait()
         try:
             response = await self._http.request(method, path, **kwargs)
@@ -109,6 +143,10 @@ class PiClient:
                     retryable=False,
                 ) from None
             raise ConnectorError(f"cannot reach PI Web API ({type(exc).__name__})", retryable=True) from None
+        return response
+
+    @staticmethod
+    def _decode(response: httpx.Response, what: str) -> Any:
         try:
             body = response.json()
         except ValueError:

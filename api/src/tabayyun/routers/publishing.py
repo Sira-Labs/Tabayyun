@@ -66,7 +66,13 @@ class PublishRequest(BaseModel):
 def deps_of(state: Any) -> service.Deps:
     """What a publication needs, from the app's state."""
     settings = state.settings
-    return service.Deps(cache=state.run_cache, root=settings.publish_path, max_rows=settings.publish_max_rows)
+    return service.Deps(
+        cache=state.run_cache,
+        root=settings.publish_path,
+        max_rows=settings.publish_max_rows,
+        net=state.net_policy,
+        keyring=state.keyring,
+    )
 
 
 def _actor(request: Request, principal: Principal) -> audit.Actor:
@@ -116,7 +122,9 @@ async def create_target(
     body: TargetCreate, request: Request, session: SessionDep, principal: ActorDep, scope: ManageScope
 ) -> dict[str, Any]:
     """Name a target. 422 with a code: `invalid_name`, `unknown_type`, `invalid_folder`,
-    `invalid_config`, `name_taken`, `folder_taken`."""
+    `invalid_config`, `name_taken`, `folder_taken`; for a `pi_web_api` or `opc_ua` target
+    (spec 085) `unknown_source`, `invalid_suffix`, `invalid_tags`, `no_mapping`,
+    `maps_to_source`."""
     try:
         target = await service.create_target(
             session,
@@ -210,7 +218,9 @@ async def publish_series(
 ) -> dict[str, Any]:
     """Publish the series' corrected layer to a target by hand: queued, or with inline jobs
     already `published` or `failed`. 422 `not_corrected` for a series without an approved
-    correction, 422 `target_disabled`; a target of another workspace is 404."""
+    correction, 422 `target_disabled`; a target of another workspace is 404. To a historian
+    target (spec 085) also 422 `unknown_source`, `other_source` (the series is not of the
+    target's source) and `no_tag` (the mapping gives it none)."""
     series = await _series(session, scope, series_id)
     target = await _target(session, scope, body.target_id)
     state = request.app.state

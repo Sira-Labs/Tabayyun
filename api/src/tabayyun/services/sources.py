@@ -24,6 +24,7 @@ from tabayyun import connectors, secrets
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import Series, Source, SourceFetch, SourceFile
 from tabayyun.services import fetches
+from tabayyun.services import series as series_service
 from tabayyun.services.admin import audit
 from tabayyun.services.pagination import decode_keyset, encode_keyset
 
@@ -122,6 +123,10 @@ async def create(
         SourceError: 422 for a non-connector type or an invalid config, 409 `name_taken`.
     """
     normalised = validate_config(source_type, config)
+    cls = connectors.get(source_type)
+    if cls is not None and cls.supports("write"):
+        # A publication into a historian checks every source of the type (spec 085).
+        await series_service.lock_for_new_source(session, scope.workspace_id, source_type)
     source = Source(
         org_id=scope.org_id,
         workspace_id=scope.workspace_id,
@@ -316,6 +321,19 @@ async def register_series(
     """
     source = await get_source(session, scope, source_id)
     require_connector(source)
+    wanted = [item["external_id"] for item in items]
+    known = set(
+        (
+            await session.execute(
+                select(Series.external_id).where(
+                    Series.source_id == source.id, Series.external_id.in_(wanted)
+                )
+            )
+        ).scalars()
+    )
+    if set(wanted) - known:
+        # A new series: waits for a publication that is writing through this source (spec 085).
+        await series_service.lock_source_for_new_series(session, source.id)
     created = 0
     for item in items:
         stmt = (

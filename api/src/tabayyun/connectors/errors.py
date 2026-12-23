@@ -33,3 +33,27 @@ class TargetRefusedError(ConnectorError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message, retryable=False)
+
+
+WRITE_REFUSALS = ("tag_not_found", "not_writable", "history_update_unsupported", "rejected")
+
+
+class WriteRefusedError(ConnectorError):
+    """The system refused a write (spec 085). `code` is one of `WRITE_REFUSALS`; `written` is
+    how many rows it had taken before it refused.
+
+    The message is for the log: the tag and the system's own first error line, never a value.
+    """
+
+    def __init__(self, code: str, message: str, *, written: int = 0) -> None:
+        super().__init__(message, retryable=False)
+        self.code = code
+        self.written = written
+
+
+class WriteInterruptedError(ConnectorError):
+    """The system stopped answering during a write (spec 085), after it took `written` rows."""
+
+    def __init__(self, message: str, *, written: int) -> None:
+        super().__init__(message, retryable=True)
+        self.written = written

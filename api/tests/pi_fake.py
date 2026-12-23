@@ -13,6 +13,19 @@ generates recorded values on a minute grid:
 It honours `maxCount` (the earliest values first), `boundaryType=Inside` (both ends included),
 `nameFilter` wildcards and `POST batch`. Every request is kept in `requests` for assertions;
 `fail_status` makes every answer that status; `deleted` WebIds answer 410.
+
+Writes (spec 085): `add_point` adds a PI point that takes `POST streams/{webId}/recorded`
+with `updateOption=Replace` (any other option is a 400), answered 202 without a body. What it
+took is in `written[webId]` by timestamp, each request in `writes`. No generated stream takes
+a write: a request to one of them that is not a GET is refused and kept in `source_writes`
+(as is every batch sub-request that is not a GET), which every test of the write path asserts
+to be empty. `read_only` WebIds answer 403, `rejecting` ones 400, and
+`writes_until_outage` requests succeed before every later write is a 503. A request with a
+value in `refused_values` is answered 207 with a substatus per value, in their order (202 for
+those it took, 400 for the others; `partial_items` reshapes that list, `partial_text`
+replaces the whole body with text); `accepted_text` is the body of a 202 (PI Web API sends
+none, a proxy might). The fake keeps no `Substituted` flag a client sends. `on_write` is called
+when a write request arrives, before it is answered.
 """
 
 from __future__ import annotations
@@ -85,12 +98,28 @@ class FakePiWebApi:
         self.points = {p["Path"]: p for p in load("points.json")}
         self.attributes = {a["Path"]: a for a in load("attributes.json")}
         self.traits = load("traits.json")
+        self.written: dict[str, dict[str, dict[str, Any]]] = {}
+        self.writes: list[tuple[str, dict[str, str], list[dict[str, Any]]]] = []
+        self.source_writes: list[str] = []
+        self.read_only: set[str] = set()
+        self.rejecting: set[str] = set()
+        self.writes_until_outage: int | None = None
+        self.refused_values: set[float] = set()
+        self.accepted_text: str | None = None
+        self.partial_text: str | None = None
+        self.partial_items: Callable[[list[dict[str, Any]]], Any] = lambda items: items
+        self.on_write: Callable[[], None] | None = None
         self.streams: dict[str, Callable[[int], Iterator[dict[str, Any]]]] = {
             "F1DPFIC101PV": self._flow,
             "F1AbEAFFIC101FLOW": self._flow,
             "F1DPLIC201PV": lambda ts: iter([_good(_analog(ts, 5.0, 1.0))]),
             "F1DPPMP301STATE": self._pump,
         }
+
+    def add_point(self, path: str, web_id: str) -> None:
+        """A PI point without values that takes writes (a tag an admin made for corrected data)."""
+        self.points[path] = {"WebId": web_id, "Name": path.rsplit("\\", 1)[-1], "Path": path}
+        self.written[web_id] = {}
 
     # Generated streams: the items at one minute.
 
@@ -121,6 +150,10 @@ class FakePiWebApi:
         if self.fail_status is not None:
             return httpx.Response(self.fail_status, json={"Errors": [f"fake failure {self.fail_status}"]})
         status, body = self._route(request.method, request.url.path, request.url.params, request.content)
+        if request.method != "GET" and set(request.url.path.split("/")) & set(self.streams):
+            self.source_writes.append(f"{request.method} {request.url.path}")
+        if body is None or isinstance(body, str):
+            return httpx.Response(status, text=body or "")
         return httpx.Response(status, json=body)
 
     def _route(self, method: str, path: str, params: httpx.QueryParams, content: bytes) -> tuple[int, Any]:
@@ -128,6 +161,8 @@ class FakePiWebApi:
         parts = route.split("/")
         if method == "POST" and route == "batch":
             return self._batch(json.loads(content))
+        if method == "POST" and parts[0] == "streams" and parts[2:] == ["recorded"]:
+            return self._write(parts[1], params, json.loads(content))
         if method != "GET":
             return 405, {"Errors": ["method not allowed"]}
         if route == "dataservers":
@@ -184,6 +219,37 @@ class FakePiWebApi:
             minute += MINUTE_NS
         return 200, {"Items": items, "UnitsAbbreviation": "", "Links": {}}
 
+    def _write(self, web_id: str, params: httpx.QueryParams, items: Any) -> tuple[int, Any]:
+        if self.on_write is not None:
+            self.on_write()
+        if web_id in self.streams:
+            return 403, {"Errors": ["a source stream takes no writes in this fake"]}
+        if web_id not in self.written or web_id in self.deleted:
+            return 404, {"Errors": [f"The stream {web_id} does not exist."]}
+        if web_id in self.read_only:
+            return 403, {"Errors": ["Write access denied for this point."]}
+        if self.writes_until_outage is not None and len(self.writes) >= self.writes_until_outage:
+            return 503, {"Errors": ["The data server is not available."]}
+        if params.get("updateOption") != "Replace":
+            return 400, {"Errors": ["the connector should ask for Replace"]}
+        if web_id in self.rejecting or not isinstance(items, list):
+            return 400, {"Errors": ["Value was not accepted.\nSecond line with detail."]}
+        self.writes.append((web_id, dict(params), items))
+        substatuses = []
+        for item in items:
+            if item.get("Value") in self.refused_values:
+                substatuses.append({"Substatus": 400, "Message": "Value was not accepted.", "Errors": []})
+                continue
+            # Replace: one value per timestamp. `Substituted` is the archive's own bit: whatever
+            # a client sends for it is not kept.
+            self.written[web_id][item["Timestamp"]] = {**item, "Substituted": False}
+            substatuses.append({"Substatus": 202, "Message": None, "Errors": None})
+        if any(s["Substatus"] != 202 for s in substatuses):
+            if self.partial_text is not None:
+                return 207, self.partial_text
+            return 207, {"Items": self.partial_items(substatuses)}
+        return 202, self.accepted_text
+
     def _batch(self, requests: dict[str, Any]) -> tuple[int, Any]:
         out: dict[str, Any] = {}
         for key, sub in requests.items():
@@ -191,6 +257,8 @@ class FakePiWebApi:
             if url.hostname != HOST:
                 out[key] = {"Status": 400, "Headers": {}, "Content": {"Errors": ["other host"]}}
                 continue
+            if sub["Method"] != "GET":
+                self.source_writes.append(f"batch {sub['Method']} {url.path}")
             status, body = self._route(sub["Method"], url.path, httpx.QueryParams(url.query), b"")
             out[key] = {"Status": status, "Headers": {"Content-Type": "application/json"}, "Content": body}
         return 207, out

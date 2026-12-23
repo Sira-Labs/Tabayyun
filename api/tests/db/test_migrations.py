@@ -2557,3 +2557,62 @@ def test_0038_takes_the_choke_and_flow_roles(db_url, fresh_schema):
     finally:
         engine.dispose()
         fresh_schema("auto")
+
+
+def test_0039_takes_historian_publish_targets(db_url, fresh_schema):
+    """0039 lets `publish_targets.type` be `pi_web_api` or `opc_ua` (spec 085) and still
+    refuses other values. Its downgrade refuses, naming what is in the way, while a target of
+    one of those types exists, and leaves the schema at 0039; without them it restores the
+    check of 0022, which keeps Parquet and table targets. A downgrade that ends below 0022
+    drops the table anyway and is not refused."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
+    source = "00000000-0000-0000-0000-000000004001"
+    add = text(
+        "INSERT INTO publish_targets (id, org_id, workspace_id, name, type, config) "
+        "VALUES (gen_random_uuid(), :org, :ws, :name, :type, CAST(:config AS jsonb))"
+    )
+    historian = f'{{"source_id": "{source}", "suffix": ".CORR"}}'
+
+    def check() -> str:
+        found = {c["name"]: c["sqltext"] for c in inspect(engine).get_check_constraints("publish_targets")}
+        return str(found["ck_publish_targets_type"])
+
+    try:
+        assert _current_revision(db_url) == migrate.head_revision()
+        assert all(word in check() for word in ("parquet", "sql_table", "pi_web_api", "opc_ua"))
+        with engine.begin() as conn:
+            conn.execute(add, {"name": "files", "type": "parquet", "config": '{"folder": "a"}', **tenant})
+            conn.execute(add, {"name": "table", "type": "sql_table", "config": "{}", **tenant})
+            conn.execute(add, {"name": "pi", "type": "pi_web_api", "config": historian, **tenant})
+            conn.execute(add, {"name": "ua", "type": "opc_ua", "config": historian, **tenant})
+        with pytest.raises(IntegrityError, match="ck_publish_targets_type"), engine.begin() as conn:
+            conn.execute(add, {"name": "s3", "type": "s3", "config": "{}", **tenant})
+        in_the_way = r"2 publish target\(s\) of the type `pi_web_api` or `opc_ua` exist"
+        with pytest.raises(RuntimeError, match=in_the_way):
+            migrate.downgrade(db_url, "0038")
+        assert _current_revision(db_url) == "0039"
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM publish_targets WHERE type IN ('pi_web_api', 'opc_ua')"))
+        migrate.downgrade(db_url, "0038")
+        assert _current_revision(db_url) == "0038"
+        assert "pi_web_api" not in check() and "opc_ua" not in check()
+        assert "parquet" in check() and "sql_table" in check()
+        with pytest.raises(IntegrityError, match="ck_publish_targets_type"), engine.begin() as conn:
+            conn.execute(add, {"name": "pi", "type": "pi_web_api", "config": historian, **tenant})
+        with engine.connect() as conn:
+            kept = conn.execute(text("SELECT name FROM publish_targets ORDER BY name")).scalars().all()
+        assert kept == ["files", "table"]
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        migrate.check(db_url)
+        # The table goes with 0022: a historian target stops no downgrade past it.
+        with engine.begin() as conn:
+            conn.execute(add, {"name": "pi", "type": "pi_web_api", "config": historian, **tenant})
+        migrate.downgrade(db_url, "0021")
+        assert _current_revision(db_url) == "0021"
+        assert "publish_targets" not in inspect(engine).get_table_names()
+    finally:
+        engine.dispose()
+        fresh_schema("auto")

@@ -1211,6 +1211,60 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       app in CapRover, its disk, its connection limit). Blocks every release and the staging
       check of every merge. Default: stories go on; pull requests are merged when their own
       checks are green, and the release and staging confirmation is left out and said so.
+      Seen again 22 Dec 22:19 UTC: the api now answers 502 (no api container at all), the
+      web is on `86da1ac`, and the six releases since `1c36c50` all failed at the deploy.
+- [x] **Spec 085, write-back to PI and OPC UA as publish targets** (S18-2): ADR-0033,
+      migration 0039. Done 23 Dec 2026.
+      - A target writes through its source's connection (its credentials, pacing and network
+        policy); the tag is always named by the admin (suffix or map), never chosen.
+      - Three guards against writing a tag a series is read from: at save, in the worker
+        right before the write (with the series as they are then), and the historian
+        account's own rights (documentation). The comparison is by name: one point under
+        two server names, a PI point behind an AF attribute a series reads, or one OPC UA
+        variable in two namespaces is not seen; there only the account's rights hold.
+      - AF attributes are not accepted as write tags (which point they write cannot be told
+        from the path).
+      - OPC UA writes only through HistoryUpdate; the present value of a node is never
+        written. asyncua's own server does not implement that service, so the tests put a
+        handler for it in front of the server: the client side and the wire are real, the
+        server side is ours.
+      - PI quality (review of #199): `Substituted` is not sent, because the archive sets
+        that bit itself; estimated and uncertain both go out as questionable and are not
+        told apart in PI. Not checked against a server.
+      - The guards compare with the series of every source of the same connector type in the
+        workspace (review of #199), not only the publishing one: two sources can be one
+        historian. Across sources PI compares the tag name without the server, OPC UA the
+        identifier in any namespace, so a like-named tag on a truly other historian is
+        refused too and the admin picks another suffix. A source of another workspace or
+        org on the same historian is not seen.
+      - A publication locks all those source rows (shared, by id) and a per-workspace
+        advisory lock that creating such a source takes exclusively; the wait this causes
+        for source edits, new series and fetches' health updates is not bounded by one
+        publication.
+      - A publication holds the source row `FOR SHARE` from its first read to the end of the
+        write, and its credentials row during the write. An edit or a disable of the source
+        waits for it, and so does every path that inserts a new series on a source
+        (`FOR NO KEY UPDATE`, only when a series is new): a series cannot appear on a tag
+        while it is written. The cost: a fetch's health and poll-time update of that source
+        also waits for a running publication.
+      - PI: `streams/{webId}/recorded` with `updateOption=Replace` and
+        `bufferOption=DoNotBuffer`, 10 000 values a request. These shapes are from the PI Web
+        API reference as remembered, not from a server; the fake's write route was written
+        to them.
+      - An approval publishes only to historian targets of the series' own source; a
+        disabled source is `source_unreachable`.
+      - Another open pull request (#196) also adds a migration 0039: whichever merges second
+        renumbers.
+      - Not verified: any real PI Web API or OPC UA historian, the form in a browser, the
+        diagrams as GitHub renders them.
+- [ ] **Try spec 085 against a real historian** before anyone relies on it: a PI Web API
+      (the write request's shape, the 207 answer's items, which quality flags the archive
+      keeps, what compression on the corrected tag does) and an OPC UA server with HistoryUpdate (status codes for "unsupported",
+      the access-level bits).
+- [ ] **Follow-ups of spec 085**: timestamps a correction removed stay in the corrected tag
+      from an earlier publication; the per-series `tags` map has no editor in the web; how
+      long a real publication holds the source row, and what that delay does to fetches of
+      the same source, is not measured.
 - [ ] **Pillow advisory GHSA-rr9w-vmjp-9cg9** (CVE-2026-137940, 22 Dec 2026): accepted in
       `ci.yml` and `audit.yml` with `--ignore-vuln` because no fixed Pillow exists yet and the
       api does not use `PIL.ImageMath` (Pillow comes with ReportLab). Remove the flag and
