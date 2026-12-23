@@ -1,4 +1,4 @@
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { buttonClass } from "../../components/Brand";
 import { GROUPINGS, exportUrl, inboxApi, listUrl, validateInboxSearch, type Grouping, type InboxSearch } from "../../findingsInbox";
@@ -63,6 +63,10 @@ export function FindingsInbox() {
           Findings
         </h1>
         <div className="flex flex-wrap items-center gap-2">
+          {/* The checks people contradict often enough, with a value to accept (spec 086). */}
+          <Link to="/findings/suggestions" className={buttonClass}>
+            Suggestions
+          </Link>
           <SavedFilters search={search} onApply={(saved) => go(() => saved)} />
           <a href={exportUrl(search)} download="findings.csv" className={buttonClass} onClick={exportCsv}>
             Export CSV

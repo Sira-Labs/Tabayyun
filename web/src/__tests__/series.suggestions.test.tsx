@@ -2,8 +2,9 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api";
-import { countsSentence, dismissErrorText } from "../suggestions";
-import { SID, backend, suggestion, type Fake } from "./correctionsFake";
+import { dialogs } from "../pages/admin/ui";
+import { acceptErrorText, acceptQuestion, changeSentence, countsSentence, dismissErrorText, effectSentence, hasValue, valueWords } from "../suggestions";
+import { SID, SUITE, backend, suggestion, valued, type Fake } from "./correctionsFake";
 import { json, renderApp } from "./helpers";
 
 // jsdom has no canvas: the uPlot wrapper is replaced.
@@ -35,7 +36,7 @@ describe("series.suggestions", () => {
     expect(countsSentence({ window_days: 1, false_positives: 0, rejected_corrections: 0, approved_corrections: 2, last_signal_at: null })).toBe(
       "0 false positives and 0 rejected corrections in 1 day, 2 approved corrections",
     );
-    expect(dismissErrorText(new ApiError(409, "not_open"))).toBe("This suggestion was already dismissed.");
+    expect(dismissErrorText(new ApiError(409, "not_open"))).toBe("This suggestion was already dismissed or accepted.");
     expect(dismissErrorText(new ApiError(403, "not allowed to write"))).toBe("Only editors of the workspace dismiss suggestions.");
   });
 
@@ -90,7 +91,7 @@ describe("series.suggestions", () => {
     const notice = await screen.findByRole("region", { name: NAME });
     const reads = fake.suggestionReads;
     await user.click(within(notice).getByRole("button", { name: "Dismiss tby.flatline" }));
-    expect((await within(notice).findByRole("alert")).textContent).toBe("Could not dismiss it: This suggestion was already dismissed.");
+    expect((await within(notice).findByRole("alert")).textContent).toBe("Could not dismiss it: This suggestion was already dismissed or accepted.");
     await waitFor(() => expect(fake.suggestionReads).toBeGreaterThan(reads));
   });
 
@@ -102,5 +103,128 @@ describe("series.suggestions", () => {
     expect(within(notice).queryByRole("button")).toBeNull();
     expect(within(notice).queryByLabelText("Note (optional)")).toBeNull();
     expect(fake.dismissals).toEqual([]);
+  });
+
+  it("says the change and its effect in words", () => {
+    const s = valued();
+    if (!hasValue(s)) throw new Error("the fixture has a value");
+    expect(changeSentence(s)).toBe("Change t from 5 to 6.3 for this series");
+    expect(effectSentence(s.effect!, 90)).toBe(
+      "silences 4 of its 9 findings of this check from the suite's runs in the last 90 days, none of them confirmed by an approved correction",
+    );
+    expect(effectSentence({ findings: 1, silenced: 1, silenced_confirmed: 1, capped: false }, 1)).toBe(
+      "silences 1 of its 1 finding of this check from the suite's runs in the last 1 day, 1 of them confirmed by an approved correction",
+    );
+    expect(effectSentence({ findings: 5, silenced: 2, silenced_confirmed: 0, capped: true }, 30)).toBe(
+      "silences 2 of its 5 findings of this check from the suite's runs in the last 30 days, none of them confirmed by an approved correction. " +
+        "A suggestion moves a value no further than this: some findings marked as false positives would still be raised",
+    );
+    // A duration is text, a number is written as the suite writes it.
+    expect([valueWords("auto"), valueWords("84m"), valueWords(0.0132), valueWords(13)]).toEqual(["auto", "84m", "0.0132", "13"]);
+    expect(hasValue(suggestion())).toBe(false);
+    expect(acceptQuestion(s)).toBe(
+      'Add a rule to the suite "Plant, hourly"? It sets t of tby.spikes to 6.3 for the series "F-12" only (now 5). ' +
+        "Other series keep their value, and no finding changes until the suite runs again.",
+    );
+  });
+
+  it("has words for every refusal of an accept", () => {
+    const said = (status: number, code: string) => acceptErrorText(new ApiError(status, code));
+    expect(said(409, "not_open")).toBe("This suggestion was already dismissed or accepted.");
+    expect(said(422, "no_value")).toBe("This suggestion has no value to accept.");
+    expect(said(409, "suite_gone")).toBe("The suite it was computed for was deleted.");
+    expect(said(409, "stale")).toMatch(/^The suite changed since the value was computed\./);
+    expect(said(422, "too_many_rules")).toMatch(/^The check already has 50 rules in the suite/);
+    expect(said(422, "ambiguous_series")).toMatch(/^A rule for this series would also apply to others/);
+    expect(said(422, "rule_refused")).toMatch(/^The suite would not be valid with the new rule\./);
+    expect(said(404, "not found")).toBe("It no longer exists, or you cannot see it.");
+    expect(said(403, "not allowed to write")).toBe("Only editors of the workspace accept suggestions.");
+    expect(acceptErrorText(new Error("offline"))).toBe("offline");
+  });
+
+  it("shows the parameter, both values, the suite and the effect; a suggestion without a value reads as before", async () => {
+    const fake = backend({ suggestions: [valued(), suggestion()] });
+    await page(fake);
+    const notice = await screen.findByRole("region", { name: NAME });
+    const [spikes, flat] = within(notice).getAllByRole("listitem");
+    expect(within(spikes!).getByTestId("suggested-change").textContent).toBe(
+      "Change t from 5 to 6.3 for this series in the suite Plant, hourly: it silences 4 of its 9 findings of this check from the suite's runs in the last 90 days, " +
+        "none of them confirmed by an approved correction.",
+    );
+    expect(within(spikes!).getByRole("link", { name: "Plant, hourly" }).getAttribute("href")).toBe(`/suites/${SUITE.id}`);
+    expect(within(spikes!).getByRole("button", { name: "Accept tby.spikes" })).toBeTruthy();
+    // No value: the counts and Dismiss only.
+    expect(within(flat!).queryByTestId("suggested-change")).toBeNull();
+    expect(within(flat!).queryByRole("button", { name: /^Accept/ })).toBeNull();
+    expect(within(flat!).getByRole("button", { name: "Dismiss tby.flatline" })).toBeTruthy();
+  });
+
+  it("accepts after a confirmation that names the suite and says the rule is for this series only", async () => {
+    const fake = backend({ role: "editor", suggestions: [valued(), suggestion()] });
+    const confirm = vi.spyOn(dialogs, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const { user } = await page(fake);
+    const notice = await screen.findByRole("region", { name: NAME });
+    const [spikes] = within(notice).getAllByRole("listitem");
+    await user.type(within(spikes!).getByLabelText("Note (optional)"), " noisy feeder ");
+    // Declined: nothing is sent.
+    await user.click(within(spikes!).getByRole("button", { name: "Accept tby.spikes" }));
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('Add a rule to the suite "Plant, hourly"?'));
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('for the series "F-12" only'));
+    expect(fake.accepts).toEqual([]);
+    await user.click(within(spikes!).getByRole("button", { name: "Accept tby.spikes" }));
+    await waitFor(() => expect(fake.accepts).toEqual([{ id: valued().id, body: { note: "noisy feeder" } }]));
+    // It leaves the list, and the accept is announced with the suite.
+    await waitFor(() => expect(within(screen.getByRole("region", { name: NAME })).getAllByRole("listitem")).toHaveLength(1));
+    expect(screen.getByText('Accepted the suggestion for tby.spikes: the suite "Plant, hourly" has a rule for this series. The next run uses it.').getAttribute("role")).toBe(
+      "status",
+    );
+    expect(fake.dismissals).toEqual([]);
+  });
+
+  it.each([
+    ["not_open", 409, "This suggestion was already dismissed or accepted."],
+    ["no_value", 422, "This suggestion has no value to accept."],
+    ["suite_gone", 409, "The suite it was computed for was deleted."],
+    ["stale", 409, "The suite changed since the value was computed. The suggestion is brought up to date once a day; look at the suite meanwhile."],
+    ["too_many_rules", 422, "The check already has 50 rules in the suite, the most a suite keeps. Remove one in the suite first."],
+    [
+      "ambiguous_series",
+      422,
+      "A rule for this series would also apply to others: its external id holds * or ?, or another series of the dataset has it as its name. Add the rule in the suite by hand.",
+    ],
+    ["rule_refused", 422, "The suite would not be valid with the new rule. Add the rule in the suite by hand to see what is wrong."],
+  ])("says why an accept was refused (%s), reads the list again and drops the words once the note is edited", async (code, status, words) => {
+    const fake = backend({ suggestions: [valued()] });
+    fake.onAccept = () => json({ detail: code }, status);
+    vi.spyOn(dialogs, "confirm").mockReturnValue(true);
+    const { user } = await page(fake);
+    const notice = await screen.findByRole("region", { name: NAME });
+    const reads = fake.suggestionReads;
+    await user.click(within(notice).getByRole("button", { name: "Accept tby.spikes" }));
+    expect((await within(notice).findByRole("alert")).textContent).toBe(`Could not accept it: ${words}`);
+    await waitFor(() => expect(fake.suggestionReads).toBeGreaterThan(reads));
+    // The suggestion is still there; the refusal goes when the note changes.
+    await user.type(within(notice).getByLabelText("Note (optional)"), "x");
+    expect(within(notice).queryByRole("alert")).toBeNull();
+    expect(within(notice).getByRole("button", { name: "Accept tby.spikes" })).toBeTruthy();
+  });
+
+  it("offers no Accept to a viewer, nor for a value whose suite is gone", async () => {
+    const fake = backend({ role: "viewer", suggestions: [valued()] });
+    const view = await page(fake);
+    const notice = await screen.findByRole("region", { name: NAME });
+    expect(within(notice).getByTestId("suggested-change").textContent).toContain("Change t from 5 to 6.3 for this series");
+    expect(within(notice).queryByRole("button")).toBeNull();
+    view.unmount();
+
+    const gone = backend({ role: "editor", suggestions: [valued({ suite: null, acceptable: false })] });
+    await page(gone);
+    const again = await screen.findByRole("region", { name: NAME });
+    expect(within(again).getByTestId("suggested-change").textContent).toBe(
+      "Change t from 5 to 6.3 for this series: it silences 4 of its 9 findings of this check from the suite's runs in the last 90 days, " +
+        "none of them confirmed by an approved correction. The suite it was computed for was deleted, so it cannot be accepted.",
+    );
+    expect(within(again).queryByRole("button", { name: /^Accept/ })).toBeNull();
+    expect(within(again).getByRole("button", { name: "Dismiss tby.spikes" })).toBeTruthy();
   });
 });

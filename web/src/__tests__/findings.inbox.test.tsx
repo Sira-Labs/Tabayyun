@@ -58,6 +58,8 @@ describe("findings.inbox", () => {
     expect(within(second as HTMLElement).getAllByRole("cell")[5]?.textContent).toBe("mutedFPfalse positiveuntil 2026-11-20 14:00");
     expect(screen.getByText("All 2 loaded")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Findings" }).getAttribute("href")).toBe("/findings");
+    // The workspace's threshold suggestions are one step from the inbox (spec 086).
+    expect(screen.getByRole("link", { name: "Suggestions" }).getAttribute("href")).toBe("/findings/suggestions");
     // Open and acknowledged are ticked without a parameter.
     const filters = screen.getByRole("search", { name: "Filter findings" });
     expect((within(filters).getByRole("checkbox", { name: "open" }) as HTMLInputElement).checked).toBe(true);
