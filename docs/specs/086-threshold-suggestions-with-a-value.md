@@ -43,9 +43,20 @@ class Rule:                      # one per supported check
     direction: Literal["raise", "lower"]   # which way loosens
     margin: float                # relative step beyond the strongest false positive
     limit: float                 # the most the parameter may move, as a factor of its current value
+    compared_with: str           # the evidence key of the threshold the statistic was compared with
+    kind: Literal["number", "integer", "duration"] = "number"   # how a suite stores the parameter
+    inclusive: bool = False      # the check raises on `>=`: a statistic equal to the value still raises
+    ceiling: float | None = None # a bound of the parameter itself (a share is at most 1)
 
 def suggest(rule, current, false_positive_stats, all_stats, confirmed_stats) -> Suggested | None
 ```
+
+Edited during implementation: `compared_with`, `kind`, `inclusive` and `ceiling` were added.
+A check's findings come in more than one form (`tby.flatline` also reports a frozen series,
+`tby.completeness` a low share), and only the form that carries both the statistic and the
+threshold it was compared with is decided by the rule's parameter; `min_duration` and
+`min_gap` are durations stored as text; `tby.flatline` compares with `>=`; `max_nan` is a
+share.
 
 `RULES` lists the checks for which this is sound. A check is in it only if one numeric
 parameter decides alone whether a finding is raised and every finding's evidence holds the
@@ -53,18 +64,27 @@ statistic that parameter is compared with. The implementation decides the list f
 checks as they are and records it in this spec; `tby.spikes` and `tby.flatline` are expected
 to be in it.
 
+Edited during implementation: read literally, no check passes ("one parameter alone", "every
+finding"): `tby.spikes` has a window and a width beside `t`, `tby.flatline` has `min_run`
+beside `min_duration` and a second form of finding. The criterion that was applied: raising
+the one parameter past a finding's statistic is enough to keep that finding from being raised
+whatever the other parameters are, and a finding the parameter does not decide is told apart
+by its evidence and left out of the computation. The list is under "Implementation notes".
+
 ### API
 
 - `GET /api/series/{id}/threshold-suggestions` and the suggestion object gain `suite`
   (`{id, name}` or null), `param`, `current_value`, `suggested_value`, `effect`,
-  `acceptable` (bool).
+  `acceptable` (bool) and `series_name`; `status` also takes `accepted`.
 - `GET /api/threshold-suggestions?status=open|dismissed|accepted|all&limit=&cursor=`
   (viewer): the workspace's suggestions, newest first, each with its series' id and name.
 - `POST /api/threshold-suggestions/{id}/accept` (editor) `{note?}` → the suggestion,
   `accepted`. Errors: 404; 409 `not_open`; 422 `no_value` (the suggestion has none); 409
   `suite_gone`; 409 `stale` (the suite's value for this series is no longer
   `current_value`); 422 `too_many_rules` (the check already has 50); 422 `ambiguous_series`
-  (behaviour 6).
+  (behaviour 6); 422 `rule_refused` (edited during implementation: the suite's validation
+  can refuse the changed checks for reasons of its own, such as an external id longer than
+  a rule's `name` may be or a suite that grows past its size limit; that needs a code).
 - Audit: `threshold_suggestion.accepted` (series, check, param, from, to, suite) and the
   suite's ordinary update event.
 
@@ -73,8 +93,8 @@ to be in it.
 - The series page's suggestions list each one's parameter, current and suggested value and
   effect in words, with Accept (editors; a confirmation that names the suite and says the
   rule is for this series only) beside Dismiss. A suggestion without a value reads as today.
-- A workspace page "Suggestions" (linked from the findings inbox) lists the open ones by
-  series with the same actions.
+- A workspace page "Suggestions" (`/findings/suggestions`, linked from the findings inbox)
+  lists the open ones by series with the same actions.
 
 ## Behaviour
 
@@ -90,9 +110,21 @@ to be in it.
    than `limit` times away from the current value: beyond that the value is the limit and
    `effect.capped` is true. A value that would equal the current one (already loose enough
    for every false positive, as after a change to the suite) gives no value.
+   Edited during implementation, where the text left a case open: a false positive whose
+   evidence is of a form the parameter does not decide is not used; a (capped) value that
+   would silence none of the false positives gives no value, because accepting it would
+   change nothing the person marked; a current value that is zero or negative gives none
+   (a factor of it is no bound); where the stored value is no number (`auto`) the current
+   value for the arithmetic is the threshold the newest false positive was compared with
+   (its evidence holds it), and `current_value` stays the stored form; the value is rounded
+   in the loosening direction to three significant digits, a whole number, or a duration of
+   whole minutes (from ten minutes on) or seconds.
 4. **Effect.** Over the series' findings of that check from the suite's runs in the window:
    `findings` (how many), `silenced` (how many the suggested value would not raise),
    `silenced_confirmed` (how many of those have an approved correction that answered them).
+   "From the suite's runs in the window" is read as: the finding's last run is a run of the
+   suite created in the window. A finding without a usable statistic counts among
+   `findings` and never as silenced (edited during implementation).
 5. **The job** (spec 039's `refresh`) fills and refreshes these fields for open suggestions
    and leaves decided ones alone. A suggestion is `acceptable` when it is open, has a value
    and its suite exists.
@@ -107,7 +139,9 @@ to be in it.
 7. **After an accept** the pair (series, check) is treated as after a dismissal (spec 039):
    a new suggestion needs as many newer signals.
 8. A check that is disabled in the suite, removed from it, or skipped for the series by a
-   rule gives no value.
+   rule gives no value. Neither does a series that is no longer in the suite's dataset
+   (edited during implementation: a rule for it would decide nothing); an accept in these
+   cases is `stale`.
 9. Nothing here changes a suite by itself, and no finding is hidden or re-scored by an
    accept: the next run uses the rule.
 
@@ -125,24 +159,24 @@ to be in it.
 
 ## Acceptance criteria
 
-- [ ] Three false-positive marks on `tby.spikes` findings of one series from a suite's runs
+- [x] Three false-positive marks on `tby.spikes` findings of one series from a suite's runs
       make the job write a suggestion with `param`, `current_value`, `suggested_value`,
       `suite` and `effect`; a run of the suite after accepting it no longer raises those
       three findings on that series and still raises them on another series with the same
       data (a database test runs both).
-- [ ] The same for `tby.flatline`, and for every other check in `RULES`.
-- [ ] `suggest` is covered by unit tests: margin, cap, direction, no value when nothing
+- [x] The same for `tby.flatline`, and for every other check in `RULES`.
+- [x] `suggest` is covered by unit tests: margin, cap, direction, no value when nothing
       would change, effect counts.
-- [ ] Accept: each error of the interface has a test; the rule is first, keeps the earlier
+- [x] Accept: each error of the interface has a test; the rule is first, keeps the earlier
       rule's params, and the suite still validates; a second accept is `not_open`; the audit
       events are written; a viewer cannot accept.
-- [ ] A check outside `RULES`, a finding without a suite, a disabled or skipped check: the
+- [x] A check outside `RULES`, a finding without a suite, a disabled or skipped check: the
       suggestion has no value and is not acceptable.
-- [ ] Tenant isolation: a suggestion or suite of another org or workspace is 404; the RLS
+- [x] Tenant isolation: a suggestion or suite of another org or workspace is 404; the RLS
       route test knows the new routes.
-- [ ] The web shows value and effect, accepts with the confirmation, and lists the
+- [x] The web shows value and effect, accepts with the confirmation, and lists the
       workspace's suggestions.
-- [ ] The migration upgrades and downgrades; `make lint` and `make test` pass.
+- [x] The migration upgrades and downgrades; `make lint` and `make test` pass.
 
 ## Test cases
 
@@ -164,3 +198,105 @@ workspace page.
 - A notification or digest of new suggestions.
 - Undo of an accept (the rule is edited in the suite like any other).
 - Re-scoring past runs with the accepted value.
+
+## Implementation notes
+
+### `RULES`
+
+| Check | Parameter | Statistic | Compared with | Direction | Margin | Limit | Stored as |
+|---|---|---|---|---|---|---|---|
+| `tby.spikes` | `t` | `peak_z` | `t` | raise | 5 % | 2× | number |
+| `tby.flatline` | `min_duration` | `run_duration_ns` | `min_duration_ns` | raise | 5 % | 4× | duration (`84m`); raised on `>=` |
+| `tby.completeness` | `min_gap` | `gap_duration_ns` | `gap_threshold_ns` | raise | 5 % | 4× | duration |
+| `tby.value_type` | `max_nan` | `nan_ratio` | `max_nan` | raise | 5 % | 5×, at most 1 | number |
+
+Both expected checks are in. What each rule does not cover, and what it can cost:
+
+- `tby.spikes`: also the summary finding of a spiky series (its `peak_z` is the largest of
+  all). A higher `t` can turn a run of hits that was too wide to be a spike into a narrower
+  one that is: findings can appear that were not there. The marked ones cannot.
+- `tby.flatline`: only the stuck-run finding. A frozen series (no `min_duration_ns` in its
+  evidence) and the compression finding are not decided by `min_duration`. With fewer runs
+  left, the "resting on the floor" rule can stop applying, so a floor run that was ignored
+  can be reported.
+- `tby.completeness`: only the gap findings; the finding about the window's completeness
+  share has `min_completeness`. `min_gap` is a floor under `gap_factor` intervals, so the
+  current value for the arithmetic is the larger threshold of the evidence.
+- `tby.value_type`: the runs of NaN, which are raised all or none by the window's share;
+  runs of infinite values have no parameter.
+
+Checks left out, with the reason:
+
+| Check | Reason |
+|---|---|
+| `tby.staleness` | `age_ns` is the age at the run, and grows until data arrives: a value computed from it is passed by the next run. One stale episode is also one finding, so three marks cannot come from it |
+| `tby.latency` | fits (`sla` against `p95_ns`, `sla_ns` in the evidence); not included because no test data with ingest times was built for a suite's run. Could be added without a change to the core |
+| `tby.rate_of_change` | fits on paper (`max_rate` against `peak_rate`, `limit` in the evidence), but the default limit is learned from the baseline: writing `max_rate` replaces a learned limit with a fixed one, which is more than loosening. Needs a decision |
+| `tby.operational_range`, `tby.interpolation_artifacts` | `max_share` gates on the window's share while each finding is one episode, so a looser value silences every episode of the window at once; for the operational range the band's `k` decides as well |
+| `tby.non_negative` | the evidence holds `min_observed`, which is compared with minus the tolerance: not the same quantity. Could be added with a rule that negates |
+| `tby.level_drift` | one parameter (`k`), but the evidence holds the drift and the reference, not their ratio. Could be added with one evidence key (`drift_ratio`) |
+| `tby.scale_shift` | the evidence holds the ratio and the candidate factor, not the relative distance `ratio_tol` is compared with. Could be added with one evidence key |
+| `energy.pv.capacity_shift` | the evidence holds the change in percent, the parameter is a fraction; the steps are also found recursively, so a higher `min_change` can find other steps |
+| `tby.quality_flags` | three limits, one per quality; which one depends on the finding |
+| `tby.physical_range`, `energy.wind.speed_limits`, `energy.pv.irradiance_limits`, `energy.pv.clearsky` | limits of physics or of the series' metadata, two or more of them; a false positive there is a wrong limit, not a sensitivity |
+| `tby.sampling_regularity`, `tby.resolution_loss`, `tby.noise_level`, `tby.distribution_drift`, `tby.changepoint`, `tby.seasonality_break`, `energy.metering.usage_plausibility`, `energy.pv.time_shift`, `energy.pv.clipping` | several parameters decide together, or the finding comes from a fit |
+| `tby.timestamp_integrity` | no threshold |
+| group checks, plugin checks | out of scope |
+
+### What was built
+
+- `services/suggestion_values.py` (pure): `Rule`, `RULES`, `suggest`, and the helpers that
+  read a finding's statistic, parse and write a duration and say whether a value silences a
+  statistic.
+- `services/suggestions.py`: `refresh` computes suite, parameter, current and suggested value
+  and effect for every qualifying pair and writes them with the counts (one update per
+  suggestion; `updated` counts a changed value too); an accepted suggestion counts as a
+  dismissal for behaviour 7; `accept`; `list_for_workspace`.
+- The value is passed to the core's `validate_configs` together with the series' other
+  parameters before it is stored. The core checks types only (it accepts `t: -1` and
+  `max_nan: 1.5`), so the bounds are `suggest`'s: finite, positive, within `limit`, within
+  64 bits, a share at most 1.
+- **Accept, locks:** the suggestion's row is locked first, then the suite's (`FOR UPDATE`),
+  in one transaction with the audit events. Under the locks the series' value in the suite
+  is resolved again and compared with `current_value`; the changed checks go through
+  `suites.patch_suite` and so through `validate_checks`. Two accepts at once: the second
+  waits for the suggestion's lock and reads `accepted`. The suite API's own update locks
+  the suite's row only (its `UPDATE`), never a suggestion, so it cannot wait in a circle
+  with an accept; it reads the suite before it locks, so a `PATCH` that overlaps an accept
+  writes its own whole list of checks last, as two overlapping `PATCH`es do. Deleting a
+  suite sets `suite_id` to null on its suggestions, which would lock suite then suggestion:
+  `suites.delete_suite` therefore locks those suggestions first. The job's update of a
+  suggestion takes a key-share lock on the suite after the suggestion's row lock: the same
+  order.
+- `routers/suggestions.py`: `GET /api/threshold-suggestions`, `POST …/accept`.
+- Migration 0040. Its downgrade turns `accepted` into `dismissed` (the job treats them alike;
+  who, when and the note stay) and drops the two columns.
+- Web: `suggestions.ts` (types, words for value, effect and every error code),
+  `pages/series/Suggestions.tsx` (the line with value, effect, Accept and Dismiss, used by
+  both pages), `pages/findings/Suggestions.tsx` (`/findings/suggestions`), the link in the
+  inbox. The confirmation is the app's `dialogs.confirm`, as for deleting a suite.
+
+### Decisions that are not obvious
+
+- **The audit event of the suite** is `suite.updated` with `{"checks": ["changed",
+  "changed"], "from": "threshold_suggestion"}`, as the YAML route marks its own.
+- **A suggestion whose check stopped running on the series keeps its suite** and has no
+  value; one whose suite was deleted keeps its value until the next run of the job and is
+  not acceptable (`suite_gone`).
+- **Existing rows** get their value at the job's next run; the migration computes nothing.
+- **A capped value is offered only if it silences at least one false positive.**
+
+### Not verified
+
+- The pages in a browser: they were exercised in Vitest (jsdom) only, the confirmation as a
+  replaced `dialogs.confirm`.
+- The periodic task with values across orgs beyond what the existing task test covers: the
+  value is computed inside `refresh`, which the database tests call per org.
+- Deadlocks under load: the lock order is argued above and the two-accepts case is tested;
+  an accept racing a suite's deletion or the job was not run concurrently in a test.
+- The job against a suite's deletion: a refresh that writes `suite_id` while that suite is
+  being deleted fails on the foreign key and is logged by the task; the next run repairs it.
+- Cost of the job on an org with many open suggestions: a handful of queries per suggestion,
+  not measured.
+- `tby.flatline` and `tby.completeness` on series whose interval is not a minute, and
+  durations below ten seconds, beyond the unit tests of the rounding.

@@ -325,7 +325,7 @@ Goal: a pilot site can install and trust it.
 |---|---|---|---|
 | S18-1 | Grid: PMU STAT-word decoding, NASPI completeness attributes, market-interval counts | S | C37.118 fixture decoded; a day with 95 instead of 96 intervals flagged |
 | S18-2 | PI and OPC write-back publish targets to separate tags | S | corrected values land in the mapped tag; a test proves the source tag is never written — ✅ spec 085: publish targets of type `pi_web_api` and `opc_ua` (suffix or tag map, two guards in code), against a fake PI server and an OPC UA fixture; a run against a real historian is open |
-| S18-3 | Threshold suggestions from false-positive feedback | S | three false-positive marks on one check produce a suggestion the editor can accept |
+| S18-3 | Threshold suggestions from false-positive feedback | S | three false-positive marks on one check produce a suggestion the editor can accept — ✅ spec 086: a value for `tby.spikes`, `tby.flatline`, `tby.completeness` and `tby.value_type`, accepted as a rule for the one series in the suite |
 | S18-4 | Public labelled benchmark corpus (synthetic + PVDAQ, Kelmarsh/Penmanshiel, OPSD, Elia, 3W) under CC-BY with expected findings | C | repository published |
 
 ## Sprint 19 — enterprise identity
