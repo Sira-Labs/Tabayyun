@@ -1,7 +1,9 @@
 # Threat model
 
 - **Reviewed for:** the release that carries spec 051 (the first after `v0.6.8`), on
-  16 December 2026.
+  16 December 2026; the parts that API tokens touch (spec 087, ADR-0034) on 24 December
+  2026: the data flow, the assets, the sign-in pathways, the cryptography and logging
+  inventories, the api's STRIDE rows and the residual risks. The rest was not read again.
 - **Review rule:** at each minor release, and with any change that adds a component, a trust
   boundary or a way in (a new connector type, API tokens, embeds). The head names the
   release it was last reviewed for; a release whose head is older has not been reviewed.
@@ -25,6 +27,7 @@ flowchart LR
     subgraph internet["Internet (untrusted)"]
         user["Signed-in user<br/>browser with the SPA"]
         reader["Link reader<br/>no account"]
+        program["Program with an API token<br/>no browser"]
     end
 
     subgraph identity["Identity (own host or another operator)"]
@@ -63,6 +66,7 @@ flowchart LR
 
     user -- "HTTPS, session cookie, CSRF header" --> proxy
     reader -- "HTTPS, token in the URL, optional password header" --> proxy
+    program -- "HTTPS, API token in the Authorization header, CSRF header" --> proxy
     proxy -- "HTTP, X-Real-IP set by the edge" --> api
     user -- "sign-in redirect" --> idp
     idp -- "brokered sign-in" --> social
@@ -89,6 +93,7 @@ What crosses a boundary, and what is checked there:
 | Browser to edge | TLS; HSTS, CSP and the other headers (`deploy/caddy/Caddyfile`, `api/tests/test_edge_headers.py`) |
 | Edge to api | Request body size (`body_limit.py`); CSRF header and `Origin` on unsafe methods (`auth/csrf.py`); rate limits keyed on the address the edge reports (`limits.py`); the session cookie (`auth/deps.py`) |
 | Link reader to api | The token's shape, then its keyed hash; one 404 for every refusal; the password with scrypt; rate limits per address and per share (`authz/shares.py`, `routers/share_view.py`) |
+| Program with an API token to api | The token's keyed hash, looked up before anything else of the route runs; one 401 for every unusable token; failures limited per address; the route must be authorised through `require()` and open to tokens, else 403; the workspace is the token's; the CSRF header on unsafe methods as for every client (`auth/api_tokens.py`, `auth/deps.py::current_token`, `authz/deps.py::token_gate`) |
 | api and worker to Postgres | A login that is no owner and cannot bypass row-level security; the org set per transaction (`db/roles.py`, `api/tests/db/test_rls.py`) |
 | Worker to plugin child | Empty environment, closed descriptors, resource limits, Landlock, seccomp; every answer validated and capped (`plugins/host.py`, `plugins/sandbox.py`, ADR-0025) |
 | Worker to operator's systems | Every resolved address against the network policy; connection pinned to it; TLS verified; no redirects (`connectors/net.py`) |
@@ -102,6 +107,7 @@ What crosses a boundary, and what is checked there:
 | Secret | `TABAYYUN_SESSION_SECRET`, `TABAYYUN_MASTER_KEY`, database passwords, the OIDC client secret, S3 and SMTP credentials | The environment of the api and the worker | Never in the repository or an image; prod refuses placeholders (`settings.py::require_secrets_in_prod`); not logged |
 | Secret | Connector credentials, OPC UA client keys, webhook signing secrets | Postgres, sealed | AES-256-GCM under the master key, bound to org and source; write-only in the API (`secrets/__init__.py`) |
 | Secret | Session tokens, sign-in flow tokens, share-link tokens, link passwords | The browser's cookie or the link itself; Postgres holds only HMAC-SHA256 or scrypt | Keyed hash at rest; cleared when a share ends; never in a response after creation, an event or a log line |
+| Secret | API tokens (spec 087) | Wherever the program that uses one keeps it; Postgres holds only HMAC-SHA256 and an 8-character prefix | Keyed hash at rest; in one response, the one that issues it; never in an event, a log line or an error (`tests/db/test_api_tokens.py::test_only_the_hash_is_in_the_database`, `::test_no_log_line_holds_the_token`) |
 | Confidential | Time series (uploads, fetched observations, corrections), findings, scores, reports | Postgres and the Parquet cache | Row-level security per org, a workspace role on every route; the cache is reached only through the api and the worker; encryption at rest is the operator's (A5) |
 | Personal | Email, display name, sessions' address and user agent, audit events' actor and address, ID tokens kept for sign-out | Postgres | As confidential; `users` is read-only to the app login. Retention is undefined (G3) |
 | Internal | Configuration of suites, sources, alerts, shares; the audit trail | Postgres | Row-level security; the audit trail is append-only for the app login |
@@ -115,8 +121,10 @@ What crosses a boundary, and what is checked there:
 | Passkey in Keycloak | WebAuthn with user verification, asked afresh each time (`prompt=login`) | Everything; `/api/admin` needs one from the last 12 hours |
 | `TABAYYUN_AUTH_MODE=dev` | None: every request is the bootstrap user | Development and tests; prod refuses to start with it |
 | Share link | Not a sign-in: the token (and the optional password) opens the link's read-only routes and nothing else | `/api/share/{token}` |
+| API token (spec 087, ADR-0034) | Not a sign-in: `Authorization: Bearer` with a token of a service account, issued by a workspace admin with a fresh passkey. The cookie is not read on such a request | The routes authorised through `require()` for reading and writing one workspace's data, as a viewer or an editor; never `/api/admin`, `/api/auth`, the share doors, or anything a workspace admin manages. In every auth mode |
 
-There is no password sign-in, no API token (G1) and no service account.
+There is no password sign-in. A service account (a user row of kind `service`) cannot sign
+in at all: it has no email and no identity, and the database refuses it a session.
 
 ## Session policy
 
@@ -138,7 +146,7 @@ There is no password sign-in, no API token (G1) and no service account.
 
 | Purpose | Algorithm and parameters | Key or secret | Rotation |
 |---|---|---|---|
-| Session, flow and link tokens at rest | HMAC-SHA256 of a 256-bit random token | `TABAYYUN_SESSION_SECRET` | Changing it ends all sessions and links |
+| Session, flow, link and API tokens at rest | HMAC-SHA256 of a 256-bit random token | `TABAYYUN_SESSION_SECRET` | Changing it ends all sessions, links and API tokens |
 | Connector credentials at rest | AES-256-GCM, 96-bit random nonce, org and source as associated data | `TABAYYUN_MASTER_KEY` (32 random bytes) | `TABAYYUN_MASTER_KEY_PREVIOUS` plus `python -m tabayyun.secrets rotate` |
 | Link passwords | scrypt `n=2^15, r=8, p=1`, 16-byte salt, 32-byte key, parameters stored with the hash | none | A new hash on the next change (G20: below OWASP's current minimum) |
 | ID and logout tokens | RS256 or ES256 only, verified against the issuer's JWKS | Keycloak's realm key (RSA-2048 by default, G20) | In Keycloak; the api refetches the JWKS on an unknown key id |
@@ -170,7 +178,7 @@ the browser (the CSP allows `'self'` only).
 | What | Where it goes | Holds |
 |---|---|---|
 | Application log of the api and the worker (spec 055: one JSON object per line in prod, with a UTC `timestamp`, `level`, `event`, `logger`, `service`, the build's `commit` and the `request_id` or `job_id` the line belongs to; the lines of uvicorn, Procrastinate, Alembic and `warnings` in the same form) | The container's standard output; the host or CapRover keeps it, and the operator's log driver ships it (`deploy/README.md`, "Logs") | Ids of users, orgs, runs and sources; addresses on rate-limit lines; reasons of refused sign-ins; never tokens, passwords, cookies, headers, query strings or credentials |
-| Access line of the api (`http.request`, written by the api; uvicorn's own access log is off) | The same | Method, path (a share link's token replaced, no query string), status, duration, the request id, the user id of a signed-in request |
+| Access line of the api (`http.request`, written by the api; uvicorn's own access log is off) | The same | Method, path (a share link's token replaced, no query string), status, duration, the request id, the user id of a signed-in request; for a request with an API token the service account's user id and the token's id (`token_id`), never the token |
 | Access log of the edge | The edge container; CapRover's nginx on CapRover | Paths as requested: **a share link's token is in it** (R6) |
 | `audit_events` | Postgres, append-only for the app login | Who (user, address, agent) changed which membership, role, team, workspace, invitation, source, credential, suite, alert rule, report, share or publish target, every view of a share link, and since spec 055 who signed in and out, whose session was ended and why, which sign-ins failed and which requests of a signed-in user were refused |
 | Keycloak's events | Keycloak; on in the realm template since spec 055 (user and admin events, 90 days). A realm imported from an earlier file needs them set by hand (`deploy/caprover.md`, 4a step 9) | Sign-ins and their failures, changes in the admin console without the changed representation |
@@ -190,9 +198,11 @@ the request's id. Every request is also one `http.request` line with its status.
 | `auth.signed_out` | audit, log (`auth.logout`) | The user signed out of this browser |
 | `auth.session_revoked` | audit, log | Sessions were ended otherwise: `device`, `others` (the user, from another browser), `replaced` (a new sign-in in the same browser), `backchannel` (the identity provider), `user_disabled`, `member_removed` (an admin); who ended them and how many |
 | `auth.sign_in_failed` | audit, log (`auth.rejected`) | A sign-in did not end in a session: `login_expired`, `login_cancelled`, `idp_error`, `idp_unavailable`, `invalid_token`, `passkey_required`, `account_disabled` |
-| `auth.refused` | audit (at most one per user, route, method and minute), log (every one) | A 403 for a signed-in caller: the route, the method, what was required |
+| `auth.refused` | audit (at most one per user, route, method and minute), log (every one) | A 403 for a signed-in caller: the route, the method, what was required. For an API token on a route closed to tokens: reason `token_not_allowed`, the service account as actor, the token's id in the details |
+| `auth.rejected` with `token_malformed`, `token_unknown`, `token_expired`, `token_revoked`, `token_disabled`, `token_no_secret` | log | An API token that could not be used; the token's id when one was found, never the token. The client gets the same 401 for each |
+| `service_account.created`, `.updated`, `.deleted`; `api_token.created`, `.revoked` | audit | A workspace admin managed a service account or a token: names, roles, the token's prefix and expiry, never the token or its hash |
 | `auth.rejected` with `csrf_header`, `csrf_origin`, `invalid_logout_token` | log | An unsafe request without the CSRF header or from a foreign origin; a back-channel logout token that does not verify |
-| `rate.limited`, `rate.unavailable`, `rate.disabled` | log | A request over its limit; the counter could not be written; limits switched off in prod |
+| `rate.limited`, `rate.unavailable`, `rate.disabled` | log | A request over its limit (bucket `auth.token`: an address with more than 30 failed token authentications in a minute); the counter could not be written; limits switched off in prod |
 | `request.too_large` | log | A body over its route's limit |
 | `share.refused`; `share.viewed` | log; audit | A link that is expired, revoked, switched off or has a wrong password; a link opened (without an actor) |
 | `db.rls_violation`, `db.rls_bypassed` | log, at `error` | A write outside the request's org; a database login that bypasses row-level security |
@@ -233,8 +243,11 @@ Evidence paths are under `api/src/tabayyun/` or `api/tests/` unless they start e
 | S: sign-in as somebody else | OIDC code flow with PKCE, `state`, `nonce`; signature, issuer, audience and a verified email checked (`auth/oidc.py`, `tests/auth/test_oidc.py`, `tests/db/test_auth_flow.py`) | Accounts are linked by verified email across Google and GitHub; ordinary users have no enforced second factor | Accepted (G15); G2 |
 | S: session fixation or reuse | A new random token per sign-in, the browser's previous session revoked, idle and absolute expiry, revocation on the server | 30 days absolute lifetime | G10 |
 | T: a member changes what their role does not allow | One `authorize()` path with deny by default; row-level security below it (`authz/policy.py`, `tests/db/test_rls.py`) | A route that forgets its dependency: caught for every route with a path id (`test_every_route_with_a_path_id_is_covered`), not for a route without one | Pen test |
+| S: an API token is guessed or replayed | 256 random bits, looked up by keyed hash; one 401 for every unusable token, after the same lookup; failures limited per address (`auth.token`); expiry is mandatory, revocation and disabling take effect on the next request (`tests/db/test_api_tokens.py::test_every_unusable_token_gets_the_same_401`, `::test_failed_authentications_are_limited_per_address`) | A token is a bearer secret: whoever copies it from the program's configuration uses it until it expires or is revoked. There is no binding to an address or a client certificate, and no alert on use from a new address | R11 |
+| E: an API token does more than its job | A token is a service account's, in one workspace, at most editor; the lower of the account's role and the token's decides in `authorize()`; a dependency of the whole app refuses a token on every route without a `require()` open to tokens, so a new route is closed by default; a walk over every route with an editor token against a written-out allow list (`authz/deps.py::token_gate`, `tests/db/test_api_tokens.py::test_the_walk_over_every_route`, `::test_a_route_added_without_require_is_closed_to_tokens`); the cookie is never read on a bearer request (`::test_bearer_never_falls_back_to_the_cookie`) | An editor token can upload, run suites, propose corrections, change findings and suites, and start fetches through the workspace's sources: a leak can spoil or flood one workspace's data. No scope finer than the role | R11; ADR-0034 |
+| E: a service account becomes a person or an admin | No email, so no sign-in can match it; a database trigger refuses it a session, an identity, a team, an org role above member and a workspace role above editor or outside its workspace (migration 0041, `tests/db/test_migrations.py::test_0041_adds_service_accounts_and_api_tokens_and_downgrades`); people pickers leave it out (`tests/db/test_api_tokens.py::test_a_service_user_is_no_person`) | The owner of the database can write any row | Out of scope |
 | R: a change cannot be traced | `audit_events` for membership, role, share, credential, source, suite, report and publish changes, and since spec 055 for sign-ins, sign-outs, ended sessions, failed sign-ins and refused requests, append-only; every log line names its request | Logs are not shipped and the audit log has no export; a refusal is one audit event per user, route and minute (every one is a log line) | G4 |
-| I: another tenant's data | `org_id` on every tenant table with a policy; the app login cannot bypass it, and prod refuses a login that can (`tests/db/test_app_role.py`); other orgs get 404 on every route (`tests/db/test_rls.py`) | A bug inside a `SECURITY DEFINER` function, which runs as the owner outside row-level security: about fifteen `tabayyun_*` functions (login, invitations, the share lookup, the jobs that claim work across orgs). The share lookup is tested to return ids only (`tests/db/test_shares.py::test_the_functions_tell_nothing_but_the_share_and_its_org`); the others were not reviewed one by one in this pass | Pen test |
+| I: another tenant's data | `org_id` on every tenant table with a policy; the app login cannot bypass it, and prod refuses a login that can (`tests/db/test_app_role.py`); other orgs get 404 on every route (`tests/db/test_rls.py`), also with another org's API token (`::test_a_token_of_another_org_reaches_nothing_of_this_org`) | A bug inside a `SECURITY DEFINER` function, which runs as the owner outside row-level security: about fifteen `tabayyun_*` functions (login, invitations, the share lookup, the API-token lookup, the trigger that keeps a service account's user row, the jobs that claim work across orgs). The share lookup is tested to return ids only (`tests/db/test_shares.py::test_the_functions_tell_nothing_but_the_share_and_its_org`), the token lookup to return the token's id, its account's org, workspace and user, its role and three flags (`tests/db/test_rls.py::test_the_app_login_reads_a_token_of_another_org_only_through_the_lookup`); the others were not reviewed one by one in this pass | Pen test |
 | I: internals in errors or docs | A fixed text for unhandled errors; no docs or schema in prod; `/healthz` and `/api/version` show the queue depth and the commit on purpose | Version disclosure helps an attacker pick an exploit | Accepted |
 | D: expensive requests | Body limit, row caps per request (`settings.py`), a cap on live streams, pagination caps | A tenant can queue many runs; a dataset run's memory grows with the dataset | G6; open in `TASKS.md` |
 | E: injection | Bound SQL parameters, no shell, no template engine, safe YAML behind a guard (`yamlguard.py`) | Parsers of uploaded CSV and Parquet (Arrow) are large native code | Dependency audits |
@@ -339,6 +352,7 @@ read first.
 | R8 | Data kept longer than anybody needs: nothing is deleted on a schedule | Retention is its own story | G3 |
 | R9 | A workspace admin uses a connector or a webhook to reach a public host from the server | Open by default so that cloud historians work | A4, G13 |
 | R10 | Keys below 128 bits of strength (RSA-2048) and scrypt below current guidance | Defaults of Keycloak and of ADR-0020 | G20 |
+| R11 | An API token is read from where the program that uses it keeps it (a CI variable, a script, a shell history) and used by someone else until it expires or is revoked | Tokens are bearer secrets; they are bound to one workspace and at most editor, expire within `TABAYYUN_API_TOKEN_MAX_DAYS`, show their last use, and are revoked or their account disabled in one step. There is no binding to an address and no alert on unusual use | Operators give a job the viewer role unless it writes, a short life, and keep the token where secrets are kept; an address allow list per token would be a later story |
 
 ## Out of scope
 

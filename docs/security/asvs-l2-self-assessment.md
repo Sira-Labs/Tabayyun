@@ -301,7 +301,7 @@ The gaps that matter most before a pilot, in our order:
 | V10.1.2 | 2 | The client accepts a code or token only from the flow the same browser started | met | Flow cookie, `state`, `nonce` and PKCE verifier (`db/test_auth_flow.py::test_login_flow_is_single_use`, `::test_callback_rejects_tokens`) |  |
 | V10.2.1 | 2 | The code flow is protected against request forgery | met | `state` and PKCE S256 (`auth/test_oidc.py::test_authorization_url_per_method`, `::test_code_exchange_checks_the_verifier`) |  |
 | V10.2.2 | 2 | Defence against mix-up with several authorization servers | not applicable | One issuer per install (`TABAYYUN_OIDC_ISSUER`) |  |
-| V10.3.1 | 2 | The resource server accepts only access tokens meant for it | not applicable | The api accepts no access tokens: requests carry the session cookie. API tokens are G1 |  |
+| V10.3.1 | 2 | The resource server accepts only access tokens meant for it | not applicable | The api accepts no OAuth access tokens: a browser's requests carry the session cookie. The API tokens of spec 087 are not OAuth tokens: opaque random values the api issued itself, looked up by keyed hash, each bound to one install, one workspace and a role (`auth/api_tokens.py`, `db/test_api_tokens.py`); no authorization server, audience or claim is involved |  |
 | V10.3.2 | 2 | The resource server decides from the token's delegated-authorization claims | not applicable | As V10.3.1 |  |
 | V10.3.3 | 2 | The resource server identifies the user from claims that cannot be reassigned | not applicable | As V10.3.1 |  |
 | V10.3.4 | 2 | The resource server checks authentication strength from the token | not applicable | As V10.3.1 |  |
@@ -450,7 +450,7 @@ spec is recorded; "owner" means only the owner can decide or do it.
 
 | Gap | What is missing | Rows | Where it closes |
 |---|---|---|---|
-| G1 | API tokens for integrations (random, hashed, scoped, expiring, revocable). Until then the api has no token access at all | V10.3.x (not applicable today) | Story S19-2 |
+| G1 | Closed by spec 087 (ADR-0034): API tokens of service accounts, random, stored as a keyed hash, bound to one workspace and to viewer or editor, expiring, revocable, refused on every route not authorised through `require()` (`db/test_api_tokens.py`). What is left is by decision, not a gap of a requirement: no scopes finer than the role, no OAuth client credentials, no binding of a token to an address | none open (V10.3.x stay not applicable: the tokens are not OAuth access tokens) | Closed; an address allow list per token would be a later story |
 | G2 | A second factor for every user, enforced per organisation. Today a passkey is required on `/api/admin` only | V6.3.3 | Line for `TASKS.md`; planned with enterprise SSO (release R3) |
 | G3 | Retention and deletion per workspace: findings, metrics, uploads, cache, audit events, sessions, ended shares | V14.1.2, V14.2.4 | Story S22-1 for the audit log; line for `TASKS.md` for the rest |
 | G4 | Logs kept apart from the host: no install ships its container logs to a separate system or has set how long they are kept and who reads them (spec 055 made the lines shippable, JSON on stdout, and the deploy pages describe the log driver; the decision and the set-up are per install); the audit log has no export (webhook or syslog); container logs are only as protected as the host | V16.1.1, V16.4.2, V16.4.3 | Story S22-1 for the audit export; the log driver and the retention on staging and production are the owner's (`deploy/caprover.md`, 4b) |

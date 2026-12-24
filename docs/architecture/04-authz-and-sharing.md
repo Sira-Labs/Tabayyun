@@ -42,6 +42,34 @@ it gives no role in the workspace and opens only its own routes, see "Sharing".
 5. **Audit.** Every authz-relevant mutation (membership, role, share, credential) writes an
    `audit_events` row.
 
+## API tokens and service accounts
+
+A program calls the API with a token (spec 087, ADR-0034). It is not a fourth role and not a
+share:
+
+- A token belongs to a **service account**: a user row of kind `service`, without email,
+  identity or session, an org `member` with one workspace role, `viewer` or `editor`. What a
+  token does is done by that user, so `authorize()`, row-level security, `created_by` and
+  the audit log work as for a person.
+- The request's principal carries a **grant**: the token's id, workspace and role.
+  `authorize()` gives it no role outside that workspace, the lower of the account's role
+  and the token's inside it, and never `manage`.
+- **Deny by default outside `require()`.** `token_gate` runs before every route's own
+  dependencies and refuses a token (403 `token_not_allowed`) unless the route has a
+  `require()` with `read` or `write` that it did not close with `tokens=False`. The admin
+  API, the login routes, the caller's own account, the two doors of a share and every route
+  that only asks for a principal are therefore closed without being listed anywhere.
+- `Authorization: Bearer` is a token request and nothing else: the cookie is not read. Every
+  unusable token is one `401 invalid_token`, after the same lookup through the `SECURITY
+  DEFINER` function `tabayyun_api_token`.
+
+| Action | viewer token | editor token |
+|---|---|---|
+| view findings, scores, series, runs, suites, sources, reports | ✔ | ✔ |
+| upload, run suites, edit datasets, groups, suites; ack, mute, resolve and assign findings; propose corrections; fetch and ingest a source | | ✔ |
+| approve or reject a correction, publish a series, register or search a source's series | | |
+| anything an admin manages; members, teams, shares, tokens; the caller's own account | | |
+
 ## Sharing
 
 Spec 040, ADR-0020; reports spec 049. A workspace admin lets somebody see one thing without
