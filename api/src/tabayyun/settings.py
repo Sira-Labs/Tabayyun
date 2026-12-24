@@ -218,6 +218,14 @@ class Settings(BaseSettings):
         default=timedelta(days=365), description="The longest expiry a share link may have, e.g. 365d."
     )
 
+    # API tokens (spec 087).
+    api_token_default_days: int = Field(
+        default=90, ge=1, description="Days an API token lives when it is issued without an expiry."
+    )
+    api_token_max_days: int = Field(
+        default=366, ge=1, le=3660, description="The longest life an API token may be given, in days."
+    )
+
     # Plugin checks (spec 046, ADR-0025).
     plugin_dir: str | None = Field(
         default=None,
@@ -442,6 +450,13 @@ class Settings(BaseSettings):
     def mail_enabled(self) -> bool:
         """Whether invitation emails are sent (an SMTP host is set)."""
         return bool((self.smtp_host or "").strip())
+
+    @model_validator(mode="after")
+    def _api_token_days(self) -> Self:
+        """The default life of an API token is within the longest one."""
+        if self.api_token_default_days > self.api_token_max_days:
+            raise ValueError("api_token_default_days must be at most api_token_max_days")
+        return self
 
     @model_validator(mode="after")
     def _database_password_overrides(self) -> Self:

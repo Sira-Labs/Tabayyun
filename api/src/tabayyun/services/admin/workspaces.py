@@ -17,6 +17,7 @@ from tabayyun.authz.roles import ORG_ADMINS
 from tabayyun.db.models import (
     BOOTSTRAP_USER_ID,
     DEFAULT_WORKSPACE_ID,
+    PERSON,
     Dataset,
     OrgMembership,
     Run,
@@ -30,7 +31,7 @@ from tabayyun.db.models import (
     WorkspaceTeamRole,
 )
 from tabayyun.services.admin import audit
-from tabayyun.services.admin.errors import ConflictError, NotFoundError
+from tabayyun.services.admin.errors import ConflictError, InvalidError, NotFoundError
 from tabayyun.services.admin.names import clean_name, clean_timezone
 from tabayyun.services.admin.teams import get_team, org_user
 
@@ -244,6 +245,9 @@ async def remove_member(
     if grant is None:
         raise NotFoundError
     user = await session.scalar(select(User).where(User.id == user_id))
+    if user is not None and user.kind != PERSON:
+        # A service account's role is its account's (spec 087): changed or ended there.
+        raise InvalidError("service_account")
     role = grant.role
     await session.execute(
         delete(WorkspaceMembership).where(

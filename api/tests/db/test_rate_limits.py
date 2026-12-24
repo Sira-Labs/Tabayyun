@@ -195,10 +195,12 @@ def test_0007_downgrades_and_upgrades(db_url, fresh_schema):
 
 @pytest.mark.parametrize("bucket", sorted(rate_limits.RULES))
 def test_every_bucket_is_used_by_a_route(bucket):
-    """A bucket in the table but on no route would be a limit that never applies."""
+    """A bucket in the table but on no route would be a limit that never applies. The bucket
+    of failed API-token authentications (spec 087) is on every route at once: it is counted
+    where a token is authenticated (`auth/deps.py`), which the app runs before any route."""
     import pathlib
 
-    sources = "".join(
-        p.read_text() for p in pathlib.Path(rate_limits.__file__).parents[1].joinpath("routers").glob("*.py")
-    )
+    package = pathlib.Path(rate_limits.__file__).parents[1]
+    files = [*package.joinpath("routers").glob("*.py"), package / "auth" / "deps.py"]
+    sources = "".join(p.read_text() for p in files)
     assert f'"{bucket}"' in sources

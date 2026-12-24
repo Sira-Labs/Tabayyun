@@ -14,7 +14,12 @@ async def test_an_event_records_actor_ip_and_agent(admin_env):
         await adam.post("/api/admin/teams", json={"name": "ops"})
         body = (await adam.get("/api/admin/audit")).json()
     [event] = body["items"]
-    assert event["actor"] == {"user_id": str(ADAM), "email": "adam@example.test", "display_name": "adam"}
+    assert event["actor"] == {
+        "user_id": str(ADAM),
+        "email": "adam@example.test",
+        "display_name": "adam",
+        "kind": "person",
+    }
     assert (event["action"], event["target_type"], event["ip_address"]) == (
         "team.created",
         "team",

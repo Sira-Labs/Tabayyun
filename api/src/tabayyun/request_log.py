@@ -18,14 +18,16 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from tabayyun.headers import loggable_path
 from tabayyun.logs import REQUEST_ID_HEADER, request_id_from
+from tabayyun.services.admin import audit
 
 log = structlog.get_logger()
 
 # Probed every few seconds by the container runtime: logged at `debug`.
 HEALTH_PATHS = frozenset({"/healthz"})
 # The context keys of one request; `user_id` is bound where the session is found
-# (`auth.deps.current_session`).
-REQUEST_KEYS = ("request_id", "user_id")
+# (`auth.deps.current_session`), and with `token_id` where an API token is
+# (`auth.deps.current_token`, spec 087). Never the token itself: no header is logged.
+REQUEST_KEYS = ("request_id", "user_id", "token_id")
 
 
 class RequestLogMiddleware:
@@ -43,6 +45,7 @@ class RequestLogMiddleware:
         # Whatever an earlier request left in this task's context (a test client runs its
         # requests in one task; a server gives each its own) is not this request's.
         structlog.contextvars.unbind_contextvars(*REQUEST_KEYS)
+        audit.acting_token.set(None)
         structlog.contextvars.bind_contextvars(request_id=request_id)
         method, path = str(scope["method"]), str(scope["path"])
         started = time.perf_counter()

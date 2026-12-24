@@ -189,3 +189,60 @@ async def test_the_structured_events_of_those_scenarios_hold_no_secret(fmt):
     assert len([e for e in events if e["event"] == "http.request"]) == 4
     for secret in SECRETS:
         assert secret not in str(events), secret
+
+
+# Spec 087: a request with `Authorization: Bearer` is an API token's, and the token is looked
+# up before the route runs. Here there may be no database at all: the lookup then fails, the
+# answer is a 500 and the error is logged with its traceback. Whatever happens, the token is
+# in no line. (With a database, `tests/db/test_api_tokens.py` reads the lines of a token
+# that is issued, used, refused and revoked.)
+API_TOKEN = "tby_c2VjcmV0_c2VjcmV0LXBhcnQtb2YtYS1mYWtlLXRva2VuLTAxMjM0NQ"
+API_SECRET_PART = API_TOKEN.split("_", 2)[2]
+
+
+async def _requests_with_an_api_token(app) -> list[int]:
+    """Requests that reach the token's lookup: routes open to tokens, closed to them and
+    without any caller, a safe and an unsafe method."""
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    headers = {"Authorization": f"Bearer {API_TOKEN}", "X-Tabayyun-Request": "1"}
+    statuses = []
+    async with AsyncClient(transport=transport, base_url="http://test", headers=headers) as c:
+        for method, path in (
+            ("GET", f"/api/runs?key={QUERY_SECRET}"),
+            ("POST", "/api/datasets"),
+            ("GET", "/api/auth/me"),
+            ("GET", "/api/version"),
+            ("GET", f"/api/share/{TOKEN}"),
+        ):
+            statuses.append((await c.request(method, path)).status_code)
+    return statuses
+
+
+@pytest.mark.parametrize("fmt", ["json", "console"])
+async def test_no_written_line_holds_an_api_token_in_either_format(fmt, capsys):
+    with configured(fmt):
+        app = create_app(Settings(env="test", log_format=fmt, session_secret="not-a-secret-of-any-install"))
+        capsys.readouterr()
+        statuses = await _requests_with_an_api_token(app)
+        out = capsys.readouterr().out
+    # The token is unknown (401) where a database answers, and the lookup fails without one.
+    assert set(statuses) <= {401, 500} and len(set(statuses)) == 1, statuses
+    for secret in (API_TOKEN, API_SECRET_PART, "Bearer", TOKEN, QUERY_SECRET):
+        assert secret not in out, secret[:6]
+    assert out.count("http.request") == 5
+    if fmt == "json":
+        lines = [json.loads(line) for line in out.splitlines()]
+        keys = {key for line in lines for key in line}
+        assert not keys & {"headers", "cookie", "cookies", "authorization", "query", "password", "body"}
+        assert {line["status"] for line in lines if line["event"] == "http.request"} == set(statuses)
+
+
+@pytest.mark.parametrize("fmt", ["json", "console"])
+async def test_the_structured_events_of_an_api_token_hold_no_secret(fmt):
+    with configured(fmt):
+        app = create_app(Settings(env="test", log_format=fmt, session_secret="not-a-secret-of-any-install"))
+        with structlog.testing.capture_logs() as events:
+            await _requests_with_an_api_token(app)
+    assert len([e for e in events if e["event"] == "http.request"]) == 5
+    for secret in (API_TOKEN, API_SECRET_PART, "Bearer"):
+        assert secret not in str(events), secret[:6]

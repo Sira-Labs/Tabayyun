@@ -27,6 +27,7 @@ from tabayyun.authz import shares as access
 from tabayyun.authz.scope import Principal, Scope
 from tabayyun.db.models import (
     BOOTSTRAP_USER_ID,
+    PERSON,
     SHARE_LABEL_MAX,
     OrgMembership,
     Report,
@@ -277,6 +278,8 @@ async def _subject_name(session: AsyncSession, org_id: uuid.UUID, new: NewShare)
             OrgMembership.org_id == org_id,
             User.disabled_at.is_(None),
             User.id != BOOTSTRAP_USER_ID,
+            # A share is for a person: never a service account (spec 087).
+            User.kind == PERSON,
         )
     )
     if user is None:
@@ -572,7 +575,7 @@ def _contains(q: str) -> str:
 
 
 async def subjects(session: AsyncSession, org_id: uuid.UUID, q: str | None) -> Subjects:
-    """The org's active members (not disabled, not the bootstrap user) and its teams whose
+    """The org's active people (not disabled, not the bootstrap user, no service account) and its teams whose
     name or email contains `q`, case-insensitively; without `q`, the first of each. By name
     (whatever its case), at most `SUBJECTS_LIMIT` of each: the same people and teams `create` accepts."""
     users = (
@@ -582,6 +585,7 @@ async def subjects(session: AsyncSession, org_id: uuid.UUID, q: str | None) -> S
             OrgMembership.org_id == org_id,
             User.disabled_at.is_(None),
             User.id != BOOTSTRAP_USER_ID,
+            User.kind == PERSON,
         )
     )
     teams = select(Team.id, Team.name).where(Team.org_id == org_id)
@@ -597,7 +601,7 @@ async def subjects(session: AsyncSession, org_id: uuid.UUID, q: str | None) -> S
     )
     found_teams = await session.execute(teams.order_by(func.lower(Team.name), Team.id).limit(SUBJECTS_LIMIT))
     return Subjects(
-        users=[(row_id, name, email) for row_id, name, email in found_users],
+        users=[(row_id, name, email or "") for row_id, name, email in found_users],
         teams=[(row_id, name) for row_id, name in found_teams],
     )
 

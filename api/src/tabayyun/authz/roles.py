@@ -44,6 +44,11 @@ REQUIRED = {
     Action.MANAGE: WorkspaceRole.ADMIN,
 }
 ORG_ADMINS = (OrgRole.OWNER, OrgRole.ADMIN)
+# What a request with an API token may ever do (spec 087, ADR-0034): read and write the
+# workspace's data. Managing it (sources and their credentials, shares, publish targets,
+# alert rules, reports, repair flows, service accounts and tokens) stays with a person.
+TOKEN_ACTIONS = frozenset({Action.READ, Action.WRITE})
+TOKEN_ROLES = (WorkspaceRole.VIEWER, WorkspaceRole.EDITOR)
 
 
 def effective_role(
@@ -61,3 +66,12 @@ def effective_role(
 def allows(role: WorkspaceRole | None, action: Action) -> bool:
     """Whether `role` is enough for `action`; no role allows nothing."""
     return role is not None and RANK[role] >= RANK[REQUIRED[action]]
+
+
+def capped(role: WorkspaceRole | None, cap: WorkspaceRole) -> WorkspaceRole | None:
+    """The lower of `role` and `cap`: what a token's request holds when its service account
+    has `role` now and the token was issued for `cap`. No role stays no role, and a cap that
+    is not a token role (`admin`) caps at nothing."""
+    if role is None or cap not in TOKEN_ROLES:
+        return None
+    return min(role, cap, key=RANK.__getitem__)

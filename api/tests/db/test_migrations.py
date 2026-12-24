@@ -73,6 +73,9 @@ EXPECTED_TABLES = {
     # Spec 059.
     "repair_flows",
     "repair_flow_runs",
+    # Spec 087.
+    "service_accounts",
+    "api_tokens",
 }
 HYPERTABLES = {"findings", "metrics", "scores"}
 # Spec 042: every member role after migration 0025.
@@ -2727,6 +2730,334 @@ def test_0040_gives_threshold_suggestions_a_suite_an_effect_and_accepted(db_url,
         assert _current_revision(db_url) == migrate.head_revision()
         assert {"suite_id", "effect"} <= columns() and "accepted" in check()
         assert [row[:2] for row in rows()] == [("a", "open"), ("b", "dismissed"), ("c", "dismissed")]
+        migrate.check(db_url)
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
+def test_0041_adds_service_accounts_and_api_tokens_and_downgrades(db_url, fresh_schema):
+    """0041 gives `users` a kind (a service user has no email, a person must have one), brings
+    `service_accounts` and `api_tokens` with the tenant policy and the app role's DML, the
+    trigger that keeps a service account's user row (made, renamed and retired with the
+    account), the trigger that keeps a service user out of what is a person's, and the lookup
+    function, which runs as its owner with a fixed search path, which only the app role may
+    call and which answers a hash with the account's org and workspace and three flags.
+
+    Its downgrade removes all of it: tokens, accounts and the service users themselves, since
+    an email is required again. What a service account created stays, without a creator, and
+    its audit events stay without an actor; people are untouched."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
+    account, person = "00000000-0000-0000-0000-000000004111", "00000000-0000-0000-0000-000000004112"
+    other_ws, share = "00000000-0000-0000-0000-000000004113", "00000000-0000-0000-0000-000000004114"
+    # Not a token: the bytes a hash column holds in this test.
+    digest = bytes(range(32))
+    tables = ("service_accounts", "api_tokens")
+    guarded = ("sessions", "user_identities", "team_members", "org_memberships", "workspace_memberships")
+    functions = text(
+        "SELECT proname, prosecdef, provolatile, proconfig FROM pg_proc WHERE proname IN "
+        "('tabayyun_api_token', 'tabayyun_service_account_user', 'tabayyun_person_only') ORDER BY proname"
+    )
+    may = text("SELECT has_table_privilege('tabayyun_app', :t, :p)")
+    may_call = text("SELECT has_function_privilege(:role, :f, 'EXECUTE')")
+    triggers = text(
+        "SELECT c.relname, t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+        "WHERE NOT t.tgisinternal AND t.tgname IN "
+        "('person_only', 'service_account_user')"
+    )
+    add_account = text(
+        "INSERT INTO service_accounts (user_id, org_id, workspace_id, name) VALUES (:id, :org, :ws, :name)"
+    )
+    add_token = text(
+        "INSERT INTO api_tokens (id, org_id, workspace_id, service_account_id, name, role, prefix, "
+        "token_hash, expires_at) VALUES (gen_random_uuid(), :org, :ws, :account, 'nightly', :role, "
+        "'abcdefgh', :hash, :expires)"
+    )
+    lookup = text("SELECT * FROM tabayyun_api_token(:hash)")
+    user = text("SELECT kind, email, display_name, disabled_at IS NOT NULL FROM users WHERE id = :id")
+
+    def columns(table: str) -> dict[str, bool]:
+        return {c["name"]: bool(c["nullable"]) for c in inspect(engine).get_columns(table)}
+
+    def checks(table: str) -> set[str]:
+        return {str(c["name"]) for c in inspect(engine).get_check_constraints(table)}
+
+    def refused(match: str, statement: str, **params: object) -> None:
+        with pytest.raises(IntegrityError, match=match), engine.begin() as conn:
+            conn.execute(text(statement), params)
+
+    try:
+        assert _current_revision(db_url) == migrate.head_revision()
+        assert set(tables) <= set(inspect(engine).get_table_names())
+        assert columns("users")["email"] is True and columns("users")["kind"] is False
+        assert {"ck_users_kind", "ck_users_person_email", "ck_users_email_lower"} <= checks("users")
+        assert {"ck_api_tokens_role", "ck_api_tokens_name", "ck_api_tokens_revoked"} <= checks("api_tokens")
+        assert columns("api_tokens")["expires_at"] is False and columns("api_tokens")["token_hash"] is False
+        with engine.connect() as conn:
+            for table in tables:
+                [(name, command, using, check)] = conn.execute(
+                    text("SELECT policyname, cmd, qual, with_check FROM pg_policies WHERE tablename = :t"),
+                    {"t": table},
+                ).all()
+                assert (name, command) == ("tenant", "ALL")
+                assert "org_id" in using and "app.org_id" in using and using == check
+                secured = text("SELECT relrowsecurity FROM pg_class WHERE relname = :t")
+                assert conn.execute(secured, {"t": table}).scalar_one() is True
+                for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                    assert conn.execute(may, {"t": table, "p": privilege}).scalar_one() is True
+            # `users` stays read-only to the app login: the trigger is its only new writer.
+            for privilege in ("INSERT", "UPDATE", "DELETE"):
+                assert conn.execute(may, {"t": "users", "p": privilege}).scalar_one() is False
+            found = {row.proname: row for row in conn.execute(functions)}
+            assert set(found) == {
+                "tabayyun_api_token",
+                "tabayyun_service_account_user",
+                "tabayyun_person_only",
+            }
+            for name in ("tabayyun_api_token", "tabayyun_service_account_user"):
+                assert found[name].prosecdef is True
+                assert found[name].proconfig == ["search_path=public, pg_temp"]
+            assert found["tabayyun_api_token"].provolatile == "s"
+            # The guard runs with the rights of whoever writes the row.
+            assert found["tabayyun_person_only"].prosecdef is False
+            call = {"f": "tabayyun_api_token(bytea)"}
+            assert conn.execute(may_call, {"role": "tabayyun_app", **call}).scalar_one() is True
+            assert conn.execute(may_call, {"role": "public", **call}).scalar_one() is False
+            placed = {tuple(row) for row in conn.execute(triggers)}
+            assert placed == {(t, "person_only") for t in guarded} | {
+                ("service_accounts", "service_account_user")
+            }
+            # After the row: row-level security decides before the trigger's owner writes.
+            timing = text(
+                "SELECT action_timing, event_manipulation FROM information_schema.triggers "
+                "WHERE trigger_name = 'service_account_user'"
+            )
+            assert {tuple(row) for row in conn.execute(timing)} == {
+                ("AFTER", "INSERT"),
+                ("AFTER", "UPDATE"),
+                ("AFTER", "DELETE"),
+            }
+
+        with engine.begin() as conn:
+            conn.execute(
+                text("INSERT INTO users (id, email, display_name) VALUES (:id, 'p@example.test', 'P')"),
+                {"id": person},
+            )
+            conn.execute(
+                text("INSERT INTO workspaces (id, org_id, name) VALUES (:id, :org, 'other')"),
+                {"id": other_ws, **tenant},
+            )
+            conn.execute(add_account, {"id": account, "name": "nightly export", **tenant})
+            # The trigger made the user, of kind `service` without an email, and its org
+            # membership as a member.
+            assert tuple(conn.execute(user, {"id": account}).one()) == (
+                "service",
+                None,
+                "nightly export",
+                False,
+            )
+            assert conn.execute(
+                text("SELECT role FROM org_memberships WHERE user_id = :id"), {"id": account}
+            ).scalars().all() == ["member"]
+            conn.execute(
+                text(
+                    "INSERT INTO workspace_memberships (org_id, workspace_id, user_id, role) "
+                    "VALUES (:org, :ws, :id, 'editor')"
+                ),
+                {"id": account, **tenant},
+            )
+            conn.execute(
+                add_token,
+                {
+                    "account": account,
+                    "role": "viewer",
+                    "hash": digest,
+                    "expires": datetime(2999, 1, 1, tzinfo=UTC),
+                    **tenant,
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO shares (org_id, workspace_id, id, resource_type, subject_type, "
+                    "subject_id, created_by) VALUES (:org, :ws, :id, 'overview', 'user', :person, :by)"
+                ),
+                {"id": share, "by": account, "person": person, **tenant},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO audit_events (id, org_id, actor_user_id, action, target_type, target_id) "
+                    "VALUES (gen_random_uuid(), :org, :by, 'share.created', 'share', :id)"
+                ),
+                {"id": share, "by": account, **tenant},
+            )
+            found = conn.execute(lookup, {"hash": digest}).one()
+            assert (str(found.org_id), str(found.workspace_id), str(found.user_id)) == (
+                tenant["org"],
+                tenant["ws"],
+                account,
+            )
+            assert (found.role, found.expired, found.revoked, found.disabled) == (
+                "viewer",
+                False,
+                False,
+                False,
+            )
+            assert set(found._fields) == {
+                "token_id",
+                "org_id",
+                "workspace_id",
+                "user_id",
+                "role",
+                "expired",
+                "revoked",
+                "disabled",
+            }
+            assert conn.execute(lookup, {"hash": bytes(32)}).first() is None
+            # A rename renames the user; expiry, revocation and a disabled account show as flags.
+            conn.execute(text("UPDATE service_accounts SET name = 'export', disabled_at = now()"))
+            assert conn.execute(user, {"id": account}).one()[2] == "export"
+            conn.execute(
+                text("UPDATE api_tokens SET expires_at = now() - interval '1 second', revoked_at = now()")
+            )
+            found = conn.execute(lookup, {"hash": digest}).one()
+            assert (found.expired, found.revoked, found.disabled) == (True, True, True)
+
+        # What the checks and the guards refuse.
+        refused(
+            "ck_users_person_email", "INSERT INTO users (id, display_name) VALUES (gen_random_uuid(), 'x')"
+        )
+        refused(
+            "ck_users_person_email",
+            "INSERT INTO users (id, kind, email, display_name) "
+            "VALUES (gen_random_uuid(), 'service', 's@example.test', 'x')",
+        )
+        refused("ck_users_kind", "UPDATE users SET kind = 'robot' WHERE id = :id", id=person)
+        refused(
+            "ck_api_tokens_role",
+            "INSERT INTO api_tokens (id, org_id, workspace_id, service_account_id, name, role, prefix, "
+            "token_hash, expires_at) VALUES (gen_random_uuid(), :org, :ws, :a, 'n', 'admin', 'abcdefgh', "
+            ":hash, now())",
+            a=account,
+            hash=bytes(31) + b"\x01",
+            **tenant,
+        )
+        refused(
+            "uq_api_tokens_token_hash",
+            "INSERT INTO api_tokens (id, org_id, workspace_id, "
+            "service_account_id, name, role, prefix, token_hash, expires_at) VALUES (gen_random_uuid(), "
+            ":org, :ws, :a, 'n', 'viewer', 'abcdefgh', :hash, now())",
+            a=account,
+            hash=digest,
+            **tenant,
+        )
+        refused(
+            "uq_service_accounts_workspace_id_name",
+            "INSERT INTO service_accounts (user_id, org_id, workspace_id, name) "
+            "VALUES (gen_random_uuid(), :org, :ws, 'export')",
+            **tenant,
+        )
+        # An account is never made of a person's row, and never moves.
+        refused(
+            "pk_users",
+            "INSERT INTO service_accounts (user_id, org_id, workspace_id, name) VALUES (:id, :org, :ws, 'p')",
+            id=person,
+            **tenant,
+        )
+        refused("are fixed", "UPDATE service_accounts SET workspace_id = :other", other=other_ws)
+        # A service user stays a member, a viewer or editor of its own workspace, and out of
+        # sessions, identities and teams.
+        for statement in (
+            "UPDATE org_memberships SET role = 'admin' WHERE user_id = :a",
+            "UPDATE workspace_memberships SET role = 'admin' WHERE user_id = :a",
+            "INSERT INTO workspace_memberships (org_id, workspace_id, user_id, role) "
+            "VALUES (:org, :other, :a, 'viewer')",
+            "INSERT INTO sessions (id, id_hash, user_id, org_id, sign_in_method, expires_at) "
+            "VALUES (gen_random_uuid(), :hash, :a, :org, 'passkey', now() + interval '1 hour')",
+            "INSERT INTO user_identities (issuer, subject, user_id, email_at_login) "
+            "VALUES ('https://idp.test', 'x', :a, 'x@example.test')",
+        ):
+            params = {
+                k: v
+                for k, v in {"a": account, "other": other_ws, "hash": digest, **tenant}.items()
+                if f":{k}" in statement
+            }
+            refused("a service account cannot have this row", statement, **params)
+        with engine.begin() as conn:
+            conn.execute(
+                text("INSERT INTO teams (id, org_id, name) VALUES (:id, :org, 't')"), {"id": share, **tenant}
+            )
+        refused(
+            "a service account cannot have this row",
+            "INSERT INTO team_members (org_id, team_id, user_id) VALUES (:org, :t, :a)",
+            org=tenant["org"],
+            t=share,
+            a=account,
+        )
+        # A person is not held by the guard.
+        with engine.begin() as conn:
+            conn.execute(
+                text("INSERT INTO org_memberships (org_id, user_id, role) VALUES (:org, :id, 'admin')"),
+                {"org": tenant["org"], "id": person},
+            )
+            conn.execute(
+                text("INSERT INTO team_members (org_id, team_id, user_id) VALUES (:org, :t, :id)"),
+                {"org": tenant["org"], "t": share, "id": person},
+            )
+
+        # Deleting the account takes its tokens and retires its user: no membership, disabled,
+        # the row kept, so that the share and the audit event still name it.
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM service_accounts WHERE user_id = :id"), {"id": account})
+            assert conn.execute(text("SELECT count(*) FROM api_tokens")).scalar_one() == 0
+            assert tuple(conn.execute(user, {"id": account}).one()) == ("service", None, "export", True)
+            for table in ("org_memberships", "workspace_memberships"):
+                left = text(f"SELECT count(*) FROM {table} WHERE user_id = :id")
+                assert conn.execute(left, {"id": account}).scalar_one() == 0
+            assert conn.execute(text("SELECT created_by FROM shares")).scalar_one() is not None
+            # A second account, live at the downgrade; a deleted workspace takes its accounts.
+            conn.execute(add_account, {"id": str(uuid.uuid4()), "name": "second", **tenant})
+            conn.execute(
+                add_account, {"id": str(uuid.uuid4()), "name": "third", "org": tenant["org"], "ws": other_ws}
+            )
+            conn.execute(text("DELETE FROM workspaces WHERE id = :id"), {"id": other_ws})
+            assert conn.execute(text("SELECT name FROM service_accounts")).scalars().all() == ["second"]
+            kinds = text("SELECT count(*) FROM users WHERE kind = 'service'")
+            assert conn.execute(kinds).scalar_one() == 3
+
+        migrate.downgrade(db_url, "0040")
+        assert _current_revision(db_url) == "0040"
+        assert not set(tables) & set(inspect(engine).get_table_names())
+        assert columns("users")["email"] is False and "kind" not in columns("users")
+        assert not {"ck_users_kind", "ck_users_person_email"} & checks("users")
+        with engine.connect() as conn:
+            assert conn.execute(functions).all() == [] and conn.execute(triggers).all() == []
+            # The service users are gone, the people are not; what the account created stays
+            # without a creator, and its audit event without an actor.
+            emails = conn.execute(text("SELECT email FROM users ORDER BY email")).scalars().all()
+            assert "p@example.test" in emails and None not in emails
+            assert (
+                conn.execute(text("SELECT count(*) FROM users WHERE id = :id"), {"id": account}).scalar_one()
+                == 0
+            )
+            assert conn.execute(text("SELECT count(*), count(created_by) FROM shares")).one() == (1, 0)
+            event = text(
+                "SELECT count(*), count(actor_user_id) FROM audit_events WHERE action = 'share.created'"
+            )
+            assert tuple(conn.execute(event).one()) == (1, 0)
+            assert (
+                conn.execute(
+                    text("SELECT count(*) FROM org_memberships WHERE user_id = :id"), {"id": person}
+                ).scalar_one()
+                == 1
+            )
+
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        assert set(tables) <= set(inspect(engine).get_table_names())
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT DISTINCT kind FROM users")).scalars().all() == ["person"]
         migrate.check(db_url)
     finally:
         engine.dispose()

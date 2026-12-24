@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tabayyun.auth.deps import client_ip
-from tabayyun.authz import Principal, ReadScope, WriteScope, get_principal, get_session
+from tabayyun.authz import PersonReadScope, Principal, ReadScope, WriteScope, get_principal, get_session
 from tabayyun.db.models import FINDING_FEEDBACK, FINDING_STATUSES, Finding, SavedFindingFilter
 from tabayyun.services import findings as findings_service
 from tabayyun.services import triage
@@ -420,7 +420,9 @@ def _filter_out(row: SavedFindingFilter) -> SavedFilterOut:
 
 
 @filters_router.get("", response_model=SavedFilterList)
-async def list_saved_filters(session: SessionDep, scope: ReadScope, principal: ActorDep) -> SavedFilterList:
+async def list_saved_filters(
+    session: SessionDep, scope: PersonReadScope, principal: ActorDep
+) -> SavedFilterList:
     """The caller's saved filters in the workspace, by name."""
     rows = await triage.list_filters(session, scope, principal.user_id)
     return SavedFilterList(items=[_filter_out(r) for r in rows])
@@ -428,7 +430,7 @@ async def list_saved_filters(session: SessionDep, scope: ReadScope, principal: A
 
 @filters_router.post("", response_model=SavedFilterOut, status_code=201)
 async def save_filter(
-    body: SavedFilterIn, session: SessionDep, scope: ReadScope, principal: ActorDep
+    body: SavedFilterIn, session: SessionDep, scope: PersonReadScope, principal: ActorDep
 ) -> SavedFilterOut:
     """Save a filter for the caller; viewers may, it is theirs alone. 409 `name_taken` or
     `too_many`."""
@@ -445,7 +447,7 @@ async def save_filter(
 
 @filters_router.delete("/{filter_id}", status_code=204)
 async def delete_saved_filter(
-    filter_id: str, session: SessionDep, scope: ReadScope, principal: ActorDep
+    filter_id: str, session: SessionDep, scope: PersonReadScope, principal: ActorDep
 ) -> Response:
     """Delete one of the caller's own filters; 404 for anyone else's."""
     try:

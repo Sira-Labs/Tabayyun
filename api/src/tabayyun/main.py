@@ -2,9 +2,10 @@
 
 Exposes health, version, the login (spec 013), stateless check execution, runs, findings and
 series results, the caller's workspaces and the admin API (spec 014), shares with their two
-doors (spec 040), and owns the process-wide database engine (spec 001). Every other `/api`
-router requires a principal, except the link door of a share; routers for corrections are
-added per `docs/architecture/03-system-architecture.md`.
+doors (spec 040), service accounts and API tokens (spec 087), and owns the process-wide
+database engine (spec 001). Every other `/api` router requires a principal, except the link
+door of a share; routers for corrections are added per
+`docs/architecture/03-system-architecture.md`.
 """
 
 from collections.abc import AsyncIterator
@@ -22,7 +23,7 @@ from tabayyun import __version__, logs
 from tabayyun.auth import CsrfMiddleware, OidcClient, build_oidc
 from tabayyun.auth import events as auth_events
 from tabayyun.auth.deps import caller_of
-from tabayyun.authz import get_principal
+from tabayyun.authz import get_principal, token_gate
 from tabayyun.body_limit import BodyLimitMiddleware
 from tabayyun.connectors import NetPolicy
 from tabayyun.db import DB_OK, check_db, guard_schema, make_engine, make_session_factory, worker_commits
@@ -61,6 +62,7 @@ from tabayyun.routers import (
     reports,
     runs,
     series,
+    service_accounts,
     share_view,
     shares,
     sources,
@@ -119,6 +121,9 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         title="Tabayyun API",
         version=__version__,
         lifespan=lifespan,
+        # First on every route (spec 087): a request with an API token is refused unless its
+        # route is authorised through `require()`; any other request passes untouched.
+        dependencies=[Depends(token_gate)],
         # The interactive docs and the schema they load are for development: prod serves
         # neither (spec 051), so an install does not publish its route list to anyone who asks.
         docs_url="/api/docs" if settings.env != "prod" else None,
@@ -178,6 +183,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         plugins,
         reports,
         repair_flows,
+        service_accounts,
     ):
         app.include_router(router.router, dependencies=signed_in)
     app.include_router(findings.filters_router, dependencies=signed_in)

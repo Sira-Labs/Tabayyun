@@ -48,6 +48,8 @@ RULES: dict[str, Rule] = {
         Rule("auth.callback", 20, MINUTE),
         Rule("auth.backchannel", 60, MINUTE),
         Rule("auth.sessions", 30, MINUTE),
+        # Failed API-token authentications per client address (spec 087).
+        Rule("auth.token", 30, MINUTE),
         Rule("admin.write", 60, MINUTE),
         Rule("admin.invite", 50, HOUR),
         Rule("source.write", 60, MINUTE),
@@ -135,6 +137,26 @@ async def first_in_window(session: AsyncSession, rule: Rule, key: str, now: date
         ).scalar_one()
     )
     return hits == 1
+
+
+HITS_SQL = text(
+    "SELECT hits FROM rate_limits WHERE bucket = :bucket AND key = :key AND window_start = :start"
+)
+
+
+async def is_over(session: AsyncSession, rule: Rule, key: str, now: datetime) -> bool:
+    """Whether `key` is already over `rule`'s limit in the window holding `now`, without
+    counting anything, read in `session`'s transaction.
+
+    For a bucket that counts failures only and must also stop the attempt that would succeed
+    (spec 087: a client address that keeps presenting bad tokens is refused whatever it
+    presents next). A database error is not caught here: the caller's transaction is the
+    one that authenticates.
+    """
+    hits = await session.scalar(
+        HITS_SQL, {"bucket": rule.bucket, "key": key, "start": window_start(now, rule.window)}
+    )
+    return int(hits or 0) > rule.limit
 
 
 REFUND_SQL = text(

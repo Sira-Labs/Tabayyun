@@ -16,7 +16,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tabayyun.auth.deps import client_ip
-from tabayyun.authz import Principal, ReadScope, Scope, WriteScope, get_principal, get_session
+from tabayyun.authz import (
+    PersonWriteScope,
+    Principal,
+    ReadScope,
+    Scope,
+    WriteScope,
+    get_principal,
+    get_session,
+)
 from tabayyun.db import for_org
 from tabayyun.db.models import Correction, Series
 from tabayyun.routers.publishing import deps_of as publish_deps
@@ -357,7 +365,7 @@ async def approve_correction(
     request: Request,
     session: SessionDep,
     principal: ActorDep,
-    scope: WriteScope,
+    scope: PersonWriteScope,
     body: Decision | None = None,
 ) -> dict[str, Any]:
     """`computed` → `approved`. 409 `not_computed` in any other status, 409 `stale` when an
@@ -371,7 +379,7 @@ async def reject_correction(
     request: Request,
     session: SessionDep,
     principal: ActorDep,
-    scope: WriteScope,
+    scope: PersonWriteScope,
     body: Decision | None = None,
 ) -> dict[str, Any]:
     """`proposed` or `computed` → `rejected`. 409 `already_decided` in any other status."""

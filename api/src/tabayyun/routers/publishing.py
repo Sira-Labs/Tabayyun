@@ -17,7 +17,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tabayyun.auth.deps import client_ip
-from tabayyun.authz import ManageScope, Principal, ReadScope, Scope, WriteScope, get_principal, get_session
+from tabayyun.authz import (
+    ManageScope,
+    PersonWriteScope,
+    Principal,
+    ReadScope,
+    Scope,
+    get_principal,
+    get_session,
+)
 from tabayyun.db import for_org
 from tabayyun.db.models import PublishTarget, Series
 from tabayyun.routers.windows import layer_or_422, read_layer_or_503, version_or_422, window_or_422
@@ -214,7 +222,7 @@ async def publish_series(
     request: Request,
     session: SessionDep,
     principal: ActorDep,
-    scope: WriteScope,
+    scope: PersonWriteScope,
 ) -> dict[str, Any]:
     """Publish the series' corrected layer to a target by hand: queued, or with inline jobs
     already `published` or `failed`. 422 `not_corrected` for a series without an approved
