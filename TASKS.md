@@ -1213,6 +1213,19 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       checks are green, and the release and staging confirmation is left out and said so.
       Seen again 22 Dec 22:19 UTC: the api now answers 502 (no api container at all), the
       web is on `86da1ac`, and the six releases since `1c36c50` all failed at the deploy.
+      Seen 24 Dec 22:19 UTC: no HTTP answer at all, the connection to the host is reset
+      during the TLS handshake, for the web as well. Nothing has been released since
+      v0.7.14 (21 Dec); `main` holds the merges since, with migrations 0038 to 0040.
+- [ ] Owner: S18-4, the public benchmark corpus: publishing a repository under CC-BY and
+      redistributing PVDAQ, Kelmarsh/Penmanshiel, OPSD, Elia and 3W data are licence and
+      account decisions (each source has its own terms). Blocks S18-4 and with it the end
+      of sprint 18. Default: not published; the synthetic scenarios with expected findings
+      stay in this repository (specs 050 and 052).
+- [ ] Owner: S19-1, per-organisation OIDC/SAML: needs an Entra (or other) test tenant and
+      admin access to staging's Keycloak. Blocks S19-1 and S19-4. Default: skipped; S19-2
+      is taken next.
+- [~] **Spec 087, API tokens and service accounts** (S19-2). In progress on
+      `claude/spec-087-api-tokens`.
 - [x] **Spec 086, threshold suggestions with a value and accepting one** (S18-3):
       migration 0040. Done 24 Dec 2026.
       - Four checks have a value: `tby.spikes` (`t` against `peak_z`), `tby.flatline`
