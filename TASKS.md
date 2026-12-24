@@ -1228,7 +1228,7 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         kept; it locks the suggestion, then the suite, and answers `stale` when the suite's
         value for the series is no longer the recorded one. Deleting a suite now locks its
         suggestions first, for the same order.
-      - The accept request carries the current and the suggested value the editor saw
+      - The accept request carries the suite, the parameter, the current and the suggested value the editor saw
         (review of #200); when the stored row differs it answers `stale` and writes nothing,
         so a refresh between seeing and confirming cannot change what is accepted.
       - The cap is a factor of the stored value; only `min_gap` takes the looser threshold

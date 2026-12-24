@@ -603,7 +603,13 @@ ROUTES = [
         "POST",
         "/api/threshold-suggestions/{suggestion_id}/accept",
         "threshold_suggestion",
-        {"note": "x", "current_value": None, "suggested_value": None},
+        {
+            "note": "x",
+            "suite_id": str(uuid.uuid4()),
+            "param": "t",
+            "current_value": None,
+            "suggested_value": None,
+        },
     ),
     # Spec 040: the management routes of shares.
     ("GET", "/api/shares/{share_id}", "share", None),
@@ -870,7 +876,7 @@ async def test_other_org_neither_sees_nor_dismisses_a_suggestion(seed, app_for):
     assert (await _call(b, "GET", url.format(seed.a["series"]))).status_code == 404
     mine = (await _call(b, "GET", url.format(seed.b["series"]))).json()["items"]
     assert [s["id"] for s in mine] == [seed.b["threshold_suggestion"]]
-    seen = {"current_value": None, "suggested_value": None}
+    seen = {"suite_id": seed.a["suite"], "param": "t", "current_value": None, "suggested_value": None}
     for decision, body in (("dismiss", None), ("accept", seen)):
         r = await _call(
             b, "POST", f"/api/threshold-suggestions/{seed.a['threshold_suggestion']}/{decision}", body

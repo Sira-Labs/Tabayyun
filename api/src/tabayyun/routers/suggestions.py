@@ -39,12 +39,15 @@ class Dismissal(BaseModel):
 
 
 class Acceptance(BaseModel):
-    """Body of `POST /api/threshold-suggestions/{id}/accept`: the current and the suggested
-    value as the person saw and confirmed them (both required; `current_value` may be null),
-    and an optional note. Values other than the suggestion's are `stale`."""
+    """Body of `POST /api/threshold-suggestions/{id}/accept`: what the confirmation named, as
+    the person saw it (the suite, the parameter, the current and the suggested value; all
+    required, `current_value` may be null), and an optional note. Anything other than what
+    the suggestion holds now is `stale`."""
 
     model_config = ConfigDict(extra="forbid")
 
+    suite_id: uuid.UUID
+    param: str = Field(max_length=256)
     current_value: Any
     suggested_value: Any
     note: str | None = Field(default=None, max_length=service.MAX_NOTE)
@@ -162,12 +165,12 @@ async def accept_suggestion(
     """Write the suggested value into its suite as a rule for this one series; the suggestion
     becomes `accepted`. Nothing else changes: the next run of the suite uses the rule.
 
-    The body names the `current_value` and `suggested_value` the person confirmed; nothing
-    else is ever written.
+    The body names the suite, the parameter and the two values the person confirmed; nothing
+    else is ever written, and nowhere else.
 
-    409 `not_open`, `suite_gone` (the suite was deleted) or `stale` (the suggestion's values
-    are no longer the ones in the body, or the suite's value for the series is no longer the
-    suggestion's current value); 422 `no_value`, `too_many_rules`,
+    409 `not_open`, `suite_gone` (the suite was deleted) or `stale` (the suggestion's suite,
+    parameter or values are no longer the ones in the body, or the suite's value for the
+    series is no longer the suggestion's current value); 422 `no_value`, `too_many_rules`,
     `ambiguous_series` (a rule by the series' external id would decide for other series too)
     or `rule_refused` (the suite's own validation refuses the changed checks).
     """
@@ -184,6 +187,8 @@ async def accept_suggestion(
             scope,
             suggestion,
             series,
+            seen_suite_id=body.suite_id,
+            seen_param=body.param,
             seen_current=body.current_value,
             seen_suggested=body.suggested_value,
             user_id=principal.user_id,

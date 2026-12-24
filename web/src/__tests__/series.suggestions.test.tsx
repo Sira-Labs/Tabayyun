@@ -172,7 +172,7 @@ describe("series.suggestions", () => {
     expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('for the series "F-12" only'));
     expect(fake.accepts).toEqual([]);
     await user.click(within(spikes!).getByRole("button", { name: "Accept tby.spikes" }));
-    await waitFor(() => expect(fake.accepts).toEqual([{ id: valued().id, body: { current_value: 5, suggested_value: 6.3, note: "noisy feeder" } }]));
+    await waitFor(() => expect(fake.accepts).toEqual([{ id: valued().id, body: { suite_id: SUITE.id, param: "t", current_value: 5, suggested_value: 6.3, note: "noisy feeder" } }]));
     // It leaves the list, and the accept is announced with the suite.
     await waitFor(() => expect(within(screen.getByRole("region", { name: NAME })).getAllByRole("listitem")).toHaveLength(1));
     expect(screen.getByText('Accepted the suggestion for tby.spikes: the suite "Plant, hourly" has a rule for this series. The next run uses it.').getAttribute("role")).toBe(
@@ -307,6 +307,6 @@ describe("series.suggestions", () => {
     fake.onAccept = undefined;
     await user.click(accept());
     expect(dialogs.confirm).toHaveBeenLastCalledWith(expect.stringContaining("to 6.5 for the series"));
-    await waitFor(() => expect(fake.accepts[1]).toEqual({ id: valued().id, body: { current_value: 5, suggested_value: 6.5, note: "first!" } }));
+    await waitFor(() => expect(fake.accepts[1]).toEqual({ id: valued().id, body: { suite_id: SUITE.id, param: "t", current_value: 5, suggested_value: 6.5, note: "first!" } }));
   });
 });

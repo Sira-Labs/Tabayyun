@@ -61,10 +61,13 @@ export const suggestionsApi = {
   dismiss: (suggestionId: string, note: string | null) =>
     apiSend<ThresholdSuggestion>("POST", `/api/threshold-suggestions/${id(suggestionId)}/dismiss`, { note }),
   /** Write the suggested value into its suite as a rule for the one series. The request names
-   * the values of the suggestion as it was shown and confirmed: if the job has written other
-   * ones since, the API answers `stale` and writes nothing. */
-  accept: (s: ThresholdSuggestion, note: string | null) =>
+   * what the confirmation named, from the suggestion as it was shown: the suite, the
+   * parameter and the two values. If the job has written another of them since, the API
+   * answers `stale` and writes nothing. */
+  accept: (s: ThresholdSuggestion & { param: string }, note: string | null) =>
     apiSend<ThresholdSuggestion>("POST", `/api/threshold-suggestions/${id(s.id)}/accept`, {
+      suite_id: s.suite?.id ?? null,
+      param: s.param,
       current_value: s.current_value,
       suggested_value: s.suggested_value,
       note,

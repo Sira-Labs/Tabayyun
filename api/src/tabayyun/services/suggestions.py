@@ -722,6 +722,8 @@ async def accept(
     suggestion: ThresholdSuggestion,
     series: Series,
     *,
+    seen_suite_id: uuid.UUID,
+    seen_param: str,
     seen_current: Any,
     seen_suggested: Any,
     user_id: uuid.UUID | None,
@@ -733,9 +735,12 @@ async def accept(
     suggestion `accepted` (spec 086, behaviour 6), all in the caller's transaction.
 
     The caller holds the suggestion's lock (`get_suggestion(..., lock=True)`) and passes its
-    series, read in the same scope, and the current and suggested value the person saw and
-    confirmed (`seen_current`, `seen_suggested`): the job may have written other ones since,
-    and only what was confirmed is written. The suite's row is locked here, after the suggestion's:
+    series, read in the same scope, and everything the confirmation named as the person saw
+    it: the suite, the parameter, the current and the suggested value (`seen_suite_id`,
+    `seen_param`, `seen_current`, `seen_suggested`). The job may have written other ones
+    since (another suite when a newer false positive came from it, with the same values or
+    not), and only what was confirmed is written, where it was confirmed. The suite's row
+    is locked here, after the suggestion's:
     every writer that takes both takes them in this order (`suites.delete_suite` locks the
     suggestions that name the suite before it deletes), and a suite update takes the suite's
     row only, so no two of them wait for each other. Under the lock the value the series has
@@ -749,7 +754,8 @@ async def accept(
         NotOpenError: the suggestion is decided already.
         NoValueError: it has no value.
         SuiteGoneError: its suite was deleted.
-        StaleError: the suggestion's values are no longer the ones the person saw, or the
+        StaleError: the suggestion's suite, parameter or values are no longer the ones the
+            person saw, or the
             series' value in the suite is no longer the recorded current value (also: the
             check is gone, switched off or skipped for the series, or the series left the
             suite's dataset).
@@ -762,12 +768,15 @@ async def accept(
     rule = values.RULES.get(suggestion.check_id)
     if rule is None or suggestion.param != rule.param or suggestion.suggested_value is None:
         raise NoValueError
-    if not same_json(seen_suggested, suggestion.suggested_value) or not same_json(
-        seen_current, suggestion.current_value
-    ):
-        raise StaleError
     if suggestion.suite_id is None:
         raise SuiteGoneError
+    if (
+        seen_suite_id != suggestion.suite_id
+        or seen_param != suggestion.param
+        or not same_json(seen_suggested, suggestion.suggested_value)
+        or not same_json(seen_current, suggestion.current_value)
+    ):
+        raise StaleError
     suite = (
         await session.execute(
             select(CheckSuite)

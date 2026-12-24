@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { dialogs } from "../pages/admin/ui";
 import { bySeries } from "../pages/findings/Suggestions";
 import type { ThresholdSuggestion } from "../suggestions";
-import { SID, suggestion, valued } from "./correctionsFake";
+import { SID, SUITE, suggestion, valued } from "./correctionsFake";
 import { json, renderApp, stubFetch } from "./helpers";
 import { asRole } from "./sourcesFake";
 
@@ -87,7 +87,7 @@ describe("findings.suggestions", () => {
     const feeder = await screen.findByRole("region", { name: "Suggestions for F-12" });
     await user.click(within(feeder).getByRole("button", { name: "Accept tby.spikes for F-12" }));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Add a rule to the suite "Plant, hourly"? It sets t of tby.spikes to 6.3 for the series "F-12" only'));
-    await waitFor(() => expect(fake.sent).toEqual([{ url: `/api/threshold-suggestions/${valued().id}/accept`, body: { current_value: 5, suggested_value: 6.3, note: null } }]));
+    await waitFor(() => expect(fake.sent).toEqual([{ url: `/api/threshold-suggestions/${valued().id}/accept`, body: { suite_id: SUITE.id, param: "t", current_value: 5, suggested_value: 6.3, note: null } }]));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Suggestions for F-12" })).toBeNull());
     expect(screen.getByRole("status").textContent).toBe('Accepted the suggestion for tby.spikes: the suite "Plant, hourly" has a rule for this series. The next run uses it.');
 

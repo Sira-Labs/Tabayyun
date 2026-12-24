@@ -91,12 +91,17 @@ export function SuggestionLine({ suggestion: s, canWrite, seriesLabel, onDecided
   };
   const body = () => note.trim() || null;
   const dismiss = useMutation({ mutationFn: () => suggestionsApi.dismiss(s.id, body()), onSuccess: decided, onError: refused("dismiss") });
+  const withValue = hasValue(s) ? s : null;
   // What is sent is the suggestion as this line shows it, the one the confirmation named.
-  const accept = useMutation({ mutationFn: () => suggestionsApi.accept(s, body()), onSuccess: decided, onError: refused("accept") });
+  // "Accept" is offered only for a suggestion with a value.
+  const accept = useMutation({
+    mutationFn: () => (withValue ? suggestionsApi.accept(withValue, body()) : Promise.reject(new Error("no_value"))),
+    onSuccess: decided,
+    onError: refused("accept"),
+  });
   const busy = dismiss.isPending || accept.isPending;
   const noteId = `suggestion-note-${s.id}`;
   const named = seriesLabel ? `${s.check_id} for ${seriesLabel}` : s.check_id;
-  const withValue = hasValue(s) ? s : null;
 
   return (
     <li className="space-y-2 py-2">

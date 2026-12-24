@@ -80,9 +80,10 @@ by its evidence and left out of the computation. The list is under "Implementati
 - `GET /api/threshold-suggestions?status=open|dismissed|accepted|all&limit=&cursor=`
   (viewer): the workspace's suggestions, newest first, each with its series' id and name.
 - `POST /api/threshold-suggestions/{id}/accept` (editor)
-  `{current_value, suggested_value, note?}` → the suggestion, `accepted`. Errors: 404; 409
+  `{suite_id, param, current_value, suggested_value, note?}` → the suggestion, `accepted`. Errors: 404; 409
   `not_open`; 422 `no_value` (the suggestion has none); 409 `suite_gone`; 409 `stale` (the
-  suggestion's `current_value` or `suggested_value` is no longer the one in the body, or
+  suggestion's suite, `param`, `current_value` or `suggested_value` is no longer the one in
+  the body, or
   the suite's value for this series is no longer `current_value`); 422 `too_many_rules` (the check already has 50); 422 `ambiguous_series`
   (behaviour 6); 422 `rule_refused` (edited during implementation: the suite's validation
   can refuse the changed checks for reasons of its own, such as an external id longer than
@@ -92,6 +93,11 @@ by its evidence and left out of the computation. The list is under "Implementati
   stored row as JSON values (numbers by value). Before, the accept wrote whatever
   `suggested_value` the row held then, which the job may have changed since the page was
   read. Unknown keys are refused (422).
+  Edited after the second review: the body also carries `suite_id` (a UUID) and `param`,
+  both required, compared the same way. The job takes the suite of the newest false
+  positive, so a suggestion can move to another suite with the same values; the
+  confirmation names the suite and the parameter, and the accept must write where and what
+  was confirmed. The body now holds everything the confirmation names.
 - Audit: `threshold_suggestion.accepted` (series, check, param, from, to, suite) and the
   suite's ordinary update event.
 
@@ -140,8 +146,8 @@ by its evidence and left out of the computation. The list is under "Implementati
    and leaves decided ones alone. A suggestion is `acceptable` when it is open, has a value
    and its suite exists.
 6. **Accept** in one transaction, with the suggestion's row and then the suite's row locked.
-   First the values of the request are compared with the suggestion's (edited after
-   review: a difference is `stale` and nothing is written; the page then reads the list
+   First the suite, the parameter and the two values of the request are compared with the
+   suggestion's (edited after review, the suite and the parameter after the second one: a difference is `stale` and nothing is written; the page then reads the list
    again and the editor confirms the value that is there now). Then the check's entry in the suite
    gets a new first rule `{"where": {"name": <the series' external id>}, "params": {...}}`.
    Its params are the params of the rule that matched the series before (if any) with the
@@ -272,7 +278,7 @@ Checks left out, with the reason:
   64 bits, a share at most 1.
 - **Accept, locks:** the suggestion's row is locked first, then the suite's (`FOR UPDATE`),
   in one transaction with the audit events. Under the suggestion's lock the request's
-  `current_value` and `suggested_value` are compared with the row's; under both locks the
+  `suite_id`, `param`, `current_value` and `suggested_value` are compared with the row's; under both locks the
   series' value in the suite is resolved again and compared with `current_value`; the changed checks go through
   `suites.patch_suite` and so through `validate_checks`. Two accepts at once: the second
   waits for the suggestion's lock and reads `accepted`. The suite API's own update locks

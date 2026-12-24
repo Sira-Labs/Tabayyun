@@ -713,8 +713,15 @@ class Plant:
         assert r.status_code == 200, r.text
 
     async def accept(self, one: dict, client=None, **body):
-        """Accept the suggestion as it was read: the body names the values that were seen."""
-        seen = {"current_value": one["current_value"], "suggested_value": one["suggested_value"]}
+        """Accept the suggestion as it was read: the body names the suite, the parameter and
+        the values that were seen. A suggestion without a suite or a parameter (which no page
+        offers to accept) names this plant's suite and the rule's parameter."""
+        seen = {
+            "suite_id": one["suite"]["id"] if one["suite"] else self.suite,
+            "param": one["param"] or self.rule.param,
+            "current_value": one["current_value"],
+            "suggested_value": one["suggested_value"],
+        }
         return await (client or self.client).post(
             f"/api/threshold-suggestions/{one['id']}/accept", json=seen | body
         )
@@ -818,7 +825,7 @@ async def test_accept_puts_the_rule_first_keeps_the_earlier_params_and_is_audite
     # The current value is the matching rule's, not the check's 4.5 or the default 4.
     assert (one["current_value"], one["suggested_value"], one["acceptable"]) == (4.2, 7.56, True)
     url = f"/api/threshold-suggestions/{one['id']}/accept"
-    seen = {"current_value": 4.2, "suggested_value": 7.56}
+    seen = {"suite_id": plant.suite, "param": "t", "current_value": 4.2, "suggested_value": 7.56}
 
     other_workspace = uuid.uuid4()
     admin_env.sql(
@@ -837,12 +844,14 @@ async def test_accept_puts_the_rule_first_keeps_the_earlier_params_and_is_audite
         for other in (bob, away):
             assert (await other.post(url, json=seen)).status_code == 404
             assert (await other.get("/api/threshold-suggestions?status=all")).json()["items"] == []
-    # The body must name both values the person saw; nothing else but a note is taken.
+    # The body must name everything the confirmation named; nothing else but a note is taken.
     for bad in (
         seen | {"note": "x" * 501},
         seen | {"value": 9},
-        {"suggested_value": 7.56},
-        {"current_value": 4.2},
+        *({key: value for key, value in seen.items() if key != missing} for missing in seen),
+        seen | {"suite_id": "nope"},
+        seen | {"suite_id": None},
+        seen | {"param": None},
         {"note": "ok"},
         None,
     ):
@@ -854,6 +863,8 @@ async def test_accept_puts_the_rule_first_keeps_the_earlier_params_and_is_audite
         seen | {"suggested_value": "7.56"},
         seen | {"suggested_value": None},
         seen | {"current_value": True},
+        seen | {"param": "window"},
+        seen | {"suite_id": str(uuid.uuid4())},
     ):
         r = await alice.post(url, json=other_values)
         assert (r.status_code, r.json()["detail"]) == (409, "stale"), other_values
@@ -1286,3 +1297,55 @@ async def test_refresh_locks_the_suggestions_it_writes_in_id_order(lab):
     job = await blocked_behind(high, lower_is_taken)
     assert await job == NOTHING | {"deleted": 1, "updated": 1}
     assert [str(row.id) for row in lab.rows()] == [str(high.id)]
+
+
+async def test_accept_writes_only_into_the_suite_the_person_saw(admin_env, alice):
+    """The job moves the suggestion to another suite, with the same parameter and values,
+    between the read and the accept: the accept that names the first suite is `stale` and
+    changes neither; one that names the suite the suggestion has now is taken there."""
+    plant = await Plant(admin_env, alice).build("feeder-1", "feeder-2")
+    await plant.marked_run("feeder-1")
+    assert (await plant.refresh())["inserted"] == 1
+    seen = await plant.suggestion("feeder-1")
+    assert (seen["suite"]["id"], seen["param"], seen["current_value"], seen["suggested_value"]) == (
+        plant.suite,
+        "t",
+        4.0,
+        7.56,
+    )
+
+    # A second suite over the same dataset finds the same spikes: the marked findings' last
+    # run is now its run, so it is the suite of the newest false positive.
+    body = {"name": "Plant, nightly", "dataset_id": plant.dataset, "checks": [{"id": SPIKES}]}
+    r = await alice.post("/api/suites", json=body)
+    assert r.status_code == 201, r.text
+    first, second = plant.suite, r.json()["id"]
+    plant.suite = second
+    await plant.run()
+    assert await plant.refresh() == NOTHING | {"updated": 1}
+    now = await plant.suggestion("feeder-1")
+    assert now["suite"] == {"id": second, "name": "Plant, nightly"}
+    # Everything else the confirmation named is as it was.
+    assert [now[key] for key in ("id", "param", "current_value", "suggested_value", "effect")] == [
+        seen[key] for key in ("id", "param", "current_value", "suggested_value", "effect")
+    ]
+
+    def stored() -> dict:
+        return {str(row.id): row.checks for row in admin_env.sql("SELECT id, checks FROM check_suites")}
+
+    plain = [{"id": SPIKES, "enabled": True, "params": {}}]
+    r = await plant.accept(seen)
+    assert (r.status_code, r.json()["detail"]) == (409, "stale")
+    assert stored() == {first: plain, second: plain}
+    assert [row.status for row in admin_env.sql("SELECT status FROM threshold_suggestions")] == ["open"]
+    assert admin_env.events("threshold_suggestion.accepted") == [] and admin_env.events("suite.updated") == []
+
+    # Read again, the same suggestion is acceptable: into the suite it names now, only.
+    r = await plant.accept(now)
+    assert r.status_code == 200, r.text
+    rule = {"where": {"name": "feeder-1"}, "params": {"t": 7.56}}
+    assert stored() == {first: plain, second: [plain[0] | {"rules": [rule]}]}
+    [accepted] = admin_env.events("threshold_suggestion.accepted")
+    assert (accepted.details["suite_id"], accepted.details["suite"]) == (second, "Plant, nightly")
+    [updated] = admin_env.events("suite.updated")
+    assert updated.target_id == second
