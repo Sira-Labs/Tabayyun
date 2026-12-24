@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { adminApi, type AuditEvent } from "../../admin";
+import { adminApi, personLabel, type AuditEvent } from "../../admin";
 import { buttonClass } from "../../components/Brand";
 import { formatLocalTime } from "../../format";
 import { ErrorLine, selectClass } from "./ui";
@@ -18,6 +18,9 @@ const AREAS = [
   { value: "publish_target.", label: "Publish targets" },
   { value: "threshold_suggestion.", label: "Suggestions" },
   { value: "share.", label: "Shares" },
+  // Spec 087: service accounts and their API tokens.
+  { value: "service_account.", label: "Service accounts" },
+  { value: "api_token.", label: "API tokens" },
   // Spec 055: who signed in and out, whose session was ended, and who was refused.
   { value: "auth.", label: "Sign-ins and refusals" },
   { value: "auth.signed_in", label: "Sign-ins: signed in" },
@@ -44,11 +47,12 @@ export function describeDetails(details: Record<string, unknown>): string {
   return parts.join(" · ");
 }
 
-/** Who an event names as its actor. Without one it was the system, except for the sign-in
+/** Who an event names as its actor: a person by their email, a service account (spec 087,
+ * what an API token did) by its name. Without one it was the system, except for the sign-in
  * events of spec 055: nobody was signed in when a sign-in failed, and the identity provider
  * ends sessions through its back-channel logout. */
 export function actorText(event: Pick<AuditEvent, "actor" | "action" | "details">): string {
-  if (event.actor) return event.actor.email;
+  if (event.actor) return personLabel(event.actor);
   if (event.action === "auth.sign_in_failed") return "nobody";
   if (event.action === "auth.session_revoked" && event.details.reason === "backchannel") return "identity provider";
   return "system";

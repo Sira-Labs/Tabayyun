@@ -56,6 +56,8 @@ describe("Admin: audit log", () => {
       ["publish_target.", "Publish targets"],
       ["threshold_suggestion.", "Suggestions"],
       ["share.", "Shares"],
+      ["service_account.", "Service accounts"],
+      ["api_token.", "API tokens"],
       ["auth.", "Sign-ins and refusals"],
       ["auth.signed_in", "Sign-ins: signed in"],
       ["auth.signed_out", "Sign-ins: signed out"],
@@ -104,6 +106,10 @@ describe("Admin: audit log", () => {
   it("names the actor of an event without one", () => {
     const who = { user_id: "u1", email: "ana@example.org", display_name: "Ana" };
     expect(actorText({ actor: who, action: "auth.signed_in", details: {} })).toBe("ana@example.org");
+    // What an API token did (spec 087) is its service account's, which has a name and no email.
+    const job = { user_id: "s1", email: "", display_name: "nightly export", kind: "service" as const };
+    expect(actorText({ actor: job, action: "suite.run_started", details: { token_id: "k1" } })).toBe("nightly export (service account)");
+    expect(actorText({ actor: { ...who, kind: "person" }, action: "auth.signed_in", details: {} })).toBe("ana@example.org");
     expect(actorText({ actor: null, action: "auth.sign_in_failed", details: { reason: "login_expired" } })).toBe("nobody");
     expect(actorText({ actor: null, action: "auth.session_revoked", details: { reason: "backchannel" } })).toBe("identity provider");
     expect(actorText({ actor: null, action: "auth.session_revoked", details: { reason: "user_disabled" } })).toBe("system");
