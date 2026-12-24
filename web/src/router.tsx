@@ -135,6 +135,12 @@ const findingsRoute = createRoute({
   validateSearch: validateInboxSearch,
   component: lazyRouteComponent(() => import("./pages/findings/FindingsInbox"), "FindingsInbox"),
 });
+// The workspace's open threshold suggestions (spec 086), linked from the inbox.
+const suggestionsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/findings/suggestions",
+  component: lazyRouteComponent(() => import("./pages/findings/Suggestions"), "WorkspaceSuggestions"),
+});
 const accountRoute = createRoute({ getParentRoute: () => appRoute, path: "/settings/account", component: Account });
 const adminRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -202,6 +208,7 @@ export const routeTree = rootRoute.addChildren([
     editReportRoute,
     reportIssueRoute,
     findingsRoute,
+    suggestionsRoute,
     accountRoute,
     adminRoute,
     sharedRoute,

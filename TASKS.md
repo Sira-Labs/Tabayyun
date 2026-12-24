@@ -1213,6 +1213,43 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       checks are green, and the release and staging confirmation is left out and said so.
       Seen again 22 Dec 22:19 UTC: the api now answers 502 (no api container at all), the
       web is on `86da1ac`, and the six releases since `1c36c50` all failed at the deploy.
+- [x] **Spec 086, threshold suggestions with a value and accepting one** (S18-3):
+      migration 0040. Done 24 Dec 2026.
+      - Four checks have a value: `tby.spikes` (`t` against `peak_z`), `tby.flatline`
+        (`min_duration` against the run's duration), `tby.completeness` (`min_gap`, gap
+        findings only) and `tby.value_type` (`max_nan`). A check is in the table when
+        raising its one parameter past a finding's statistic stops that finding whatever
+        the other parameters are, and the finding's evidence holds that statistic.
+      - The value is the strongest marked false positive plus 5 %, at most 2 to 5 times the
+        current value depending on the check; a capped value that would silence none of the
+        marked findings is no value.
+      - Accept writes a first rule for the one series (`where name = external id`) into the
+        suite of the newest false positive's run, with the earlier matching rule's params
+        kept; it locks the suggestion, then the suite, and answers `stale` when the suite's
+        value for the series is no longer the recorded one. Deleting a suite now locks its
+        suggestions first, for the same order.
+      - The accept request carries the suite, the parameter, the current and the suggested value the editor saw
+        (review of #200); when the stored row differs it answers `stale` and writes nothing,
+        so a refresh between seeing and confirming cannot change what is accepted.
+      - The cap is a factor of the stored value; only `min_gap` takes the looser threshold
+        of a finding's evidence as its base, because `gap_factor` can raise the effective
+        gap above it.
+      - Lock order everywhere: suggestions by ascending id, then the suite (the job, an
+        accept and a suite deletion).
+      - An accepted pair of series and check is treated like a dismissed one: a new
+        suggestion needs as many newer signals.
+      - Flatline loosens `min_duration`, not `min_run`; a stored `"auto"` is shown as stored
+        and the arithmetic uses the threshold of the newest false positive's evidence.
+      - The core's `validate_configs` checks types only, so the bounds of a suggested value
+        are enforced in `suggest`.
+      - Downgrading 0040 turns `accepted` into `dismissed`.
+      - Not verified: the pages in a browser, an accept racing a suite deletion or the job
+        (argued from the lock order, not run), the job's cost with many open suggestions.
+- [ ] **More checks for spec 086's value table**: `tby.latency` (`sla` against `p95_ns`,
+      needs ingest-time test data), `tby.non_negative` (a negating rule), `tby.level_drift`
+      and `tby.scale_shift` (each needs the compared ratio in its evidence);
+      `tby.rate_of_change` only with a decision, since a fixed `max_rate` replaces a limit
+      learned from the baseline. A notification of new suggestions is not built.
 - [x] **Spec 085, write-back to PI and OPC UA as publish targets** (S18-2): ADR-0033,
       migration 0039. Done 23 Dec 2026.
       - A target writes through its source's connection (its credentials, pacing and network

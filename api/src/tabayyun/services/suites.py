@@ -24,7 +24,7 @@ from tabayyun import core
 from tabayyun import plugins as plugin_ids
 from tabayyun.authz.scope import Scope
 from tabayyun.db import for_org
-from tabayyun.db.models import CheckSuite, Dataset, Run, Workspace
+from tabayyun.db.models import CheckSuite, Dataset, Run, ThresholdSuggestion, Workspace
 from tabayyun.plugins.manifest import validate_params
 from tabayyun.plugins.registry import Registry
 from tabayyun.services import dataset_runs, presets, suite_rules, suite_yaml
@@ -601,7 +601,17 @@ async def export_yaml(session: AsyncSession, suite: CheckSuite, plugins: Registr
 
 
 async def delete_suite(session: AsyncSession, suite: CheckSuite) -> None:
-    """Delete the suite; its runs stay with `suite_id` null."""
+    """Delete the suite; its runs and threshold suggestions stay with `suite_id` null."""
+    # The delete sets `suite_id` to null on the suggestions that name the suite, which locks
+    # their rows after the suite's. Accepting a suggestion (spec 086) locks the suggestion
+    # first and its suite second; taking the suggestions first here keeps one order, so the
+    # two never wait for each other.
+    await session.execute(
+        select(ThresholdSuggestion.id)
+        .where(ThresholdSuggestion.suite_id == suite.id)
+        .order_by(ThresholdSuggestion.id)
+        .with_for_update()
+    )
     await session.delete(suite)
     await session.flush()
 

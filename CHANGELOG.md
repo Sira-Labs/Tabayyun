@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Threshold suggestions with a value (spec 086):** for `tby.spikes` (`t`), `tby.flatline`
+  (`min_duration`), `tby.completeness` (`min_gap`) and `tby.value_type` (`max_nan`) a
+  suggestion now names the parameter, its current value for the series and the smallest
+  loosening that would not have raised the findings marked as false positives, with what
+  that costs (how many of the series' recent findings it silences and how many of those
+  were confirmed by a correction), capped so that one extreme case cannot switch a check
+  off. An editor accepts it (`POST /api/threshold-suggestions/{id}/accept`), which writes a
+  rule for that one series into the suite the findings came from; nothing changes without
+  that. `GET /api/threshold-suggestions` and a "Suggestions" page under the findings inbox
+  list the workspace's suggestions. Migration 0040.
 - **Write-back to a historian (spec 085, ADR-0033):** a publish target can be a PI Web API
   or OPC UA source of the workspace (`type` `pi_web_api` or `opc_ua`, migration 0039). A
   publication then writes the series' corrected layer through that source's connection into

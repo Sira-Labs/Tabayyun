@@ -779,6 +779,9 @@ def test_0023_adds_threshold_suggestions_and_downgrades(db_url, fresh_schema):
             "decided_by",
             "decided_at",
             "decision_note",
+            # The schema is at head: these two come with 0040 (spec 086).
+            "suite_id",
+            "effect",
         }
         checks = {c["name"] for c in inspect(engine).get_check_constraints(table)}
         assert checks == {"ck_threshold_suggestions_direction", "ck_threshold_suggestions_status"}
@@ -791,6 +794,7 @@ def test_0023_adds_threshold_suggestions_and_downgrades(db_url, fresh_schema):
             "workspace_id": None,
             "series_id": "CASCADE",
             "decided_by": "SET NULL",
+            "suite_id": "SET NULL",
         }
         migrate.downgrade(db_url, "0022")
         assert _current_revision(db_url) == "0022" and not present()
@@ -2613,6 +2617,117 @@ def test_0039_takes_historian_publish_targets(db_url, fresh_schema):
         migrate.downgrade(db_url, "0021")
         assert _current_revision(db_url) == "0021"
         assert "publish_targets" not in inspect(engine).get_table_names()
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
+def test_0040_gives_threshold_suggestions_a_suite_an_effect_and_accepted(db_url, fresh_schema):
+    """0040 adds `suite_id` (a deleted suite leaves the suggestion without one) and `effect`
+    to `threshold_suggestions` and lets `status` be `accepted` (spec 086), and still refuses
+    other values. Its downgrade turns accepted suggestions into dismissed ones, keeps who
+    decided and the values, drops the two columns and restores the check of 0023."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
+    series, suite = "00000000-0000-0000-0000-000000004101", "00000000-0000-0000-0000-000000004102"
+    add = text(
+        "INSERT INTO threshold_suggestions (id, org_id, workspace_id, series_id, check_id, status, "
+        "param, current_value, suggested_value, decided_at) VALUES (gen_random_uuid(), :org, :ws, "
+        ":series, :check, :status, 't', '4.0', '6.3', :decided)"
+    )
+    with_suite = text(
+        "UPDATE threshold_suggestions SET suite_id = :suite, effect = CAST(:effect AS jsonb) "
+        "WHERE check_id = :check"
+    )
+    effect = '{"findings": 4, "silenced": 3, "silenced_confirmed": 0, "capped": false}'
+    decided = datetime(2026, 12, 1, tzinfo=UTC)
+
+    def columns() -> set[str]:
+        return {c["name"] for c in inspect(engine).get_columns("threshold_suggestions")}
+
+    def check() -> str:
+        found = inspect(engine).get_check_constraints("threshold_suggestions")
+        return str({c["name"]: c["sqltext"] for c in found}["ck_threshold_suggestions_status"])
+
+    def rows() -> list[tuple]:
+        with engine.connect() as conn:
+            listed = conn.execute(
+                text(
+                    "SELECT check_id, status, suggested_value, decided_at FROM threshold_suggestions "
+                    "ORDER BY check_id"
+                )
+            )
+            return [tuple(row) for row in listed]
+
+    try:
+        assert _current_revision(db_url) == migrate.head_revision()
+        assert {"suite_id", "effect"} <= columns() and "accepted" in check()
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO sources (org_id, workspace_id, id, type, name) "
+                    "VALUES (:org, :ws, :id, 'upload', 'm')"
+                ),
+                {"id": series, **tenant},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO series (org_id, workspace_id, id, source_id, external_id, name) "
+                    "VALUES (:org, :ws, :id, :id, 'x', 'meter')"
+                ),
+                {"id": series, **tenant},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO check_suites (org_id, workspace_id, id, name) VALUES (:org, :ws, :id, 's')"
+                ),
+                {"id": suite, **tenant},
+            )
+            for check_id, status, at in (
+                ("a", "open", None),
+                ("b", "accepted", decided),
+                ("c", "dismissed", decided),
+            ):
+                conn.execute(
+                    add, {"series": series, "check": check_id, "status": status, "decided": at, **tenant}
+                )
+            for check_id in ("a", "b"):
+                conn.execute(with_suite, {"suite": suite, "effect": effect, "check": check_id})
+        with pytest.raises(IntegrityError, match="ck_threshold_suggestions_status"), engine.begin() as conn:
+            conn.execute(
+                add, {"series": series, "check": "d", "status": "applied", "decided": None, **tenant}
+            )
+        with pytest.raises(IntegrityError, match="fk_threshold_suggestions_suite_id_check_suites"):
+            with engine.begin() as conn:
+                conn.execute(with_suite, {"suite": str(uuid.uuid4()), "effect": effect, "check": "c"})
+        # A deleted suite leaves its suggestions, without a suite.
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM check_suites WHERE id = :id"), {"id": suite})
+            left = conn.execute(
+                text("SELECT count(*), count(suite_id), count(effect) FROM threshold_suggestions")
+            )
+            assert tuple(left.one()) == (3, 0, 2)
+
+        migrate.downgrade(db_url, "0039")
+        assert _current_revision(db_url) == "0039"
+        assert not {"suite_id", "effect"} & columns()
+        assert "accepted" not in check() and "open" in check() and "dismissed" in check()
+        assert rows() == [
+            ("a", "open", 6.3, None),
+            ("b", "dismissed", 6.3, decided),
+            ("c", "dismissed", 6.3, decided),
+        ]
+        with pytest.raises(IntegrityError, match="ck_threshold_suggestions_status"), engine.begin() as conn:
+            conn.execute(
+                add, {"series": series, "check": "d", "status": "accepted", "decided": None, **tenant}
+            )
+
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        assert {"suite_id", "effect"} <= columns() and "accepted" in check()
+        assert [row[:2] for row in rows()] == [("a", "open"), ("b", "dismissed"), ("c", "dismissed")]
+        migrate.check(db_url)
     finally:
         engine.dispose()
         fresh_schema("auto")

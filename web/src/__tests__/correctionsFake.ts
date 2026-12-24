@@ -219,10 +219,14 @@ export function suggestion(overrides: Partial<ThresholdSuggestion> = {}): Thresh
     check_id: "tby.flatline",
     direction: "loosen",
     status: "open",
+    series_name: "F-12",
     evidence: { window_days: 90, false_positives: 3, rejected_corrections: 1, approved_corrections: 0, last_signal_at: "2026-01-03T10:00:00+00:00" },
+    suite: null,
     param: null,
     current_value: null,
     suggested_value: null,
+    effect: null,
+    acceptable: false,
     created_at: "2026-01-04T03:23:00Z",
     updated_at: "2026-01-04T03:23:00Z",
     decided_by: null,
@@ -230,6 +234,23 @@ export function suggestion(overrides: Partial<ThresholdSuggestion> = {}): Thresh
     decision_note: null,
     ...overrides,
   };
+}
+
+export const SUITE = { id: "50000000-0000-4000-8000-000000000001", name: "Plant, hourly" };
+
+/** A suggestion with a value (spec 086): the spike threshold from 5 to 6.3. */
+export function valued(overrides: Partial<ThresholdSuggestion> = {}): ThresholdSuggestion {
+  return suggestion({
+    id: "d0000000-0000-4000-8000-000000000003",
+    check_id: "tby.spikes",
+    suite: SUITE,
+    param: "t",
+    current_value: 5,
+    suggested_value: 6.3,
+    effect: { findings: 9, silenced: 4, silenced_confirmed: 0, capped: false },
+    acceptable: true,
+    ...overrides,
+  });
 }
 
 export const METER_ID = "90000000-0000-4000-8000-000000000001";
@@ -286,10 +307,12 @@ export type Fake = {
   publicationReads: number;
   publishes: Body[];
   exports: URLSearchParams[];
-  /** The series' open threshold suggestions, and the dismissals sent. */
+  /** The series' open threshold suggestions, and the dismissals and accepts sent. */
   suggestions: ThresholdSuggestion[];
   suggestionReads: number;
   dismissals: { id: string; body: Body }[];
+  accepts: { id: string; body: Body }[];
+  onAccept?: (id: string) => unknown;
   /** The series' groups (spec 062): only a metering group whose interval member is the series
    * shows the estimated share. The share requests made, in order. */
   groups: SeriesGroup[];
@@ -343,6 +366,7 @@ export function backend({
     suggestions,
     suggestionReads: 0,
     dismissals: [],
+    accepts: [],
     groups,
     groupReads: 0,
     shareRequests: [],
@@ -457,18 +481,21 @@ export function backend({
         layer_version: layer === "raw" ? null : 3,
       });
     }
-    const dismissed = /^\/api\/threshold-suggestions\/([^/]+)\/dismiss$/.exec(path);
+    const dismissed = /^\/api\/threshold-suggestions\/([^/]+)\/(dismiss|accept)$/.exec(path);
     if (dismissed && method === "POST") {
-      const [, id = ""] = dismissed;
+      const [, id = "", decision] = dismissed;
       const body = bodyOf(init);
-      fake.dismissals.push({ id, body });
-      if (fake.onDismiss) return fake.onDismiss(id);
+      const accepting = decision === "accept";
+      (accepting ? fake.accepts : fake.dismissals).push({ id, body });
+      if (accepting && fake.onAccept) return fake.onAccept(id);
+      if (!accepting && fake.onDismiss) return fake.onDismiss(id);
       const found = fake.suggestions.find((s) => s.id === id);
       if (!found) return json({ detail: "not found" }, 404);
       fake.suggestions = fake.suggestions.filter((s) => s.id !== id);
       return {
         ...found,
-        status: "dismissed",
+        status: accepting ? "accepted" : "dismissed",
+        acceptable: false,
         decided_by: { id: "u1", name: "Ana" },
         decided_at: "2026-01-04T09:00:00Z",
         decision_note: (body.note as string | null) ?? null,
