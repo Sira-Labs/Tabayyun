@@ -4,15 +4,15 @@ import { useState } from "react";
 import { buttonClass } from "../../components/Brand";
 import {
   MAX_NOTE,
-  acceptErrorText,
   acceptQuestion,
   changeSentence,
   countsSentence,
-  dismissErrorText,
   effectSentence,
   hasValue,
+  refusalOf,
   suggestionKeys,
   suggestionsApi,
+  type Refusal,
   type ThresholdSuggestion,
 } from "../../suggestions";
 import type { Page } from "../../types";
@@ -30,12 +30,39 @@ type LineProps = {
   /** Where one list holds several series: the series' name, said in the buttons' names. */
   seriesLabel?: string;
   onDecided: (s: ThresholdSuggestion) => void;
+  /** A refused decision. The list keeps and shows it: this line may leave the list with the
+   * read that follows (somebody else decided the suggestion), and its own state with it. */
+  onRefused: (refusal: Refusal) => void;
+  /** The note was edited: a refusal about this suggestion is no longer said. */
+  onEdited: (id: string) => void;
 };
+
+/** The decisions' outcome a list shows: the last refusal, until a decision succeeds or the
+ * note of its suggestion is edited, and the last success for the status line. */
+export function useDecisions() {
+  const [status, setStatus] = useState("");
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  return {
+    status,
+    refusal,
+    line: {
+      onDecided: (done: ThresholdSuggestion) => {
+        setRefusal(null);
+        setStatus(decisionNotice(done));
+      },
+      onRefused: (refused: Refusal) => {
+        setStatus("");
+        setRefusal(refused);
+      },
+      onEdited: (id: string) => setRefusal((kept) => (kept?.id === id ? null : kept)),
+    },
+  };
+}
 
 /** One check with its counts and, where the job computed one, the value that would loosen it
  * and what that costs (spec 086). Editors get "Accept" (asked once more, with the suite named)
  * and "Dismiss", with an optional note for either. */
-export function SuggestionLine({ suggestion: s, canWrite, seriesLabel, onDecided }: LineProps) {
+export function SuggestionLine({ suggestion: s, canWrite, seriesLabel, onDecided, onRefused, onEdited }: LineProps) {
   const queryClient = useQueryClient();
   const [note, setNote] = useState("");
   const without = (items: ThresholdSuggestion[]) => items.filter((item) => item.id !== s.id);
@@ -56,11 +83,16 @@ export function SuggestionLine({ suggestion: s, canWrite, seriesLabel, onDecided
     );
     return readAgain();
   };
-  // A refusal means the list is out of date.
-  const refused = () => void readAgain();
+  // A refusal means the list is out of date. It is handed to the list before the read: the
+  // read may take this line away.
+  const refused = (what: "accept" | "dismiss") => (error: unknown) => {
+    onRefused(refusalOf(what, s, error, seriesLabel));
+    void readAgain();
+  };
   const body = () => note.trim() || null;
-  const dismiss = useMutation({ mutationFn: () => suggestionsApi.dismiss(s.id, body()), onSuccess: decided, onError: refused });
-  const accept = useMutation({ mutationFn: () => suggestionsApi.accept(s.id, body()), onSuccess: decided, onError: refused });
+  const dismiss = useMutation({ mutationFn: () => suggestionsApi.dismiss(s.id, body()), onSuccess: decided, onError: refused("dismiss") });
+  // What is sent is the suggestion as this line shows it, the one the confirmation named.
+  const accept = useMutation({ mutationFn: () => suggestionsApi.accept(s, body()), onSuccess: decided, onError: refused("accept") });
   const busy = dismiss.isPending || accept.isPending;
   const noteId = `suggestion-note-${s.id}`;
   const named = seriesLabel ? `${s.check_id} for ${seriesLabel}` : s.check_id;
@@ -96,11 +128,11 @@ export function SuggestionLine({ suggestion: s, canWrite, seriesLabel, onDecided
               className={`${inputClass} w-full min-w-0`}
               maxLength={MAX_NOTE}
               value={note}
+              // Not while a decision is on its way: the note is part of what was sent.
+              disabled={busy}
               onChange={(e) => {
                 setNote(e.target.value);
-                // A refusal is about what was sent; once the note is edited it is no longer said.
-                dismiss.reset();
-                accept.reset();
+                onEdited(s.id);
               }}
             />
           </label>
@@ -110,10 +142,7 @@ export function SuggestionLine({ suggestion: s, canWrite, seriesLabel, onDecided
               className={buttonClass}
               aria-label={`Accept ${named}`}
               disabled={busy}
-              onClick={() => {
-                dismiss.reset();
-                if (dialogs.confirm(acceptQuestion(withValue))) accept.mutate();
-              }}
+              onClick={() => dialogs.confirm(acceptQuestion(withValue)) && accept.mutate()}
             >
               {accept.isPending ? "Accepting…" : "Accept"}
             </button>
@@ -123,17 +152,12 @@ export function SuggestionLine({ suggestion: s, canWrite, seriesLabel, onDecided
             className={buttonClass}
             aria-label={`Dismiss ${named}`}
             disabled={busy}
-            onClick={() => {
-              accept.reset();
-              dismiss.mutate();
-            }}
+            onClick={() => dismiss.mutate()}
           >
             {dismiss.isPending ? "Dismissing…" : "Dismiss"}
           </button>
         </div>
       )}
-      {dismiss.error && <p role="alert">Could not dismiss it: {dismissErrorText(dismiss.error)}</p>}
-      {accept.error && <p role="alert">Could not accept it: {acceptErrorText(accept.error)}</p>}
     </li>
   );
 }
@@ -144,15 +168,28 @@ export function SuggestionLine({ suggestion: s, canWrite, seriesLabel, onDecided
  * shows nothing either, the notice is an aside to the page. */
 export function Suggestions({ seriesId, canWrite }: { seriesId: string; canWrite: boolean }) {
   const open = useQuery({ queryKey: suggestionKeys.open(seriesId), queryFn: () => suggestionsApi.open(seriesId), staleTime: 30_000 });
-  const [status, setStatus] = useState("");
+  const decisions = useDecisions();
   const items = open.data?.items ?? [];
-  // The last decision is announced also when it emptied the list.
+  // The last decision is announced, and the last refusal said, also when the list is empty:
+  // a suggestion somebody else decided is gone when its refusal arrives.
   const announce = (
     <p role="status" aria-live="polite" className="sr-only">
-      {status}
+      {decisions.status}
     </p>
   );
-  if (items.length === 0) return status ? announce : null;
+  const refusal = decisions.refusal && (
+    <p role="alert" className="text-sm">
+      {decisions.refusal.text}
+    </p>
+  );
+  if (items.length === 0) {
+    return decisions.status || refusal ? (
+      <>
+        {refusal}
+        {announce}
+      </>
+    ) : null;
+  }
 
   return (
     <section
@@ -163,9 +200,10 @@ export function Suggestions({ seriesId, canWrite }: { seriesId: string; canWrite
         {items.length === 1 ? "A check may be too sensitive on this series" : "Checks may be too sensitive on this series"}
       </h2>
       <p>People marked its findings as false positives or rejected their corrections. Look at its threshold in the suite; nothing was changed.</p>
+      {refusal}
       <ul className="mt-1 divide-y divide-amber-300 dark:divide-amber-800">
         {items.map((s) => (
-          <SuggestionLine key={s.id} suggestion={s} canWrite={canWrite} onDecided={(done) => setStatus(decisionNotice(done))} />
+          <SuggestionLine key={s.id} suggestion={s} canWrite={canWrite} {...decisions.line} />
         ))}
       </ul>
       {announce}

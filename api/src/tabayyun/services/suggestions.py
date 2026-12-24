@@ -10,6 +10,13 @@ makes the open suggestions of one org agree with the signals and, for the checks
 effect; it changes no suite. `accept` does, on an editor's request: it writes the value as a
 rule for the one series. The counting is pure (`tally`, `qualifies`, `evidence_of`); the
 rest reads and writes inside the org's row-level security.
+
+Lock order, for everything that locks more than one of these rows: suggestions in ascending
+id order, then the suite. `refresh` locks the open suggestions it is going to update or
+delete by id before it writes any (an update that sets `suite_id` then takes a key-share lock
+on that suite); `accept` locks its one suggestion and then the suite; `suites.delete_suite`
+locks the suite's suggestions by id and then deletes the suite. A suite's own update takes
+the suite's row alone.
 """
 
 from __future__ import annotations
@@ -534,9 +541,26 @@ async def refresh(
             for pair, evidence in counted.items()
             if pair[0] in series
         }
+        stale = [id_ for pair, (id_, _evidence, _fields) in existing.items() if pair not in wanted]
+        changed = [
+            (id_, wanted[pair])
+            for pair, (id_, evidence, fields) in existing.items()
+            if pair in wanted and (evidence, fields) != wanted[pair]
+        ]
+        # Every row that is going to be deleted or updated is locked first, in the order of
+        # the module's lock order (suggestions by id): a suite's deletion locks its
+        # suggestions in that order too, so the two never hold one row each and wait for the
+        # other's.
+        touched = sorted([*stale, *(id_ for id_, _wanted in changed)])
+        if touched:
+            await session.execute(
+                select(ThresholdSuggestion.id)
+                .where(ThresholdSuggestion.id.in_(touched))
+                .order_by(ThresholdSuggestion.id)
+                .with_for_update()
+            )
         # The statements name `status = 'open'` again: a suggestion somebody dismissed or
         # accepted since the read is theirs.
-        stale = [id_ for pair, (id_, _evidence, _fields) in existing.items() if pair not in wanted]
         if stale:
             counts["deleted"] = _rowcount(
                 await session.execute(
@@ -545,15 +569,14 @@ async def refresh(
                     )
                 )
             )
-        for pair, (id_, evidence, fields) in existing.items():
-            if pair in wanted and (evidence, fields) != wanted[pair]:
-                counts["updated"] += _rowcount(
-                    await session.execute(
-                        update(ThresholdSuggestion)
-                        .where(ThresholdSuggestion.id == id_, ThresholdSuggestion.status == "open")
-                        .values(evidence=wanted[pair][0], updated_at=func.now(), **wanted[pair][1].columns())
-                    )
+        for id_, (evidence, fields) in sorted(changed, key=lambda item: item[0]):
+            counts["updated"] += _rowcount(
+                await session.execute(
+                    update(ThresholdSuggestion)
+                    .where(ThresholdSuggestion.id == id_, ThresholdSuggestion.status == "open")
+                    .values(evidence=evidence, updated_at=func.now(), **fields.columns())
                 )
+            )
         counts["inserted"] = await _insert(
             session, {pair: item for pair, item in wanted.items() if pair not in existing}, series
         )
@@ -685,12 +708,22 @@ async def _ambiguous(session: AsyncSession, suite: CheckSuite, series: Series) -
     return other.first() is not None
 
 
+def same_json(seen: Any, stored: Any) -> bool:
+    """Whether a value a client sent is the stored JSON value: numbers by value (a client
+    writes 4.0 as 4), a boolean only equal to a boolean, everything else as it is."""
+    if isinstance(seen, bool) or isinstance(stored, bool):
+        return isinstance(seen, bool) and isinstance(stored, bool) and seen == stored
+    return bool(seen == stored)
+
+
 async def accept(
     session: AsyncSession,
     scope: Scope,
     suggestion: ThresholdSuggestion,
     series: Series,
     *,
+    seen_current: Any,
+    seen_suggested: Any,
     user_id: uuid.UUID | None,
     note: str | None,
     now: datetime,
@@ -700,7 +733,9 @@ async def accept(
     suggestion `accepted` (spec 086, behaviour 6), all in the caller's transaction.
 
     The caller holds the suggestion's lock (`get_suggestion(..., lock=True)`) and passes its
-    series, read in the same scope. The suite's row is locked here, after the suggestion's:
+    series, read in the same scope, and the current and suggested value the person saw and
+    confirmed (`seen_current`, `seen_suggested`): the job may have written other ones since,
+    and only what was confirmed is written. The suite's row is locked here, after the suggestion's:
     every writer that takes both takes them in this order (`suites.delete_suite` locks the
     suggestions that name the suite before it deletes), and a suite update takes the suite's
     row only, so no two of them wait for each other. Under the lock the value the series has
@@ -714,9 +749,10 @@ async def accept(
         NotOpenError: the suggestion is decided already.
         NoValueError: it has no value.
         SuiteGoneError: its suite was deleted.
-        StaleError: the series' value in the suite is no longer the recorded current value
-            (also: the check is gone, switched off or skipped for the series, or the series
-            left the suite's dataset).
+        StaleError: the suggestion's values are no longer the ones the person saw, or the
+            series' value in the suite is no longer the recorded current value (also: the
+            check is gone, switched off or skipped for the series, or the series left the
+            suite's dataset).
         AmbiguousSeriesError: a rule by the external id would decide for other series too.
         TooManyRulesError: the check has no room for another rule.
         RuleRefusedError: the suite's validation refuses the changed checks.
@@ -726,6 +762,10 @@ async def accept(
     rule = values.RULES.get(suggestion.check_id)
     if rule is None or suggestion.param != rule.param or suggestion.suggested_value is None:
         raise NoValueError
+    if not same_json(seen_suggested, suggestion.suggested_value) or not same_json(
+        seen_current, suggestion.current_value
+    ):
+        raise StaleError
     if suggestion.suite_id is None:
         raise SuiteGoneError
     suite = (

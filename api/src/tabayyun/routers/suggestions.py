@@ -31,10 +31,22 @@ ActorDep = Annotated[Principal, Depends(get_principal)]
 
 
 class Dismissal(BaseModel):
-    """Body of `POST /api/threshold-suggestions/{id}/dismiss` and `…/accept`."""
+    """Body of `POST /api/threshold-suggestions/{id}/dismiss`."""
 
     model_config = ConfigDict(extra="forbid")
 
+    note: str | None = Field(default=None, max_length=service.MAX_NOTE)
+
+
+class Acceptance(BaseModel):
+    """Body of `POST /api/threshold-suggestions/{id}/accept`: the current and the suggested
+    value as the person saw and confirmed them (both required; `current_value` may be null),
+    and an optional note. Values other than the suggestion's are `stale`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_value: Any
+    suggested_value: Any
     note: str | None = Field(default=None, max_length=service.MAX_NOTE)
 
 
@@ -145,13 +157,17 @@ async def accept_suggestion(
     session: SessionDep,
     principal: ActorDep,
     scope: WriteScope,
-    body: Dismissal | None = None,
+    body: Acceptance,
 ) -> dict[str, Any]:
     """Write the suggested value into its suite as a rule for this one series; the suggestion
     becomes `accepted`. Nothing else changes: the next run of the suite uses the rule.
 
-    409 `not_open`, `suite_gone` (the suite was deleted) or `stale` (the suite's value for the
-    series is no longer the suggestion's current value); 422 `no_value`, `too_many_rules`,
+    The body names the `current_value` and `suggested_value` the person confirmed; nothing
+    else is ever written.
+
+    409 `not_open`, `suite_gone` (the suite was deleted) or `stale` (the suggestion's values
+    are no longer the ones in the body, or the suite's value for the series is no longer the
+    suggestion's current value); 422 `no_value`, `too_many_rules`,
     `ambiguous_series` (a rule by the series' external id would decide for other series too)
     or `rule_refused` (the suite's own validation refuses the changed checks).
     """
@@ -168,8 +184,10 @@ async def accept_suggestion(
             scope,
             suggestion,
             series,
+            seen_current=body.current_value,
+            seen_suggested=body.suggested_value,
             user_id=principal.user_id,
-            note=body.note if body else None,
+            note=body.note,
             now=datetime.now(UTC),
             plugins=plugins,
         )

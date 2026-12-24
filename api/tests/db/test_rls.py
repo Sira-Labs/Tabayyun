@@ -599,7 +599,12 @@ ROUTES = [
     ("GET", "/api/series/{series_id}/threshold-suggestions", "series", None),
     ("POST", "/api/threshold-suggestions/{suggestion_id}/dismiss", "threshold_suggestion", {"note": "x"}),
     # Spec 086: accepting a suggestion's value into its suite.
-    ("POST", "/api/threshold-suggestions/{suggestion_id}/accept", "threshold_suggestion", {"note": "x"}),
+    (
+        "POST",
+        "/api/threshold-suggestions/{suggestion_id}/accept",
+        "threshold_suggestion",
+        {"note": "x", "current_value": None, "suggested_value": None},
+    ),
     # Spec 040: the management routes of shares.
     ("GET", "/api/shares/{share_id}", "share", None),
     ("PATCH", "/api/shares/{share_id}", "share", {"label": "taken over"}),
@@ -865,8 +870,11 @@ async def test_other_org_neither_sees_nor_dismisses_a_suggestion(seed, app_for):
     assert (await _call(b, "GET", url.format(seed.a["series"]))).status_code == 404
     mine = (await _call(b, "GET", url.format(seed.b["series"]))).json()["items"]
     assert [s["id"] for s in mine] == [seed.b["threshold_suggestion"]]
-    for decision in ("dismiss", "accept"):
-        r = await _call(b, "POST", f"/api/threshold-suggestions/{seed.a['threshold_suggestion']}/{decision}")
+    seen = {"current_value": None, "suggested_value": None}
+    for decision, body in (("dismiss", None), ("accept", seen)):
+        r = await _call(
+            b, "POST", f"/api/threshold-suggestions/{seed.a['threshold_suggestion']}/{decision}", body
+        )
         assert r.status_code == 404, r.text
     # Spec 086: the workspace's list is org B's own, whatever status it asks for.
     listed = (await _call(b, "GET", "/api/threshold-suggestions?status=all")).json()["items"]

@@ -39,7 +39,7 @@ DURATION = re.compile(r"^([0-9.]+)\s*(ns|us|µs|ms|s|min|m|h|d)$")
 class Rule:
     """How one check is loosened: one per supported check.
 
-    `compared_with`, `kind`, `inclusive` and `ceiling` were added to the spec's fields during
+    `compared_with`, `kind`, `inclusive`, `ceiling` and `floor` were added to the spec's fields during
     the implementation (see the spec's notes): a check's findings come in more than one form,
     and a parameter is not always a plain number.
     """
@@ -58,13 +58,18 @@ class Rule:
     # The key of the evidence that holds the threshold the statistic was compared with in that
     # run, in the statistic's unit. A finding without it is of another form of the check (a
     # frozen series, a completeness share) that this parameter does not decide, and is not
-    # used. It is also the current value where the stored one is no number (`auto`).
+    # used. It is also the current value where the stored one is no number (`auto`), and for
+    # a `floor` parameter where it is the looser of the two.
     compared_with: str
     kind: ParamKind = "number"
     # Whether a statistic equal to the parameter still raises the finding (`>=` in the check).
     inclusive: bool = False
     # A bound of the parameter itself (a share cannot be above 1), whatever `limit` allows.
     ceiling: float | None = None
+    # The parameter is a floor under another threshold (`min_gap` under `gap_factor`
+    # intervals): what a run compares with can be above the stored value, and is in the
+    # evidence under `compared_with`.
+    floor: bool = False
 
 
 RULES: dict[str, Rule] = {
@@ -97,6 +102,7 @@ RULES: dict[str, Rule] = {
             limit=4.0,
             compared_with="gap_threshold_ns",
             kind="duration",
+            floor=True,
         ),
         # Runs of NaN are raised when the window's share of NaN is above `max_nan`.
         Rule(
@@ -178,13 +184,19 @@ def number_of(rule: Rule, stored: object) -> float | None:
 
 
 def current_number(rule: Rule, stored: object, effective: float | None) -> float | None:
-    """The value the parameter has now, as a number: the stored one, or `effective` (the
-    threshold the newest false positive was compared with) where the stored one is no number
-    or `effective` is the looser of the two (a parameter that is a floor under another, as
-    `min_gap` under `gap_factor` intervals)."""
+    """The value the parameter has now, as a number: what `limit` is a factor of.
+
+    It is the stored value where that is a number. `effective` (the threshold the newest
+    false positive was compared with, from its evidence) stands in only where the stored
+    value is not what is compared: it is no number (`auto`), or the rule's parameter is a
+    floor under another threshold (`floor`) and `effective` is the looser of the two. A
+    threshold a finding was once judged with never replaces a stored number otherwise: the
+    suite may have been tightened since, and the bound is of the value shown as current."""
     own = number_of(rule, stored)
     if own is None or effective is None:
         return own if effective is None else effective
+    if not rule.floor:
+        return own
     return max(own, effective) if rule.direction == "raise" else min(own, effective)
 
 

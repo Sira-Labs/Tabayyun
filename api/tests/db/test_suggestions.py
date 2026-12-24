@@ -712,9 +712,11 @@ class Plant:
         r = await self.client.patch(f"/api/suites/{self.suite}", json={"checks": checks})
         assert r.status_code == 200, r.text
 
-    async def accept(self, suggestion_id: str, client=None, **body):
+    async def accept(self, one: dict, client=None, **body):
+        """Accept the suggestion as it was read: the body names the values that were seen."""
+        seen = {"current_value": one["current_value"], "suggested_value": one["suggested_value"]}
         return await (client or self.client).post(
-            f"/api/threshold-suggestions/{suggestion_id}/accept", json=body or None
+            f"/api/threshold-suggestions/{one['id']}/accept", json=seen | body
         )
 
 
@@ -763,7 +765,7 @@ async def test_a_suggestion_gets_a_value_and_accepting_it_silences_that_series_o
     assert await plant.checks() == [{"id": check_id, "enabled": True, "params": {}}]
     assert await plant.refresh() == NOTHING
 
-    r = await plant.accept(one["id"])
+    r = await plant.accept(one)
     assert r.status_code == 200, r.text
     done = r.json()
     assert (done["status"], done["acceptable"], done["suggested_value"]) == (
@@ -816,6 +818,7 @@ async def test_accept_puts_the_rule_first_keeps_the_earlier_params_and_is_audite
     # The current value is the matching rule's, not the check's 4.5 or the default 4.
     assert (one["current_value"], one["suggested_value"], one["acceptable"]) == (4.2, 7.56, True)
     url = f"/api/threshold-suggestions/{one['id']}/accept"
+    seen = {"current_value": 4.2, "suggested_value": 7.56}
 
     other_workspace = uuid.uuid4()
     admin_env.sql(
@@ -827,27 +830,49 @@ async def test_accept_puts_the_rule_first_keeps_the_earlier_params_and_is_audite
     async with admin_env.client(MIA) as mia, admin_env.client(NED) as ned:
         # A viewer reads the value and may not accept it.
         assert (await plant.suggestion("feeder-1", mia))["suggested_value"] == 7.56
-        assert (await mia.post(url)).status_code == 403
-        assert (await ned.post(url)).status_code == 404
+        assert (await mia.post(url, json=seen)).status_code == 403
+        assert (await ned.post(url, json=seen)).status_code == 404
     async with admin_env.client(BOB, org=ORG_B) as bob, admin_env.client(ALICE, headers=elsewhere) as away:
         # Another org, and the same org's other workspace: not found, nothing listed.
         for other in (bob, away):
-            assert (await other.post(url)).status_code == 404
+            assert (await other.post(url, json=seen)).status_code == 404
             assert (await other.get("/api/threshold-suggestions?status=all")).json()["items"] == []
-    for bad in ({"note": "x" * 501}, {"note": "ok", "value": 9}):
-        assert (await alice.post(url, json=bad)).status_code == 422
-    assert (await alice.post(f"/api/threshold-suggestions/{uuid.uuid4()}/accept")).status_code == 404
-    assert (await alice.post("/api/threshold-suggestions/nope/accept")).status_code == 404
+    # The body must name both values the person saw; nothing else but a note is taken.
+    for bad in (
+        seen | {"note": "x" * 501},
+        seen | {"value": 9},
+        {"suggested_value": 7.56},
+        {"current_value": 4.2},
+        {"note": "ok"},
+        None,
+    ):
+        assert (await alice.post(url, json=bad)).status_code == 422, bad
+    # Other values than the suggestion's: `stale`, whatever differs, and nothing is written.
+    for other_values in (
+        seen | {"suggested_value": 7.5},
+        seen | {"current_value": 4.0},
+        seen | {"suggested_value": "7.56"},
+        seen | {"suggested_value": None},
+        seen | {"current_value": True},
+    ):
+        r = await alice.post(url, json=other_values)
+        assert (r.status_code, r.json()["detail"]) == (409, "stale"), other_values
+    r = await alice.post(f"/api/threshold-suggestions/{uuid.uuid4()}/accept", json=seen)
+    assert r.status_code == 404
+    assert (await alice.post("/api/threshold-suggestions/nope/accept", json=seen)).status_code == 404
+    assert admin_env.sql("SELECT status FROM threshold_suggestions")[0].status == "open"
     assert (await plant.checks()) == [{"id": SPIKES, "enabled": True, **checks[0]}]
     assert admin_env.events("threshold_suggestion.accepted") == []
 
     # Two accepts at once: the suggestion's lock lets one through.
     async with admin_env.client(ADAM) as adam:
-        a, b = await asyncio.gather(adam.post(url, json={"note": " noisy feeder "}), alice.post(url))
+        a, b = await asyncio.gather(
+            adam.post(url, json=seen | {"note": " noisy feeder "}), alice.post(url, json=seen)
+        )
     assert sorted([a.status_code, b.status_code]) == [200, 409], (a.text, b.text)
     lost = a if a.status_code == 409 else b
     assert lost.json()["detail"] == "not_open"
-    for again in (await alice.post(url), await alice.post(url.replace("/accept", "/dismiss"))):
+    for again in (await alice.post(url, json=seen), await alice.post(url.replace("/accept", "/dismiss"))):
         assert (again.status_code, again.json()["detail"]) == (409, "not_open")
 
     # One new rule, first; the earlier rule's `max_width` is kept, its `t` replaced.
@@ -926,7 +951,7 @@ async def test_accept_refuses_what_changed_since_or_cannot_be_written(admin_env,
     plain = [{"id": SPIKES, "enabled": True, "params": {}}]
 
     async def refused(name: str = "feeder-1") -> tuple[int, str]:
-        r = await plant.accept((await plant.suggestion(name))["id"])
+        r = await plant.accept(await plant.suggestion(name))
         return r.status_code, r.json()["detail"]
 
     # The suite's value for the series changed: by the check's params, by a rule, by a skip,
@@ -1074,7 +1099,7 @@ async def test_no_value_outside_the_rules_without_a_suite_or_from_a_one_off_run(
         assert (one["suite"], one["param"], one["current_value"], one["suggested_value"]) == (None,) * 4, key
         assert (one["effect"], one["acceptable"]) == (None, False)
         assert one["evidence"]["false_positives"] == 3
-        r = await plant.accept(one["id"])
+        r = await plant.accept(one)
         assert (r.status_code, r.json()["detail"]) == (422, "no_value"), key
 
     # A one-off run of the dataset sees the same spikes: the findings' last run has no suite.
@@ -1087,7 +1112,7 @@ async def test_no_value_outside_the_rules_without_a_suite_or_from_a_one_off_run(
     listed = (await alice.get("/api/threshold-suggestions")).json()["items"]
     again = next(s for s in listed if s["id"] == one["id"])
     assert (again["suite"], again["suggested_value"], again["acceptable"]) == (None, None, False)
-    assert (await plant.accept(one["id"])).json()["detail"] == "no_value"
+    assert (await plant.accept(again)).json()["detail"] == "no_value"
     assert await plant.checks() == [{"id": SPIKES, "enabled": True, "params": {}}]
 
 
@@ -1140,3 +1165,124 @@ async def test_the_workspace_list_pages_filters_and_names_the_series(lab):
         assert [s["id"] for s in (await page(mia, status="all"))["items"]] == newest_first
         assert (await ned.get("/api/threshold-suggestions")).status_code == 404
         assert (await page(bob, status="all"))["items"] == []
+
+
+async def test_accept_writes_only_the_value_the_person_saw(admin_env, alice):
+    """The job changes the suggested value between the read and the accept: the accept that
+    names the old value is `stale` and writes nothing; one that names the new value is taken."""
+    plant = await Plant(admin_env, alice).build("feeder-1", "feeder-2")
+    _run, mild = await plant.marked_run("feeder-1")
+    assert (await plant.refresh())["inserted"] == 1
+    seen = await plant.suggestion("feeder-1")
+    assert (seen["current_value"], seen["suggested_value"]) == (4.0, 7.56)
+
+    # The strongest mark is taken back and a rejected correction keeps the count at three:
+    # the value now comes from the spike of 6.7 standard deviations.
+    strongest = max(mild, key=lambda f: f["evidence"]["peak_z"])
+    r = await alice.patch(f"/api/findings/{strongest['id']}", json={"feedback": None})
+    assert r.status_code == 200, r.text
+    admin_env.sql(
+        "INSERT INTO corrections (org_id, workspace_id, id, series_id, version, status, method, "
+        "window_start_ns, window_end_ns, reason, finding_id, decided_at) VALUES (:org, :ws, :id, :series, "
+        "1, 'rejected', 'mask', 0, 1, 'test', :finding, now())",
+        org=DEFAULT_ORG_ID,
+        ws=DEFAULT_WORKSPACE_ID,
+        id=uuid.uuid4(),
+        series=plant.series["feeder-1"],
+        finding=strongest["id"],
+    )
+    assert await plant.refresh() == NOTHING | {"updated": 1}
+    now = await plant.suggestion("feeder-1")
+    assert (now["id"], now["current_value"], now["suggested_value"]) == (seen["id"], 4.0, 7.09)
+
+    plain = [{"id": SPIKES, "enabled": True, "params": {}}]
+    r = await plant.accept(seen)
+    assert (r.status_code, r.json()["detail"]) == (409, "stale")
+    assert await plant.checks() == plain
+    assert [row.status for row in admin_env.sql("SELECT status FROM threshold_suggestions")] == ["open"]
+    assert admin_env.events("threshold_suggestion.accepted") == [] and admin_env.events("suite.updated") == []
+
+    # A client writes 4.0 as 4: numbers compare by value.
+    r = await plant.accept(now, current_value=4)
+    assert r.status_code == 200, r.text
+    assert r.json()["suggested_value"] == 7.09
+    assert (await plant.checks())[0]["rules"] == [{"where": {"name": "feeder-1"}, "params": {"t": 7.09}}]
+    [accepted] = admin_env.events("threshold_suggestion.accepted")
+    assert (accepted.details["from"], accepted.details["to"]) == (4.0, 7.09)
+
+
+def test_same_json_compares_as_the_stored_value():
+    same = suggestions.same_json
+    assert same(4, 4.0) and same(7.56, 7.56) and same("auto", "auto") and same(None, None)
+    assert not same(7.5, 7.56) and not same("7.56", 7.56) and not same(None, 4.0) and not same("auto", None)
+    # A boolean is no number.
+    assert not same(True, 1) and not same(0, False) and same(True, True)
+
+
+async def test_refresh_locks_the_suggestions_it_writes_in_id_order(lab):
+    """The job locks every open suggestion it will update or delete by ascending id before it
+    writes one, the order a suite's deletion locks them in: while the lower row is held
+    elsewhere the job holds no other; while the higher is held it holds the lower and waits."""
+    lab.marks(3)
+    lab.marks(3, check=SPIKES)
+    await lab.run()
+    low, high = sorted(lab.rows(), key=lambda row: str(row.id))
+    assert uuid.UUID(str(low.id)) < uuid.UUID(str(high.id))
+    lock = text("SELECT id FROM threshold_suggestions WHERE id = :id FOR UPDATE")
+
+    def free(row) -> bool:
+        """Whether nobody holds the row's lock (asked without waiting)."""
+        try:
+            lab.env.sql("SELECT id FROM threshold_suggestions WHERE id = :id FOR UPDATE NOWAIT", id=row.id)
+        except OperationalError:
+            return False
+        return True
+
+    async def blocked_behind(held, work) -> asyncio.Task:
+        """Start a refresh while `held` is locked elsewhere, wait until it waits for a row
+        lock, let `work` look, release."""
+        async with lab.factory() as holder, holder.begin():
+            await holder.execute(lock, {"id": held.id})
+            job = asyncio.create_task(lab.run(datetime.now(UTC) + SOON))
+            try:
+                for _ in range(400):
+                    if lab.env.scalar("SELECT count(*) FROM pg_locks WHERE NOT granted"):
+                        break
+                    await asyncio.sleep(0.05)
+                assert lab.env.scalar("SELECT count(*) FROM pg_locks WHERE NOT granted") == 1
+                assert not job.done()
+                work()
+            except BaseException:
+                job.cancel()
+                raise
+        return job
+
+    # Both rows get new counts. The lower one is held: the job waits for it with the higher
+    # one still free, though the higher is one it is going to update.
+    lab.marks(1)
+    lab.marks(1, check=SPIKES)
+
+    def higher_is_free():
+        assert free(high)
+
+    job = await blocked_behind(low, higher_is_free)
+    assert await job == NOTHING | {"updated": 2}
+
+    # The lower row is to be deleted (a mark of its check is taken back, twice), the higher
+    # updated. The higher one is held: the job has the lower one already.
+    for row, change in ((low, "take back"), (high, "add")):
+        if change == "add":
+            lab.marks(1, check=row.check_id)
+        else:
+            lab.env.sql(
+                "UPDATE findings SET feedback = NULL, feedback_at = NULL WHERE id IN ("
+                "SELECT id FROM findings WHERE check_id = :c AND feedback IS NOT NULL ORDER BY id LIMIT 2)",
+                c=row.check_id,
+            )
+
+    def lower_is_taken():
+        assert not free(low)
+
+    job = await blocked_behind(high, lower_is_taken)
+    assert await job == NOTHING | {"deleted": 1, "updated": 1}
+    assert [str(row.id) for row in lab.rows()] == [str(high.id)]

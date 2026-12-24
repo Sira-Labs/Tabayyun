@@ -1228,6 +1228,14 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
         kept; it locks the suggestion, then the suite, and answers `stale` when the suite's
         value for the series is no longer the recorded one. Deleting a suite now locks its
         suggestions first, for the same order.
+      - The accept request carries the current and the suggested value the editor saw
+        (review of #200); when the stored row differs it answers `stale` and writes nothing,
+        so a refresh between seeing and confirming cannot change what is accepted.
+      - The cap is a factor of the stored value; only `min_gap` takes the looser threshold
+        of a finding's evidence as its base, because `gap_factor` can raise the effective
+        gap above it.
+      - Lock order everywhere: suggestions by ascending id, then the suite (the job, an
+        accept and a suite deletion).
       - An accepted pair of series and check is treated like a dismissed one: a new
         suggestion needs as many newer signals.
       - Flatline loosens `min_duration`, not `min_run`; a stored `"auto"` is shown as stored

@@ -60,9 +60,15 @@ export const suggestionsApi = {
     apiGet<Page<ThresholdSuggestion>>(`/api/threshold-suggestions?status=open&limit=${PAGE_SIZE}${cursor ? `&cursor=${id(cursor)}` : ""}`),
   dismiss: (suggestionId: string, note: string | null) =>
     apiSend<ThresholdSuggestion>("POST", `/api/threshold-suggestions/${id(suggestionId)}/dismiss`, { note }),
-  /** Write the suggested value into its suite as a rule for the one series. */
-  accept: (suggestionId: string, note: string | null) =>
-    apiSend<ThresholdSuggestion>("POST", `/api/threshold-suggestions/${id(suggestionId)}/accept`, { note }),
+  /** Write the suggested value into its suite as a rule for the one series. The request names
+   * the values of the suggestion as it was shown and confirmed: if the job has written other
+   * ones since, the API answers `stale` and writes nothing. */
+  accept: (s: ThresholdSuggestion, note: string | null) =>
+    apiSend<ThresholdSuggestion>("POST", `/api/threshold-suggestions/${id(s.id)}/accept`, {
+      current_value: s.current_value,
+      suggested_value: s.suggested_value,
+      note,
+    }),
 };
 
 /** Query keys; a series' list lives under the series' key, so a decision on the page reads
@@ -124,7 +130,8 @@ const DECISION_TEXT: Record<string, string> = {
   "not found": "It no longer exists, or you cannot see it.",
   no_value: "This suggestion has no value to accept.",
   suite_gone: "The suite it was computed for was deleted.",
-  stale: "The suite changed since the value was computed. The suggestion is brought up to date once a day; look at the suite meanwhile.",
+  stale:
+    "The suggestion or its suite changed since this page read it, so nothing was written. The list was read again: check the value and accept again. If it is refused once more, the suite changed and the suggestion is brought up to date within a day.",
   too_many_rules: "The check already has 50 rules in the suite, the most a suite keeps. Remove one in the suite first.",
   ambiguous_series: "A rule for this series would also apply to others: its external id holds * or ?, or another series of the dataset has it as its name. Add the rule in the suite by hand.",
   rule_refused: "The suite would not be valid with the new rule. Add the rule in the suite by hand to see what is wrong.",
@@ -146,4 +153,16 @@ export function dismissErrorText(error: unknown): string {
 /** What a refused accept means, or the API's text. */
 export function acceptErrorText(error: unknown): string {
   return decisionErrorText(error, "Only editors of the workspace accept suggestions.");
+}
+
+/** A refused decision, kept by the list it was made in: the suggestion's line may be gone by
+ * the time it is read (somebody else decided it), so the words name the check and series. */
+export type Refusal = { id: string; text: string };
+
+/** The refusal of an accept or a dismissal in words, e.g. "Could not accept the suggestion for
+ * tby.spikes on F-12: …"; `seriesLabel` is given where one list holds several series. */
+export function refusalOf(what: "accept" | "dismiss", s: ThresholdSuggestion, error: unknown, seriesLabel?: string): Refusal {
+  const about = seriesLabel ? `${s.check_id} on ${seriesLabel}` : s.check_id;
+  const words = what === "accept" ? acceptErrorText(error) : dismissErrorText(error);
+  return { id: s.id, text: `Could not ${what} the suggestion for ${about}: ${words}` };
 }

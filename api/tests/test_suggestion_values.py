@@ -152,7 +152,27 @@ def test_the_current_value_is_the_stored_one_or_the_threshold_of_the_newest_fals
     # `min_gap` is a floor under `gap_factor` intervals: the larger threshold applied.
     assert values.current_number(RULES["tby.completeness"], "5m", 10800e9) == 10800e9
     assert values.current_number(SPIKES, 4.0, None) == 4.0
-    assert values.current_number(rule(direction="lower"), 0.9, 0.8) == 0.8
+    # A directly compared number is never replaced by a threshold of the evidence, looser or not.
+    assert values.current_number(SPIKES, 4.0, 5.0) == 4.0
+    assert values.current_number(RULES["tby.value_type"], 0.01, 0.05) == 0.01
+    assert values.current_number(rule(direction="lower"), 0.9, 0.8) == 0.9
+    assert values.current_number(rule(direction="lower", floor=True), 0.9, 0.8) == 0.8
+    assert values.current_number(rule(floor=True), 0.9, 0.8) == 0.9
+    assert [r.check_id for r in RULES.values() if r.floor] == ["tby.completeness"]
+
+
+def test_the_limit_is_a_factor_of_the_stored_value_not_of_an_older_threshold():
+    """Findings measured with `t` = 5 and a peak of 8, the suite lowered to 4 since: the
+    value is at most 4 times the limit, the value shown as current."""
+    evidence = {"peak_z": 8.0, "t": 5.0}
+    stat, effective = values.statistic(SPIKES, evidence), values.compared(SPIKES, evidence)
+    assert (stat, effective) == (8.0, 5.0)
+    current = values.current_number(SPIKES, 4.0, effective)
+    assert current == 4.0
+    got = suggest(SPIKES, current, [stat], [stat], [])
+    # 8 × 1.05 = 8.4 is beyond 4 × 2 = 8: capped at 8.0, which still does not raise a peak of 8.
+    assert got is not None and got.value == 8.0 == current * SPIKES.limit and got.effect["capped"] is True
+    assert suggest(SPIKES, current, [8.5], [8.5], []) is None  # nothing within the limit silences it
 
 
 def test_every_value_is_finite_and_json_serialisable():

@@ -87,7 +87,7 @@ describe("findings.suggestions", () => {
     const feeder = await screen.findByRole("region", { name: "Suggestions for F-12" });
     await user.click(within(feeder).getByRole("button", { name: "Accept tby.spikes for F-12" }));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Add a rule to the suite "Plant, hourly"? It sets t of tby.spikes to 6.3 for the series "F-12" only'));
-    await waitFor(() => expect(fake.sent).toEqual([{ url: `/api/threshold-suggestions/${valued().id}/accept`, body: { note: null } }]));
+    await waitFor(() => expect(fake.sent).toEqual([{ url: `/api/threshold-suggestions/${valued().id}/accept`, body: { current_value: 5, suggested_value: 6.3, note: null } }]));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Suggestions for F-12" })).toBeNull());
     expect(screen.getByRole("status").textContent).toBe('Accepted the suggestion for tby.spikes: the suite "Plant, hourly" has a rule for this series. The next run uses it.');
 
@@ -107,8 +107,8 @@ describe("findings.suggestions", () => {
     renderApp("/findings/suggestions");
     const feeder = await screen.findByRole("region", { name: "Suggestions for F-12" });
     await user.click(within(feeder).getByRole("button", { name: "Accept tby.spikes for F-12" }));
-    expect((await within(feeder).findByRole("alert")).textContent).toBe(
-      "Could not accept it: The suite changed since the value was computed. The suggestion is brought up to date once a day; look at the suite meanwhile.",
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /^Could not accept the suggestion for tby\.spikes on F-12: The suggestion or its suite changed since this page read it, so nothing was written\./,
     );
     await waitFor(() => expect(fake.lists.length).toBeGreaterThan(1));
     expect(within(feeder).getByRole("button", { name: "Accept tby.spikes for F-12" })).toBeTruthy();
@@ -145,5 +145,30 @@ describe("findings.suggestions", () => {
     renderApp("/findings/suggestions");
     expect((await screen.findByRole("alert")).textContent).toMatch(/^Could not load the suggestions: /);
     expect(screen.queryByText("No open suggestions in this workspace.")).toBeNull();
+  });
+
+  it("keeps a refusal when somebody else decided the suggestion, with its series and check", async () => {
+    const fake = backend([valued(), PUMP]);
+    fake.refuse = json({ detail: "not_open" }, 409);
+    vi.spyOn(dialogs, "confirm").mockReturnValue(true);
+    const user = userEvent.setup();
+    renderApp("/findings/suggestions");
+    const feeder = await screen.findByRole("region", { name: "Suggestions for F-12" });
+    // The list read after the refusal no longer has it.
+    fake.items = [PUMP];
+    await user.click(within(feeder).getByRole("button", { name: "Accept tby.spikes for F-12" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Suggestions for F-12" })).toBeNull());
+    expect(screen.getByRole("alert").textContent).toBe("Could not accept the suggestion for tby.spikes on F-12: This suggestion was already dismissed or accepted.");
+
+    // A refused dismissal replaces it; a decision that works takes it away.
+    const pump = screen.getByRole("region", { name: "Suggestions for Pump 7" });
+    await user.click(within(pump).getByRole("button", { name: "Dismiss tby.flatline for Pump 7" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe("Could not dismiss the suggestion for tby.flatline on Pump 7: This suggestion was already dismissed or accepted."),
+    );
+    fake.refuse = null;
+    await user.click(within(screen.getByRole("region", { name: "Suggestions for Pump 7" })).getByRole("button", { name: "Dismiss tby.flatline for Pump 7" }));
+    expect(await screen.findByText("No open suggestions in this workspace.")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

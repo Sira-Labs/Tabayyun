@@ -1,10 +1,9 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
 import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
 import { suggestionKeys, suggestionsApi, type ThresholdSuggestion } from "../../suggestions";
 import { ErrorLine, panelClass } from "../admin/ui";
-import { SuggestionLine, decisionNotice } from "../series/Suggestions";
+import { SuggestionLine, useDecisions } from "../series/Suggestions";
 
 type SeriesGroup = { seriesId: string; name: string; items: ThresholdSuggestion[] };
 
@@ -23,7 +22,7 @@ export function bySeries(items: ThresholdSuggestion[]): SeriesGroup[] {
  * with the same "Accept" and "Dismiss" as on a series' page. */
 export function WorkspaceSuggestions() {
   const canWrite = atLeast(useWorkspaceRole(), "editor");
-  const [status, setStatus] = useState("");
+  const decisions = useDecisions();
   const list = useInfiniteQuery({
     queryKey: suggestionKeys.workspace,
     queryFn: ({ pageParam }) => suggestionsApi.workspace(pageParam),
@@ -47,6 +46,12 @@ export function WorkspaceSuggestions() {
         suggestion adds a rule for that one series to its suite; nothing changes before that.
       </p>
       <ErrorLine error={list.error} prefix="Could not load the suggestions" />
+      {/* Said here and not in the line: a suggestion somebody else decided leaves the list. */}
+      {decisions.refusal && (
+        <p role="alert" className="text-sm text-red-700 dark:text-red-400">
+          {decisions.refusal.text}
+        </p>
+      )}
       {list.isPending && <p className="text-sm">Loading…</p>}
       {list.isSuccess && groups.length === 0 && <p className="text-sm">No open suggestions in this workspace.</p>}
       {groups.map((group) => (
@@ -58,7 +63,7 @@ export function WorkspaceSuggestions() {
           </h2>
           <ul className="mt-1 divide-y divide-slate-200 dark:divide-slate-800">
             {group.items.map((s) => (
-              <SuggestionLine key={s.id} suggestion={s} canWrite={canWrite} seriesLabel={group.name} onDecided={(done) => setStatus(decisionNotice(done))} />
+              <SuggestionLine key={s.id} suggestion={s} canWrite={canWrite} seriesLabel={group.name} {...decisions.line} />
             ))}
           </ul>
         </section>
@@ -74,7 +79,7 @@ export function WorkspaceSuggestions() {
         </button>
       )}
       <p role="status" aria-live="polite" className="sr-only">
-        {status}
+        {decisions.status}
       </p>
     </section>
   );

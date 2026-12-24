@@ -51,7 +51,8 @@ class Rule:                      # one per supported check
 def suggest(rule, current, false_positive_stats, all_stats, confirmed_stats) -> Suggested | None
 ```
 
-Edited during implementation: `compared_with`, `kind`, `inclusive` and `ceiling` were added.
+Edited during implementation: `compared_with`, `kind`, `inclusive`, `ceiling` and, after review, `floor` (the parameter is
+a floor under another threshold, as `min_gap` under `gap_factor` intervals) were added.
 A check's findings come in more than one form (`tby.flatline` also reports a frozen series,
 `tby.completeness` a low share), and only the form that carries both the statistic and the
 threshold it was compared with is decided by the rule's parameter; `min_duration` and
@@ -78,13 +79,19 @@ by its evidence and left out of the computation. The list is under "Implementati
   `acceptable` (bool) and `series_name`; `status` also takes `accepted`.
 - `GET /api/threshold-suggestions?status=open|dismissed|accepted|all&limit=&cursor=`
   (viewer): the workspace's suggestions, newest first, each with its series' id and name.
-- `POST /api/threshold-suggestions/{id}/accept` (editor) `{note?}` → the suggestion,
-  `accepted`. Errors: 404; 409 `not_open`; 422 `no_value` (the suggestion has none); 409
-  `suite_gone`; 409 `stale` (the suite's value for this series is no longer
-  `current_value`); 422 `too_many_rules` (the check already has 50); 422 `ambiguous_series`
+- `POST /api/threshold-suggestions/{id}/accept` (editor)
+  `{current_value, suggested_value, note?}` → the suggestion, `accepted`. Errors: 404; 409
+  `not_open`; 422 `no_value` (the suggestion has none); 409 `suite_gone`; 409 `stale` (the
+  suggestion's `current_value` or `suggested_value` is no longer the one in the body, or
+  the suite's value for this series is no longer `current_value`); 422 `too_many_rules` (the check already has 50); 422 `ambiguous_series`
   (behaviour 6); 422 `rule_refused` (edited during implementation: the suite's validation
   can refuse the changed checks for reasons of its own, such as an external id longer than
   a rule's `name` may be or a suite that grows past its size limit; that needs a code).
+  Edited after review: the body carries the two values the editor saw and confirmed, both
+  required (`current_value` may be null), compared under the suggestion's lock with the
+  stored row as JSON values (numbers by value). Before, the accept wrote whatever
+  `suggested_value` the row held then, which the job may have changed since the page was
+  read. Unknown keys are refused (422).
 - Audit: `threshold_suggestion.accepted` (series, check, param, from, to, suite) and the
   suite's ordinary update event.
 
@@ -116,7 +123,11 @@ by its evidence and left out of the computation. The list is under "Implementati
    change nothing the person marked; a current value that is zero or negative gives none
    (a factor of it is no bound); where the stored value is no number (`auto`) the current
    value for the arithmetic is the threshold the newest false positive was compared with
-   (its evidence holds it), and `current_value` stays the stored form; the value is rounded
+   (its evidence holds it), and `current_value` stays the stored form; for `min_gap`, a
+   floor under `gap_factor` intervals, it is the larger of the stored value and that
+   threshold; in every other case it is the stored value alone (edited after review: a
+   threshold a finding was once judged with must not widen the limit of a suite that was
+   tightened since); the value is rounded
    in the loosening direction to three significant digits, a whole number, or a duration of
    whole minutes (from ten minutes on) or seconds.
 4. **Effect.** Over the series' findings of that check from the suite's runs in the window:
@@ -128,7 +139,10 @@ by its evidence and left out of the computation. The list is under "Implementati
 5. **The job** (spec 039's `refresh`) fills and refreshes these fields for open suggestions
    and leaves decided ones alone. A suggestion is `acceptable` when it is open, has a value
    and its suite exists.
-6. **Accept** in one transaction, with the suite row locked: the check's entry in the suite
+6. **Accept** in one transaction, with the suggestion's row and then the suite's row locked.
+   First the values of the request are compared with the suggestion's (edited after
+   review: a difference is `stale` and nothing is written; the page then reads the list
+   again and the editor confirms the value that is there now). Then the check's entry in the suite
    gets a new first rule `{"where": {"name": <the series' external id>}, "params": {...}}`.
    Its params are the params of the rule that matched the series before (if any) with the
    suggested value laid over, so nothing that rule set is lost. A series whose external id
@@ -257,17 +271,21 @@ Checks left out, with the reason:
   `max_nan: 1.5`), so the bounds are `suggest`'s: finite, positive, within `limit`, within
   64 bits, a share at most 1.
 - **Accept, locks:** the suggestion's row is locked first, then the suite's (`FOR UPDATE`),
-  in one transaction with the audit events. Under the locks the series' value in the suite
-  is resolved again and compared with `current_value`; the changed checks go through
+  in one transaction with the audit events. Under the suggestion's lock the request's
+  `current_value` and `suggested_value` are compared with the row's; under both locks the
+  series' value in the suite is resolved again and compared with `current_value`; the changed checks go through
   `suites.patch_suite` and so through `validate_checks`. Two accepts at once: the second
   waits for the suggestion's lock and reads `accepted`. The suite API's own update locks
   the suite's row only (its `UPDATE`), never a suggestion, so it cannot wait in a circle
   with an accept; it reads the suite before it locks, so a `PATCH` that overlaps an accept
   writes its own whole list of checks last, as two overlapping `PATCH`es do. Deleting a
   suite sets `suite_id` to null on its suggestions, which would lock suite then suggestion:
-  `suites.delete_suite` therefore locks those suggestions first. The job's update of a
-  suggestion takes a key-share lock on the suite after the suggestion's row lock: the same
-  order.
+  `suites.delete_suite` therefore locks those suggestions first, in ascending id order.
+  The job locks every open suggestion it is going to update or delete in ascending id
+  order before it writes one (after review: it wrote them in the order it read them, and
+  could have held one row while a deletion held another); its update of a suggestion takes
+  a key-share lock on the suite after that: the same order. The order, suggestions by id
+  and then the suite, is stated in the docstring of `services/suggestions.py`.
 - `routers/suggestions.py`: `GET /api/threshold-suggestions`, `POST …/accept`.
 - Migration 0040. Its downgrade turns `accepted` into `dismissed` (the job treats them alike;
   who, when and the note stay) and drops the two columns.
@@ -285,6 +303,11 @@ Checks left out, with the reason:
   not acceptable (`suite_gone`).
 - **Existing rows** get their value at the job's next run; the migration computes nothing.
 - **A capped value is offered only if it silences at least one false positive.**
+- **A refused decision is said by the list, not by the line** (after review): when somebody
+  else decided the suggestion, the read that follows the refusal takes the line away. The
+  words name the check (and on the workspace's page the series) and stay until a decision
+  succeeds or the note of that suggestion is edited. The note and both buttons are locked
+  while a decision is on its way.
 
 ### Not verified
 
@@ -292,8 +315,10 @@ Checks left out, with the reason:
   replaced `dialogs.confirm`.
 - The periodic task with values across orgs beyond what the existing task test covers: the
   value is computed inside `refresh`, which the database tests call per org.
-- Deadlocks under load: the lock order is argued above and the two-accepts case is tested;
-  an accept racing a suite's deletion or the job was not run concurrently in a test.
+- Deadlocks under load: the lock order is argued above. Tested: two accepts at once, and
+  that the job takes its row locks in ascending id order (it holds no higher row while it
+  waits for a lower one, and holds the lower one while it waits for a higher). Not run
+  concurrently in a test: an accept or the job racing a suite's deletion.
 - The job against a suite's deletion: a refresh that writes `suite_id` while that suite is
   being deleted fails on the foreign key and is logged by the task; the next run repairs it.
 - Cost of the job on an org with many open suggestions: a handful of queries per suggestion,

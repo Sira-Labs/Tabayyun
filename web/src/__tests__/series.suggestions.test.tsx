@@ -91,7 +91,7 @@ describe("series.suggestions", () => {
     const notice = await screen.findByRole("region", { name: NAME });
     const reads = fake.suggestionReads;
     await user.click(within(notice).getByRole("button", { name: "Dismiss tby.flatline" }));
-    expect((await within(notice).findByRole("alert")).textContent).toBe("Could not dismiss it: This suggestion was already dismissed or accepted.");
+    expect((await within(notice).findByRole("alert")).textContent).toBe("Could not dismiss the suggestion for tby.flatline: This suggestion was already dismissed or accepted.");
     await waitFor(() => expect(fake.suggestionReads).toBeGreaterThan(reads));
   });
 
@@ -133,7 +133,7 @@ describe("series.suggestions", () => {
     expect(said(409, "not_open")).toBe("This suggestion was already dismissed or accepted.");
     expect(said(422, "no_value")).toBe("This suggestion has no value to accept.");
     expect(said(409, "suite_gone")).toBe("The suite it was computed for was deleted.");
-    expect(said(409, "stale")).toMatch(/^The suite changed since the value was computed\./);
+    expect(said(409, "stale")).toMatch(/^The suggestion or its suite changed since this page read it, so nothing was written\./);
     expect(said(422, "too_many_rules")).toMatch(/^The check already has 50 rules in the suite/);
     expect(said(422, "ambiguous_series")).toMatch(/^A rule for this series would also apply to others/);
     expect(said(422, "rule_refused")).toMatch(/^The suite would not be valid with the new rule\./);
@@ -172,7 +172,7 @@ describe("series.suggestions", () => {
     expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('for the series "F-12" only'));
     expect(fake.accepts).toEqual([]);
     await user.click(within(spikes!).getByRole("button", { name: "Accept tby.spikes" }));
-    await waitFor(() => expect(fake.accepts).toEqual([{ id: valued().id, body: { note: "noisy feeder" } }]));
+    await waitFor(() => expect(fake.accepts).toEqual([{ id: valued().id, body: { current_value: 5, suggested_value: 6.3, note: "noisy feeder" } }]));
     // It leaves the list, and the accept is announced with the suite.
     await waitFor(() => expect(within(screen.getByRole("region", { name: NAME })).getAllByRole("listitem")).toHaveLength(1));
     expect(screen.getByText('Accepted the suggestion for tby.spikes: the suite "Plant, hourly" has a rule for this series. The next run uses it.').getAttribute("role")).toBe(
@@ -185,7 +185,12 @@ describe("series.suggestions", () => {
     ["not_open", 409, "This suggestion was already dismissed or accepted."],
     ["no_value", 422, "This suggestion has no value to accept."],
     ["suite_gone", 409, "The suite it was computed for was deleted."],
-    ["stale", 409, "The suite changed since the value was computed. The suggestion is brought up to date once a day; look at the suite meanwhile."],
+    [
+      "stale",
+      409,
+      "The suggestion or its suite changed since this page read it, so nothing was written. The list was read again: check the value and accept again. " +
+        "If it is refused once more, the suite changed and the suggestion is brought up to date within a day.",
+    ],
     ["too_many_rules", 422, "The check already has 50 rules in the suite, the most a suite keeps. Remove one in the suite first."],
     [
       "ambiguous_series",
@@ -201,7 +206,7 @@ describe("series.suggestions", () => {
     const notice = await screen.findByRole("region", { name: NAME });
     const reads = fake.suggestionReads;
     await user.click(within(notice).getByRole("button", { name: "Accept tby.spikes" }));
-    expect((await within(notice).findByRole("alert")).textContent).toBe(`Could not accept it: ${words}`);
+    expect((await within(notice).findByRole("alert")).textContent).toBe(`Could not accept the suggestion for tby.spikes: ${words}`);
     await waitFor(() => expect(fake.suggestionReads).toBeGreaterThan(reads));
     // The suggestion is still there; the refusal goes when the note changes.
     await user.type(within(notice).getByLabelText("Note (optional)"), "x");
@@ -226,5 +231,82 @@ describe("series.suggestions", () => {
     );
     expect(within(again).queryByRole("button", { name: /^Accept/ })).toBeNull();
     expect(within(again).getByRole("button", { name: "Dismiss tby.spikes" })).toBeTruthy();
+  });
+
+  it("keeps a refusal when the suggestion left the list, and until a decision succeeds", async () => {
+    // Somebody else decided both meanwhile: the answers are `not_open` and the list no longer has them.
+    const fake = backend({ suggestions: [valued(), suggestion(), SPIKES] });
+    const gone = (id: string) => {
+      fake.suggestions = fake.suggestions.filter((s) => s.id !== id);
+      return json({ detail: "not_open" }, 409);
+    };
+    fake.onAccept = gone;
+    fake.onDismiss = gone;
+    vi.spyOn(dialogs, "confirm").mockReturnValue(true);
+    const { user } = await page(fake);
+    const notice = await screen.findByRole("region", { name: NAME });
+    await user.click(within(notice).getByRole("button", { name: "Accept tby.spikes" }));
+    await waitFor(() => expect(within(screen.getByRole("region", { name: NAME })).getAllByRole("listitem")).toHaveLength(2));
+    // The line is gone; what happened to it is still said, with the check it was about.
+    expect(screen.getByRole("alert").textContent).toBe("Could not accept the suggestion for tby.spikes: This suggestion was already dismissed or accepted.");
+    await user.click(screen.getByRole("button", { name: "Dismiss tby.flatline" }));
+    await waitFor(() => expect(within(screen.getByRole("region", { name: NAME })).getAllByRole("listitem")).toHaveLength(1));
+    expect(screen.getByRole("alert").textContent).toBe("Could not dismiss the suggestion for tby.flatline: This suggestion was already dismissed or accepted.");
+    // A decision that works takes the refusal away.
+    fake.onDismiss = undefined;
+    await user.click(screen.getByRole("button", { name: "Dismiss tby.spikes" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: NAME })).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Dismissed the suggestion for tby.spikes.").getAttribute("role")).toBe("status");
+  });
+
+  it("says a refusal also when it emptied the list", async () => {
+    const fake = backend({ suggestions: [suggestion()] });
+    fake.onDismiss = () => {
+      fake.suggestions = [];
+      return json({ detail: "not_open" }, 409);
+    };
+    const { user } = await page(fake);
+    await user.click(await screen.findByRole("button", { name: "Dismiss tby.flatline" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: NAME })).toBeNull());
+    expect(screen.getByRole("alert").textContent).toBe("Could not dismiss the suggestion for tby.flatline: This suggestion was already dismissed or accepted.");
+  });
+
+  it("locks the note and both buttons while a decision is on its way, and sends the value it showed", async () => {
+    const fake = backend({ suggestions: [valued()] });
+    let answer: (response: Response) => void = () => undefined;
+    fake.onAccept = () => new Promise<Response>((resolve) => (answer = resolve));
+    vi.spyOn(dialogs, "confirm").mockReturnValue(true);
+    const { user } = await page(fake);
+    const notice = await screen.findByRole("region", { name: NAME });
+    const note = () => within(notice).getByLabelText("Note (optional)") as HTMLInputElement;
+    const accept = () => within(notice).getByRole("button", { name: "Accept tby.spikes" }) as HTMLButtonElement;
+    const dismiss = () => within(notice).getByRole("button", { name: "Dismiss tby.spikes" }) as HTMLButtonElement;
+    await user.type(note(), "first");
+    await user.click(accept());
+    await waitFor(() => expect(fake.accepts).toHaveLength(1));
+    // In flight: the note cannot be edited, so nothing re-enables the buttons.
+    expect([note().disabled, accept().disabled, dismiss().disabled]).toEqual([true, true, true]);
+    await user.type(note(), " more");
+    await user.click(dismiss());
+    expect(note().value).toBe("first");
+    expect(fake.dismissals).toEqual([]);
+    expect(fake.accepts).toHaveLength(1);
+
+    // The job wrote another value meanwhile: `stale`, and the list read again shows it.
+    fake.suggestions = [valued({ suggested_value: 6.5 })];
+    answer(json({ detail: "stale" }, 409));
+    expect((await within(notice).findByRole("alert")).textContent).toMatch(
+      /^Could not accept the suggestion for tby\.spikes: The suggestion or its suite changed since this page read it, so nothing was written\. The list was read again/,
+    );
+    await waitFor(() => expect(within(notice).getByTestId("suggested-change").textContent).toContain("Change t from 5 to 6.5 for this series"));
+    expect([note().disabled, accept().disabled, dismiss().disabled]).toEqual([false, false, false]);
+    // Editing the note after the answer takes the refusal away; the next accept names the new value.
+    await user.type(note(), "!");
+    expect(within(notice).queryByRole("alert")).toBeNull();
+    fake.onAccept = undefined;
+    await user.click(accept());
+    expect(dialogs.confirm).toHaveBeenLastCalledWith(expect.stringContaining("to 6.5 for the series"));
+    await waitFor(() => expect(fake.accepts[1]).toEqual({ id: valued().id, body: { current_value: 5, suggested_value: 6.5, note: "first!" } }));
   });
 });
