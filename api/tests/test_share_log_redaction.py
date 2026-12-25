@@ -197,7 +197,7 @@ async def test_the_structured_events_of_those_scenarios_hold_no_secret(fmt):
 # in no line. (With a database, `tests/db/test_api_tokens.py` reads the lines of a token
 # that is issued, used, refused and revoked.)
 API_TOKEN = "tby_c2VjcmV0_c2VjcmV0LXBhcnQtb2YtYS1mYWtlLXRva2VuLTAxMjM0NQ"
-API_SECRET_PART = API_TOKEN.split("_", 2)[2]
+API_SECRET_PART = API_TOKEN[13:]
 
 
 async def _requests_with_an_api_token(app) -> list[int]:

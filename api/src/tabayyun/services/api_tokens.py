@@ -292,6 +292,9 @@ async def delete_account(
     Raises:
         NotFoundError: no such account in the workspace.
     """
+    # The lock `create_token` takes: a token is issued before this and counted, or after
+    # it and refused, never issued into an account that is being deleted.
+    await _lock_workspace(session, scope)
     account = await get_account(session, scope, account_id)
     tokens = await session.scalar(
         select(func.count()).select_from(ApiToken).where(ApiToken.service_account_id == account.user_id)

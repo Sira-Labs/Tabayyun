@@ -38,8 +38,9 @@ SHAPED = "tby_AAAAAAAA_" + "A" * 43
 
 def test_a_new_token_has_the_spec_shape_and_only_its_hash_is_kept():
     made = api_tokens.new_api_token(KEY)
-    label, prefix, secret = made.token.split("_", 2)
-    assert (label, len(prefix), len(secret)) == ("tby", 8, 43)
+    # By position: the prefix and the secret may themselves hold `_`.
+    assert made.token[:4] == "tby_" and made.token[12] == "_" and len(made.token) == 4 + 8 + 1 + 43
+    prefix, secret = made.token[4:12], made.token[13:]
     assert secret.startswith(prefix) and made.prefix == prefix
     assert api_tokens.well_formed(made.token)
     assert made.token_hash == token_hash(KEY, made.token) and len(made.token_hash) == 32

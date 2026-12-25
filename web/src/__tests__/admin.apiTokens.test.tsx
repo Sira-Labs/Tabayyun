@@ -102,10 +102,10 @@ describe("admin.apiTokens", () => {
     expect(tokens[1]!.textContent).toContain("revoked");
     expect(tokens[2]!.textContent).toContain("expired 2026-01-01");
     expect(tokens[2]!.textContent).toContain("never used");
-    // Only a token that can still be used can be revoked.
+    // An expired token still counts towards the account's limit, so it can be revoked too.
     expect(within(tokens[0]!).getByRole("button", { name: "Revoke" })).toBeTruthy();
     expect(within(tokens[1]!).queryByRole("button")).toBeNull();
-    expect(within(tokens[2]!).queryByRole("button")).toBeNull();
+    expect(within(tokens[2]!).getByRole("button", { name: "Revoke" })).toBeTruthy();
     expect(document.body.innerHTML).not.toContain(FAKE_TOKEN);
   });
 

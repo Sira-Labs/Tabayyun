@@ -104,7 +104,9 @@ async def current_token(request: Request) -> TokenAuth | None:
         blocked = settings.rate_limits and await rate_limits.is_over(db, rule, address, now)
     found = outcome.auth
     if found is None and settings.rate_limits:
-        blocked = not (await rate_limits.hit(factory_of(request), rule, address, now)).allowed
+        # `hit` lets a request through when it cannot count: a refusal already read stays.
+        counted = await rate_limits.hit(factory_of(request), rule, address, now)
+        blocked = blocked or not counted.allowed
     if blocked:
         # Imported here: `limits` reads this module and `authz`.
         from tabayyun.limits import RateLimitedError

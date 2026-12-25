@@ -23,6 +23,7 @@ from tabayyun.db.models import (
     Run,
     Series,
     SeriesGroup,
+    ServiceAccount,
     Source,
     Team,
     User,
@@ -195,6 +196,16 @@ async def get_access(session: AsyncSession, org_id: uuid.UUID, workspace_id: uui
     )
 
 
+async def _is_service_account(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+    """Whether `user_id` is a service account of the org (row-level security hides others)."""
+    found = await session.scalar(
+        select(ServiceAccount.user_id).where(
+            ServiceAccount.user_id == user_id, ServiceAccount.org_id == org_id
+        )
+    )
+    return found is not None
+
+
 async def set_member(
     session: AsyncSession,
     actor: audit.Actor,
@@ -204,6 +215,9 @@ async def set_member(
 ) -> None:
     """Give an org member a direct role in the workspace, replacing a previous one."""
     workspace = await get_workspace(session, actor.org_id, workspace_id)
+    if await _is_service_account(session, actor.org_id, user_id):
+        # A service account's role is its account's (spec 087): changed there.
+        raise InvalidError("service_account")
     user = await org_user(session, actor.org_id, user_id)
     grant = await session.scalar(
         select(WorkspaceMembership).where(

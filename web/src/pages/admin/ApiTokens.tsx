@@ -157,7 +157,7 @@ function Tokens({ account }: { account: ServiceAccount }) {
                   {token.last_used_at ? `last used ${formatLocalTime(token.last_used_at)}` : "never used"}
                 </span>
               </span>
-              {token.state === "active" && (
+              {token.state !== "revoked" && (
                 <button type="button" className={dangerButtonClass} disabled={revoke.isPending} onClick={() => confirmRevoke(token)}>
                   Revoke
                 </button>

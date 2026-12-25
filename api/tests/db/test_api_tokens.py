@@ -203,7 +203,7 @@ async def test_only_the_hash_is_in_the_database(env):
         assert (await upload(c)).status_code == 202
         assert (await c.post("/api/alerts", json={})).status_code == 403
     assert (await admin.delete(f"/api/api-tokens/{made['id']}")).status_code == 204
-    secret_part = token.split("_", 2)[2]
+    secret_part = token[13:]
     needles = [token, secret_part, token.encode().hex(), secret_part.encode().hex()]
     tables = [row[0] for row in sql(env, "SELECT tablename FROM pg_tables WHERE schemaname = 'public'")]
     assert {"api_tokens", "service_accounts", "audit_events", "users", "rate_limits", "sessions"} <= set(
@@ -711,7 +711,7 @@ async def test_no_log_line_holds_the_token(env, fmt, capsys):
             assert (await c.get("/api/datasets")).status_code == 401
         out = capsys.readouterr().out
         await admin.aclose()
-    secret_part = token.split("_", 2)[2]
+    secret_part = token[13:]
     for needle in (token, secret_part, token[:-1], "Bearer", "authorization"):
         assert needle not in out, digest(needle)
     assert out.count("http.request") >= 9 and "auth.refused" in out and "token_revoked" in out
@@ -760,8 +760,8 @@ async def test_an_error_behind_a_token_does_not_show_it(env):
                 r = await c.get("/api/datasets")
             finally:
                 app.state.session_factory = original
-    assert r.status_code == 500 and token not in r.text and token.split("_", 2)[2] not in r.text
-    assert token not in str(logs) and token.split("_", 2)[2] not in str(logs)
+    assert r.status_code == 500 and token not in r.text and token[13:] not in r.text
+    assert token not in str(logs) and token[13:] not in str(logs)
     await admin.aclose()
 
 
@@ -931,7 +931,7 @@ async def test_the_management_api(env):
     }
     assert mine[8].details == {"name": "second", "tokens": 0}
     for token in (made, longest, shortest):
-        secret_part = token["token"].split("_", 2)[2]
+        secret_part = token["token"][13:]
         assert secret_part not in str(rows) and token["token"] not in str(rows), digest(token["token"])
     await admin.aclose()
 
@@ -949,6 +949,12 @@ async def test_the_limits_of_accounts_and_tokens(env):
     r = await admin.post(f"/api/service-accounts/{account_id}/tokens", json={"name": "one too many"})
     assert r.status_code == 422
     assert (await admin.delete(f"/api/api-tokens/{token_id}")).status_code == 204
+    await issue(admin, account_id)
+    # An expired token can be revoked as well, and then makes room like any other.
+    r = await admin.post(f"/api/service-accounts/{account_id}/tokens", json={"name": "one too many"})
+    assert r.status_code == 422
+    expired = sql(env, "SELECT id FROM api_tokens WHERE expires_at < now() AND revoked_at IS NULL LIMIT 1")
+    assert (await admin.delete(f"/api/api-tokens/{expired[0][0]}")).status_code == 204
     await issue(admin, account_id)
     # Fifty accounts in a workspace; the 49 others are made by the owner, as the API would.
     for n in range(49):
@@ -1092,7 +1098,7 @@ async def test_a_service_user_is_no_person(env):
         ("PATCH", f"/api/admin/members/{account_id}", {"role": "admin"}, 404),
         ("DELETE", f"/api/admin/members/{account_id}", None, 404),
         ("PUT", f"/api/admin/teams/{team}/members/{account_id}", None, 404),
-        ("PUT", f"/api/admin/workspaces/{DEFAULT_WORKSPACE_ID}/members/{account_id}", {"role": "admin"}, 404),
+        ("PUT", f"/api/admin/workspaces/{DEFAULT_WORKSPACE_ID}/members/{account_id}", {"role": "admin"}, 422),
         ("DELETE", f"/api/admin/workspaces/{DEFAULT_WORKSPACE_ID}/members/{account_id}", None, 422),
     ]
     for method, path, body, status in refusals:
