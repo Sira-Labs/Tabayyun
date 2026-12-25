@@ -84,7 +84,7 @@ pub fn acf_at(values: &[f64], lag: usize) -> Option<f64> {
         sbb += (b - mb).powi(2);
     }
     let d = (saa * sbb).sqrt();
-    (d > 0.0).then(|| sab / d)
+    (d > 0.0).then_some(sab / d)
 }
 
 /// Centred moving average of length `period` (a 2×`period` average for an even period, so
