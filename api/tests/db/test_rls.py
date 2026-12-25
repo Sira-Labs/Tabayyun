@@ -59,6 +59,9 @@ class Seed:
     owner_url: str
     a: dict[str, str] = field(default_factory=dict)
     b: dict[str, str] = field(default_factory=dict)
+    # Spec 087: an editor token of each org's service account, by org ("a", "b"). Kept out
+    # of the id maps above, and out of every assertion message.
+    tokens: dict[str, str] = field(default_factory=dict)
 
 
 def _hourly_csv(hours: int = 24) -> bytes:
@@ -334,6 +337,27 @@ def _seed_connector_rows(owner_url: str) -> None:
         owner.dispose()
 
 
+async def _seed_tokens(owner_url: str, seed: Seed) -> None:
+    """Spec 087: a service account (editor) with a token in each org, made through the API by
+    the org's owner. The apps have a session secret: without one no token is issued."""
+    app_a = create_app(app_settings(owner_url, session_secret=SHARE_SECRET))
+    app_b = _as(create_app(app_settings(owner_url, session_secret=SHARE_SECRET)), USER_B, ORG_B, WORKSPACE_B)
+    try:
+        for key, app, ids in (("a", app_a, seed.a), ("b", app_b, seed.b)):
+            account = await _call(app, "POST", "/api/service-accounts", {"name": "nightly", "role": "editor"})
+            assert account.status_code == 201, account.text
+            ids["service_account"] = account.json()["id"]
+            token = await _call(
+                app, "POST", f"/api/service-accounts/{ids['service_account']}/tokens", {"name": "job"}
+            )
+            assert token.status_code == 201, token.status_code
+            ids["api_token"] = token.json()["id"]
+            seed.tokens[key] = token.json()["token"]
+    finally:
+        for app in (app_a, app_b):
+            await app.state.engine.dispose()
+
+
 def _as(app: Any, user: uuid.UUID, org: uuid.UUID, workspace: uuid.UUID) -> Any:
     """Make every request of `app` act as `user` in `org` and `workspace`."""
     app.dependency_overrides[get_principal] = lambda: Principal(user_id=user, org_id=org)
@@ -357,6 +381,7 @@ async def _seed(owner_url: str, cache_dir: str) -> Seed:
         seed.a = await _seed_org(app_a, "a", DEFAULT_ORG_ID, BYSTANDER)
         seed.b = await _seed_org(app_b, "b", ORG_B, USER_B)
         _seed_connector_rows(owner_url)
+        await _seed_tokens(owner_url, seed)
         # A queued run keeps its upload row (and its job): the uploads table gets a row.
         async with AsyncClient(
             transport=ASGITransport(app=queued), base_url="http://test", headers={"X-Tabayyun-Request": "1"}
@@ -632,6 +657,12 @@ ROUTES = [
     ("POST", "/api/repair-flows/{flow_id}/run", "flow", None),
     ("GET", "/api/repair-flows/{flow_id}/runs", "flow", None),
     ("GET", "/api/repair-flows/{flow_id}/runs/{run_id}", "flow", None),
+    # Spec 087: service accounts and their tokens.
+    ("PATCH", "/api/service-accounts/{account_id}", "service_account", {"disabled": True}),
+    ("DELETE", "/api/service-accounts/{account_id}", "service_account", None),
+    ("GET", "/api/service-accounts/{account_id}/tokens", "service_account", None),
+    ("POST", "/api/service-accounts/{account_id}/tokens", "service_account", {"name": "taken over"}),
+    ("DELETE", "/api/api-tokens/{token_id}", "api_token", None),
 ]
 READ_BACK = {
     "run": "/api/runs/{}",
@@ -649,6 +680,9 @@ READ_BACK = {
     "share": "/api/shares/{}",
     "report": "/api/reports/{}",
     "flow": "/api/repair-flows/{}",
+    "service_account": "/api/service-accounts/{}/tokens",
+    # A token is read through its account (a named key of the seed).
+    "api_token": "/api/service-accounts/{service_account}/tokens",
 }
 # Scoped to the signed-in user, not to a tenant: `test_auth_flow.py` checks that another user's
 # session gives 404 (spec 013).
@@ -728,6 +762,7 @@ LISTS = [
     "/api/reports",
     "/api/repair-flows",
     "/api/threshold-suggestions",
+    "/api/service-accounts",
 ]
 
 
@@ -820,7 +855,8 @@ async def test_other_org_gets_404_for_every_admin_route(seed, app_for, method, t
                 "'alert_rule.created', 'alert_rule.tested', 'correction.proposed', "
                 "'correction.approved', 'correction.rejected', 'publish_target.create', "
                 "'repair_flow.created', 'repair_flow.run', "
-                "'share.created', 'share.viewed', 'report.created', 'report.issue_created')"
+                "'share.created', 'share.viewed', 'report.created', 'report.issue_created', "
+                "'service_account.created', 'api_token.created')"
             )
             assert (
                 conn.execute(
@@ -1169,6 +1205,159 @@ async def test_a_report_share_stays_in_its_org_through_both_doors(seed, tmp_path
     finally:
         for app in [*apps.values(), *readers]:
             await app.state.engine.dispose()
+
+
+def _bearer(app: Any, token: str, **headers: str) -> AsyncClient:
+    """A client that presents an API token and nothing else."""
+    sent = {"X-Tabayyun-Request": "1", "Authorization": f"Bearer {token}"} | headers
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=sent)
+
+
+@pytest.fixture
+async def token_app(seed):
+    """An app with the secret the seeded tokens were issued under; no principal is overridden,
+    so who a request acts for is decided by its token alone."""
+    app = create_app(app_settings(seed.owner_url, session_secret=SHARE_SECRET, inline_jobs=True))
+    yield app
+    await app.state.engine.dispose()
+
+
+async def test_a_token_of_another_org_reaches_nothing_of_this_org(seed, token_app, app_for):
+    """Spec 087: org B's editor token against every route with an id of org A. A route open
+    to tokens answers 404, as for a row that does not exist; a route closed to tokens answers
+    403 `token_not_allowed` before it looks anything up. None answers with org A's data, and
+    org A's rows stay as they were."""
+    owner_a = app_for(BOOTSTRAP_USER_ID)
+    answers = set()
+    async with _bearer(token_app, seed.tokens["b"]) as b:
+        for method, template, kind, body in ROUTES:
+            r = await b.request(method, _url(template, seed.a[kind]), json=body)
+            assert r.status_code in (403, 404), (method, template, r.status_code)
+            if r.status_code == 403:
+                assert r.json() == {"detail": "token_not_allowed"}, (method, template)
+            answers.add(r.status_code)
+            read_back = await _call(owner_a, "GET", READ_BACK[kind].format(seed.a[kind], **seed.a))
+            assert read_back.status_code == 200, (method, template)
+        assert answers == {403, 404}
+        # Naming org A's workspace is a workspace the token cannot see.
+        there = {"X-Tabayyun-Workspace": str(DEFAULT_WORKSPACE_ID)}
+        for path in LISTS:
+            r = await b.get(path, headers=there)
+            assert r.status_code in (403, 404), path
+        r = await b.get(f"/api/series/{seed.a['series']}", headers=there)
+        assert (r.status_code, r.json()) == (404, {"detail": "not found"})
+        # Its lists hold its own org's rows and none of org A's.
+        for path in LISTS:
+            r = await b.get(path)
+            if r.status_code == 403:
+                assert r.json() == {"detail": "token_not_allowed"}, path
+                continue
+            listed = {item["id"] for item in r.json().get("items", [])}
+            assert listed and not listed & set(seed.a.values()), path
+        r = await b.get(f"/api/compare/chart?series={seed.a['series']}&series={seed.b['series']}")
+        assert r.status_code == 404 and r.json()["detail"]["unknown"] == [seed.a["series"]]
+        # A write with org A's ids inside its body changes nothing of org A.
+        body = {"ids": [seed.a["finding"]], "change": {"status": "resolved"}}
+        r = await b.post("/api/findings/bulk", json=body)
+        assert r.status_code == 200 and r.json()["updated"] == [], r.text
+    finding = (await _call(owner_a, "GET", f"/api/findings/{seed.a['finding']}")).json()
+    assert finding["status"] == "open"
+    # Org A's token was neither revoked nor its account disabled or deleted by any of it.
+    owner = create_engine(seed.owner_url)
+    try:
+        with owner.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT t.revoked_at, a.disabled_at, t.last_used_at FROM api_tokens t "
+                    "JOIN service_accounts a ON a.user_id = t.service_account_id WHERE t.id = :id"
+                ),
+                {"id": seed.a["api_token"]},
+            ).one()
+            assert tuple(row)[:2] == (None, None)
+    finally:
+        owner.dispose()
+
+
+async def test_each_orgs_token_acts_in_its_own_org_only(seed, token_app):
+    """Each token reads its own org's series by id and gets 404 for the other's; what a token
+    writes lands in its own org and workspace."""
+    for mine, theirs, key in ((seed.a, seed.b, "a"), (seed.b, seed.a, "b")):
+        async with _bearer(token_app, seed.tokens[key]) as c:
+            assert (await c.get(f"/api/series/{mine['series']}")).status_code == 200, key
+            assert (await c.get(f"/api/series/{theirs['series']}")).status_code == 404, key
+            listed = {item["id"] for item in (await c.get("/api/series")).json()["items"]}
+            assert mine["series"] in listed and theirs["series"] not in listed, key
+            r = await c.patch(f"/api/series/{theirs['series']}", json={"unit": "bar"})
+            assert r.status_code == 404, key
+    owner = create_engine(seed.owner_url)
+    try:
+        with owner.connect() as conn:
+            # The lookup names the account's org and workspace, each token its own.
+            rows = conn.execute(
+                text(
+                    "SELECT a.org_id, a.workspace_id, u.kind, m.role FROM api_tokens t "
+                    "JOIN service_accounts a ON a.user_id = t.service_account_id "
+                    "JOIN users u ON u.id = a.user_id "
+                    "JOIN org_memberships m ON m.user_id = u.id ORDER BY a.org_id"
+                )
+            ).all()
+            assert [tuple(row) for row in rows] == [
+                (DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID, "service", "member"),
+                (ORG_B, WORKSPACE_B, "service", "member"),
+            ]
+    finally:
+        owner.dispose()
+
+
+def test_the_app_login_reads_a_token_of_another_org_only_through_the_lookup(seed):
+    """`api_tokens` and `service_accounts` are under row-level security: in org B's context
+    org A's are not there. The lookup function crosses orgs by design, and gives a hash the
+    token's id, its account's org, workspace and user, its role and three flags: no name, no
+    prefix, no hash."""
+    for table in ("api_tokens", "service_accounts"):
+        seen = _as_app(seed, ORG_B, f"SELECT count(*) FROM {table} WHERE org_id = :a", a=str(DEFAULT_ORG_ID))
+        assert seen == 0, table
+        assert _as_app(seed, ORG_B, f"SELECT count(*) FROM {table}") == 1, table
+    owner = create_engine(seed.owner_url)
+    try:
+        with owner.connect() as conn:
+            stored = conn.execute(
+                text("SELECT token_hash FROM api_tokens WHERE id = :id"), {"id": seed.a["api_token"]}
+            ).scalar_one()
+    finally:
+        owner.dispose()
+    found = _as_app(
+        seed, ORG_B, "SELECT row_to_json(t)::text FROM tabayyun_api_token(:hash) t", hash=bytes(stored)
+    )
+    assert json.loads(found) == {
+        "token_id": seed.a["api_token"],
+        "org_id": str(DEFAULT_ORG_ID),
+        "workspace_id": str(DEFAULT_WORKSPACE_ID),
+        "user_id": seed.a["service_account"],
+        "role": "editor",
+        "expired": False,
+        "revoked": False,
+        "disabled": False,
+    }
+    # The function is all the app login has across orgs: it cannot write a service user.
+    for sql in (
+        "INSERT INTO users (id, kind, display_name) VALUES (gen_random_uuid(), 'service', 'x')",
+        f"UPDATE users SET kind = 'service', email = NULL WHERE id = '{USER_B}'",
+    ):
+        with pytest.raises(DBAPIError) as refused:
+            _as_app(seed, ORG_B, sql)
+        assert _sqlstate(refused.value) == INSUFFICIENT_PRIVILEGE
+    # And an account of another org cannot be made from this one's context.
+    with pytest.raises(DBAPIError) as refused:
+        _as_app(
+            seed,
+            ORG_B,
+            "INSERT INTO service_accounts (user_id, org_id, workspace_id, name) "
+            "VALUES (gen_random_uuid(), :a, :ws, 'planted')",
+            a=str(DEFAULT_ORG_ID),
+            ws=str(DEFAULT_WORKSPACE_ID),
+        )
+    assert _sqlstate(refused.value) == INSUFFICIENT_PRIVILEGE
 
 
 async def test_dataset_run_of_another_org_is_not_found(seed, app_for):

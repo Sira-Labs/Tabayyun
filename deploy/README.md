@@ -348,6 +348,68 @@ Set both on the api. What to know when you run it:
   series is gone, and removes their hashes. An expired link is refused at once, before the
   job has run.
 
+## API tokens
+
+A program uses the API without a browser through a token of a **service account** (spec
+087, ADR-0034). A workspace admin makes the account under Admin, "API tokens", gives it the
+role `viewer` or `editor` in that workspace and issues tokens for it; making, changing and
+revoking need a passkey sign-in from the last 12 hours, as the rest of the admin area. The
+token is shown once. It is sent on every request as
+
+```sh
+curl -H "Authorization: Bearer $TABAYYUN_TOKEN" https://tabayyun.example.com/api/series
+# A request that changes something also carries the header every client sends:
+curl -H "Authorization: Bearer $TABAYYUN_TOKEN" -H "X-Tabayyun-Request: 1" \
+     -F file=@meter.csv -F series_id=meter https://tabayyun.example.com/api/runs
+```
+
+| Setting | Default | What it is |
+|---|---|---|
+| `TABAYYUN_API_TOKEN_DEFAULT_DAYS` | `90` | Days a token lives when it is issued without an expiry. |
+| `TABAYYUN_API_TOKEN_MAX_DAYS` | `366` | The longest life a token may be given; at least the default. |
+
+Set both on the api. What to know when you run it:
+
+- **What a token can do.** It acts as its service account, in the account's workspace only,
+  with the lower of the account's role and the role the token was issued for. A viewer
+  token reads; an editor token also uploads, runs suites, proposes corrections, changes
+  findings, suites, datasets and groups, and starts a fetch or an ingest of a source an
+  admin set up. Give a job the viewer role unless it writes.
+- **What a token never does**, whatever its role (403 `token_not_allowed`): anything under
+  `/api/admin` and `/api/auth`; managing sources and their credentials, shares, publish
+  targets, alert rules, reports, repair flows, service accounts and tokens; publishing a
+  series to a target and approving or rejecting a correction (an approval publishes);
+  registering series of a source, searching it, importing its metadata or checking its
+  connection; saved filters; the list of workspaces, the check catalogue, the stateless
+  check run and the live event stream; `/healthz` and `/api/version` (probe them without
+  the header). A request with `Authorization: Bearer` is a token request and nothing else:
+  a session cookie sent beside it is not looked at.
+- **One answer for a token that cannot be used.** Unknown, malformed, expired, revoked, or
+  of a disabled or deleted account: 401 `invalid_token`. The api's log says which
+  (`auth.rejected` with `reason=token_expired` and so on, and the token's id when it was
+  found); the client is not told. A token's requests carry `token_id` beside `user_id` on
+  their log lines, and what a token did is in the audit log under its service account, with
+  the token's id in the details. The token itself is in no line and no event.
+- **Ending one.** Revoke a token, or disable its account (every token of it stops, and
+  works again when the account is enabled), or delete the account (its tokens are gone for
+  good; what it created stays under its name). Each takes effect on the token's next
+  request. Lowering the account's role lowers every token of it at once.
+- The database holds a keyed hash of each token, under `TABAYYUN_SESSION_SECRET`, and the
+  first eight characters of its secret part (`tby_abcdefgh…` in the list) to tell tokens
+  apart. **Rotating that secret ends every token**, as it ends every session and link.
+  Without the secret (dev mode) no token is issued.
+- Failed token authentications are limited per client address: 30 a minute, after which
+  the address gets 429 for whatever it presents until the minute is over. As for sign-in,
+  the limit needs the client's real address: `X-Real-IP` from the edge. Jobs behind one
+  address share it, so a job with a stale token can lock its neighbours out for a minute.
+- A workspace holds at most 50 service accounts and an account at most 20 tokens that are
+  not revoked.
+- `TABAYYUN_AUTH_MODE=dev` does not change any of this: a request with a token is its
+  service account's there too, not the bootstrap user's.
+- A reverse proxy that adds its own `Authorization: Bearer` header to requests it forwards
+  would turn every request into a token request (401). Strip or rename such a header before
+  the api.
+
 ## Worker
 
 Runs execute in a separate process. The compose bundle starts one `worker` service from the
@@ -393,13 +455,14 @@ queued, which also carry `job_id` and `task`. A periodic job has a `job_id` and 
 (`req:<request id>:<random>`), which Tabayyun uses for nothing else.
 
 **Fields worth indexing:** `timestamp`, `level`, `event`, `service`, `request_id`, `job_id`,
-`user_id`, `status`, `path`, `task`. `event` is a fixed name (`auth.rejected`,
+`user_id`, `token_id` (the API token a request came with, spec 087), `status`, `path`,
+`task`. `event` is a fixed name (`auth.rejected`,
 `db.rls_violation`, `run.crashed`, `rate.limited`); a library's line has its message there.
 
 **What is not in a line:** a share link's token (the path is written as
 `/api/share/[token]/…`), query strings, request and response bodies, cookies, the
-`Authorization` header, a link's password, connector credentials, and a mail's recipients
-beyond their count. uvicorn's own access log is switched off (`--no-access-log` in the
+`Authorization` header and with it an API token (its id is logged, never the token), a
+link's password, connector credentials, and a mail's recipients beyond their count. uvicorn's own access log is switched off (`--no-access-log` in the
 image), and the api drops its lines should a start forget the flag. Lines do hold user ids
 and client addresses: treat the log as personal data. A reverse proxy in front of the api
 still logs the paths it sees, a share link's token included ("Shares" above).

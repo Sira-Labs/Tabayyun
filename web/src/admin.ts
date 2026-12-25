@@ -5,7 +5,17 @@ import { ApiError, apiGet, apiSend } from "./api";
 import type { WorkspaceRole } from "./workspace";
 
 export type OrgRole = "owner" | "admin" | "member";
-export type Person = { user_id: string; email: string; display_name: string };
+/** A user as the admin API names them. `kind` is `service` for a service account (spec 087),
+ * which is no person and has no email (an empty string). */
+export type Person = { user_id: string; email: string; display_name: string; kind?: "person" | "service" };
+
+/** Whether the user is a service account. */
+export const isServiceAccount = (person: Pick<Person, "kind">): boolean => person.kind === "service";
+
+/** How a user is named in a list: a person by their email, a service account by its name. */
+export function personLabel(person: Person): string {
+  return isServiceAccount(person) ? `${person.display_name} (service account)` : person.email;
+}
 
 export type AdminOrg = { id: string; name: string; created_at: string; role: OrgRole };
 export type Member = Person & { role: OrgRole; joined_at: string; disabled: boolean };
@@ -93,6 +103,7 @@ export const ERROR_TEXT: Record<string, string> = {
   workspace_not_empty: "The workspace still holds data; it can only be deleted when empty.",
   "second-factor-required": "Sign in with a passkey again: admin actions need one from the last 12 hours.",
   "not found": "It no longer exists, or you cannot see it.",
+  service_account: "A service account's role is changed, and the account deleted, under API tokens.",
   rate_limited: "Too many changes in a short time. Wait a little and try again; invitations allow 50 an hour.",
 };
 

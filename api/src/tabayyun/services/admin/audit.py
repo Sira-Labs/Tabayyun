@@ -7,6 +7,7 @@ by (`created_at`, `id`), newest first.
 from __future__ import annotations
 
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -15,6 +16,13 @@ from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tabayyun.db.models import AuditEvent, User
+
+# The API token the current request came with, if any (spec 087): set where the token is
+# authenticated (`auth.deps.current_token`), cleared at the start of every request
+# (`request_log`). `record` adds its id to the event's details: the actor is the service
+# account, and the id says which of its tokens acted. Never the token itself.
+acting_token: ContextVar[uuid.UUID | None] = ContextVar("tabayyun_acting_token", default=None)
+ACTING_DETAIL = "token_id"
 
 
 @dataclass(frozen=True)
@@ -53,7 +61,12 @@ async def record(
     workspace_id: uuid.UUID | None = None,
     details: dict[str, Any] | None = None,
 ) -> None:
-    """Add one event to the caller's transaction."""
+    """Add one event to the caller's transaction; an event of a request that came with an
+    API token names the token's id in its details."""
+    details = dict(details or {})
+    token_id = acting_token.get()
+    if token_id is not None and actor.user_id is not None:
+        details[ACTING_DETAIL] = str(token_id)
     session.add(
         AuditEvent(
             id=uuid.uuid4(),
@@ -63,7 +76,7 @@ async def record(
             action=action,
             target_type=target_type,
             target_id=str(target_id),
-            details=details or {},
+            details=details,
             ip_address=actor.ip_address,
             user_agent=(actor.user_agent or None) and actor.user_agent[:500],
         )

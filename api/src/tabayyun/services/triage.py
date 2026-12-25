@@ -24,6 +24,7 @@ from tabayyun.authz.roles import Action, OrgRole, WorkspaceRole, allows, effecti
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import (
     FINDING_FEEDBACK,
+    PERSON,
     Finding,
     OrgMembership,
     SavedFindingFilter,
@@ -114,14 +115,15 @@ class TooManyFiltersError(Exception):
 
 
 async def assignable_users(session: AsyncSession, scope: Scope) -> list[tuple[uuid.UUID, str]]:
-    """Users with at least the editor role in the workspace, as `(id, display_name)` by name.
+    """People with at least the editor role in the workspace, as `(id, display_name)` by name;
+    a service account (spec 087) is never assigned a finding.
 
     Roles add up as in `authz.policy`: org owners and admins, direct members, team members.
     """
     members = await session.execute(
         select(User.id, User.display_name, OrgMembership.role)
         .join(OrgMembership, OrgMembership.user_id == User.id)
-        .where(OrgMembership.org_id == scope.org_id, User.disabled_at.is_(None))
+        .where(OrgMembership.org_id == scope.org_id, User.disabled_at.is_(None), User.kind == PERSON)
     )
     direct = dict(
         (

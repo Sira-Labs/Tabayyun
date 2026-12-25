@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { DEFAULT_WORKSPACE_ID, adminApi, WORKSPACE_ROLES, type AdminWorkspace } from "../../admin";
+import { DEFAULT_WORKSPACE_ID, adminApi, isServiceAccount, WORKSPACE_ROLES, type AdminWorkspace } from "../../admin";
 import { buttonClass } from "../../components/Brand";
 import type { WorkspaceRole } from "../../workspace";
 import { ErrorLine, RoleSelect, dangerButtonClass, dialogs, inputClass, linkButtonClass, panelClass, selectClass } from "./ui";
@@ -188,6 +188,8 @@ function AccessPanel({ workspace }: { workspace: AdminWorkspace }) {
 
   if (!access.data) return <ErrorLine error={access.error} prefix="Could not load access" />;
   const granted = new Set(access.data.members.map((m) => m.user_id));
+  const people = access.data.members.filter((m) => !isServiceAccount(m));
+  const serviceAccounts = access.data.members.filter(isServiceAccount);
   const candidates = (members.data?.items ?? []).filter((m) => !granted.has(m.user_id));
   const teamGranted = new Set(access.data.teams.map((t) => t.team_id));
   const teamCandidates = (teams.data ?? []).filter((t) => !teamGranted.has(t.id));
@@ -201,7 +203,7 @@ function AccessPanel({ workspace }: { workspace: AdminWorkspace }) {
           <p className="text-slate-600 dark:text-slate-400">No one has a direct role here yet.</p>
         )}
         <ul className="space-y-1">
-          {access.data.members.map((m) => (
+          {people.map((m) => (
             <li key={m.user_id} aria-label={m.email} className="flex flex-wrap items-center gap-2">
               <span className="min-w-48">{m.email}</span>
               <RoleSelect
@@ -213,6 +215,16 @@ function AccessPanel({ workspace }: { workspace: AdminWorkspace }) {
               <button type="button" className={dangerButtonClass} onClick={() => removeMember.mutate(m.user_id)}>
                 Remove
               </button>
+            </li>
+          ))}
+          {/* A service account (spec 087) is no person: its role is its account's, changed
+              and ended under "API tokens". */}
+          {serviceAccounts.map((m) => (
+            <li key={m.user_id} aria-label={m.display_name} className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-400">
+              <span className="min-w-48">{m.display_name}</span>
+              <span>
+                {m.role} (service account, managed under API tokens)
+              </span>
             </li>
           ))}
           {access.data.org_admins.map((a) => (

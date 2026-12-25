@@ -34,6 +34,8 @@ erDiagram
     WORKSPACE ||--o{ PUBLISH_TARGET : has
     SERIES ||--o{ THRESHOLD_SUGGESTION : "per check, from feedback"
     WORKSPACE ||--o{ SHARE : "grants on a series, findings list or overview"
+    WORKSPACE ||--o{ SERVICE_ACCOUNT : "has (a user of kind service x viewer or editor)"
+    SERVICE_ACCOUNT ||--o{ API_TOKEN : "issues (hash, prefix, role, expiry)"
 ```
 
 ## Entities
@@ -42,6 +44,8 @@ erDiagram
 |---|---|---|
 | **Organisation** | Tenant. Billing, SSO, global admins. | id, name, sso_config, plan |
 | **Workspace** | Isolation unit inside an organisation (a plant, a fleet, a team). | id, org_id, name, timezone |
+| **ServiceAccount** | A principal that is no person (spec 087, ADR-0034): a user row of kind `service`, without email or sign-in, with one role in one workspace. What a program does with one of its tokens is done by it. | user_id, workspace_id, name, role (viewer / editor, its workspace membership), disabled_at |
+| **ApiToken** | A secret of a service account, sent as `Authorization: Bearer`; only its keyed hash and a prefix are stored, and it is shown once. | service_account_id, name, role (at most the account's), prefix, expires_at, last_used_at, revoked_at |
 | **Source** | A connector instance to an external system. | type (pi_web_api, opc_ua, parquet, csv, sql, mqtt...), credentials_ref (secret store key), poll_policy, health |
 | **Series** | One time series ("tag", "point", "channel"). | source_id, external_id, name, unit, dtype, expected_interval, physical_min/max, operational_min/max, asset_path, kind (measurement, setpoint, counter, status), quality_semantics, metadata (a free JSON object; its keys `latitude` and `longitude` are the site's location and `irradiance_component` says which irradiance a W/m² series measures, ADR-0022; `ac_capacity` is the AC capacity of the PV plant a power series belongs to, in the series' unit, ADR-0023; they are passed to the checks) |
 | **Observation** | A (timestamp, value, quality) triple. Never stored long-term by Tabayyun except as a cache. | ts, value, quality_flag |

@@ -370,7 +370,7 @@ async def me(request: Request) -> Any:
         )
     user, org, role = described
     return MeOut(
-        user=UserOut(id=str(user.id), email=user.email, display_name=user.display_name),
+        user=UserOut(id=str(user.id), email=user.email or "", display_name=user.display_name),
         org=OrgOut(id=str(org.id), name=org.name),
         role=role,
         sign_in_method=method,

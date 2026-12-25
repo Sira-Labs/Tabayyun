@@ -17,11 +17,13 @@ from tabayyun.authz.roles import ORG_ADMINS
 from tabayyun.db.models import (
     BOOTSTRAP_USER_ID,
     DEFAULT_WORKSPACE_ID,
+    PERSON,
     Dataset,
     OrgMembership,
     Run,
     Series,
     SeriesGroup,
+    ServiceAccount,
     Source,
     Team,
     User,
@@ -30,7 +32,7 @@ from tabayyun.db.models import (
     WorkspaceTeamRole,
 )
 from tabayyun.services.admin import audit
-from tabayyun.services.admin.errors import ConflictError, NotFoundError
+from tabayyun.services.admin.errors import ConflictError, InvalidError, NotFoundError
 from tabayyun.services.admin.names import clean_name, clean_timezone
 from tabayyun.services.admin.teams import get_team, org_user
 
@@ -194,6 +196,16 @@ async def get_access(session: AsyncSession, org_id: uuid.UUID, workspace_id: uui
     )
 
 
+async def _is_service_account(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+    """Whether `user_id` is a service account of the org (row-level security hides others)."""
+    found = await session.scalar(
+        select(ServiceAccount.user_id).where(
+            ServiceAccount.user_id == user_id, ServiceAccount.org_id == org_id
+        )
+    )
+    return found is not None
+
+
 async def set_member(
     session: AsyncSession,
     actor: audit.Actor,
@@ -203,6 +215,9 @@ async def set_member(
 ) -> None:
     """Give an org member a direct role in the workspace, replacing a previous one."""
     workspace = await get_workspace(session, actor.org_id, workspace_id)
+    if await _is_service_account(session, actor.org_id, user_id):
+        # A service account's role is its account's (spec 087): changed there.
+        raise InvalidError("service_account")
     user = await org_user(session, actor.org_id, user_id)
     grant = await session.scalar(
         select(WorkspaceMembership).where(
@@ -244,6 +259,9 @@ async def remove_member(
     if grant is None:
         raise NotFoundError
     user = await session.scalar(select(User).where(User.id == user_id))
+    if user is not None and user.kind != PERSON:
+        # A service account's role is its account's (spec 087): changed or ended there.
+        raise InvalidError("service_account")
     role = grant.role
     await session.execute(
         delete(WorkspaceMembership).where(

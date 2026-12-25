@@ -5,12 +5,16 @@ from tabayyun.authz.deps import (
     BOOTSTRAP_PRINCIPAL,
     WORKSPACE_HEADER,
     ManageScope,
+    PersonReadScope,
+    PersonWriteScope,
     ReadScope,
     WriteScope,
     get_principal,
     get_session,
     get_workspace_id,
     require,
+    route_open_to_tokens,
+    token_gate,
 )
 from tabayyun.authz.policy import (
     ForbiddenError,
@@ -21,7 +25,7 @@ from tabayyun.authz.policy import (
     workspace_roles,
 )
 from tabayyun.authz.roles import Action, OrgRole, WorkspaceRole, allows, effective_role
-from tabayyun.authz.scope import Principal, Scope
+from tabayyun.authz.scope import Principal, Scope, TokenGrant
 
 __all__ = [
     "BOOTSTRAP_PRINCIPAL",
@@ -31,9 +35,12 @@ __all__ = [
     "ManageScope",
     "NotVisibleError",
     "OrgRole",
+    "PersonReadScope",
+    "PersonWriteScope",
     "Principal",
     "ReadScope",
     "Scope",
+    "TokenGrant",
     "WorkspaceRole",
     "WriteScope",
     "allows",
@@ -43,6 +50,8 @@ __all__ = [
     "get_session",
     "get_workspace_id",
     "require",
+    "route_open_to_tokens",
+    "token_gate",
     "visible_workspaces",
     "workspace_role",
     "workspace_roles",

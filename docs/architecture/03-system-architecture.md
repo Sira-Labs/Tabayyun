@@ -76,14 +76,15 @@ The table names areas of the API. The code is in `routers/` (HTTP routes), `serv
 
 | Package | Responsibility |
 |---|---|
-| `auth` | OIDC Authorization Code + PKCE client against the IdP, server-side session store, `__Host-` cookie, CSRF header check, back-channel logout. |
-| `authz` | `authorize(principal, action, resource)`, `visible_ids(principal, resource_type)`, role hierarchy, RLS context (`SET LOCAL app.org_id`). Share resolution (`authz/shares.py`: who reads through a link or a grant, and in which locked scope) stands beside `authorize()`, not inside it (ADR-0020). |
+| `auth` | OIDC Authorization Code + PKCE client against the IdP, server-side session store, `__Host-` cookie, CSRF header check, back-channel logout. API tokens (spec 087, ADR-0034, `auth/api_tokens.py`): a request with `Authorization: Bearer` is a token request and nothing else; the token is looked up by keyed hash before any org is known, every unusable one gets the same 401, and failures are limited per address. |
+| `authz` | `authorize(principal, action, resource)`, `visible_ids(principal, resource_type)`, role hierarchy, RLS context (`SET LOCAL app.org_id`). Share resolution (`authz/shares.py`: who reads through a link or a grant, and in which locked scope) stands beside `authorize()`, not inside it (ADR-0020). A principal that came with an API token carries a grant (one workspace, viewer or editor), which `authorize()` holds it to; `token_gate`, a dependency of the whole app, refuses a token on every route that is not authorised through a `require()` open to tokens (ADR-0034). |
 | `orgs`, `workspaces`, `members`, `teams`, `invitations` | Tenant model and admin panel APIs. |
 | `sources`, `series`, `datasets` | Connector configuration, series catalogue, metadata import (PI AF, OPC UA address space, CSV). |
 | `connectors` | Plugin-style connector framework; each connector yields Arrow batches; runs in the job worker, never in the request path. Built in: `synthetic` (spec 021), `pi_web_api` (spec 022) and `opc_ua` (spec 023, asyncua per ADR-0018), with point search and metadata import as worker jobs. |
 | `checks`, `suites`, `runs`, `findings`, `scores` | Check registry (built-in from core + plugin manifests), suite scheduling, run execution, results persistence. A suite's check can carry rules per series, and the suite has a YAML form that parameterises checks without defining any (spec 047, tier 1 of ADR-0009; `docs/suites-yaml.md`). |
 | `alerts` | Rules, channels (email, webhook, Slack/Teams), throttling. |
 | `reports` | Quality reports (spec 048): the overview of the last full days, made on request or on a schedule and stored as an issue that does not change; the issue as a page, as PDF (drawn with ReportLab from the stored content, ADR-0026) and as CSV; the email with both files. Operator guide: `docs/reports.md`. |
+| `api_tokens`, `service_accounts` | Service accounts of a workspace and their API tokens (spec 087, ADR-0034): the management API for workspace admins (`routers/service_accounts.py`, `services/api_tokens.py`). A service account is a user row of kind `service`, kept by a trigger of `service_accounts`. |
 | `shares` | Share grants and link tokens (spec 040; of a report with its issues, spec 049): the management API for workspace admins, and the two read-only doors, `/api/share/{token}` without login and `/api/shared/{share_id}` for the grantee. |
 | `repairs` | Repair flows, corrections, approval, corrected-layer versions, publish targets and write-back jobs. |
 | `audit` | Append-only audit events. |
@@ -230,7 +231,7 @@ target's suffix or tag map names. The tag a series is read from is never written
 - **Postgres:** `orgs`, `workspaces`, `users`, `memberships`, `teams`, `sources`, `series`,
   `datasets`, `series_groups`, `checks`, `check_configs`, `suites`, `runs`, `findings` (hypertable on
   `window_start`), `metrics` (hypertable), `scores` (hypertable), `alert_rules`,
-  `notifications`, `shares`, `audit_events`, `corrections`, `corrected_ranges`, `publish_targets`,
+  `notifications`, `shares`, `service_accounts`, `api_tokens`, `audit_events`, `corrections`, `corrected_ranges`, `publish_targets`,
   `publications`, `published_samples`, `threshold_suggestions`, `procrastinate_*`.
 - **Parquet cache:** `cache/{layer}/{source_id}/{tag_bucket}/{year}/{month}/part-*.parquet` where `layer` is `raw` or `corrected/v{n}`, columns
   `series_id, ts, value_f64, value_i64, value_bool, value_str, quality`, sorted by

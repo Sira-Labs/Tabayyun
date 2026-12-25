@@ -130,13 +130,19 @@ router = APIRouter(
 
 
 class Person(BaseModel):
+    """A user as lists name them. `kind` is `service` for a service account (spec 087), which
+    has no email (an empty string here)."""
+
     user_id: str
     email: str
     display_name: str
+    kind: str = "person"
 
     @classmethod
     def of(cls, user: User) -> Person:
-        return cls(user_id=str(user.id), email=user.email, display_name=user.display_name)
+        return cls(
+            user_id=str(user.id), email=user.email or "", display_name=user.display_name, kind=user.kind
+        )
 
 
 class OrgOut(BaseModel):

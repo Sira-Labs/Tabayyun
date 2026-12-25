@@ -1,7 +1,8 @@
 """Org members (spec 014): list, change role, remove.
 
 The bootstrap user (spec 007) is a placeholder, not a person: it is never listed, never a target
-and never counts as an owner.
+and never counts as an owner. Neither is a service account (spec 087): it is an org member
+only so that it can hold its workspace role, and is managed with its workspace's API tokens.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tabayyun.authz import OrgRole, Principal
 from tabayyun.db.models import (
     BOOTSTRAP_USER_ID,
+    PERSON,
     AuthSession,
     OrgMembership,
     TeamMember,
@@ -44,7 +46,7 @@ class Member:
 def _member(m: OrgMembership, u: User) -> Member:
     return Member(
         user_id=u.id,
-        email=u.email,
+        email=u.email or "",
         display_name=u.display_name,
         role=OrgRole(m.role),
         joined_at=m.created_at,
@@ -90,7 +92,9 @@ async def list_members(
     stmt = (
         select(OrgMembership, User)
         .join(User, User.id == OrgMembership.user_id)
-        .where(OrgMembership.org_id == org_id, OrgMembership.user_id != BOOTSTRAP_USER_ID)
+        .where(
+            OrgMembership.org_id == org_id, OrgMembership.user_id != BOOTSTRAP_USER_ID, User.kind == PERSON
+        )
     )
     if q and q.strip():
         pattern = f"%{_escape_like(q.strip())}%"
@@ -105,14 +109,15 @@ async def list_members(
 
 
 async def get_member(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID) -> Member:
-    """One member; NotFoundError for the bootstrap user, an unknown user or another org's."""
+    """One member; NotFoundError for the bootstrap user, a service account, an unknown user
+    or another org's."""
     if user_id == BOOTSTRAP_USER_ID:
         raise NotFoundError
     row = (
         await session.execute(
             select(OrgMembership, User)
             .join(User, User.id == OrgMembership.user_id)
-            .where(OrgMembership.org_id == org_id, OrgMembership.user_id == user_id)
+            .where(OrgMembership.org_id == org_id, OrgMembership.user_id == user_id, User.kind == PERSON)
         )
     ).one_or_none()
     if row is None:

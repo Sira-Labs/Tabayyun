@@ -40,6 +40,8 @@ def test_the_bucket_table_matches_the_spec():
         "auth.callback": (20, MINUTE),
         "auth.backchannel": (60, MINUTE),
         "auth.sessions": (30, MINUTE),
+        # Spec 087: failed API-token authentications per client address.
+        "auth.token": (30, MINUTE),
         "admin.write": (60, MINUTE),
         "admin.invite": (50, HOUR),
         "source.write": (60, MINUTE),

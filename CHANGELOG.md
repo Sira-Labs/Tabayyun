@@ -7,6 +7,18 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **API tokens and service accounts (spec 087, ADR-0034):** a workspace admin creates a
+  service account with the role `viewer` or `editor` and issues tokens for it
+  (`/api/service-accounts`, "API tokens" tab in the admin area, migration 0041). A token is
+  sent as `Authorization: Bearer tby_…`, is shown once, always expires
+  (`TABAYYUN_API_TOKEN_DEFAULT_DAYS` 90, `TABAYYUN_API_TOKEN_MAX_DAYS` 366) and can be
+  revoked; the database holds only its keyed hash. It acts in its one workspace with the
+  lower of the account's and its own role, and only on routes that read or write the
+  workspace's data: the admin API, the caller's own account, shares, source credentials,
+  publish targets, publishing, approving a correction and managing tokens stay with a
+  signed-in person (403 `token_not_allowed`). Every unusable token gets the same 401
+  `invalid_token`; failures are limited per client address. `deploy/README.md` ("API
+  tokens") has an example. Not yet tried behind staging's proxy.
 - **Threshold suggestions with a value (spec 086):** for `tby.spikes` (`t`), `tby.flatline`
   (`min_duration`), `tby.completeness` (`min_gap`) and `tby.value_type` (`max_nan`) a
   suggestion now names the parameter, its current value for the series and the smallest

@@ -184,7 +184,7 @@ impl UsagePlausibility {
         let average = |from: i64| {
             let (n, sum) =
                 days.range(from..from + span).fold((0i64, 0.0), |(n, s), (_, d)| (n + 1, s + d.usage));
-            (n > 0 && n * 2 >= span).then(|| sum / n as f64)
+            (n > 0 && n * 2 >= span).then_some(sum / n as f64)
         };
         let recent_from = newest + 1 - span;
         let recent = average(recent_from)?;

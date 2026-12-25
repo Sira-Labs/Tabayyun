@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tabayyun.db.models import (
     BOOTSTRAP_USER_ID,
+    PERSON,
     OrgMembership,
     Team,
     TeamMember,
@@ -114,13 +115,14 @@ async def delete_team(session: AsyncSession, actor: audit.Actor, team_id: uuid.U
 
 
 async def org_user(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID) -> User:
-    """A member of the org (not the bootstrap user); NotFoundError otherwise."""
+    """A person who is a member of the org (not the bootstrap user, not a service account:
+    spec 087); NotFoundError otherwise."""
     if user_id == BOOTSTRAP_USER_ID:
         raise NotFoundError
     user = await session.scalar(
         select(User)
         .join(OrgMembership, OrgMembership.user_id == User.id)
-        .where(OrgMembership.org_id == org_id, User.id == user_id)
+        .where(OrgMembership.org_id == org_id, User.id == user_id, User.kind == PERSON)
     )
     if user is None:
         raise NotFoundError

@@ -19,7 +19,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tabayyun import connectors
 from tabayyun.auth.deps import client_ip
-from tabayyun.authz import ManageScope, Principal, ReadScope, WriteScope, get_principal, get_session
+from tabayyun.authz import (
+    ManageScope,
+    PersonWriteScope,
+    Principal,
+    ReadScope,
+    WriteScope,
+    get_principal,
+    get_session,
+)
 from tabayyun.authz.scope import Scope
 from tabayyun.db import for_org
 from tabayyun.db.models import SERIES_KINDS, Source, SourceFetch
@@ -392,7 +400,7 @@ async def register_series(
     source_id: uuid.UUID,
     request: Request,
     session: SessionDep,
-    scope: WriteScope,
+    scope: PersonWriteScope,
     principal: ActorDep,
     body: Annotated[list[PointIn], Body(max_length=sources_service.MAX_SERIES_PER_CALL)],
 ) -> SeriesRegistered:
@@ -411,7 +419,7 @@ async def check_source(
     request: Request,
     background: BackgroundTasks,
     session: SessionDep,
-    scope: WriteScope,
+    scope: PersonWriteScope,
     principal: ActorDep,
 ) -> FetchCreated:
     """Reach the source's system in the worker; the outcome lands in its health."""
@@ -459,7 +467,7 @@ async def search_points(
     request: Request,
     background: BackgroundTasks,
     session: SessionDep,
-    scope: WriteScope,
+    scope: PersonWriteScope,
     principal: ActorDep,
     body: SearchIn,
 ) -> FetchCreated:
@@ -487,7 +495,7 @@ async def import_metadata(
     request: Request,
     background: BackgroundTasks,
     session: SessionDep,
-    scope: WriteScope,
+    scope: PersonWriteScope,
     principal: ActorDep,
     body: MetadataIn,
 ) -> FetchCreated:

@@ -36,6 +36,30 @@ describe("Admin: workspaces", () => {
     expect(state.requests.at(-1)).toEqual({ method: "PUT", url: "/api/admin/workspaces/w2/teams/t1", body: { role: "viewer" } });
   });
 
+  it("shows a service account in the access list as one, without a role menu or a remove button", async () => {
+    const state = adminState();
+    state.access.w1 = {
+      ...state.access.w1!,
+      members: [
+        { user_id: "u2", email: "mia@example.org", display_name: "mia", kind: "person", role: "viewer" },
+        { user_id: "s1", email: "", display_name: "nightly export", kind: "service", role: "editor" },
+      ],
+    };
+    stubFetch(adminRoute(state));
+    const user = userEvent.setup();
+    renderApp("/admin?tab=workspaces");
+    const card = await screen.findByRole("region", { name: /default/ });
+    await user.click(within(card).getByRole("button", { name: "Manage access" }));
+    const account = await within(card).findByRole("listitem", { name: "nightly export" });
+    expect(account.textContent).toBe("nightly exporteditor (service account, managed under API tokens)");
+    expect(within(account).queryByRole("combobox")).toBeNull();
+    expect(within(account).queryByRole("button")).toBeNull();
+    // A person keeps the menu and the button.
+    const mia = within(card).getByRole("listitem", { name: "mia@example.org" });
+    expect(within(mia).getByRole("combobox", { name: "Role of mia@example.org in default" })).toBeTruthy();
+    expect(within(mia).getByRole("button", { name: "Remove" })).toBeTruthy();
+  });
+
   it("explains why the default workspace cannot be deleted", async () => {
     stubFetch(adminRoute(adminState()));
     vi.spyOn(dialogs, "confirm").mockReturnValue(true);
@@ -50,7 +74,7 @@ describe("Admin: workspaces", () => {
     stubFetch(adminRoute(adminState()), { me: { ...ME, role: "member" }, workspaces: [{ id: "w1", name: "default", timezone: "UTC", created_at: "2026-10-01T00:00:00Z", role: "admin" }] });
     renderApp("/admin");
     const nav = await screen.findByRole("navigation", { name: "Admin sections" });
-    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Workspaces", "Publish targets", "Shares", "Audit log"]);
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Workspaces", "Publish targets", "Shares", "API tokens", "Audit log"]);
     expect(await screen.findByRole("region", { name: /default/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Create" })).toBeNull();
     await waitFor(() => expect(screen.queryByRole("button", { name: "Delete" })).toBeNull());

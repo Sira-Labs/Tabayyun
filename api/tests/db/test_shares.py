@@ -538,12 +538,17 @@ async def test_link_door_needs_no_session_and_opens_nothing_else(lab):
         {"Cookie": f"__Host-tby_session={token}"},
         {"X-Tabayyun-Share-Token": token, "X-Tabayyun-Share-Password": token},
     ]
-    for path in elsewhere:
+    for number, path in enumerate(elsewhere):
         for headers in presented:
+            # `Authorization: Bearer` makes a request an API token's (spec 087), and a link's
+            # token is none: 401 `invalid_token`. Such failures are limited per address
+            # (`auth.token`), so each path presents it from an address of its own.
+            as_token = "Authorization" in headers
+            sent = headers | ({"X-Real-IP": f"203.0.113.{number + 1}"} if as_token else {})
             for url in (path, path + ("&" if "?" in path else "?") + f"token={token}"):
-                r = await lab.anon.get(url, headers=headers)
+                r = await lab.anon.get(url, headers=sent)
                 assert r.status_code == 401, (url, headers, r.text)
-                assert r.json() == {"detail": "not_authenticated"}
+                assert r.json() == {"detail": "invalid_token" if as_token else "not_authenticated"}
     r = await lab.anon.delete(f"/api/shares/{share_id}", headers={"X-Tabayyun-Request": "1"})
     assert r.status_code == 401
     assert lab.row(share_id).ended_at is None

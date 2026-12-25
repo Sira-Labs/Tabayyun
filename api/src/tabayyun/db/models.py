@@ -96,6 +96,13 @@ MEMBER_ROLES = (
 )
 ORG_ROLES = ("owner", "admin", "member")
 WORKSPACE_ROLES = ("admin", "editor", "viewer")
+# A user row is a person or a service account (spec 087); only a person has an email.
+PERSON = "person"
+SERVICE = "service"
+USER_KINDS = (PERSON, SERVICE)
+# The roles a service account and its tokens may hold: never admin (ADR-0034).
+API_TOKEN_ROLES = ("viewer", "editor")
+SERVICE_NAME_MAX = 100
 SIGN_IN_METHODS = ("google", "github", "passkey")
 INVITABLE_ORG_ROLES = ("admin", "member")
 EMAIL_STATUSES = ("not_configured", "queued", "sent", "failed")
@@ -156,13 +163,22 @@ class Workspace(Base):
 
 
 class User(Base):
-    """A person; spans orgs, so no `org_id` and no RLS. Logins arrive with spec 013."""
+    """A person, or a service account (spec 087, `kind`); spans orgs, so no `org_id` and no
+    RLS. A person signs in (spec 013) and has an email; a service user has none, no identity
+    at the identity provider and no session: it acts only through its API tokens, and its row
+    is written only by the trigger of `service_accounts` (migration 0041)."""
 
     __tablename__ = "users"
-    __table_args__ = (UniqueConstraint("email"), CheckConstraint("email = lower(email)", name="email_lower"))
+    __table_args__ = (
+        UniqueConstraint("email"),
+        CheckConstraint("email = lower(email)", name="email_lower"),
+        CheckConstraint(_in("kind", USER_KINDS), name="kind"),
+        CheckConstraint("(kind = 'service') = (email IS NULL)", name="person_email"),
+    )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
-    email: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False, server_default="person")
+    email: Mapped[str | None] = mapped_column(Text)
     display_name: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = _created_at()
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -242,6 +258,72 @@ class WorkspaceTeamRole(OrgMixin, Base):
         UUID(as_uuid=True), ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True
     )
     role: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class ServiceAccount(OrgMixin, Base):
+    """A principal that is no person (spec 087, ADR-0034): a user row of kind `service` bound
+    to one workspace, in which its role is its `workspace_memberships` row (viewer or editor).
+    The user row, its org membership and its display name follow this row through a trigger;
+    deleting the account retires the user (no membership, disabled) and keeps its row, so
+    what it did stays attributed."""
+
+    __tablename__ = "service_accounts"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "name"),
+        CheckConstraint(f"char_length(name) BETWEEN 1 AND {SERVICE_NAME_MAX}", name="name"),
+    )
+
+    # Deferred: the trigger makes the user after the account's row is in.
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE", deferrable=True, initially="DEFERRED"),
+        primary_key=True,
+    )
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ApiToken(OrgMixin, Base):
+    """A token of a service account (spec 087): the table holds HMAC-SHA256 of it under the
+    session secret, as for sessions and share links, and the first characters of its secret
+    part (`prefix`) to tell tokens apart. A token expires, and a revoked one keeps its row."""
+
+    __tablename__ = "api_tokens"
+    __table_args__ = (
+        CheckConstraint(_in("role", API_TOKEN_ROLES), name="role"),
+        CheckConstraint(f"char_length(name) BETWEEN 1 AND {SERVICE_NAME_MAX}", name="name"),
+        CheckConstraint("(revoked_at IS NOT NULL) OR (revoked_by IS NULL)", name="revoked"),
+        Index("ix_api_tokens_service_account_id", "service_account_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    service_account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_accounts.user_id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    role: Mapped[str] = mapped_column(Text, nullable=False)
+    prefix: Mapped[str] = mapped_column(Text, nullable=False)
+    token_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
 
 
 class UserIdentity(Base):
