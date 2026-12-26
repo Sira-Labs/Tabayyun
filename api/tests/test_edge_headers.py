@@ -52,9 +52,10 @@ def pairs(body: str) -> list[tuple[str, str]]:
 
 
 def headers() -> dict[str, str]:
-    """The headers of every page but a share link's: the site's `header` block without a
-    matcher and the one for every path but `/share/*`."""
-    found = pairs(block("header {")) + pairs(block("header @notshare {"))
+    """The headers of every page but a share link's and the frame of an embedded chart: the
+    site's `header` block without a matcher, the one for every path but `/api/embed/*` and
+    the one for every path but those two."""
+    found = pairs(block("header {")) + pairs(block("header @notembed {")) + pairs(block("header @notshare {"))
     assert len(found) == len(dict(found)), "a header is set twice"
     return dict(found)
 
@@ -87,7 +88,8 @@ def test_the_share_page_is_not_referred_indexed_or_cached():
     exclude each other, so the header is never sent twice and no order decides."""
     text = CADDYFILE.read_text()
     assert re.search(r"^\t@share path /share/\*\s*$", text, flags=re.MULTILINE)
-    assert re.search(r"^\t@notshare not path /share/\*\s*$", text, flags=re.MULTILINE)
+    # Not under `/api/embed/*` either (spec 088): there the api's own `no-referrer` stays.
+    assert re.search(r"^\t@notshare not path /share/\* /api/embed/\*\s*$", text, flags=re.MULTILINE)
     share = pairs(block("header @share {"))
     assert dict(share) == SHARE_PAGE and len(share) == len(SHARE_PAGE)
     assert pairs(block("header @notshare {")) == [("Referrer-Policy", REQUIRED["Referrer-Policy"])]
@@ -100,6 +102,43 @@ def test_the_share_page_is_not_referred_indexed_or_cached():
     assert len(re.findall(r"@notshare\b", text)) == 2
 
 
+# What decides who may frame or load a response: the edge's everywhere but on the frame of
+# an embedded chart (spec 088), where the api's own are passed through.
+FRAMING = ("Content-Security-Policy", "X-Frame-Options", "Cross-Origin-Resource-Policy")
+
+
+def test_the_edge_leaves_framing_to_the_api_under_the_embed_path():
+    """`/api/embed/*` (spec 088, ADR-0035): the three framing headers are set by a block
+    whose matcher is every path but that one, written when the response goes out, so that on
+    every other proxied path they replace the api's. No other block sets any of them, so
+    under the embed path the edge adds none, and the api's `frame-ancestors` with the key's
+    origins is what the browser gets."""
+    text = CADDYFILE.read_text()
+    assert re.search(r"^\t@notembed not path /api/embed/\*\s*$", text, flags=re.MULTILINE)
+    framing = pairs(block("header @notembed {"))
+    assert [name for name, _ in framing] == list(FRAMING)
+    assert dict(framing)["X-Frame-Options"] == "DENY"
+    assert dict(framing)["Cross-Origin-Resource-Policy"] == "same-origin"
+    assert "frame-ancestors 'none'" in dict(framing)["Content-Security-Policy"]
+    assert re.search(r"^\s+defer\s*$", block("header @notembed {"), flags=re.MULTILINE)
+    for opener in ("header {", "header @share {", "header @notshare {", "header @pwa {"):
+        assert not set(FRAMING) & set(dict(pairs(block(opener)))), opener
+    # Each of the three is in the file once: no second place sets or removes one.
+    for name in FRAMING:
+        assert len(re.findall(rf"^\s+[-+?]?{name}\b", text, flags=re.MULTILINE)) == 1, name
+    # The matcher is defined once and used once, and names nothing but the embed path.
+    assert len(re.findall(r"@notembed\b", text)) == 2
+    # What the edge still sets under the embed path: nothing that could widen the frame.
+    assert set(dict(pairs(block("header {")))) == {
+        "Strict-Transport-Security",
+        "X-Content-Type-Options",
+        "Permissions-Policy",
+        "Cross-Origin-Opener-Policy",
+    }
+    # The frame is the api's: the path is proxied, not served from the web root.
+    assert re.search(r"^\t@api path /api/\* /healthz\s*$", text, flags=re.MULTILINE)
+
+
 def test_the_worker_and_the_manifest_are_revalidated():
     """`/sw.js` and `/manifest.webmanifest` (spec 045) are served with `Cache-Control:
     no-cache`, for those two paths only. No other block sets the header on them: the one for
@@ -110,7 +149,7 @@ def test_the_worker_and_the_manifest_are_revalidated():
     )
     assert pairs(block("header @pwa {")) == [("Cache-Control", "no-cache")]
     assert not any(path.startswith("/share/") for path in PWA_FILES)
-    for opener in ("header {", "header @notshare {"):
+    for opener in ("header {", "header @notembed {", "header @notshare {"):
         assert "Cache-Control" not in dict(pairs(block(opener))), opener
     # The matcher is defined once and used once.
     assert len(re.findall(r"@pwa\b", text)) == 2

@@ -103,6 +103,8 @@ USER_KINDS = (PERSON, SERVICE)
 # The roles a service account and its tokens may hold: never admin (ADR-0034).
 API_TOKEN_ROLES = ("viewer", "editor")
 SERVICE_NAME_MAX = 100
+# Spec 088: the origins one embed key may name.
+EMBED_ORIGINS_MAX = 10
 SIGN_IN_METHODS = ("google", "github", "passkey")
 INVITABLE_ORG_ROLES = ("admin", "member")
 EMAIL_STATUSES = ("not_configured", "queued", "sent", "failed")
@@ -315,6 +317,42 @@ class ApiToken(OrgMixin, Base):
     prefix: Mapped[str] = mapped_column(Text, nullable=False)
     token_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
+class EmbedKey(OrgMixin, Base):
+    """A key of a workspace for embedded charts (spec 088, ADR-0035) with the origins that may
+    frame them. No secret is stored: it is derived from the session secret and `id`. A
+    revoked key keeps its row, and its name is free again."""
+
+    __tablename__ = "embed_keys"
+    __table_args__ = (
+        CheckConstraint(f"char_length(name) BETWEEN 1 AND {SERVICE_NAME_MAX}", name="name"),
+        CheckConstraint(f"cardinality(origins) BETWEEN 1 AND {EMBED_ORIGINS_MAX}", name="origins"),
+        CheckConstraint("(revoked_at IS NOT NULL) OR (revoked_by IS NULL)", name="revoked"),
+        Index(
+            "uq_embed_keys_workspace_id_name_live",
+            "workspace_id",
+            "name",
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    origins: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )

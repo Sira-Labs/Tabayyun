@@ -60,6 +60,11 @@ RULES: dict[str, Rule] = {
         Rule("share.token", 600, MINUTE),
         Rule("share.password", 10, MINUTE),
         Rule("share.write", 60, MINUTE),
+        # Embedded charts (spec 088): frames per client address and per key, and refused
+        # tokens per client address.
+        Rule("embed.view", 120, MINUTE),
+        Rule("embed.key", 600, MINUTE),
+        Rule("embed.refused", 30, MINUTE),
     )
 }
 

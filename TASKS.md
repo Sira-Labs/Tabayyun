@@ -1216,6 +1216,10 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       Seen 24 Dec 22:19 UTC: no HTTP answer at all, the connection to the host is reset
       during the TLS handshake, for the web as well. Nothing has been released since
       v0.7.14 (21 Dec); `main` holds the merges since, with migrations 0038 to 0040.
+      Seen 25 Dec 22:19 UTC: unchanged from here, and the deploy job of `c8dec4e` says
+      `Unable to reach CapRover: connect ECONNREFUSED` on port 443 of the server, so
+      nothing listens there at all (CapRover's own proxy is down, or the machine's Docker).
+      `main` now holds migrations 0038 to 0041.
 - [ ] Owner: S18-4, the public benchmark corpus: publishing a repository under CC-BY and
       redistributing PVDAQ, Kelmarsh/Penmanshiel, OPSD, Elia and 3W data are licence and
       account decisions (each source has its own terms). Blocks S18-4 and with it the end
@@ -1224,6 +1228,28 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 - [ ] Owner: S19-1, per-organisation OIDC/SAML: needs an Entra (or other) test tenant and
       admin access to staging's Keycloak. Blocks S19-1 and S19-4. Default: skipped; S19-2
       is taken next.
+- [x] **Spec 088, embeds with a signed JWT and a locked scope** (S19-3): migration 0042,
+      ADR-0035. Done 26 Dec 2026.
+      - Keys belong to a workspace, not to the org as the architecture sketch had it, and
+        the chart is drawn on the server as SVG without script: no zoom, no hover (ADR-0035).
+      - No secret is stored: a key's secret is derived from `TABAYYUN_SESSION_SECRET` and the
+        key's id. Rotating the session secret therefore ends every embed key's secret.
+      - A wrong signature under a live key id is answered with that key's `frame-ancestors`,
+        so an integrator sees the fixed page in the frame. Whoever knows a key id (it is in
+        every token) can thereby learn that the key is live and which origins it lists;
+        accepted in the threat model.
+      - Unknown claims and header members (`nbf`, `iss`, `jti`, …) are refused, not ignored:
+        a customer's JWT library must add none. HS256 is checked with `hmac`, no JWT library.
+      - Two view limits: `embed.view` per address before the token is read, `embed.key` per
+        key only after signature and claims are good, so a key id alone cannot use up the
+        key's budget.
+      - `corrected` is the latest approved layer; "open findings" are those with status
+        `open`, not `acked`. The chart has 800 buckets.
+      - An unreadable store answers 503 with the fixed page, not 404.
+      - Not verified: the Caddyfile under a running Caddy (the image build validates its
+        syntax only) and the frame behind staging's proxy; the two new Mermaid diagrams
+        were not rendered here.
+      - Follow-up: try an embed on staging through Caddy and CapRover once staging is back.
 - [x] **Spec 087, API tokens and service accounts** (S19-2): migration 0041, ADR-0034.
       Done 25 Dec 2026.
       - A token is refused by default: `token_gate` is a dependency of the whole app and

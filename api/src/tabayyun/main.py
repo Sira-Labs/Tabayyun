@@ -2,9 +2,10 @@
 
 Exposes health, version, the login (spec 013), stateless check execution, runs, findings and
 series results, the caller's workspaces and the admin API (spec 014), shares with their two
-doors (spec 040), service accounts and API tokens (spec 087), and owns the process-wide
-database engine (spec 001). Every other `/api` router requires a principal, except the link
-door of a share; routers for corrections are added per
+doors (spec 040), service accounts and API tokens (spec 087), embedded charts and their keys
+(spec 088), and owns the process-wide database engine (spec 001). Every other `/api` router
+requires a principal, except the link door of a share and the frame of an embedded chart;
+routers for corrections are added per
 `docs/architecture/03-system-architecture.md`.
 """
 
@@ -51,6 +52,7 @@ from tabayyun.routers import (
     compare,
     corrections,
     datasets,
+    embeds,
     events,
     findings,
     groups,
@@ -160,6 +162,9 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     # The link door of a share (spec 040, ADR-0020) is read without login: it is outside the
     # signed-in routers below, depends on no principal, and its token opens no other route.
     app.include_router(share_view.link_router)
+    # The frame of an embedded chart (spec 088, ADR-0035) has no caller either: a signed token
+    # in its query names the one chart it shows, and nothing else accepts that token.
+    app.include_router(embeds.frame_router)
     # Everything else needs a principal (spec 013), also routers that do not authorize() a
     # workspace, such as the stateless check run. FastAPI resolves it once per request.
     signed_in = [Depends(get_principal)]
@@ -184,6 +189,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         reports,
         repair_flows,
         service_accounts,
+        embeds,
     ):
         app.include_router(router.router, dependencies=signed_in)
     app.include_router(findings.filters_router, dependencies=signed_in)

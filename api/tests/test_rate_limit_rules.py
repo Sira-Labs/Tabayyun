@@ -50,6 +50,10 @@ def test_the_bucket_table_matches_the_spec():
         "share.token": (600, MINUTE),
         "share.password": (10, MINUTE),
         "share.write": (60, MINUTE),
+        # Spec 088: frames per client address and per key, refused tokens per address.
+        "embed.view": (120, MINUTE),
+        "embed.key": (600, MINUTE),
+        "embed.refused": (30, MINUTE),
     }
 
 

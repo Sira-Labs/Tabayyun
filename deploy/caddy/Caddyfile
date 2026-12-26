@@ -18,31 +18,45 @@
 	# Security headers (docs/frontend/02-security-baseline.md, spec 015); a test in
 	# api/tests/test_edge_headers.py keeps them.
 	header {
-		# Strict, hash-free CSP: the SPA has no inline scripts or styles (React sets styles through
-		# the DOM, which CSP allows); chart libraries are bundled.
-		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 		# Browsers honour it over HTTPS only (CapRover or Caddy terminates TLS). No preload: that
 		# covers the whole registered domain and is its owner's decision.
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
-		X-Frame-Options "DENY"
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
 		Cross-Origin-Opener-Policy "same-origin"
-		Cross-Origin-Resource-Policy "same-origin"
 		-Server
+	}
+
+	# The three headers that decide who may frame or load a response. Everywhere but under
+	# /api/embed/* (spec 088, ADR-0035) the edge sets them: nothing of the site is framed. The
+	# frame of an embedded chart is the one answer a customer's page may put in an iframe: the
+	# api sends its own policy there (frame-ancestors with the origins of the embed key, no
+	# script, no X-Frame-Options, Cross-Origin-Resource-Policy cross-origin), and the edge
+	# passes it through.
+	@notembed not path /api/embed/*
+	header @notembed {
+		# Strict, hash-free CSP: the SPA has no inline scripts or styles (React sets styles through
+		# the DOM, which CSP allows); chart libraries are bundled.
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+		X-Frame-Options "DENY"
+		Cross-Origin-Resource-Policy "same-origin"
+		# Written when the response goes out, so that the api's own values are replaced, not
+		# sent beside these.
+		defer
 	}
 
 	# The page of a share link (spec 041): its URL holds the link's token. The page's own
 	# requests must not send it on as a referrer, a crawler must not index it and no cache may
 	# keep it. The two matchers exclude each other, so one Referrer-Policy is sent whichever
-	# block Caddy runs first.
+	# block Caddy runs first. Under /api/embed/* (spec 088) neither matches: the frame's URL
+	# holds its token too, and the api's own no-referrer, noindex and no-store pass through.
 	@share path /share/*
 	header @share {
 		Referrer-Policy "no-referrer"
 		X-Robots-Tag "noindex"
 		Cache-Control "no-store"
 	}
-	@notshare not path /share/*
+	@notshare not path /share/* /api/embed/*
 	header @notshare {
 		Referrer-Policy "strict-origin-when-cross-origin"
 		# Written when the response goes out, as the block above is (its -Server defers it): the

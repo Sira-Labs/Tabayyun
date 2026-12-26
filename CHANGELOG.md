@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Embedded charts with a signed token (spec 088, ADR-0035):** a workspace admin creates an
+  embed key and names the origins that may frame its charts (`/api/embed-keys`, "Embeds" tab
+  in the admin area, migration 0042). The customer's server signs a JWT (HS256, at most
+  `TABAYYUN_EMBED_MAX_SECONDS`, 3600 by default) that names one series and every parameter
+  of its chart; `GET /api/embed/frame?token=…` answers with a page that holds the chart as
+  inline SVG and no script, framable only by the key's origins (`frame-ancestors`). Every
+  refused token gets the same 404 page; a request over a limit gets that page with 429, and
+  an unreadable store with 503. A key's secret is shown once and not stored: it is derived
+  from the session secret and the key's id. The edge leaves `Content-Security-Policy`,
+  `X-Frame-Options` and `Cross-Origin-Resource-Policy` to the api under `/api/embed/*`; an
+  operator's own proxy has to do the same (`deploy/README.md`).
 - **API tokens and service accounts (spec 087, ADR-0034):** a workspace admin creates a
   service account with the role `viewer` or `editor` and issues tokens for it
   (`/api/service-accounts`, "API tokens" tab in the admin area, migration 0041). A token is

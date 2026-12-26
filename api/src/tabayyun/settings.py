@@ -226,6 +226,14 @@ class Settings(BaseSettings):
         default=366, ge=1, le=3660, description="The longest life an API token may be given, in days."
     )
 
+    # Embeds (spec 088).
+    embed_max_seconds: int = Field(
+        default=3600,
+        ge=60,
+        le=3600,
+        description="The longest life (`exp` − `iat`) an embed token may have, in seconds.",
+    )
+
     # Plugin checks (spec 046, ADR-0025).
     plugin_dir: str | None = Field(
         default=None,

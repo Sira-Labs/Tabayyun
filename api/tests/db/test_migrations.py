@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from tabayyun.db import migrate
-from tabayyun.db.models import DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID
+from tabayyun.db.models import BOOTSTRAP_USER_ID, DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID
 
 EXPECTED_TABLES = {
     "orgs",
@@ -76,6 +76,8 @@ EXPECTED_TABLES = {
     # Spec 087.
     "service_accounts",
     "api_tokens",
+    # Spec 088.
+    "embed_keys",
 }
 HYPERTABLES = {"findings", "metrics", "scores"}
 # Spec 042: every member role after migration 0025.
@@ -3058,6 +3060,161 @@ def test_0041_adds_service_accounts_and_api_tokens_and_downgrades(db_url, fresh_
         assert set(tables) <= set(inspect(engine).get_table_names())
         with engine.connect() as conn:
             assert conn.execute(text("SELECT DISTINCT kind FROM users")).scalars().all() == ["person"]
+        migrate.check(db_url)
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
+def test_0042_adds_embed_keys_and_downgrades(db_url, fresh_schema):
+    """0042 brings `embed_keys` with the tenant policy and the app role's DML, without any
+    column that could hold a secret, with a name that is unique among a workspace's unrevoked
+    keys, one to ten origins, and the lookup function: it runs as its owner with a fixed
+    search path, only the app role may call it, and it answers a key id with the key's org,
+    workspace and origins and whether it is revoked. A key goes with its workspace.
+
+    Its downgrade removes the function and the table; an upgrade brings them back empty."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
+    key, other_ws = "00000000-0000-0000-0000-000000004201", "00000000-0000-0000-0000-000000004202"
+    function = text(
+        "SELECT proname, prosecdef, provolatile, proconfig, pg_get_function_result(oid) AS result "
+        "FROM pg_proc WHERE proname = 'tabayyun_embed_key'"
+    )
+    may = text("SELECT has_table_privilege('tabayyun_app', 'embed_keys', :p)")
+    may_call = text("SELECT has_function_privilege(:role, 'tabayyun_embed_key(uuid)', 'EXECUTE')")
+    add = text(
+        "INSERT INTO embed_keys (id, org_id, workspace_id, name, origins) "
+        "VALUES (:id, :org, :ws, :name, :origins)"
+    )
+    lookup = text("SELECT * FROM tabayyun_embed_key(CAST(:id AS uuid))")
+
+    def refused(match: str, statement: str, **params: object) -> None:
+        with pytest.raises(IntegrityError, match=match), engine.begin() as conn:
+            conn.execute(text(statement), params)
+
+    try:
+        assert _current_revision(db_url) == migrate.head_revision()
+        columns = {c["name"]: bool(c["nullable"]) for c in inspect(engine).get_columns("embed_keys")}
+        assert columns == {
+            "id": False,
+            "org_id": False,
+            "workspace_id": False,
+            "name": False,
+            "origins": False,
+            "created_by": True,
+            "created_at": False,
+            "last_used_at": True,
+            "revoked_at": True,
+            "revoked_by": True,
+        }
+        checks = {str(c["name"]) for c in inspect(engine).get_check_constraints("embed_keys")}
+        assert checks == {"ck_embed_keys_name", "ck_embed_keys_origins", "ck_embed_keys_revoked"}
+        [index] = [i for i in inspect(engine).get_indexes("embed_keys") if i["unique"]]
+        assert (index["name"], index["column_names"]) == (
+            "uq_embed_keys_workspace_id_name_live",
+            ["workspace_id", "name"],
+        )
+        assert "revoked_at IS NULL" in index["dialect_options"]["postgresql_where"]
+        with engine.connect() as conn:
+            [(name, command, using, check)] = conn.execute(
+                text(
+                    "SELECT policyname, cmd, qual, with_check FROM pg_policies WHERE tablename = 'embed_keys'"
+                )
+            ).all()
+            assert (name, command) == ("tenant", "ALL")
+            assert "org_id" in using and "app.org_id" in using and using == check
+            secured = text("SELECT relrowsecurity FROM pg_class WHERE relname = 'embed_keys'")
+            assert conn.execute(secured).scalar_one() is True
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                assert conn.execute(may, {"p": privilege}).scalar_one() is True
+            [found] = conn.execute(function).all()
+            assert found.prosecdef is True and found.provolatile == "s"
+            assert found.proconfig == ["search_path=public, pg_temp"]
+            assert found.result == "TABLE(org_id uuid, workspace_id uuid, origins text[], revoked boolean)"
+            assert conn.execute(may_call, {"role": "tabayyun_app"}).scalar_one() is True
+            assert conn.execute(may_call, {"role": "public"}).scalar_one() is False
+
+        with engine.begin() as conn:
+            conn.execute(
+                text("INSERT INTO workspaces (id, org_id, name) VALUES (:id, :org, 'other')"),
+                {"id": other_ws, **tenant},
+            )
+            origins = ["https://portal.example.com", "http://localhost:5173"]
+            conn.execute(add, {"id": key, "name": "portal", "origins": origins, **tenant})
+            row = conn.execute(lookup, {"id": key}).one()
+            assert tuple(row) == (DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID, origins, False)
+            assert conn.execute(lookup, {"id": other_ws}).all() == []
+            conn.execute(text("UPDATE embed_keys SET revoked_at = now() WHERE id = :id"), {"id": key})
+            assert conn.execute(lookup, {"id": key}).one().revoked is True
+            # The name of a revoked key is free; the same name in another workspace is too.
+            conn.execute(add, {"id": str(uuid.uuid4()), "name": "portal", "origins": origins, **tenant})
+            conn.execute(
+                add,
+                {
+                    "id": str(uuid.uuid4()),
+                    "name": "portal",
+                    "origins": origins,
+                    "org": tenant["org"],
+                    "ws": other_ws,
+                },
+            )
+        one = {"id": str(uuid.uuid4()), **tenant}
+        refused(
+            "uq_embed_keys_workspace_id_name_live",
+            "INSERT INTO embed_keys (id, org_id, workspace_id, name, origins) "
+            "VALUES (:id, :org, :ws, 'portal', ARRAY['https://x.example'])",
+            **one,
+        )
+        for name, origins_sql in (
+            ("", "ARRAY['https://x.example']"),
+            ("x" * 101, "ARRAY['https://x.example']"),
+        ):
+            refused(
+                "ck_embed_keys_name",
+                "INSERT INTO embed_keys (id, org_id, workspace_id, name, origins) "
+                f"VALUES (:id, :org, :ws, :name, {origins_sql})",
+                name=name,
+                **one,
+            )
+        for origins_sql in ("ARRAY[]::text[]", "array_fill('https://x.example'::text, ARRAY[11])"):
+            refused(
+                "ck_embed_keys_origins",
+                "INSERT INTO embed_keys (id, org_id, workspace_id, name, origins) "
+                f"VALUES (:id, :org, :ws, 'n', {origins_sql})",
+                **one,
+            )
+        refused(
+            "ck_embed_keys_revoked",
+            "INSERT INTO embed_keys (id, org_id, workspace_id, name, origins, revoked_by) "
+            "VALUES (:id, :org, :ws, 'n', ARRAY['https://x.example'], :user)",
+            user=str(BOOTSTRAP_USER_ID),
+            **one,
+        )
+        with engine.begin() as conn:
+            # A key goes with its workspace.
+            conn.execute(text("DELETE FROM workspaces WHERE id = :id"), {"id": other_ws})
+            assert conn.execute(text("SELECT count(*) FROM embed_keys")).scalar_one() == 2
+
+        migrate.downgrade(db_url, "0041")
+        assert _current_revision(db_url) == "0041"
+        assert "embed_keys" not in inspect(engine).get_table_names()
+        with engine.connect() as conn:
+            assert conn.execute(function).all() == []
+            # What 0041 brought is untouched.
+            assert (
+                conn.execute(
+                    text("SELECT count(*) FROM pg_proc WHERE proname = 'tabayyun_api_token'")
+                ).scalar_one()
+                == 1
+            )
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM embed_keys")).scalar_one() == 0
+            assert conn.execute(may_call, {"role": "tabayyun_app"}).scalar_one() is True
+            assert conn.execute(may_call, {"role": "public"}).scalar_one() is False
         migrate.check(db_url)
     finally:
         engine.dispose()

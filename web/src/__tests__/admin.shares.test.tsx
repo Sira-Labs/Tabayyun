@@ -163,7 +163,7 @@ describe("admin.shares", () => {
     admin([LINK], { me: MEMBER, workspaces: [{ ...WORKSPACE, role: "admin" }] });
     let view = renderApp("/admin?tab=shares");
     let nav = await screen.findByRole("navigation", { name: "Admin sections" });
-    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Workspaces", "Publish targets", "Shares", "API tokens", "Audit log"]);
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Workspaces", "Publish targets", "Shares", "API tokens", "Embeds", "Audit log"]);
     expect((await table()).getAllByRole("row").slice(1)).toHaveLength(1);
     view.unmount();
 
@@ -171,7 +171,7 @@ describe("admin.shares", () => {
     admin([LINK]);
     view = renderApp("/admin");
     nav = await screen.findByRole("navigation", { name: "Admin sections" });
-    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Members", "Workspaces", "Teams", "Publish targets", "Shares", "API tokens", "Audit log"]);
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Members", "Workspaces", "Teams", "Publish targets", "Shares", "API tokens", "Embeds", "Audit log"]);
     view.unmount();
 
     // Editors and viewers have no Admin in the navigation, and the server refuses the list.

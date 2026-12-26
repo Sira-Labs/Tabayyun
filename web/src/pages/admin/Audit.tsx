@@ -21,6 +21,8 @@ const AREAS = [
   // Spec 087: service accounts and their API tokens.
   { value: "service_account.", label: "Service accounts" },
   { value: "api_token.", label: "API tokens" },
+  // Spec 088: the keys of embedded charts.
+  { value: "embed_key.", label: "Embed keys" },
   // Spec 055: who signed in and out, whose session was ended, and who was refused.
   { value: "auth.", label: "Sign-ins and refusals" },
   { value: "auth.signed_in", label: "Sign-ins: signed in" },

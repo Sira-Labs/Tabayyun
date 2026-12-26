@@ -45,6 +45,14 @@ ISSUE = "0b0e3bb1-2f4c-4f0e-9d0b-0a3b0c1d2e3f"
             f"/api/share/{TOKEN}/report/issues/{TOKEN[::-1]}",
             f"/api/share/{REDACTED}/report/issues/{TOKEN[::-1]}",
         ),
+        # The frame of an embedded chart (spec 088): its token is the query, which goes whole.
+        (f"/api/embed/frame?token={TOKEN}", "/api/embed/frame"),
+        (f"/api/embed/frame?x=1&token={TOKEN}&y={TOKEN}", "/api/embed/frame"),
+        (f"/api/embed/frame?{TOKEN}", "/api/embed/frame"),
+        (f"/api/embed/other?token={TOKEN}", "/api/embed/other"),
+        ("/api/embed/frame", None),
+        # The keys are managed by id, as everything else.
+        ("/api/embed-keys/0b0e3bb1-2f4c-4f0e-9d0b-0a3b0c1d2e3f?x=1", None),
         ("/api/share/", f"/api/share/{REDACTED}"),
         ("/api/share/short", f"/api/share/{REDACTED}"),
         # Other routes carry no token: the grant door and the management API name ids.
@@ -97,6 +105,26 @@ def test_the_access_log_names_the_link_door_without_its_token():
         other = logging.LogRecord("x", logging.INFO, __file__, 1, "message", args, None)
         before = other.args
         assert ShareTokenLogFilter().filter(other) is True and other.args == before
+
+
+def test_the_access_log_names_the_embed_frame_without_its_query():
+    """uvicorn's access line holds the path with its query string; the token of an embedded
+    chart (spec 088) is there. The line names the path alone."""
+    record = logging.LogRecord(
+        ACCESS_LOGGER,
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("203.0.113.7:4711", "GET", f"/api/embed/frame?token={TOKEN}&theme=dark", "1.1", 200),
+        None,
+    )
+    assert ShareTokenLogFilter().filter(record) is True
+    line = AccessFormatter('%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False).format(
+        record
+    )
+    assert line == '203.0.113.7:4711 - "GET /api/embed/frame HTTP/1.1" 200 OK'
+    assert TOKEN not in line and TOKEN not in record.getMessage() and "token" not in line
 
 
 def test_create_app_installs_the_filter_once(caplog):

@@ -353,6 +353,12 @@ async def _seed_tokens(owner_url: str, seed: Seed) -> None:
             assert token.status_code == 201, token.status_code
             ids["api_token"] = token.json()["id"]
             seed.tokens[key] = token.json()["token"]
+            # Spec 088: an embed key in each org, made the same way.
+            embed_key = await _call(
+                app, "POST", "/api/embed-keys", {"name": "portal", "origins": [f"https://{key}.example"]}
+            )
+            assert embed_key.status_code == 201, embed_key.status_code
+            ids["embed_key"] = embed_key.json()["id"]
     finally:
         for app in (app_a, app_b):
             await app.state.engine.dispose()
@@ -663,6 +669,9 @@ ROUTES = [
     ("GET", "/api/service-accounts/{account_id}/tokens", "service_account", None),
     ("POST", "/api/service-accounts/{account_id}/tokens", "service_account", {"name": "taken over"}),
     ("DELETE", "/api/api-tokens/{token_id}", "api_token", None),
+    # Spec 088: embed keys.
+    ("PATCH", "/api/embed-keys/{key_id}", "embed_key", {"origins": ["https://taken-over.example"]}),
+    ("DELETE", "/api/embed-keys/{key_id}", "embed_key", None),
 ]
 READ_BACK = {
     "run": "/api/runs/{}",
@@ -683,6 +692,8 @@ READ_BACK = {
     "service_account": "/api/service-accounts/{}/tokens",
     # A token is read through its account (a named key of the seed).
     "api_token": "/api/service-accounts/{service_account}/tokens",
+    # An embed key has no route of its own to read it: the list holds it (checked below).
+    "embed_key": "/api/embed-keys",
 }
 # Scoped to the signed-in user, not to a tenant: `test_auth_flow.py` checks that another user's
 # session gives 404 (spec 013).
@@ -856,7 +867,7 @@ async def test_other_org_gets_404_for_every_admin_route(seed, app_for, method, t
                 "'correction.approved', 'correction.rejected', 'publish_target.create', "
                 "'repair_flow.created', 'repair_flow.run', "
                 "'share.created', 'share.viewed', 'report.created', 'report.issue_created', "
-                "'service_account.created', 'api_token.created')"
+                "'service_account.created', 'api_token.created', 'embed_key.created')"
             )
             assert (
                 conn.execute(
@@ -1358,6 +1369,53 @@ def test_the_app_login_reads_a_token_of_another_org_only_through_the_lookup(seed
             ws=str(DEFAULT_WORKSPACE_ID),
         )
     assert _sqlstate(refused.value) == INSUFFICIENT_PRIVILEGE
+
+
+async def test_the_app_login_reads_an_embed_key_of_another_org_only_through_the_lookup(seed, app_for):
+    """`embed_keys` is under row-level security (spec 088): in org B's context org A's key is
+    not there. The lookup function crosses orgs by design, and gives a key id the key's org,
+    workspace and origins and whether it is revoked: no name, no creator, no time of use.
+    Only the app role may call it. Org A's key is as it was after org B's owner tried every
+    route on it."""
+    a, b = str(DEFAULT_ORG_ID), seed.a["embed_key"]
+    assert _as_app(seed, ORG_B, "SELECT count(*) FROM embed_keys WHERE org_id = :a", a=a) == 0
+    assert _as_app(seed, ORG_B, "SELECT count(*) FROM embed_keys") == 1
+    assert _as_app(seed, None, "SELECT count(*) FROM embed_keys") == 0
+    for org in (ORG_B, None):
+        found = _as_app(
+            seed, org, "SELECT row_to_json(t)::text FROM tabayyun_embed_key(CAST(:id AS uuid)) t", id=b
+        )
+        assert json.loads(found) == {
+            "org_id": a,
+            "workspace_id": str(DEFAULT_WORKSPACE_ID),
+            "origins": ["https://a.example"],
+            "revoked": False,
+        }
+    unknown = "SELECT count(*) FROM tabayyun_embed_key(CAST(:id AS uuid))"
+    assert _as_app(seed, None, unknown, id=str(uuid.uuid4())) == 0
+    # A key of another org cannot be made, changed or revoked from this one's context.
+    with pytest.raises(DBAPIError) as refused:
+        _as_app(
+            seed,
+            ORG_B,
+            "INSERT INTO embed_keys (id, org_id, workspace_id, name, origins) "
+            "VALUES (gen_random_uuid(), :a, :ws, 'planted', ARRAY['https://evil.example'])",
+            a=a,
+            ws=str(DEFAULT_WORKSPACE_ID),
+        )
+    assert _sqlstate(refused.value) == INSUFFICIENT_PRIVILEGE
+    changed = _as_app(
+        seed,
+        ORG_B,
+        "UPDATE embed_keys SET origins = ARRAY['https://evil.example'], revoked_at = now() "
+        "WHERE id = CAST(:id AS uuid)",
+        id=b,
+    )
+    assert changed == 0
+    listed = (await _call(app_for(BOOTSTRAP_USER_ID), "GET", "/api/embed-keys")).json()["items"]
+    assert [(k["id"], k["origins"], k["revoked_at"]) for k in listed] == [(b, ["https://a.example"], None)]
+    theirs = (await _call(app_for(USER_B, ORG_B, WORKSPACE_B), "GET", "/api/embed-keys")).json()["items"]
+    assert [k["id"] for k in theirs] == [seed.b["embed_key"]]
 
 
 async def test_dataset_run_of_another_org_is_not_found(seed, app_for):
