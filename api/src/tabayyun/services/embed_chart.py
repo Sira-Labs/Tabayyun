@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import html
 import math
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -130,12 +131,17 @@ def nice_ticks(low: float, high: float, wanted: int = 5) -> list[float]:
         return [0.0, 1.0]
     if high <= low:
         pad = abs(low) * 0.1 or 1.0
-        low, high = low - pad, high + pad
+        # Clamped: a tenth more than a value near the largest float is none.
+        limit = sys.float_info.max
+        low, high = max(-limit, low - pad), min(limit, high + pad)
     # Halved before the difference: the span of two finite floats can be none.
     raw = (high / 2 - low / 2) / max(1, wanted - 1) * 2
     if not math.isfinite(raw) or raw <= 0:
         return [low, high]
     power = 10.0 ** math.floor(math.log10(raw))
+    if power == 0.0:
+        # A span of a few subnormal steps: its power of ten is none, and neither is a step.
+        return [low, high]
     step = next((m * power for m in (1.0, 2.0, 5.0, 10.0) if m * power >= raw), 10.0 * power)
     first = math.floor(low / step)
     last = math.ceil(high / step)

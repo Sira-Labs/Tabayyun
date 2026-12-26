@@ -65,7 +65,7 @@ secret is scoped to, and how the token is verified.
   header. Unknown claims, unknown header members and unknown parameters are refused, not
   ignored: a claim a customer believed to restrict the token (`nbf`, say) is never passed
   over silently.
-- **One refusal.** Every failure is the same 404 page. A key that does not exist and a
+- **One refusal.** Every refused token gets the same 404 page; the same page answers a request over a limit (429) and a store that cannot be read (503). A key that does not exist and a
   signature that is wrong take the same steps: the secret of a fixed stand-in id is
   derived and compared in constant time when no key was found. A refusal for a token whose
   `kid` names a live key carries that key's `frame-ancestors`, so that an expired token

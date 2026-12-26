@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -28,6 +29,7 @@ from fake_idp import FakeIdp
 from logs_support import configured
 from tabayyun.db.models import DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID
 from tabayyun.main import create_app
+from tabayyun.routers import embeds as embeds_router
 from tabayyun.services import embed_chart, embeds
 from tabayyun.services.cache import CacheError
 from tenancy import app_settings
@@ -49,8 +51,17 @@ def csp(ancestors: str) -> str:
     )
 
 
+# The instant the `lab` fixture holds the frame's clock at, so that two frames of one test
+# draw the same window; without it, the wall clock.
+_frozen: datetime | None = None
+
+
+def instant() -> datetime:
+    return _frozen or datetime.now(UTC)
+
+
 def this_hour() -> datetime:
-    return datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    return instant().replace(minute=0, second=0, microsecond=0)
 
 
 def recent_csv(hours: int = 10 * 24) -> bytes:
@@ -67,7 +78,7 @@ def recent_csv(hours: int = 10 * 24) -> bytes:
 
 
 def claims(series: str, **changes: Any) -> dict[str, Any]:
-    now = int(datetime.now(UTC).timestamp())
+    now = int(instant().timestamp())
     base = {
         "iat": now - 5,
         "exp": now + 300,
@@ -211,7 +222,11 @@ def nobody(app: Any, **headers: str) -> AsyncClient:
 
 
 @pytest.fixture
-async def lab(admin_env, db_url, tmp_path):
+async def lab(admin_env, db_url, tmp_path, monkeypatch):
+    # One instant for the test's data, its tokens and the frame: a `days` window is then the
+    # same in every frame, whatever second the request is made in.
+    monkeypatch.setattr(sys.modules[__name__], "_frozen", datetime.now(UTC).replace(microsecond=0))
+    monkeypatch.setattr(embeds_router, "_now", instant)
     cache = str(tmp_path)
     anon_app = oidc_app(db_url, cache, rate_limits=False)
     admin_env.apps.append(anon_app)
@@ -360,7 +375,7 @@ async def test_every_refusal_is_the_same_page(lab):
     )
     elsewhere = lab.bare_series("elsewhere", org=DEFAULT_ORG_ID, workspace=WS2)
     foreign = lab.bare_series("foreign", org=ORG_B, workspace=WORKSPACE_B)
-    now = int(datetime.now(UTC).timestamp())
+    now = int(instant().timestamp())
     good = signed(key, claims(lab.series))
     head, body, signature = good.split(".")
     assert (await lab.frame(good)).status_code == 200
@@ -622,7 +637,7 @@ async def test_a_window_with_more_rows_than_a_chart_may_read_is_refused(lab):
 
 async def test_the_longest_life_is_a_setting(lab):
     key = await lab.key()
-    now = int(datetime.now(UTC).timestamp())
+    now = int(instant().timestamp())
     minute = signed(key, claims(lab.series, iat=now, exp=now + 60))
     two = signed(key, claims(lab.series, iat=now, exp=now + 120))
     hour = signed(key, claims(lab.series, iat=now, exp=now + 3600))

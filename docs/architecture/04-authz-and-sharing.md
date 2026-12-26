@@ -211,7 +211,8 @@ own, in an iframe, without signing the viewer in.
   there is no such key; the claims; then the series, read inside the key's org under
   row-level security and inside the key's workspace. The layer is named explicitly
   (ADR-0010): `raw`, or the latest approved corrected layer.
-- **One refusal**: every failure is `404` with one fixed page. A refusal for a token whose
+- **One refusal**: every refused token is `404` with one fixed page; the same page answers
+  a request over a limit (`429`) and a store that cannot be read (`503`). A refusal for a token whose
   `kid` names a live key carries that key's `frame-ancestors`; any other carries `'none'`.
 - Rate limited per client address and per key, and per address for refused tokens.
   Creating, changing and revoking a key are audit events (`embed_key.*`); a view is a log

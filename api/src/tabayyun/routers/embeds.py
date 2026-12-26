@@ -81,6 +81,11 @@ def _clock(request: Request) -> Callable[[], datetime]:
     return clock
 
 
+def _now() -> datetime:
+    """The instant a token's times and a relative window are read against."""
+    return datetime.now(UTC)
+
+
 async def _over(request: Request, bucket: str, key: str) -> int | None:
     """Count one request in `bucket`; the seconds to wait when it is over the limit."""
     if not settings_of(request).rate_limits:
@@ -202,7 +207,7 @@ async def frame(request: Request) -> HTMLResponse:
         return await _refuse(request, "revoked", key)
     if not signed:
         return await _refuse(request, "signature", key)
-    now = datetime.now(UTC)
+    now = _now()
     try:
         ask = service.read_claims(
             presented.payload, now_s=int(now.timestamp()), max_seconds=settings.embed_max_seconds

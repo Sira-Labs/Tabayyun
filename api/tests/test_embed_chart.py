@@ -3,6 +3,7 @@ nothing in it that runs or loads (no database, no I/O)."""
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import replace
 from html.parser import HTMLParser
@@ -262,3 +263,19 @@ def test_the_refusal_page_is_fixed_and_says_nothing():
     assert page == ec.refusal_page() and ec.NOT_AVAILABLE in page
     assert "<svg" not in page
     assert_inert(page)
+
+
+@pytest.mark.parametrize("value", [1.7e308, -1.7e308, 5e-324, -5e-324])
+def test_value_ticks_of_a_constant_at_the_edge_of_floats_are_finite(value):
+    ticks = ec.nice_ticks(value, value)
+    assert len(ticks) >= 2 and all(math.isfinite(t) for t in ticks)
+
+
+def test_a_span_of_a_few_subnormal_steps_draws_a_chart():
+    ticks = ec.nice_ticks(5e-324, 1.5e-323)
+    assert ticks and all(math.isfinite(t) for t in ticks)
+    chart = ec.Chart(
+        name="n", unit=None, from_ns=T0, to_ns=T0 + HOUR, ts=[T0, T0 + 60 * 10**9], values=[5e-324, 1.5e-323]
+    )
+    drawn = ec.svg(chart)
+    assert "inf" not in drawn and "nan" not in drawn

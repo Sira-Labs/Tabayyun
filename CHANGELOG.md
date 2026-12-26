@@ -13,7 +13,8 @@ All notable changes to this project are documented here. The format follows
   `TABAYYUN_EMBED_MAX_SECONDS`, 3600 by default) that names one series and every parameter
   of its chart; `GET /api/embed/frame?token=…` answers with a page that holds the chart as
   inline SVG and no script, framable only by the key's origins (`frame-ancestors`). Every
-  refusal is the same 404 page. A key's secret is shown once and not stored: it is derived
+  refused token gets the same 404 page; a request over a limit gets that page with 429, and
+  an unreadable store with 503. A key's secret is shown once and not stored: it is derived
   from the session secret and the key's id. The edge leaves `Content-Security-Policy`,
   `X-Frame-Options` and `Cross-Origin-Resource-Policy` to the api under `/api/embed/*`; an
   operator's own proxy has to do the same (`deploy/README.md`).

@@ -596,3 +596,17 @@ def test_the_setting():
     for value in (59, 3601, 0, -1):
         with pytest.raises(ValidationError):
             Settings(env="test", embed_max_seconds=value)
+
+
+def test_an_instant_keeps_its_nanoseconds():
+    """Nine digits of a fraction are read as given; `fromisoformat` would keep six."""
+    base = 1_767_225_600 * 10**9  # 2026-01-01T00:00:00Z
+    assert embeds._instant_ns("2026-01-01T00:00:00Z") == base
+    assert embeds._instant_ns("2026-01-01T00:00:00.5Z") == base + 500_000_000
+    assert embeds._instant_ns("2026-01-01T00:00:00.123456Z") == base + 123_456_000
+    assert embeds._instant_ns("2026-01-01T00:00:00.000000100Z") == base + 100
+    assert embeds._instant_ns("2026-01-01T00:00:00.000000900Z") == base + 900
+    assert embeds._instant_ns("2026-01-01T01:00:00.000000001+01:00") == base + 1
+    for bad in ("2026-13-01T00:00:00Z", "2026-01-01T00:00:00.Z", "2026-01-01T00:00:00.0000000001Z", 5):
+        with pytest.raises(embeds.RefusedError):
+            embeds._instant_ns(bad)

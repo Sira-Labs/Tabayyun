@@ -55,7 +55,7 @@ _LOCAL = re.compile(rf"http://(?:localhost|127\.0\.0\.1){_PORT}")
 _BASE64URL = re.compile(r"[A-Za-z0-9_-]+")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # An RFC 3339 instant: a date, `T`, a time, an optional fraction and an offset or `Z`.
-_INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})")
+_INSTANT = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})")
 _HEADER_MEMBERS = frozenset({"alg", "kid", "typ"})
 _CLAIMS = frozenset({"iat", "exp", "aud", "resource", "params"})
 _RESOURCE_MEMBERS = frozenset({"type", "id"})
@@ -260,13 +260,17 @@ def _flag(params: dict[str, Any], name: str, default: bool) -> bool:
 
 def _instant_ns(value: object) -> int:
     """An RFC 3339 instant as ns since the epoch; RefusedError("params") for anything else."""
-    if not isinstance(value, str) or not _INSTANT.fullmatch(value):
+    match = _INSTANT.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
         raise RefusedError("params")
+    seconds, fraction, offset = match.groups()
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return ((parsed - EPOCH) // timedelta(microseconds=1)) * 1000
+        parsed = datetime.fromisoformat(seconds + ("+00:00" if offset == "Z" else offset))
+        whole = (parsed - EPOCH) // timedelta(seconds=1)
     except (ValueError, OverflowError) as exc:
         raise RefusedError("params") from exc
+    # The fraction is read as digits: `fromisoformat` keeps six of them at most.
+    return whole * 10**9 + int((fraction or "").ljust(9, "0"))
 
 
 def _window(params: dict[str, Any], now_s: int) -> tuple[int, int]:

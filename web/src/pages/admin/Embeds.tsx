@@ -97,7 +97,7 @@ function KeyRow({ embedKey }: { embedKey: EmbedKey }) {
   });
   const revoke = useMutation({ mutationFn: () => embedKeysApi.revoke(embedKey.id), onSuccess: refresh });
   const confirmRevoke = () => {
-    const question = `Revoke the embed key "${embedKey.name}"? Every chart embedded with it stops showing at once, and the key cannot be brought back.`;
+    const question = `Revoke the embed key "${embedKey.name}"? New chart requests with it are refused; a chart that is already loaded stays until its page is reloaded. The key cannot be brought back.`;
     if (dialogs.confirm(question)) revoke.mutate();
   };
   const startEditing = () => {
