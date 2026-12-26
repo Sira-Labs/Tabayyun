@@ -457,6 +457,11 @@ CLOSED_IN_REQUIRE = {
             ("GET", "/api/service-accounts/{account_id}/tokens"),
             ("POST", "/api/service-accounts/{account_id}/tokens"),
             ("DELETE", "/api/api-tokens/{token_id}"),
+            # Spec 088: the keys of embedded charts.
+            ("GET", "/api/embed-keys"),
+            ("POST", "/api/embed-keys"),
+            ("PATCH", "/api/embed-keys/{key_id}"),
+            ("DELETE", "/api/embed-keys/{key_id}"),
         )
     },
     # Editor and viewer routes closed by the route itself.
@@ -510,8 +515,19 @@ def test_the_allow_list_is_the_routes_open_to_tokens():
     assert with_require - ALLOWED == set(CLOSED_IN_REQUIRE)
     # Nothing under the admin API, the login, the two doors of a share or the caller's own
     # things is open, whatever is added there.
-    for prefix in ("/api/admin", "/api/auth", "/api/share/", "/api/shared", "/api/workspaces", "/api/shares"):
+    for prefix in (
+        "/api/admin",
+        "/api/auth",
+        "/api/share/",
+        "/api/shared",
+        "/api/workspaces",
+        "/api/shares",
+        "/api/embed",
+    ):
         assert not [p for _, p in ALLOWED if p.startswith(prefix)], prefix
+    # The frame of an embedded chart (spec 088) has no `require()` at all: its reader is the
+    # token in its query, and a request with an API token never reaches it.
+    assert ("GET", "/api/embed/frame") in {(m, p) for m, p, _ in routes} - with_require
 
 
 def _dependency_marks(dependant: Any) -> set[str]:
@@ -552,11 +568,13 @@ async def test_the_walk_over_every_route(env):
             else:
                 counts["refused"] += 1
                 assert (r.status_code, r.json()) == (403, NOT_ALLOWED), where
-    assert counts == {"allowed": len(ALLOWED), "refused": 106, "docs": 3}
+    # Spec 088 added five: the four routes of the embed keys and the frame.
+    assert counts == {"allowed": len(ALLOWED), "refused": 111, "docs": 3}
     # Nothing the walk was refused changed anything: no account, token, member or share.
     assert sql(env, "SELECT count(*) FROM service_accounts")[0][0] == 1
     assert sql(env, "SELECT count(*) FROM api_tokens WHERE revoked_at IS NULL")[0][0] == 1
     assert sql(env, "SELECT count(*) FROM shares")[0][0] == 0
+    assert sql(env, "SELECT count(*) FROM embed_keys")[0][0] == 0
     await admin.aclose()
 
 
