@@ -58,6 +58,7 @@ describe("Admin: audit log", () => {
       ["share.", "Shares"],
       ["service_account.", "Service accounts"],
       ["api_token.", "API tokens"],
+      ["embed_key.", "Embed keys"],
       ["auth.", "Sign-ins and refusals"],
       ["auth.signed_in", "Sign-ins: signed in"],
       ["auth.signed_out", "Sign-ins: signed out"],
