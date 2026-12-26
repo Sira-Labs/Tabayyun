@@ -67,6 +67,14 @@ A JWT in compact form, signed with HS256 and the key's secret.
     - `theme`: `"light"` (default) or `"dark"`.
 - At most 2048 characters.
 
+*Edited during implementation:* the lists above are closed. A header member other than
+`alg`, `kid` and `typ`, a claim other than the five named, and a member of `resource` other
+than `type` and `id` are refused like an unknown parameter, and so is a JSON member given
+twice: a restriction the signer meant (`nbf`, say) is never read past. Each of the three
+parts must be canonical base64url without padding. `kid` and the series' id are uuids in
+their canonical lower-case form. `corrected` reads the latest *approved* corrected layer
+(`corrected@latest`, as a share's scope does); "open" findings are those with status `open`.
+
 ### The frame
 
 `GET /api/embed/frame?token=<jwt>` → 200 `text/html`: one self-contained page with the chart
@@ -86,6 +94,12 @@ The edge (`deploy/caddy/Caddyfile`) sends its own `Content-Security-Policy`,
 `X-Frame-Options` and `Cross-Origin-Resource-Policy` on every path except `/api/embed/*`,
 where the api's are passed through.
 
+*Edited during implementation:* the edge's `Referrer-Policy` (`strict-origin-when-cross-
+origin`, written over the api's on every other path) leaves `/api/embed/*` out as well, or
+the frame would not keep its `no-referrer`. An answer of the path that comes from before
+the route (the 401 and 403 of spec 087's gate, a 500) is JSON as everywhere, with the
+headers above and `frame-ancestors 'none'`.
+
 ### Management (workspace `admin`, a person; a change needs a fresh passkey as the admin
 API's changes do)
 
@@ -96,6 +110,9 @@ API's changes do)
 - `DELETE /api/embed-keys/{id}` → 204: revoked now; revoking twice changes nothing.
 - 422 `invalid_name`, `name_taken`, `invalid_origin`, `too_many` (more than 10 origins, or
   more than 20 live keys in a workspace); 409 `embeds_unavailable` without a session secret.
+- *Edited during implementation:* an origin given twice counts once; an empty list is
+  `invalid_origin`; `PATCH` of a revoked key is 404 (a revoked key cannot be changed, and
+  its name is free for a new one).
 - Audit: `embed_key.created|updated|revoked`, never the secret.
 
 ### Settings
@@ -125,6 +142,11 @@ claims and an iframe line; the signing example lives in `deploy/README.md`.
 3. **Framing.** A refusal for a token whose `kid` names a live key carries that key's
    `frame-ancestors`, so that an expired token shows the fixed page inside the customer's
    page; any other refusal carries `frame-ancestors 'none'`.
+   *Edited during implementation:* a `token` parameter given twice is refused (which of
+   the two a proxy and the api would read is not left open). Two failures are not the
+   token's: a window that holds more rows than `TABAYYUN_CHART_MAX_ROWS` is the one refusal
+   (reason `window_too_large`); a cache store that cannot be read answers 503 with the same
+   fixed page and the key's `frame-ancestors`, and is logged as `embed.cache_read_failed`.
 4. **Scope.** The chart is of the token's series, read inside the key's org (row-level
    security) and the key's workspace, with the token's parameters. The route takes no
    parameter other than `token`; any other query parameter is ignored. The reader is no
@@ -142,6 +164,12 @@ claims and an iframe line; the signing example lives in `deploy/README.md`.
 7. **Limits.** `embed.view`: 120 a minute per client address and 600 a minute per key,
    answered 429 with the fixed page's headers; `embed.refused`: 30 failures a minute per
    client address, then 429 for whatever that address presents until the minute ends.
+   *Edited during implementation:* a bucket has one limit, so the two limits of views are
+   two buckets: `embed.view` (120 a minute per client address, counted before anything of
+   the token is read) and `embed.key` (600 a minute per key, counted once the signature and
+   the claims are good, so that a key's id alone cannot use up the key's budget). A 429 of
+   an address limit carries `frame-ancestors 'none'`, a 429 of the key's limit the key's
+   origins; both have the fixed page as their body and `Retry-After`.
 8. **Revoking and changing** take effect on the next request; nothing is cached.
 9. **Logs.** The token is in the query string. The access log and the request log name the
    path without it; no log line, audit event, error answer or database row holds a token or
@@ -149,35 +177,35 @@ claims and an iframe line; the signing example lives in `deploy/README.md`.
 
 ## Acceptance criteria
 
-- [ ] A token signed with a key's secret shows the series' chart as SVG in a page that has
+- [x] A token signed with a key's secret shows the series' chart as SVG in a page that has
       no script; the chart follows `days`, `from`/`to`, `layer`, `findings`, `title` and
       `theme`, and no query parameter beside `token` changes it.
-- [ ] Refused with the one 404 page: a changed payload with the old signature, a signature
+- [x] Refused with the one 404 page: a changed payload with the old signature, a signature
       by another key, `alg` `none` and `HS384`, a missing `exp`, an expired token, `exp` −
       `iat` above the maximum, an `iat` in the future, a wrong `aud`, an unknown parameter,
       another resource type, a series of another workspace and of another org, a revoked
       key, a token longer than 2048 characters.
-- [ ] `frame-ancestors` lists exactly the key's origins on a served frame and on a refusal
+- [x] `frame-ancestors` lists exactly the key's origins on a served frame and on a refusal
       that names a live key, and is `'none'` otherwise; no answer of the route has
       `X-Frame-Options`; the Caddyfile leaves the three headers to the api on
       `/api/embed/*` and sets them everywhere else.
-- [ ] Origins are validated as specified; the management API answers every error code,
+- [x] Origins are validated as specified; the management API answers every error code,
       enforces the limits, writes the audit events, shows the secret once, and is closed to
       viewers, editors and API tokens.
-- [ ] The database holds no secret; the secret is the documented derivation; another
+- [x] The database holds no secret; the secret is the documented derivation; another
       session secret refuses every token.
-- [ ] Rate limits; `last_used_at` throttled; no log line or audit event holds a token or a
+- [x] Rate limits; `last_used_at` throttled; no log line or audit event holds a token or a
       secret (the test greps); the access log shows `/api/embed/frame` without its query.
-- [ ] Row-level security covers `embed_keys`; the lookup function is callable by the app
+- [x] Row-level security covers `embed_keys`; the lookup function is callable by the app
       role only.
-- [ ] By hand in a browser: a page on another origin that is listed shows the chart in an
+- [x] By hand in a browser: a page on another origin that is listed shows the chart in an
       iframe; a page on an origin that is not listed is refused by the browser; a tampered
       token shows the fixed page.
-- [ ] The web creates a key, shows the secret once, edits origins, revokes.
-- [ ] The threat model, the security baseline, `04-authz-and-sharing.md` and
+- [x] The web creates a key, shows the secret once, edits origins, revokes.
+- [x] The threat model, the security baseline, `04-authz-and-sharing.md` and
       `deploy/README.md` ("Embedding a chart", with a signing example) describe embeds;
       ADR-0035 records the decisions.
-- [ ] The migration upgrades and downgrades; `make lint` and `make test` pass.
+- [x] The migration upgrades and downgrades; `make lint` and `make test` pass.
 
 ## Test cases
 

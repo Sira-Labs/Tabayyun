@@ -410,6 +410,119 @@ Set both on the api. What to know when you run it:
   would turn every request into a token request (401). Strip or rename such a header before
   the api.
 
+## Embedding a chart
+
+A page of your own can show one series chart of a workspace in an iframe, without signing
+its viewer in to Tabayyun (spec 088, ADR-0035). Your server signs a short-lived token; the
+token names the series and everything about the chart; Tabayyun answers a page with the
+chart as SVG, without script.
+
+1. In the admin area, under **Embeds**, a workspace admin adds an **embed key** and names
+   the **origins** whose pages may frame its charts, for example
+   `https://portal.example.com`. An origin is `https://host[:port]` in lower case, without a
+   path, a trailing slash or a wildcard; `http://localhost[:port]` and
+   `http://127.0.0.1[:port]` are accepted for a developer's machine. The key's **secret** is
+   shown once: keep it on your server, where secrets are kept. It never belongs in a page.
+2. For each page view, your server signs a JSON Web Token with **HS256** and the secret,
+   and puts it in the frame's address:
+
+   ```html
+   <iframe src="https://tabayyun.example.com/api/embed/frame?token=SIGNED_TOKEN"
+           width="800" height="360" style="border:0" title="Feeder load"></iframe>
+   ```
+
+Signing needs no library. In Python, with the standard library alone (the secret comes from
+the environment of your server, never from the code):
+
+```python
+import base64, hashlib, hmac, json, os, time
+
+
+def b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def embed_token(key_id: str, secret: str, series_id: str, *, seconds: int = 300, **params) -> str:
+    """A token for one series chart; `params` are the chart's parameters."""
+    now = int(time.time())
+    header = {"alg": "HS256", "kid": key_id, "typ": "JWT"}
+    claims = {
+        "iat": now,
+        "exp": now + seconds,
+        "aud": "tabayyun-embed",
+        "resource": {"type": "series", "id": series_id},
+        "params": params,
+    }
+    signing_input = ".".join(
+        b64url(json.dumps(part, separators=(",", ":")).encode()) for part in (header, claims)
+    )
+    signature = hmac.new(secret.encode(), signing_input.encode("ascii"), hashlib.sha256).digest()
+    return f"{signing_input}.{b64url(signature)}"
+
+
+token = embed_token(
+    os.environ["TABAYYUN_EMBED_KEY_ID"],
+    os.environ["TABAYYUN_EMBED_SECRET"],
+    "0b0e3bb1-2f4c-4f0e-9d0b-0a3b0c1d2e3f",  # the series' id, from its page's address
+    days=7,
+    layer="corrected",
+)
+```
+
+The secret is used as it is shown: its 43 characters, as ASCII bytes, are the HMAC key (a
+JWT library takes it as a plain string, not as base64 to decode).
+
+| Part | Value |
+|---|---|
+| Header `alg` | `HS256`. Anything else, `none` included, is refused |
+| Header `kid` | The key's id, as the Embeds tab shows it |
+| `iat`, `exp` | Integers, seconds since 1970. `exp` is in the future, `iat` at most a minute ahead, and the two at most `TABAYYUN_EMBED_MAX_SECONDS` apart. A few minutes are enough: the page gets a new token each time it is loaded |
+| `aud` | `tabayyun-embed` |
+| `resource` | `{"type": "series", "id": "<the series' id>"}`; a series of the key's workspace |
+| `params.days` | 1 to 90, default 7: the chart ends now and spans that many days |
+| `params.from`, `params.to` | Instead of `days`: RFC 3339 instants (`2026-12-01T00:00:00Z`), at most 366 days apart |
+| `params.layer` | `raw` (default) or `corrected`: the latest approved corrected layer, the raw rows where there is none |
+| `params.findings` | `true` marks the windows of open findings; default `false` |
+| `params.title` | `false` leaves out the series' name; default `true` |
+| `params.theme` | `light` (default) or `dark` |
+
+No other claim, header member or parameter is accepted: a token with `nbf`, `iss` or a
+parameter Tabayyun does not know is refused, not read past.
+
+| Setting | Default | What it is |
+|---|---|---|
+| `TABAYYUN_EMBED_MAX_SECONDS` | `3600` | The longest life (`exp` − `iat`) of an embed token, 60 to 3600 seconds. |
+
+What to know when you run it:
+
+- **Nothing in the frame's address but the token changes what is shown.** A token that was
+  changed, has expired, lives too long, or was signed with a revoked key shows one fixed
+  page, "This chart is not available.", with status 404, whatever was wrong. The reason is
+  in the api's log as `embed.refused`, with the key's id, never the token.
+- **Only the key's origins can frame it.** The answer carries `Content-Security-Policy:
+  frame-ancestors` with exactly those origins; a browser on any other page refuses to show
+  the frame. Changing a key's origins and revoking a key take effect on the next request.
+- **The edge must leave three headers alone on `/api/embed/*`.** The bundled Caddyfile sets
+  `Content-Security-Policy`, `X-Frame-Options` and `Cross-Origin-Resource-Policy` on every
+  other path and passes the api's own through on this one. If you run another proxy in
+  front (CapRover's nginx, an ingress controller, a CDN) and it adds `X-Frame-Options` or a
+  `Content-Security-Policy` of its own, exempt `/api/embed/` there too, or every frame is
+  blocked. CapRover's nginx and the chart's ingress add neither by default.
+- **The token is in a URL.** Tabayyun logs the path without its query, answers `no-store`
+  and `no-referrer`, and stores no token. A proxy of your own that logs full request lines
+  will log tokens: keep their life short and such logs protected.
+- **No secret is stored.** A key's secret is derived from `TABAYYUN_SESSION_SECRET` and the
+  key's id. Rotating the session secret ends every embed key (as it ends sessions, share
+  links and API tokens): make new keys afterwards and hand out their secrets. An install
+  without a session secret cannot make a key. To replace one key's secret, revoke the key
+  and add another.
+- **Limits.** 120 frames a minute per client address and 600 per key; 30 refused tokens a
+  minute per address, after which that address gets 429 until the minute ends. A workspace
+  has at most 20 keys that are not revoked, a key at most 10 origins.
+- **The viewer is nobody.** A frame signs no one in and sets no cookie. Whoever can see your
+  page can see the chart, and can copy the frame's address and open it until the token
+  expires: sign tokens only for viewers who may see the series.
+
 ## Worker
 
 Runs execute in a separate process. The compose bundle starts one `worker` service from the

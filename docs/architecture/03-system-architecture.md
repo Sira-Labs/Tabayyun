@@ -85,6 +85,7 @@ The table names areas of the API. The code is in `routers/` (HTTP routes), `serv
 | `alerts` | Rules, channels (email, webhook, Slack/Teams), throttling. |
 | `reports` | Quality reports (spec 048): the overview of the last full days, made on request or on a schedule and stored as an issue that does not change; the issue as a page, as PDF (drawn with ReportLab from the stored content, ADR-0026) and as CSV; the email with both files. Operator guide: `docs/reports.md`. |
 | `api_tokens`, `service_accounts` | Service accounts of a workspace and their API tokens (spec 087, ADR-0034): the management API for workspace admins (`routers/service_accounts.py`, `services/api_tokens.py`). A service account is a user row of kind `service`, kept by a trigger of `service_accounts`. |
+| `embeds` | Embedded charts (spec 088, ADR-0035): the keys a workspace admin manages (`routers/embeds.py`, `services/embeds.py`; no secret is stored, it is derived from the session secret and the key's id), and the frame, `GET /api/embed/frame`, which answers a signed short-lived JWT with one series chart as a page without script (`services/embed_chart.py`, a pure renderer to SVG). The frame has no caller and is the one answer another site may put in an iframe: its `frame-ancestors` are the key's origins. |
 | `shares` | Share grants and link tokens (spec 040; of a report with its issues, spec 049): the management API for workspace admins, and the two read-only doors, `/api/share/{token}` without login and `/api/shared/{share_id}` for the grantee. |
 | `repairs` | Repair flows, corrections, approval, corrected-layer versions, publish targets and write-back jobs. |
 | `audit` | Append-only audit events. |
@@ -231,7 +232,7 @@ target's suffix or tag map names. The tag a series is read from is never written
 - **Postgres:** `orgs`, `workspaces`, `users`, `memberships`, `teams`, `sources`, `series`,
   `datasets`, `series_groups`, `checks`, `check_configs`, `suites`, `runs`, `findings` (hypertable on
   `window_start`), `metrics` (hypertable), `scores` (hypertable), `alert_rules`,
-  `notifications`, `shares`, `service_accounts`, `api_tokens`, `audit_events`, `corrections`, `corrected_ranges`, `publish_targets`,
+  `notifications`, `shares`, `service_accounts`, `api_tokens`, `embed_keys`, `audit_events`, `corrections`, `corrected_ranges`, `publish_targets`,
   `publications`, `published_samples`, `threshold_suggestions`, `procrastinate_*`.
 - **Parquet cache:** `cache/{layer}/{source_id}/{tag_bucket}/{year}/{month}/part-*.parquet` where `layer` is `raw` or `corrected/v{n}`, columns
   `series_id, ts, value_f64, value_i64, value_bool, value_str, quality`, sorted by

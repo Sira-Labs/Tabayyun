@@ -334,7 +334,7 @@ Goal: a pilot site can install and trust it.
 |---|---|---|---|
 | S19-1 | Per-organisation OIDC/SAML connections through Keycloak, group-to-role mapping | M | Entra test tenant login |
 | S19-2 | API tokens (scoped, hashed, expiring) and service accounts | M | token with viewer scope cannot mutate; expired token rejected; only the hash is stored — ✅ spec 087: a token acts as a service account of one workspace, as viewer or editor at most, and reaches only routes authorised through `require()` |
-| S19-3 | Embeds with signed JWT and locked scope | S | embedded series chart renders on an external page and rejects a tampered JWT |
+| S19-3 | Embeds with signed JWT and locked scope | S | embedded series chart renders on an external page and rejects a tampered JWT — ✅ spec 088: a workspace embed key with listed origins, an HS256 token of at most an hour that fixes series and parameters, and a server-drawn SVG frame without script |
 | S19-4 | SCIM provisioning after Entra/Okta preview testing | C | user created and deprovisioned from an Entra test tenant |
 
 ## Sprint 20 — fleet baselines and scale

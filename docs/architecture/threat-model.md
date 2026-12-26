@@ -3,7 +3,10 @@
 - **Reviewed for:** the release that carries spec 051 (the first after `v0.6.8`), on
   16 December 2026; the parts that API tokens touch (spec 087, ADR-0034) on 24 December
   2026: the data flow, the assets, the sign-in pathways, the cryptography and logging
-  inventories, the api's STRIDE rows and the residual risks. The rest was not read again.
+  inventories, the api's STRIDE rows and the residual risks; the parts that embedded charts
+  touch (spec 088, ADR-0035) on 25 December 2026: the data flow, the assets, the
+  cryptography and logging inventories, the STRIDE rows of the browser, the edge and the
+  new embed frame, and the residual risks. The rest was not read again.
 - **Review rule:** at each minor release, and with any change that adds a component, a trust
   boundary or a way in (a new connector type, API tokens, embeds). The head names the
   release it was last reviewed for; a release whose head is older has not been reviewed.
@@ -28,6 +31,8 @@ flowchart LR
         user["Signed-in user<br/>browser with the SPA"]
         reader["Link reader<br/>no account"]
         program["Program with an API token<br/>no browser"]
+        portal["Customer's page and its server<br/>holds an embed key's secret"]
+        viewer["Viewer of that page<br/>no account"]
     end
 
     subgraph identity["Identity (own host or another operator)"]
@@ -67,6 +72,8 @@ flowchart LR
     user -- "HTTPS, session cookie, CSRF header" --> proxy
     reader -- "HTTPS, token in the URL, optional password header" --> proxy
     program -- "HTTPS, API token in the Authorization header, CSRF header" --> proxy
+    portal -- "page with an iframe, signed token in its URL" --> viewer
+    viewer -- "HTTPS, GET /api/embed/frame, signed token in the query" --> proxy
     proxy -- "HTTP, X-Real-IP set by the edge" --> api
     user -- "sign-in redirect" --> idp
     idp -- "brokered sign-in" --> social
@@ -94,6 +101,7 @@ What crosses a boundary, and what is checked there:
 | Edge to api | Request body size (`body_limit.py`); CSRF header and `Origin` on unsafe methods (`auth/csrf.py`); rate limits keyed on the address the edge reports (`limits.py`); the session cookie (`auth/deps.py`) |
 | Link reader to api | The token's shape, then its keyed hash; one 404 for every refusal; the password with scrypt; rate limits per address and per share (`authz/shares.py`, `routers/share_view.py`) |
 | Program with an API token to api | The token's keyed hash, looked up before anything else of the route runs; one 401 for every unusable token; failures limited per address; the route must be authorised through `require()` and open to tokens, else 403; the workspace is the token's; the CSRF header on unsafe methods as for every client (`auth/api_tokens.py`, `auth/deps.py::current_token`, `authz/deps.py::token_gate`) |
+| Viewer of a customer's page to api (the embed frame, spec 088) | The token's length and shape; `alg` against the literal `HS256`; the key by its id; the signature in constant time, with a stand-in when there is no key; every claim and parameter, unknown ones refused; the series inside the key's org (row-level security) and workspace; one 404 page for every refusal; limits per address, per key and for refused tokens (`services/embeds.py`, `routers/embeds.py`). Which page may frame the answer is the browser's check of the key's `frame-ancestors` |
 | api and worker to Postgres | A login that is no owner and cannot bypass row-level security; the org set per transaction (`db/roles.py`, `api/tests/db/test_rls.py`) |
 | Worker to plugin child | Empty environment, closed descriptors, resource limits, Landlock, seccomp; every answer validated and capped (`plugins/host.py`, `plugins/sandbox.py`, ADR-0025) |
 | Worker to operator's systems | Every resolved address against the network policy; connection pinned to it; TLS verified; no redirects (`connectors/net.py`) |
@@ -108,6 +116,7 @@ What crosses a boundary, and what is checked there:
 | Secret | Connector credentials, OPC UA client keys, webhook signing secrets | Postgres, sealed | AES-256-GCM under the master key, bound to org and source; write-only in the API (`secrets/__init__.py`) |
 | Secret | Session tokens, sign-in flow tokens, share-link tokens, link passwords | The browser's cookie or the link itself; Postgres holds only HMAC-SHA256 or scrypt | Keyed hash at rest; cleared when a share ends; never in a response after creation, an event or a log line |
 | Secret | API tokens (spec 087) | Wherever the program that uses one keeps it; Postgres holds only HMAC-SHA256 and an 8-character prefix | Keyed hash at rest; in one response, the one that issues it; never in an event, a log line or an error (`tests/db/test_api_tokens.py::test_only_the_hash_is_in_the_database`, `::test_no_log_line_holds_the_token`) |
+| Secret | Embed keys' secrets and embed tokens (spec 088) | The secret on the customer's server; Postgres holds none (it is derived from the session secret and the key's id). A token is in the URL of a frame, for minutes | Nothing at rest; the secret is in one response, the one that creates the key; neither is in an event, a log line or an error (`tests/db/test_embeds.py::test_the_database_holds_no_secret_and_no_token`, `::test_no_log_line_holds_a_token_or_a_secret`) |
 | Confidential | Time series (uploads, fetched observations, corrections), findings, scores, reports | Postgres and the Parquet cache | Row-level security per org, a workspace role on every route; the cache is reached only through the api and the worker; encryption at rest is the operator's (A5) |
 | Personal | Email, display name, sessions' address and user agent, audit events' actor and address, ID tokens kept for sign-out | Postgres | As confidential; `users` is read-only to the app login. Retention is undefined (G3) |
 | Internal | Configuration of suites, sources, alerts, shares; the audit trail | Postgres | Row-level security; the audit trail is append-only for the app login |
@@ -147,6 +156,8 @@ in at all: it has no email and no identity, and the database refuses it a sessio
 | Purpose | Algorithm and parameters | Key or secret | Rotation |
 |---|---|---|---|
 | Session, flow, link and API tokens at rest | HMAC-SHA256 of a 256-bit random token | `TABAYYUN_SESSION_SECRET` | Changing it ends all sessions, links and API tokens |
+| Embed keys' secrets (spec 088, ADR-0035) | Derived, never stored: `base64url(HMAC-SHA256(session secret, "tabayyun-embed-key-v1:" + key id))`, 256 bits | `TABAYYUN_SESSION_SECRET` | Changing it ends every embed key; one key is replaced by revoking it and making another |
+| Embed tokens | JWT with HS256 only, signed by the customer's server with a key's secret; `alg` compared with the literal before anything else, the signature compared in constant time; at most `TABAYYUN_EMBED_MAX_SECONDS` (an hour) from `iat` to `exp` | The key's derived secret | Per token |
 | Connector credentials at rest | AES-256-GCM, 96-bit random nonce, org and source as associated data | `TABAYYUN_MASTER_KEY` (32 random bytes) | `TABAYYUN_MASTER_KEY_PREVIOUS` plus `python -m tabayyun.secrets rotate` |
 | Link passwords | scrypt `n=2^15, r=8, p=1`, 16-byte salt, 32-byte key, parameters stored with the hash | none | A new hash on the next change (G20: below OWASP's current minimum) |
 | ID and logout tokens | RS256 or ES256 only, verified against the issuer's JWKS | Keycloak's realm key (RSA-2048 by default, G20) | In Keycloak; the api refetches the JWKS on an unknown key id |
@@ -178,8 +189,8 @@ the browser (the CSP allows `'self'` only).
 | What | Where it goes | Holds |
 |---|---|---|
 | Application log of the api and the worker (spec 055: one JSON object per line in prod, with a UTC `timestamp`, `level`, `event`, `logger`, `service`, the build's `commit` and the `request_id` or `job_id` the line belongs to; the lines of uvicorn, Procrastinate, Alembic and `warnings` in the same form) | The container's standard output; the host or CapRover keeps it, and the operator's log driver ships it (`deploy/README.md`, "Logs") | Ids of users, orgs, runs and sources; addresses on rate-limit lines; reasons of refused sign-ins; never tokens, passwords, cookies, headers, query strings or credentials |
-| Access line of the api (`http.request`, written by the api; uvicorn's own access log is off) | The same | Method, path (a share link's token replaced, no query string), status, duration, the request id, the user id of a signed-in request; for a request with an API token the service account's user id and the token's id (`token_id`), never the token |
-| Access log of the edge | The edge container; CapRover's nginx on CapRover | Paths as requested: **a share link's token is in it** (R6) |
+| Access line of the api (`http.request`, written by the api; uvicorn's own access log is off) | The same | Method, path (a share link's token replaced, no query string, so never the token of an embed frame), status, duration, the request id, the user id of a signed-in request; for a request with an API token the service account's user id and the token's id (`token_id`), never the token |
+| Access log of the edge | The edge container; CapRover's nginx on CapRover | Paths as requested: **a share link's token is in it** (R6), and where the proxy logs query strings, **the token of an embed frame** (R12) |
 | `audit_events` | Postgres, append-only for the app login | Who (user, address, agent) changed which membership, role, team, workspace, invitation, source, credential, suite, alert rule, report, share or publish target, every view of a share link, and since spec 055 who signed in and out, whose session was ended and why, which sign-ins failed and which requests of a signed-in user were refused |
 | Keycloak's events | Keycloak; on in the realm template since spec 055 (user and admin events, 90 days). A realm imported from an earlier file needs them set by hand (`deploy/caprover.md`, 4a step 9) | Sign-ins and their failures, changes in the admin console without the changed representation |
 
@@ -201,8 +212,10 @@ the request's id. Every request is also one `http.request` line with its status.
 | `auth.refused` | audit (at most one per user, route, method and minute), log (every one) | A 403 for a signed-in caller: the route, the method, what was required. For an API token on a route closed to tokens: reason `token_not_allowed`, the service account as actor, the token's id in the details |
 | `auth.rejected` with `token_malformed`, `token_unknown`, `token_expired`, `token_revoked`, `token_disabled`, `token_no_secret` | log | An API token that could not be used; the token's id when one was found, never the token. The client gets the same 401 for each |
 | `service_account.created`, `.updated`, `.deleted`; `api_token.created`, `.revoked` | audit | A workspace admin managed a service account or a token: names, roles, the token's prefix and expiry, never the token or its hash |
+| `embed_key.created`, `.updated`, `.revoked` | audit | A workspace admin made, changed or revoked an embed key: its name and origins, never its secret |
+| `embed.refused`; `embed.viewed` | log | A frame that was refused: the reason (`signature`, `expired`, `too_long_lived`, `algorithm`, `unknown_key`, `revoked`, `series`, …) and the key's id when a live key was named, never the token; the client gets the same 404 page for each. A frame that was served: the key and the series |
 | `auth.rejected` with `csrf_header`, `csrf_origin`, `invalid_logout_token` | log | An unsafe request without the CSRF header or from a foreign origin; a back-channel logout token that does not verify |
-| `rate.limited`, `rate.unavailable`, `rate.disabled` | log | A request over its limit (bucket `auth.token`: an address with more than 30 failed token authentications in a minute); the counter could not be written; limits switched off in prod |
+| `rate.limited`, `rate.unavailable`, `rate.disabled` | log | A request over its limit (bucket `auth.token`: an address with more than 30 failed token authentications in a minute; `embed.refused`: the same for refused embed tokens); the counter could not be written; limits switched off in prod |
 | `request.too_large` | log | A body over its route's limit |
 | `share.refused`; `share.viewed` | log; audit | A link that is expired, revoked, switched off or has a wrong password; a link opened (without an actor) |
 | `db.rls_violation`, `db.rls_bypassed` | log, at `error` | A write outside the request's org; a database login that bypasses row-level security |
@@ -223,7 +236,7 @@ Evidence paths are under `api/src/tabayyun/` or `api/tests/` unless they start e
 | S: another site acts as the signed-in user (CSRF) | The `X-Tabayyun-Request` header on every unsafe method and the `Origin` check (`auth/csrf.py`, `tests/auth/test_csrf.py`); `SameSite=Lax` | Two GET routes change state harmlessly (the user's own invitations, a link's view count) | Accepted (G15) |
 | T, E: script injection (XSS) | React text rendering, no `dangerouslySetInnerHTML` (ESLint), a CSP without inline or foreign script (`tests/test_edge_headers.py::test_csp_is_strict`) | A flaw in a dependency's DOM code; the web code was not reviewed for prototype pollution | Pen test (G14) |
 | I: data left in the browser | `no-store` on api responses; `localStorage` holds a workspace id only; the service worker caches the shell only (ADR-0024) | An expired session leaves the last page on screen | G22 |
-| S: clickjacking | `frame-ancestors 'none'` and `X-Frame-Options: DENY` | None known | |
+| S: clickjacking | `frame-ancestors 'none'` and `X-Frame-Options: DENY` on every path but `/api/embed/*` (`tests/test_edge_headers.py::test_the_edge_leaves_framing_to_the_api_under_the_embed_path`); the one answer that may be framed (spec 088) has no script, no form and no link, so there is nothing in it to click | None known | |
 | I: the session cookie is stolen | `HttpOnly`, `Secure`, `__Host-`; the token is hashed at rest; the user can end devices | Malware on the user's machine | Out of scope |
 
 ### Edge (Caddy, or CapRover's nginx in front of it)
@@ -234,7 +247,8 @@ Evidence paths are under `api/src/tabayyun/` or `api/tests/` unless they start e
 | T, I: traffic read or changed | TLS with automatic certificates, redirect to HTTPS, HSTS for a year | The TLS versions and suites are the proxy's defaults, not scanned; no `preload` | Pen test (G14); owner (G17) |
 | T: request smuggling between edge and api | Standard proxy and server | Not tested | Pen test (G14) |
 | D: floods and large bodies | The api refuses bodies over its limit before reading them (`body_limit.py`, `tests/test_body_limit.py`); rate limits on sign-in, admin, sources and shares | No limit at the edge itself; no per-tenant limit on data routes; a volumetric attack is the hoster's problem | G6 |
-| I: tokens in the edge's access log | The api's own logs redact a link's token | The edge's access log holds the full path of a share link | R6 below |
+| I: tokens in the edge's access log | The api's own logs redact a link's token and drop every query string | The edge's access log holds the full path of a share link, and the query of an embed frame where it logs queries | R6, R12 below |
+| T, E: the edge's exception for embeds widens | The three framing headers are set in one block whose matcher is every path but `/api/embed/*`; a test fails if another block sets one of them or the matcher changes | Another proxy in front that sets or strips these headers itself | `deploy/README.md`, "Embedding a chart" |
 
 ### api
 
@@ -247,7 +261,7 @@ Evidence paths are under `api/src/tabayyun/` or `api/tests/` unless they start e
 | E: an API token does more than its job | A token is a service account's, in one workspace, at most editor; the lower of the account's role and the token's decides in `authorize()`; a dependency of the whole app refuses a token on every route without a `require()` open to tokens, so a new route is closed by default; a walk over every route with an editor token against a written-out allow list (`authz/deps.py::token_gate`, `tests/db/test_api_tokens.py::test_the_walk_over_every_route`, `::test_a_route_added_without_require_is_closed_to_tokens`); the cookie is never read on a bearer request (`::test_bearer_never_falls_back_to_the_cookie`) | An editor token can upload, run suites, propose corrections, change findings and suites, and start fetches through the workspace's sources: a leak can spoil or flood one workspace's data. No scope finer than the role | R11; ADR-0034 |
 | E: a service account becomes a person or an admin | No email, so no sign-in can match it; a database trigger refuses it a session, an identity, a team, an org role above member and a workspace role above editor or outside its workspace (migration 0041, `tests/db/test_migrations.py::test_0041_adds_service_accounts_and_api_tokens_and_downgrades`); people pickers leave it out (`tests/db/test_api_tokens.py::test_a_service_user_is_no_person`) | The owner of the database can write any row | Out of scope |
 | R: a change cannot be traced | `audit_events` for membership, role, share, credential, source, suite, report and publish changes, and since spec 055 for sign-ins, sign-outs, ended sessions, failed sign-ins and refused requests, append-only; every log line names its request | Logs are not shipped and the audit log has no export; a refusal is one audit event per user, route and minute (every one is a log line) | G4 |
-| I: another tenant's data | `org_id` on every tenant table with a policy; the app login cannot bypass it, and prod refuses a login that can (`tests/db/test_app_role.py`); other orgs get 404 on every route (`tests/db/test_rls.py`), also with another org's API token (`::test_a_token_of_another_org_reaches_nothing_of_this_org`) | A bug inside a `SECURITY DEFINER` function, which runs as the owner outside row-level security: about fifteen `tabayyun_*` functions (login, invitations, the share lookup, the API-token lookup, the trigger that keeps a service account's user row, the jobs that claim work across orgs). The share lookup is tested to return ids only (`tests/db/test_shares.py::test_the_functions_tell_nothing_but_the_share_and_its_org`), the token lookup to return the token's id, its account's org, workspace and user, its role and three flags (`tests/db/test_rls.py::test_the_app_login_reads_a_token_of_another_org_only_through_the_lookup`); the others were not reviewed one by one in this pass | Pen test |
+| I: another tenant's data | `org_id` on every tenant table with a policy; the app login cannot bypass it, and prod refuses a login that can (`tests/db/test_app_role.py`); other orgs get 404 on every route (`tests/db/test_rls.py`), also with another org's API token (`::test_a_token_of_another_org_reaches_nothing_of_this_org`) | A bug inside a `SECURITY DEFINER` function, which runs as the owner outside row-level security: about fifteen `tabayyun_*` functions (login, invitations, the share lookup, the API-token lookup, the embed-key lookup, the trigger that keeps a service account's user row, the jobs that claim work across orgs). The share lookup is tested to return ids only (`tests/db/test_shares.py::test_the_functions_tell_nothing_but_the_share_and_its_org`), the token lookup to return the token's id, its account's org, workspace and user, its role and three flags (`tests/db/test_rls.py::test_the_app_login_reads_a_token_of_another_org_only_through_the_lookup`); the others were not reviewed one by one in this pass | Pen test |
 | I: internals in errors or docs | A fixed text for unhandled errors; no docs or schema in prod; `/healthz` and `/api/version` show the queue depth and the commit on purpose | Version disclosure helps an attacker pick an exploit | Accepted |
 | D: expensive requests | Body limit, row caps per request (`settings.py`), a cap on live streams, pagination caps | A tenant can queue many runs; a dataset run's memory grows with the dataset | G6; open in `TASKS.md` |
 | E: injection | Bound SQL parameters, no shell, no template engine, safe YAML behind a guard (`yamlguard.py`) | Parsers of uploaded CSV and Parquet (Arrow) are large native code | Dependency audits |
@@ -335,6 +349,21 @@ hold either.
 | A8 | **Time.** The hosts' clocks are synchronised; token expiry and rate-limit windows rest on them. |
 | A9 | **People.** Org owners and workspace admins are trusted with what their role allows: they can point a connector at any allowed address, share any series of their workspace by link, and invite anybody. |
 
+### Embed frame (`/api/embed/frame`, spec 088, ADR-0035)
+
+| Threat | What counters it | Residual risk | Follow-up |
+|---|---|---|---|
+| S: a token is forged | HS256 with a 256-bit secret per key; `alg` is compared with the literal `HS256` before any verification and never taken from the token, so `none` and algorithm confusion are refused first; the signature is compared in constant time (`tests/test_embeds.py::test_any_other_algorithm_is_refused_before_anything_else`, `::test_an_unsigned_token_is_refused`, `tests/db/test_embeds.py::test_every_refusal_is_the_same_page`) | Whoever holds the session secret can derive every key's secret (as they can forge sessions and test link tokens) | A2; ADR-0035 |
+| T: a signed token is changed to show something else | The token names the series and every parameter; the route reads nothing else of the request; unknown claims, header members and parameters are refused; a repeated JSON member is refused (`tests/test_embeds.py::test_each_claim_is_checked`, `tests/db/test_embeds.py::test_a_signed_token_shows_the_chart_and_nothing_else_changes_it`) | None known | |
+| S: a token is replayed | `exp` is required and at most an hour after `iat`; a revoked key refuses on the next request | Within its life a token can be copied from the customer's page and opened again, or framed on another of the key's origins; there is no per-viewer claim and no single use | R12 |
+| I: another workspace's or org's series | The series is read in the key's org under row-level security and matched against the key's workspace; a key of another workspace or org gets the same 404 (`tests/db/test_embeds.py::test_a_key_shows_its_own_workspace_only`, `tests/db/test_rls.py::test_the_app_login_reads_an_embed_key_of_another_org_only_through_the_lookup`) | A bug in `tabayyun_embed_key`, a `SECURITY DEFINER` function: it is tested to return the key's org, workspace, origins and one flag | Pen test |
+| I: which keys exist, and for which origins | One 404 page for every refusal; an unknown key and a wrong signature take the same steps | A refusal for a token whose `kid` names a live key carries that key's `frame-ancestors` (so that an expired token shows the fixed page in the customer's page): whoever knows a key's id, which every viewer of the customer's page can read from the token, learns that the key is live and which origins it lists | Accepted (spec 088, behaviour 3) |
+| E: the frame becomes a way into the app's origin | The page has no script and its policy is `default-src 'none'`; everything from the workspace is escaped (`tests/test_embed_chart.py::test_a_hostile_name_unit_and_check_stay_text`); the reader is no principal, the token is accepted by no other route, and an API token never reaches the route | A browser bug in SVG or CSS parsing | Out of scope |
+| T: a hostile origin gets into the header | An origin is matched whole against a fixed grammar when it is saved and again when the header is built (`tests/test_embeds.py::test_origins_that_are_refused`) | None known | |
+| S: a page that is not listed frames the chart | `frame-ancestors` with the key's origins, enforced by the viewer's browser; no `X-Frame-Options` to contradict it | A client that is no browser ignores it: with a valid token it reads the page from anywhere, which is what a token is | Inherent |
+| D: frames as a flood, or guessing | 120 frames a minute per address, 600 per key, 30 refused tokens per address (`tests/db/test_embeds.py::test_frames_are_limited_per_address_and_per_key`, `::test_refused_tokens_are_limited_per_address`); a window is refused above `TABAYYUN_CHART_MAX_ROWS` | Many addresses with valid tokens of many keys; each frame reads the cache | G6 |
+| I: the token leaks | `no-store`, `no-referrer`, `noindex`; the api logs the path without its query; no row holds a token (`tests/db/test_embeds.py::test_no_log_line_holds_a_token_or_a_secret`, `::test_the_database_holds_no_secret_and_no_token`) | The token is in a URL: the viewer's history, and a proxy's access log that keeps queries | R12 |
+
 ## Residual risks
 
 Ranked by what would hurt a pilot most. None is hidden in a row above; this is the list to
@@ -353,6 +382,7 @@ read first.
 | R9 | A workspace admin uses a connector or a webhook to reach a public host from the server | Open by default so that cloud historians work | A4, G13 |
 | R10 | Keys below 128 bits of strength (RSA-2048) and scrypt below current guidance | Defaults of Keycloak and of ADR-0020 | G20 |
 | R11 | An API token is read from where the program that uses it keeps it (a CI variable, a script, a shell history) and used by someone else until it expires or is revoked | Tokens are bearer secrets; they are bound to one workspace and at most editor, expire within `TABAYYUN_API_TOKEN_MAX_DAYS`, show their last use, and are revoked or their account disabled in one step. There is no binding to an address and no alert on unusual use | Operators give a job the viewer role unless it writes, a short life, and keep the token where secrets are kept; an address allow list per token would be a later story |
+| R12 | An embed token is read from where its URL was seen (the customer's page source, a browser history, a proxy's access log that keeps query strings) and used until it expires; or an embed key's secret is read from the customer's server | A token is a bearer secret that names one chart and lives at most an hour (`TABAYYUN_EMBED_MAX_SECONDS`); a key's secret signs only for series of its own workspace and is revoked in one step. There is no per-viewer claim, no single use and no alert on unusual use | Customers sign tokens for minutes, not the hour, and keep the secret on the server; operators keep proxy logs as protected as the database |
 
 ## Out of scope
 

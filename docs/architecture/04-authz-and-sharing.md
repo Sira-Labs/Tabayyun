@@ -176,9 +176,68 @@ resource.
   event and no log line carries a token or a hash. The door's answers are `no-store`,
   `no-referrer` and `noindex`, and the access log names its path without the token.
 
-### Embeds (later)
-Signed JWT (HS256 with per-org secret, `exp` ≤ 1 h) with locked parameters, served in an
-iframe with `frame-ancestors` restricted to the customer's domains.
+### Embeds
+
+Spec 088, ADR-0035. A customer shows one series chart of a workspace inside a page of their
+own, in an iframe, without signing the viewer in.
+
+- **Embed key**: a row of `embed_keys` in one workspace with a name and 1 to 10 **origins**
+  that may frame its charts. A workspace admin (a person, with a fresh passkey for every
+  change) makes, changes and revokes keys under `/api/embed-keys`; at most 20 live keys in
+  a workspace. An origin is `https://host[:port]` in lower case, or `http://localhost[:port]`
+  and `http://127.0.0.1[:port]`; anything else is `422 invalid_origin`.
+- **No secret is stored.** A key's secret is `base64url(HMAC-SHA256(TABAYYUN_SESSION_SECRET,
+  "tabayyun-embed-key-v1:" + id))`, shown once in the answer that creates the key. Rotating
+  the session secret ends every embed key, as it ends sessions, links and API tokens.
+- **Token**: the customer's server signs a JWT with HS256 and the key's secret. Header:
+  `alg` `HS256`, `kid` the key's id. Claims: `iat`, `exp` (at most
+  `TABAYYUN_EMBED_MAX_SECONDS` apart, default and upper bound one hour), `aud`
+  `tabayyun-embed`, `resource` `{type: "series", id}` and optional `params` (`days` or
+  `from`/`to`, `layer`, `findings`, `title`, `theme`). Anything unknown in the header, the
+  claims or the parameters is refused, and nothing in the request but the token decides
+  what is shown.
+- **Frame**: `GET /api/embed/frame?token=…` answers one self-contained HTML page with the
+  chart as inline SVG, rendered by the api (`services/embed_chart.py`). The page has no
+  script and loads nothing. Its `Content-Security-Policy` is `default-src 'none'; style-src
+  'unsafe-inline'; frame-ancestors <the key's origins>; base-uri 'none'; form-action
+  'none'`; it has no `X-Frame-Options`, and the edge passes these headers through on
+  `/api/embed/*` only.
+- The reader is **not a principal**, as at the link door: the route signs nobody in, its
+  token is accepted nowhere else, and a request with an API token never reaches it.
+- **Resolving**, in this order: the token's length and shape; its header, `alg` compared
+  with `HS256` before anything else; the key through the `SECURITY DEFINER` function
+  `tabayyun_embed_key`, which names the key's org, workspace and origins and whether it is
+  revoked, and nothing else; the signature, in constant time, also against a stand-in when
+  there is no such key; the claims; then the series, read inside the key's org under
+  row-level security and inside the key's workspace. The layer is named explicitly
+  (ADR-0010): `raw`, or the latest approved corrected layer.
+- **One refusal**: every failure is `404` with one fixed page. A refusal for a token whose
+  `kid` names a live key carries that key's `frame-ancestors`; any other carries `'none'`.
+- Rate limited per client address and per key, and per address for refused tokens.
+  Creating, changing and revoking a key are audit events (`embed_key.*`); a view is a log
+  line (`embed.viewed`), not an event. No log line, audit event, error answer or row holds
+  a token or a secret, and the access log names the frame's path without its query.
+
+```mermaid
+flowchart TD
+    R["GET /api/embed/frame?token=…"] --> I{"address over<br/>embed.view?"}
+    I -->|yes| X429["429, fixed page,<br/>frame-ancestors 'none'"]
+    I -->|no| S{"length, three parts,<br/>alg == HS256, kid a uuid?"}
+    S -->|no| N["404, fixed page,<br/>frame-ancestors 'none'"]
+    S -->|yes| K["tabayyun_embed_key(kid)<br/>(SECURITY DEFINER, no org yet)"]
+    K --> V["derive the secret (stand-in id without a key),<br/>compare the signature in constant time"]
+    V --> L{"key found<br/>and not revoked?"}
+    L -->|no| N
+    L -->|yes| G{"signature good?"}
+    G -->|no| O["404, fixed page,<br/>frame-ancestors = the key's origins"]
+    G -->|yes| C{"claims: aud, iat, exp,<br/>resource, params?"}
+    C -->|no| O
+    C -->|yes| Q{"key over<br/>embed.key?"}
+    Q -->|yes| Y429["429, fixed page,<br/>the key's origins"]
+    Q -->|no| D{"series in the key's org (RLS)<br/>and workspace?"}
+    D -->|no| O
+    D -->|yes| F["200: HTML with inline SVG,<br/>frame-ancestors = the key's origins"]
+```
 
 ## Upgrade path
 If sharing inheritance becomes a graph (folders of dashboards, teams of teams), move the
