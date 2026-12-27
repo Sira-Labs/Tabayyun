@@ -132,7 +132,9 @@ function Thresholds({ type, canWrite }: { type: AssetType; canWrite: boolean }) 
   const save = useMutation({
     // With the version the thresholds were read at: the server replaces the whole object and
     // refuses a copy that another change has overtaken (409), instead of undoing that change.
-    mutationFn: (thresholds: AssetTypeThresholds) => assetTypesApi.update(type.id, { thresholds, version: type.version }),
+    // The version travels with the thresholds: a save that waits (offline) must not pick up
+    // a newer version for its older copy.
+    mutationFn: (change: { thresholds: AssetTypeThresholds; version: number }) => assetTypesApi.update(type.id, change),
     onSuccess: (updated) => refresh(updated),
     onError: () => refresh(),
   });
@@ -163,11 +165,11 @@ function Thresholds({ type, canWrite }: { type: AssetType; canWrite: boolean }) 
           params={type.thresholds[id] ?? {}}
           canWrite={canWrite}
           busy={save.isPending}
-          onSet={(param, value) => save.mutate(withThreshold(type.thresholds, id, param, value))}
+          onSet={(param, value) => save.mutate({ thresholds: withThreshold(type.thresholds, id, param, value), version: type.version })}
           gone={catalogue.isSuccess && !single.some((c) => c.id === id)}
           onRemove={() => {
             setAdded((ids) => ids.filter((other) => other !== id));
-            if (id in type.thresholds) save.mutate(Object.fromEntries(Object.entries(type.thresholds).filter(([other]) => other !== id)));
+            if (id in type.thresholds) save.mutate({ thresholds: Object.fromEntries(Object.entries(type.thresholds).filter(([other]) => other !== id)), version: type.version });
           }}
         />
       ))}
