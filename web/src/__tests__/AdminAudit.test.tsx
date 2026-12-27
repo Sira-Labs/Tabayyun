@@ -53,6 +53,7 @@ describe("Admin: audit log", () => {
       ["correction.", "Corrections"],
       ["finding.", "Findings"],
       ["suite.", "Suites"],
+      ["asset_type.", "Asset types"],
       ["publish_target.", "Publish targets"],
       ["threshold_suggestion.", "Suggestions"],
       ["share.", "Shares"],

@@ -81,6 +81,17 @@ const editSuiteRoute = createRoute({
   path: "/suites/$suiteId/edit",
   component: lazyRouteComponent(() => import("./pages/suites/SuiteEdit"), "SuiteEdit"),
 });
+// The asset types pages (spec 089) load on their first visit too.
+const assetTypesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/asset-types",
+  component: lazyRouteComponent(() => import("./pages/assetTypes/AssetTypesList"), "AssetTypesList"),
+});
+const assetTypeRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/asset-types/$typeId",
+  component: lazyRouteComponent(() => import("./pages/assetTypes/AssetTypeDetail"), "AssetTypeDetail"),
+});
 // The reports pages (spec 048) load on their first visit too.
 const reportsRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -198,6 +209,8 @@ export const routeTree = rootRoute.addChildren([
     newSuiteRoute,
     suiteRoute,
     editSuiteRoute,
+    assetTypesRoute,
+    assetTypeRoute,
     alertsRoute,
     newAlertRoute,
     alertRoute,
