@@ -9,6 +9,8 @@ erDiagram
     ORGANISATION ||--o{ AUDIT_EVENT : records
     WORKSPACE ||--o{ SOURCE : connects
     SOURCE ||--o{ SERIES : provides
+    WORKSPACE ||--o{ ASSET_TYPE : defines
+    ASSET_TYPE |o--o{ SERIES : "is the kind of, with thresholds"
     SERIES ||--o{ OBSERVATION : "cached as"
     WORKSPACE ||--o{ SERIES_GROUP : defines
     SERIES_GROUP }o--o{ SERIES : "related, redundant, balance, metering, irradiance or turbine"
@@ -55,6 +57,7 @@ erDiagram
 | **Check** | A *definition* shipped by Tabayyun or a plugin: id, category, dimension, parameters schema, evidence schema, default thresholds, docs. | id (`tby.stale_data`), version, dimension, severity_default |
 | **CheckConfig** | A Check bound to a Dataset/Series with concrete parameters. | check_id, params, severity, enabled |
 | **CheckSuite** | Ordered set of CheckConfigs with a schedule. | schedule (cron / on-arrival), dataset_id |
+| **AssetType** | A kind of series of a workspace ("Centrifugal pump, discharge pressure") with thresholds: values for parameters of single-series checks (spec 089, ADR-0036). A Series is of at most one; deleting the type leaves its series without one. Every suite run lays the type's values under the suite's own for the series of the type: a matching rule of the suite, then the suite's check, then the asset type, then the core (metadata, baseline, default). A Run stores the values it used (`checks[].templates`); `version` counts the changes of the thresholds. | name (unique in the workspace, whatever the case), description, thresholds (`{check_id: {param: value}}`), version, updated_by; `series.asset_type_id` |
 | **Run** | One execution of a suite over a window. | started_at, window, status, stats |
 | **Finding** | One detected issue on one Series in one Run. | check_id, series_id, window [start,end), severity, score_impact, summary, evidence_ref, status (open/acked/resolved/muted) |
 | **Evidence** | Machine-readable facts backing a finding (statistic, threshold, baseline window, sample points). | JSON blob following the check's evidence schema |

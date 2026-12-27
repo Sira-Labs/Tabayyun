@@ -56,6 +56,12 @@ All under the workspace of the request, like suites. Reads need `read`, changes 
 event (`asset_type.created`, `asset_type.updated`, `asset_type.deleted`,
 `asset_type.assigned`).
 
+*Edited during implementation:* the spec named no event for taking a type away. Removing
+series is `asset_type.unassigned` with `{"removed": n}` in its details, where assigning has
+`{"assigned": n}`; `PATCH /api/series/{id}` writes one of the two with `{"series_id", "from",
+"to"}`, on the asset type the series is of afterwards (the one it was of, when it is left
+without). A request that changes nothing writes no event.
+
 - `GET /api/asset-types` → `{items: [AssetType]}` ordered by name; each with `series`,
   the number of series of the type.
 - `POST /api/asset-types` `{name, description?, thresholds?}` → 201 `AssetType`.
@@ -99,6 +105,17 @@ suite rules answer), `too_many` (more than 200 asset types in the workspace), 40
 `series_not_found` when an id of `series_ids` is not a series of the workspace (nothing is
 assigned then).
 
+*Edited during implementation:* the spec named the codes and not the bodies. The asset type
+routes answer `{"detail": "<code>"}` like the admin API; `invalid_thresholds` adds the two
+members beside it: `{"detail": "invalid_thresholds", "place": "thresholds[tby.spikes].t",
+"message": "…"}`. `PATCH /api/series/{id}` with an `asset_type_id` that is no asset type of
+the workspace answers 422 on the field `asset_type_id`, in the shape of that route's other
+422s. `GET /api/suites/{id}/thresholds` looks the suite up first (404), then answers 422
+for a missing or malformed `series_id` and 404 for a series that is not the workspace's;
+the series need not be one of the suite's dataset. It lists the enabled checks that look at
+one series: neither rules nor asset types reach a check across series, whose parameters
+are in the suite's own answer.
+
 ### Thresholds of an asset type
 
 `thresholds` names checks by id. Allowed are the checks that may carry rules (spec 047):
@@ -127,6 +144,13 @@ none. The YAML form takes the same key.
   "suite", "asset type: Pump pressure", "metadata", "baseline", "default"), or "not run on
   this series (rule 1)".
 
+*Edited during implementation:* two additions the story needs to be usable. The run report
+lists `stats.templates` ("Pump pressure (version 3) on 12 series"), next to the rules per
+series, so that a run says which state of an asset type it used; and the admin's audit log
+has "Asset types" among its areas. The series picker of an asset type's page searches the
+catalogue by name and adds one series at a time (the API's bulk route is for scripts), and
+the page lists the first 200 series of the type.
+
 ## Behaviour
 
 1. **Order of sources** (ADR-0036), per parameter of a check on a series: the first rule of
@@ -136,12 +160,25 @@ none. The YAML form takes the same key.
    with `skip` keeps the check from running on the series whatever the asset type says. A
    `null` for a parameter the core decides at run time is "not set" on every level, as in
    spec 027.
+
+   *Edited during implementation:* this changes one behaviour of spec 047. There a rule's
+   parameters were laid over the check's as they were, so a rule's `null` replaced a value
+   of the suite's check with the core's decision. Now a `null` never hides a value of a
+   weaker level: a rule cannot send a parameter back to "decided at run time" for its
+   series while the suite's check or the asset type sets it. The core takes `null` only for
+   the parameters it decides at run time, so no other parameter is affected. ADR-0036
+   records it.
 2. **A run takes a snapshot.** When a run is created from a suite, each stored check of
    `runs.checks` that an asset type of the workspace has thresholds for gets `templates`:
    `{"<asset type id>": {"name": …, "version": …, "params": {…}}}`, for the asset types
    that at least one series of the run's dataset is of. A re-scoring of that run resolves
    with the snapshot, not with the asset types as they are later. `templates` is the
    server's: a suite's stored checks never carry it, and a request that sends it gets 422.
+
+   *Edited during implementation:* of a built-in check the snapshot takes only the
+   parameters the check has in this version of the core, so a threshold stored for a
+   parameter a later core dropped cannot fail every run of the type's series. A disabled
+   check gets its `templates` like an enabled one; they are not applied while it is off.
 3. **Which type a series is of** is read when the run resolves (and again at a re-scoring),
    like its unit, kind and metadata (spec 047).
 4. **Resolution** stays in `suite_rules` and stays pure: `SeriesFacts` gains
@@ -156,6 +193,10 @@ none. The YAML form takes the same key.
 7. **Run statistics.** `runs.stats.templates` lists `[{asset_type, name, version, check,
    series}]`: for each asset type and check of the snapshot, the number of the run's
    series on which at least one parameter came from the asset type.
+
+   *Edited during implementation:* the key is there only on a run whose snapshot holds
+   thresholds, as `stats.rules` is there only on a run whose checks have rules. The entries
+   are in the order of the checks, the asset types of a check by id.
 8. **Deleting** an asset type clears it from its series (`ON DELETE SET NULL`); the next
    run resolves without it. Two changes of one asset type made at once: the row is locked
    for the change, `version` counts each.
@@ -165,27 +206,27 @@ none. The YAML form takes the same key.
 
 ## Acceptance criteria
 
-- [ ] A suite run on a dataset with series of two asset types and series of none uses, per
+- [x] A suite run on a dataset with series of two asset types and series of none uses, per
       series, the asset type's value where neither the suite nor a matching rule sets the
       parameter; the findings differ accordingly.
-- [ ] After a change of an asset type's threshold, the next run of two different suites
+- [x] After a change of an asset type's threshold, the next run of two different suites
       uses the new value on the type's series; a series a suite rule overrides, and a
       suite whose check sets the parameter, keep theirs.
-- [ ] A re-scoring of a run made before the change uses the run's snapshot.
-- [ ] `GET /api/suites/{id}/thresholds?series_id=` names for every parameter of every
+- [x] A re-scoring of a run made before the change uses the run's snapshot.
+- [x] `GET /api/suites/{id}/thresholds?series_id=` names for every parameter of every
       enabled check the value and one of the six sources, with the asset type or the rule
       it comes from, and marks a check a rule skips.
-- [ ] `where.asset_type` matches in JSON and YAML; a series without a type matches none.
-- [ ] The asset type API validates as specified and answers every error code; reads and
+- [x] `where.asset_type` matches in JSON and YAML; a series without a type matches none.
+- [x] The asset type API validates as specified and answers every error code; reads and
       changes are scoped to the workspace; row-level security covers `asset_types`.
-- [ ] Assigning and removing series works by id and in bulk; `PATCH /api/series/{id}` sets
+- [x] Assigning and removing series works by id and in bulk; `PATCH /api/series/{id}` sets
       and clears the type; `GET /api/series?asset_type_id=` filters.
-- [ ] A threshold suggestion's "current value" is the asset type's where that applies.
-- [ ] `runs.stats.templates` counts as specified.
-- [ ] Every change writes its audit event.
-- [ ] The web creates an asset type, sets a threshold, assigns series, and the suite page
+- [x] A threshold suggestion's "current value" is the asset type's where that applies.
+- [x] `runs.stats.templates` counts as specified.
+- [x] Every change writes its audit event.
+- [x] The web creates an asset type, sets a threshold, assigns series, and the suite page
       shows the source of each threshold for a chosen series.
-- [ ] The migration upgrades and downgrades; `make lint` and `make test` pass.
+- [x] The migration upgrades and downgrades; `make lint` and `make test` pass.
 
 ## Test cases
 

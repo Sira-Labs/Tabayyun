@@ -81,7 +81,7 @@ The table names areas of the API. The code is in `routers/` (HTTP routes), `serv
 | `orgs`, `workspaces`, `members`, `teams`, `invitations` | Tenant model and admin panel APIs. |
 | `sources`, `series`, `datasets` | Connector configuration, series catalogue, metadata import (PI AF, OPC UA address space, CSV). |
 | `connectors` | Plugin-style connector framework; each connector yields Arrow batches; runs in the job worker, never in the request path. Built in: `synthetic` (spec 021), `pi_web_api` (spec 022) and `opc_ua` (spec 023, asyncua per ADR-0018), with point search and metadata import as worker jobs. |
-| `checks`, `suites`, `runs`, `findings`, `scores` | Check registry (built-in from core + plugin manifests), suite scheduling, run execution, results persistence. A suite's check can carry rules per series, and the suite has a YAML form that parameterises checks without defining any (spec 047, tier 1 of ADR-0009; `docs/suites-yaml.md`). |
+| `checks`, `suites`, `runs`, `findings`, `scores` | Check registry (built-in from core + plugin manifests), suite scheduling, run execution, results persistence. A suite's check can carry rules per series, and the suite has a YAML form that parameterises checks without defining any (spec 047, tier 1 of ADR-0009; `docs/suites-yaml.md`). Asset types (spec 089, ADR-0036) carry thresholds for the series of one kind across suites: `services/suite_rules.py` resolves each parameter of a check on a series from the matching rule, the suite's check, the series' asset type and the core, in that order, without I/O; a run stores the asset types' values it was created with in `runs.checks[].templates`, and a re-scoring resolves from there. `GET /api/suites/{id}/thresholds?series_id=` names the source of every value. |
 | `alerts` | Rules, channels (email, webhook, Slack/Teams), throttling. |
 | `reports` | Quality reports (spec 048): the overview of the last full days, made on request or on a schedule and stored as an issue that does not change; the issue as a page, as PDF (drawn with ReportLab from the stored content, ADR-0026) and as CSV; the email with both files. Operator guide: `docs/reports.md`. |
 | `api_tokens`, `service_accounts` | Service accounts of a workspace and their API tokens (spec 087, ADR-0034): the management API for workspace admins (`routers/service_accounts.py`, `services/api_tokens.py`). A service account is a user row of kind `service`, kept by a trigger of `service_accounts`. |
@@ -95,7 +95,7 @@ The table names areas of the API. The code is in `routers/` (HTTP routes), `serv
 ### 3. Frontend (TypeScript)
 
 Single-page app. Routes: `/login`, `/` (overview), `/runs`, `/runs/new`, `/runs/:runId`,
-`/series`, `/series/:seriesId`, `/compare`, `/sources`, `/suites`, `/reports`, `/alerts`,
+`/series`, `/series/:seriesId`, `/compare`, `/sources`, `/suites`, `/asset-types`, `/asset-types/:typeId`, `/reports`, `/alerts`,
 `/findings`, `/settings/account`, `/admin`, `/shared/:shareId`, `/share/:token`. Details in
 `docs/frontend/01-frontend-design.md` (written earlier; where it differs, the routes in
 `web/src/router.tsx` are the current ones).
@@ -146,7 +146,13 @@ sequenceDiagram
 3. The fetch engine writes new observations to the cache (append-only; a later write of the
    same `(series, ts)` wins) and records coverage up to `now - settle_s`. A fetch that fails
    is listed in `stats.fetch_errors`; the run checks what is cached.
-4. Worker calls `core.run_checks_multi(series_batches, metas, groups, window)`; Rust runs each
+4. For a suite with rules per series or with series of an asset type that has thresholds,
+   the worker first resolves the checks per series (spec 047, spec 089, ADR-0036): per
+   parameter the first matching rule of the suite's check, else the check's own value, else
+   the series' asset type's (from the run's snapshot, `runs.checks[].templates`), else the
+   core's. The core gets the result as `series_configs`, the plugin host as parameters per
+   series; `stats.rules` and `stats.templates` count what decided.
+   Worker calls `core.run_checks_multi(series_batches, metas, groups, window)`; Rust runs each
    check as a kernel over each series with its own profile and each cross-series check over
    every series group whose members all have data, on one grid (`align`), and returns one
    report per series plus the skipped groups (spec 008, ADR-0015).
@@ -230,7 +236,7 @@ target's suffix or tag map names. The tag a series is read from is never written
 ## Storage layout
 
 - **Postgres:** `orgs`, `workspaces`, `users`, `memberships`, `teams`, `sources`, `series`,
-  `datasets`, `series_groups`, `checks`, `check_configs`, `suites`, `runs`, `findings` (hypertable on
+  `asset_types`, `datasets`, `series_groups`, `checks`, `check_configs`, `suites`, `runs`, `findings` (hypertable on
   `window_start`), `metrics` (hypertable), `scores` (hypertable), `alert_rules`,
   `notifications`, `shares`, `service_accounts`, `api_tokens`, `embed_keys`, `audit_events`, `corrections`, `corrected_ranges`, `publish_targets`,
   `publications`, `published_samples`, `threshold_suggestions`, `procrastinate_*`.

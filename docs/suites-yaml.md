@@ -66,7 +66,7 @@ Each entry of `for_each`:
 
 | Key | Meaning |
 |---|---|
-| `where` | The series the rule is for: a mapping with at least one of `name`, `unit`, `kind`, `metadata`. |
+| `where` | The series the rule is for: a mapping with at least one of `name`, `unit`, `kind`, `metadata`, `asset_type`. |
 | `params` | A mapping with at least one of the check's parameters, laid over the check's `params` for those series. |
 | `skip` | `true`: the check does not run on those series. |
 
@@ -82,6 +82,7 @@ All conditions of a `where` must hold.
 | `unit` | the series' unit is the value, or one of the list (at most 20). Units compare as written (`kW` is not `kw`); a series without a unit matches no `unit`. |
 | `kind` | the series' kind is the value, or one of the list: `measurement`, `counter`, `setpoint`, `status`. |
 | `metadata` | every key listed is a key of the series' metadata with an equal value. Values are text, numbers or booleans; numbers compare by value (`3` equals `3.0`), text is not a number (`"3"` does not equal `3`) and a boolean equals only a boolean. A key the series lacks does not match. At most 20 keys. |
+| `asset_type` | the series is of the asset type with this name, or with one of the names of the list (at most 20, each at most 100 characters). Names compare without case (`pump pressure` is `Pump pressure`); a series without an asset type matches none. The rule names the type, so renaming the type stops the rule from matching. See [Asset types](#asset-types-thresholds-across-suites). |
 
 For each series, **the first rule that matches decides**; later rules are not looked at. A
 series no rule matches gets the check's `params`. So the order of the rules matters: put the
@@ -91,8 +92,71 @@ Rules are allowed on checks that look at one series (built-in and plugin). A che
 series of a group (`tby.balance_residual` and the others of scope `group`) takes no rules:
 it belongs to the group, not to a series.
 
-A disabled check's rules are kept and not applied. Threshold suggestions (spec 039) read and
-write a check's `params`; they do not look at rules.
+A disabled check's rules are kept and not applied. A threshold suggestion (spec 086)
+compares with the value that applies to its series, rules and asset type included, and
+accepting one writes a rule for that series at the top of the check's rules.
+
+## Asset types: thresholds across suites
+
+A rule lives in one suite. A threshold that belongs to a kind of series wherever it is
+checked ("discharge pressure of the centrifugal pumps: spikes at 8") belongs to an **asset
+type** (spec 089, [ADR-0036](adr/0036-asset-type-thresholds-lie-under-the-suite-and-runs-snapshot-them.md)).
+A workspace has up to 200 of them, under *Asset types* in the navigation and at
+`/api/asset-types`. An asset type has a name, an optional description and thresholds:
+
+```json
+{"name": "Pump pressure",
+ "thresholds": {"tby.spikes": {"t": 8, "window": 25},
+                "tby.flatline": {"min_run": 20}}}
+```
+
+`thresholds` names single-series checks (built-in or plugin, at most 60) with values for
+their parameters, validated like a rule's `params`. A series is of at most one asset type:
+set it on the series' page, on the asset type's page, with `PATCH /api/series/{id}
+{"asset_type_id": …}` or for up to 1,000 series at once with `PUT
+/api/asset-types/{id}/series {"series_ids": […]}`.
+
+Every suite run then resolves **each parameter** of each check for each series in this order:
+
+```mermaid
+flowchart LR
+    R["a rule of the suite's check<br/>that matches the series"] -->|does not set it| S["the suite's check<br/>params"]
+    S -->|do not set it| T["the series'<br/>asset type"]
+    T -->|does not set it| C["the core:<br/>metadata, baseline, default"]
+```
+
+- The levels are laid over each other per parameter: a suite that sets `window` still takes
+  `t` from the asset type.
+- A rule with `skip: true` keeps the check off the series whatever the asset type says.
+- `null` sets nothing on any level: for a parameter the core decides at run time (a `null`
+  default in the catalogue), a `null` in a rule leaves the suite's value, a `null` in the
+  suite the asset type's.
+- Checks across the series of a group take nothing from an asset type.
+
+A change of an asset type's thresholds reaches the **next run of every suite**; no suite is
+rewritten. A run keeps what it was created with: its checks carry the asset types' values as
+`templates` (by asset type id, with the name and the version), and re-scoring a correction
+resolves from that snapshot, not from the asset type as it is later. A suite never stores
+`templates`, and a request that sends the key, in JSON or YAML, is refused. Which type a
+series is of is read when the run resolves, like its unit and kind.
+
+The run's `stats.templates` says what the asset types decided, one entry per asset type and
+check of the snapshot; `series` counts the series on which at least one parameter came from
+the asset type:
+
+```json
+[{"asset_type": "5f0c…", "name": "Pump pressure", "version": 3,
+  "check": "tby.spikes", "series": 12}]
+```
+
+### Why this threshold
+
+`GET /api/suites/{id}/thresholds?series_id=<uuid>` answers, for every enabled single-series
+check of the suite, each parameter's value on that series and its source: `rule` (with the
+rule's index), `override` (the suite), `template` (with the asset type), `metadata`,
+`baseline` or `default`; a check a rule skips is listed with `"runs": false`. The suite's
+page shows the same under "Why this threshold, for a series". It resolves with the asset
+type as it is now: what the suite's next run will use.
 
 ## What a run does with the rules
 
@@ -196,3 +260,5 @@ and the rule: `` `tby.spikes` rules[0].where.unit: must name at least one value 
 - A command-line tool or Git sync that applies YAML files to a server: the three routes are
   what such a tool calls.
 - Selectors on tags or hierarchies the series model does not have.
+- A hierarchy of asset types, asset types for a whole organisation, and asset types read
+  from a connector's metadata.
