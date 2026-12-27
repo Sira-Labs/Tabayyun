@@ -68,6 +68,11 @@ without). A request that changes nothing writes no event.
 - `GET /api/asset-types/{id}` → `AssetType`.
 - `PATCH /api/asset-types/{id}` `{name?, description?, thresholds?}` → `AssetType`;
   `thresholds` replaces the stored object as a whole.
+  *Edited in review:* the body may carry `version`, the version the caller read the
+  thresholds at; with `thresholds` and another stored version the answer is 409
+  `version_conflict` and nothing changes, so that two editors do not undo each other. An
+  assignment that changes no series writes no audit event, and the event counts the series
+  that were not of the type before.
 - `DELETE /api/asset-types/{id}` → 204; its series have no asset type afterwards.
 - `PUT /api/asset-types/{id}/series` `{series_ids: [uuid]}` (1–1000) → `{assigned: n}`:
   those series are of this type now, whatever they were before.

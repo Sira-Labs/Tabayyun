@@ -53,7 +53,7 @@ export function SuiteDetail() {
       <Configuration suite={s} />
       {canWrite && <Actions suite={s} />}
       <Checks checks={s.checks} />
-      <WhyThreshold suite={s} />
+      <WhyThreshold key={`${s.id} ${s.dataset_id}`} suite={s} />
       <SuiteYaml suiteId={s.id} canWrite={canWrite} />
       <History suiteId={s.id} />
     </section>

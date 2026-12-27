@@ -657,8 +657,9 @@ async def list_units(session: AsyncSession, scope: Scope) -> list[tuple[str, int
 
 async def patch_series(
     session: AsyncSession, scope: Scope, series_id: uuid.UUID, changes: Mapping[str, Any], *, now: datetime
-) -> Series | None:
+) -> tuple[Series, uuid.UUID | None] | None:
     """Apply a partial update after validating the merged result; None when not found.
+    Returns the series and the asset type it was of before, read under the row's lock.
     `asset_type_id` (spec 089) names an asset type of the workspace, or null for none; an id
     that is no asset type of the workspace is a MetadataError."""
     if changes.get(ASSET_TYPE_FIELD) is not None:
@@ -675,10 +676,13 @@ async def patch_series(
         select(Series)
         .where(Series.id == series_id, Series.workspace_id == scope.workspace_id)
         .with_for_update()
+        # The row as it is under the lock, whatever the session loaded before.
+        .execution_options(populate_existing=True)
     )
     series = (await session.execute(stmt)).scalar_one_or_none()
     if series is None:
         return None
+    before = series.asset_type_id
     for field in changes:
         if field not in EDITABLE_FIELDS and field != ASSET_TYPE_FIELD:
             raise MetadataError(field, "not an editable field")
@@ -696,4 +700,4 @@ async def patch_series(
     series.updated_at = now
     await session.flush()
     log.info("series.patched", series_id=str(series_id), fields=sorted(changes))
-    return series
+    return series, before

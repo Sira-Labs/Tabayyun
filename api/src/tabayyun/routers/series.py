@@ -270,19 +270,17 @@ async def patch_series(
     `asset_type.assigned` or `asset_type.unassigned`."""
     changes = patch.model_dump(include=patch.model_fields_set)
     parsed_id = _parse_series_id(series_id)
-    before: uuid.UUID | None = None
-    if series_service.ASSET_TYPE_FIELD in changes:
-        current = await series_service.get_series(session, scope, parsed_id)
-        before = None if current is None else current.asset_type_id
     try:
-        series = await series_service.patch_series(session, scope, parsed_id, changes, now=datetime.now(UTC))
+        patched = await series_service.patch_series(session, scope, parsed_id, changes, now=datetime.now(UTC))
     except series_service.MetadataError as exc:
         raise HTTPException(
             status_code=422,
             detail=[{"loc": ["body", exc.field], "msg": exc.message, "type": "value_error"}],
         ) from exc
-    if series is None:
+    if patched is None:
         raise HTTPException(status_code=404, detail="series not found")
+    # `before` was read under the row's lock: the handler reads nothing of the series first.
+    series, before = patched
     if series_service.ASSET_TYPE_FIELD in changes and series.asset_type_id != before:
         actor = audit.Actor(
             user_id=principal.user_id,

@@ -13,10 +13,12 @@ export function AssetTypeField({ series, canWrite }: { series: Series; canWrite:
   const [editing, setEditing] = useState(false);
   const types = useQuery({ queryKey: listKey, queryFn: assetTypesApi.list, enabled: editing });
   const change = useMutation({
-    mutationFn: (typeId: string | null) => assetTypesApi.setForSeries(series.id, typeId),
-    onSuccess: () => {
+    // The series travels with the request: a change that waits (offline) and is sent after
+    // the panel shows another series must still reach the one it was made on.
+    mutationFn: (to: { seriesId: string; typeId: string | null }) => assetTypesApi.setForSeries(to.seriesId, to.typeId),
+    onSuccess: (_data, to) => {
       setEditing(false);
-      void client.invalidateQueries({ queryKey: ["series", series.id] });
+      void client.invalidateQueries({ queryKey: ["series", to.seriesId] });
       void client.invalidateQueries({ queryKey: ["asset-types"] });
     },
   });
@@ -42,7 +44,7 @@ export function AssetTypeField({ series, canWrite }: { series: Series; canWrite:
           className={selectClass}
           value={current?.id ?? ""}
           disabled={change.isPending}
-          onChange={(e) => change.mutate(e.target.value || null)}
+          onChange={(e) => change.mutate({ seriesId: series.id, typeId: e.target.value || null })}
         >
           <option value="">none</option>
           {types.data.items.map((t) => (

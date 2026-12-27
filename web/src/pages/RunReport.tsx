@@ -353,7 +353,7 @@ export function ruleLines(rules: RuleCount[]): { key: string; check: string; tex
 export function templateLines(templates: TemplateCount[]): { key: string; check: string; text: string }[] {
   return templates.map((t) => {
     const type = `${t.name} (version ${t.version})`;
-    const text = t.series === 0 ? `${type} decided no series: the suite or its rules set every parameter` : `${type} on ${t.series} series`;
+    const text = t.series === 0 ? `${type} decided no series` : `${type} on ${t.series} series`;
     return { key: `${t.check} ${t.asset_type}`, check: t.check, text };
   });
 }

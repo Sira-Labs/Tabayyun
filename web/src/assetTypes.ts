@@ -60,6 +60,7 @@ const ERROR_TEXT: Record<string, string> = {
   too_many: "This workspace has 200 asset types, which is the most it can have.",
   series_not_found: "One of the series is not in this workspace (any more).",
   "not found": "This asset type does not exist (any more).",
+  version_conflict: "Someone else changed these thresholds meanwhile. They were loaded again: check them and set your value again.",
 };
 
 /** What a refused change of an asset type says. Refused thresholds name the place and what is
@@ -102,7 +103,8 @@ export const assetTypesApi = {
   list: () => apiGet<{ items: AssetType[] }>("/api/asset-types"),
   get: (id: string) => apiGet<AssetType>(base(id)),
   create: (body: { name: string; description?: string | null }) => apiSend<AssetType>("POST", "/api/asset-types", body),
-  update: (id: string, body: Partial<Pick<AssetType, "name" | "description" | "thresholds">>) =>
+  /** `version` with `thresholds`: the version they were read at; 409 when they changed since. */
+  update: (id: string, body: Partial<Pick<AssetType, "name" | "description" | "thresholds" | "version">>) =>
     apiSend<AssetType>("PATCH", base(id), body),
   remove: (id: string) => apiSend<void>("DELETE", base(id)),
   assign: (id: string, seriesIds: string[]) => apiSend<{ assigned: number }>("PUT", `${base(id)}/series`, { series_ids: seriesIds }),

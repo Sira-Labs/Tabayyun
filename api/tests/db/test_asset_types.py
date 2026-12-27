@@ -269,6 +269,12 @@ async def test_every_change_writes_its_audit_event(admin_env, alice):
     await alice.patch(url, json={"name": "Pumps", "thresholds": {SPIKES: {"t": 9}}})
     await alice.patch(url, json={"name": "Pumps"})  # changes nothing: no event
     await _assign(alice, pump["id"], a, b)
+    await _assign(alice, pump["id"], a, b)  # both are of it already: no event
+    # A copy of the thresholds that a change has overtaken is refused and changes nothing.
+    stale = await alice.patch(url, json={"thresholds": {}, "version": 1})
+    assert (stale.status_code, stale.json()) == (409, {"detail": "version_conflict"})
+    current = await alice.patch(url, json={"thresholds": {SPIKES: {"t": 9}}, "version": 2})
+    assert current.status_code == 200 and current.json()["version"] == 2
     await alice.request("DELETE", f"{url}/series", json={"series_ids": [a]})
     await alice.request("DELETE", f"{url}/series", json={"series_ids": [a]})  # none of them is of it
     await alice.patch(f"/api/series/{a}", json={"asset_type_id": pump["id"]})

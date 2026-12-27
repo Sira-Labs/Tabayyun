@@ -49,13 +49,15 @@ class AssetTypeCreate(BaseModel):
 
 class AssetTypePatch(BaseModel):
     """Body of `PATCH /api/asset-types/{id}`: any of the fields. `thresholds` replaces the
-    stored object as a whole; `description: null` removes it."""
+    stored object as a whole; `description: null` removes it. `version`, with `thresholds`,
+    is the version the caller read them at: 409 `version_conflict` when they changed since."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = None
     description: str | None = None
     thresholds: dict[str, Any] | None = None
+    version: int | None = Field(default=None, ge=1)
 
 
 class SeriesIds(BaseModel):
@@ -244,16 +246,19 @@ async def assign_series(
 ) -> Assigned:
     """Make the series be of this asset type, whatever they were before. 404
     `series_not_found` when an id is not a series of the workspace; nothing is assigned then."""
-    row, n = await service.assign(session, scope, _parse_id(type_id), body.series_ids, now=datetime.now(UTC))
-    await audit.record(
-        session,
-        _actor(request, principal),
-        "asset_type.assigned",
-        TARGET,
-        row.id,
-        workspace_id=scope.workspace_id,
-        details={"name": row.name, "assigned": n},
+    row, n, new = await service.assign(
+        session, scope, _parse_id(type_id), body.series_ids, now=datetime.now(UTC)
     )
+    if new:
+        await audit.record(
+            session,
+            _actor(request, principal),
+            "asset_type.assigned",
+            TARGET,
+            row.id,
+            workspace_id=scope.workspace_id,
+            details={"name": row.name, "assigned": new},
+        )
     return Assigned(assigned=n)
 
 

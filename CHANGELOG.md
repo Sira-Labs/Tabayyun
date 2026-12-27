@@ -14,7 +14,8 @@ All notable changes to this project are documented here. The format follows
   parameter comes from the first of: a rule of the suite that matches the series, the
   suite's own value, the series' asset type, the core (metadata, baseline or default). A
   change of an asset type reaches the next run of every suite on its series; a run keeps
-  the values it used, so a re-scoring gives the same result. Rules can ask for
+  the types' values as they were, and a re-scoring resolves them from there (which type a
+  series is of is read again, like its unit and kind). Rules can ask for
   `asset_type` in `where`, `GET /api/suites/{id}/thresholds?series_id=` and "Why this
   threshold" on the suite page name the source of every value for one series, and
   `runs.stats.templates` counts the series each asset type decided.

@@ -50,12 +50,18 @@ export function AssetTypeDetail() {
   );
 }
 
-/** What to reload after a change of the type. */
+/** What to reload after a change of the type. With the type as a change answered it, the
+ * page shows that at once. The promise keeps a mutation pending until the type is current,
+ * so the next save starts from what the server holds. */
 function useRefresh(typeId: string) {
   const client = useQueryClient();
-  return () => {
-    void client.invalidateQueries({ queryKey: typeKey(typeId) });
+  return (updated?: AssetType | void) => {
     void client.invalidateQueries({ queryKey: listKey });
+    if (updated) {
+      client.setQueryData(typeKey(typeId), updated);
+      return Promise.resolve();
+    }
+    return client.invalidateQueries({ queryKey: typeKey(typeId) });
   };
 }
 
@@ -68,7 +74,7 @@ function Identity({ type }: { type: AssetType }) {
   const [description, setDescription] = useState(type.description ?? "");
   const save = useMutation({
     mutationFn: () => assetTypesApi.update(type.id, { name, description: description.trim() || null }),
-    onSuccess: refresh,
+    onSuccess: (updated) => refresh(updated),
   });
   const remove = useMutation({
     mutationFn: () => assetTypesApi.remove(type.id),
@@ -124,8 +130,11 @@ function Thresholds({ type, canWrite }: { type: AssetType; canWrite: boolean }) 
   const [added, setAdded] = useState<string[]>([]);
   const [choice, setChoice] = useState("");
   const save = useMutation({
-    mutationFn: (thresholds: AssetTypeThresholds) => assetTypesApi.update(type.id, { thresholds }),
-    onSuccess: refresh,
+    // With the version the thresholds were read at: the server replaces the whole object and
+    // refuses a copy that another change has overtaken (409), instead of undoing that change.
+    mutationFn: (thresholds: AssetTypeThresholds) => assetTypesApi.update(type.id, { thresholds, version: type.version }),
+    onSuccess: (updated) => refresh(updated),
+    onError: () => refresh(),
   });
   const single = (catalogue.data ?? []).filter((c) => c.scope === "series");
   const listed = [...Object.keys(type.thresholds), ...added.filter((id) => !(id in type.thresholds))];
@@ -155,6 +164,11 @@ function Thresholds({ type, canWrite }: { type: AssetType; canWrite: boolean }) 
           canWrite={canWrite}
           busy={save.isPending}
           onSet={(param, value) => save.mutate(withThreshold(type.thresholds, id, param, value))}
+          gone={catalogue.isSuccess && !single.some((c) => c.id === id)}
+          onRemove={() => {
+            setAdded((ids) => ids.filter((other) => other !== id));
+            if (id in type.thresholds) save.mutate(Object.fromEntries(Object.entries(type.thresholds).filter(([other]) => other !== id)));
+          }}
         />
       ))}
       <TypeErrorLine error={save.error} prefix="Could not save the threshold" />
@@ -187,15 +201,28 @@ type CheckProps = {
   canWrite: boolean;
   busy: boolean;
   onSet: (param: string, value: unknown) => void;
+  onRemove: () => void;
+  /** The catalogue is loaded and does not list the check. */
+  gone: boolean;
 };
 
 /** One check's parameters: the type's value and the check's default. */
-function CheckThresholds({ checkId, info, params, canWrite, busy, onSet }: CheckProps) {
-  // A check the catalogue does not list (a plugin that was removed) shows what is stored.
-  const names = info ? Object.keys(info.defaults) : Object.keys(params);
+function CheckThresholds({ checkId, info, params, canWrite, busy, onSet, onRemove, gone }: CheckProps) {
+  // The check's parameters, then what is stored and the check no longer has (a parameter a
+  // later version dropped, or every one of a plugin that was removed): they can be cleared.
+  const known = info ? Object.keys(info.defaults) : [];
+  const names = [...known, ...Object.keys(params).filter((param) => !known.includes(param))];
   return (
     <div className="space-y-1">
-      <h3 className="font-mono text-sm font-medium">{checkId}</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-mono text-sm font-medium">{checkId}</h3>
+        {canWrite && (
+          <button type="button" className={linkButtonClass} disabled={busy} aria-label={`Remove ${checkId}`} onClick={onRemove}>
+            Remove check
+          </button>
+        )}
+      </div>
+      {gone && <p className={`text-sm ${mutedClass}`}>This check is not installed (any more). Remove it to save other thresholds.</p>}
       <div role="region" aria-label={`Thresholds of ${checkId}`} tabIndex={0} className="overflow-x-auto">
         <table className="w-full text-left text-sm">
           <caption className="sr-only">Thresholds of {checkId}</caption>
@@ -213,7 +240,7 @@ function CheckThresholds({ checkId, info, params, canWrite, busy, onSet }: Check
                 checkId={checkId}
                 param={param}
                 stored={params[param]}
-                fallback={info ? defaultText(info, param) : "—"}
+                fallback={info && param in info.defaults ? defaultText(info, param) : "—"}
                 canWrite={canWrite}
                 busy={busy}
                 onSet={(value) => onSet(param, value)}

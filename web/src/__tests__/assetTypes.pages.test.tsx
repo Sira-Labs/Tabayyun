@@ -101,11 +101,12 @@ describe("assetTypes.detail", () => {
     expect(state.sent.at(-1)).toEqual({
       method: "PATCH",
       url: `/api/asset-types/${PUMP_ID}`,
-      body: { thresholds: { spike: { threshold: 8, window: 31 } } },
+      // With the version the thresholds were read at, so that a stale copy is refused.
+      body: { thresholds: { spike: { threshold: 8, window: 31 } }, version: 3 },
     });
     await user.click(screen.getByRole("button", { name: "Clear spike threshold" }));
     await waitFor(() => expect(screen.getByText(/Version 5\./)).toBeTruthy());
-    expect(state.sent.at(-1)?.body).toEqual({ thresholds: { spike: { window: 31 } } });
+    expect(state.sent.at(-1)?.body).toEqual({ thresholds: { spike: { window: 31 } }, version: 4 });
     expect(inputs()).toEqual(["", "31", ""]);
 
     // A check across series cannot be added; a single-series one lists its parameters, with
@@ -122,7 +123,8 @@ describe("assetTypes.detail", () => {
     ]);
     await user.type(screen.getByLabelText("Value of range mode"), "operational");
     await user.click(screen.getByRole("button", { name: "Set range mode" }));
-    await waitFor(() => expect(state.sent.at(-1)?.body).toEqual({ thresholds: { spike: { window: 31 }, range: { mode: "operational" } } }));
+    await waitFor(() => expect(state.sent.at(-1)?.body).toEqual({ thresholds: { spike: { window: 31 }, range: { mode: "operational" } }, version: 5 }));
+    await waitFor(() => expect(screen.getByText(/Version 6\./)).toBeTruthy());
 
     // Refused thresholds name the place and what is wrong there.
     state.refuse = json({ detail: "invalid_thresholds", place: "thresholds[spike]", message: "window must be odd" }, 422);
@@ -130,6 +132,11 @@ describe("assetTypes.detail", () => {
     await user.type(screen.getByLabelText("Value of spike window"), "30");
     await user.click(screen.getByRole("button", { name: "Set spike window" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Could not save the threshold: thresholds[spike]: window must be odd");
+
+    // A check is removed as a whole (the way out for one that is not installed any more).
+    await user.click(screen.getByRole("button", { name: "Remove range" }));
+    await waitFor(() => expect(state.sent.at(-1)?.body).toEqual({ thresholds: { spike: { window: 31 } }, version: 6 }));
+    await waitFor(() => expect(screen.queryByRole("table", { name: "Thresholds of range" })).toBeNull());
   });
 
   it("adds series through the picker and removes one", async () => {
@@ -215,7 +222,7 @@ describe("assetTypes.model", () => {
       ]),
     ).toEqual([
       { key: "spike a", check: "spike", text: "Pump pressure (version 3) on 12 series" },
-      { key: "spike b", check: "spike", text: "Fan current (version 1) decided no series: the suite or its rules set every parameter" },
+      { key: "spike b", check: "spike", text: "Fan current (version 1) decided no series" },
     ]);
     expect(whereText({ asset_type: ["Pump pressure", "Fan current"], unit: ["bar"] })).toBe("unit is bar, asset type is Pump pressure or Fan current");
   });

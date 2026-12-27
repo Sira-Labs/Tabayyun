@@ -75,16 +75,18 @@ function NewType() {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const create = useMutation({
-    mutationFn: () => assetTypesApi.create({ name, description: description.trim() || null }),
-    onSuccess: () => {
-      setName("");
-      setDescription("");
+    mutationFn: (draft: { name: string; description: string }) =>
+      assetTypesApi.create({ name: draft.name, description: draft.description.trim() || null }),
+    // Only what was sent is cleared: a draft typed while the request ran stays.
+    onSuccess: (_created, draft) => {
+      setName((now) => (now === draft.name ? "" : now));
+      setDescription((now) => (now === draft.description ? "" : now));
       void client.invalidateQueries({ queryKey: listKey });
     },
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (name.trim()) create.mutate();
+    if (name.trim()) create.mutate({ name, description });
   };
   return (
     <form onSubmit={submit} aria-labelledby="new-type-heading" className={`${panelClass} space-y-2`}>

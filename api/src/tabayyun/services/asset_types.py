@@ -41,7 +41,7 @@ from tabayyun.db.models import (
 from tabayyun.plugins.manifest import validate_params
 from tabayyun.plugins.registry import Registry
 from tabayyun.services import suite_rules
-from tabayyun.services.admin.errors import InvalidError, NotFoundError
+from tabayyun.services.admin.errors import ConflictError, InvalidError, NotFoundError
 
 log = structlog.get_logger()
 
@@ -371,15 +371,23 @@ async def patch_type(
     when they differ from the stored ones. Returns the asset type and what changed, for the
     audit log.
 
+    `changes["version"]`, when sent with `thresholds`, is the version the caller's copy of
+    them had: the whole object is replaced, so a copy another change has overtaken is refused
+    instead of undoing that change.
+
     Raises:
         NotFoundError: no such asset type in the workspace.
         InvalidError: as `create_type`.
+        ConflictError: `version_conflict`, the thresholds changed since the caller read them.
     """
     # Everything is validated before anything is changed: a refusal leaves the row as it was.
     name = clean_name(changes["name"]) if "name" in changes else None
     description = clean_description(changes["description"]) if "description" in changes else None
     stored = validate_thresholds(changes["thresholds"], plugins) if "thresholds" in changes else None
     asset_type = await get_type(session, scope, type_id, lock=True)
+    expected = changes.get("version")
+    if stored is not None and expected is not None and expected != asset_type.version:
+        raise ConflictError("version_conflict")
     changed: dict[str, Any] = {}
     if name is not None and name != asset_type.name:
         await _name_free(session, scope, name, besides=asset_type.id)
@@ -440,9 +448,10 @@ async def _locked_series(
 
 async def assign(
     session: AsyncSession, scope: Scope, type_id: uuid.UUID, series_ids: Sequence[uuid.UUID], *, now: datetime
-) -> tuple[AssetType, int]:
+) -> tuple[AssetType, int, int]:
     """Make the series be of this asset type, whatever they were before; all or none.
-    Returns the asset type and how many series it was given (those already of it included).
+    Returns the asset type, how many series it was given (those already of it included) and
+    how many of them were not of it before.
 
     Raises:
         NotFoundError: no such asset type, or `series_not_found` for an id that is not a
@@ -455,8 +464,9 @@ async def assign(
         .where(Series.id.in_(list(found)), Series.workspace_id == scope.workspace_id)
         .values(asset_type_id=asset_type.id, updated_at=now)
     )
-    log.info("asset_type.assigned", asset_type_id=str(type_id), series=len(found))
-    return asset_type, len(found)
+    new = sum(1 for of in found.values() if of != asset_type.id)
+    log.info("asset_type.assigned", asset_type_id=str(type_id), series=len(found), new=new)
+    return asset_type, len(found), new
 
 
 async def unassign(
