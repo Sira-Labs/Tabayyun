@@ -1216,7 +1216,7 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       Seen 24 Dec 22:19 UTC: no HTTP answer at all, the connection to the host is reset
       during the TLS handshake, for the web as well. Nothing has been released since
       v0.7.14 (21 Dec); `main` holds the merges since, with migrations 0038 to 0040.
-      Seen again 26 Dec 22:18 UTC, unchanged. Seen 25 Dec 22:19 UTC: unchanged from here, and the deploy job of `c8dec4e` says
+      Seen again 27 Dec 22:18 UTC, unchanged. Seen 25 Dec 22:19 UTC: unchanged from here, and the deploy job of `c8dec4e` says
       `Unable to reach CapRover: connect ECONNREFUSED` on port 443 of the server, so
       nothing listens there at all (CapRover's own proxy is down, or the machine's Docker).
       `main` now holds migrations 0038 to 0041.
@@ -1228,6 +1228,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 - [ ] Owner: S19-1, per-organisation OIDC/SAML: needs an Entra (or other) test tenant and
       admin access to staging's Keycloak. Blocks S19-1 and S19-4. Default: skipped; S19-2
       is taken next.
+- [~] **Spec 090, operating-mode segmentation** (S20-2). In progress on
+      `claude/spec-090-operating-modes`.
 - [x] **Spec 089, fleet baselines: thresholds by asset type with inheritance** (S20-1):
       migration 0043, ADR-0036. Done 27 Dec 2026.
       - Asset types belong to a workspace and a series is of at most one; per parameter the
