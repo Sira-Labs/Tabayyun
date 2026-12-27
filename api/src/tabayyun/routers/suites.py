@@ -17,7 +17,9 @@ from tabayyun.db.models import CheckSuite, Run
 from tabayyun.plugins import is_plugin_id
 from tabayyun.plugins.registry import Registry
 from tabayyun.routers.runs import RunCreated, dispatch_dataset_run
+from tabayyun.services import asset_types as asset_types_service
 from tabayyun.services import presets as presets_service
+from tabayyun.services import series as series_service
 from tabayyun.services import suite_yaml
 from tabayyun.services import suites as suites_service
 from tabayyun.services.admin import audit
@@ -113,6 +115,53 @@ class SuiteCheckOut(BaseModel):
         description="false for a plugin check whose plugin is no longer installed on this host; "
         "a run lists it under its skipped checks",
     )
+
+
+class NamedRef(BaseModel):
+    """Something by id and name."""
+
+    id: str
+    name: str
+
+
+class SeriesThresholdOut(BaseModel):
+    """A parameter of a check on one series (spec 089): the value that applies and where it
+    comes from."""
+
+    param: str
+    value: Any
+    source: str = Field(
+        description="rule (a rule of the suite's check that matches the series), override (the "
+        "suite's check sets it), template (the series' asset type sets it), metadata or "
+        "baseline (the core decides it at run time), default"
+    )
+    note: str | None
+    asset_type: NamedRef | None = Field(description="the asset type, for the source `template`")
+    rule: int | None = Field(description="the rule's index from 0, for the source `rule`")
+
+
+class SeriesCheckOut(BaseModel):
+    """One enabled check of a suite on one series."""
+
+    id: str
+    runs: bool = Field(description="false when a rule keeps the check from running on the series")
+    rule: int | None = Field(description="the index of the rule that matched the series, if any")
+    thresholds: list[SeriesThresholdOut]
+
+
+class SeriesRef(BaseModel):
+    """The series a resolution is for."""
+
+    id: str
+    name: str
+    asset_type: NamedRef | None
+
+
+class SeriesThresholds(BaseModel):
+    """How a suite's next run resolves its checks for one series (spec 089)."""
+
+    series: SeriesRef
+    checks: list[SeriesCheckOut]
 
 
 class LastRunOut(BaseModel):
@@ -402,6 +451,62 @@ async def get_suite_yaml(
     dataset by name."""
     suite = await _suite_or_404(session, scope, suite_id)
     return SuiteYaml(yaml=await suites_service.export_yaml(session, suite, plugins))
+
+
+@router.get("/{suite_id}/thresholds", response_model=SeriesThresholds)
+async def get_series_thresholds(
+    suite_id: str,
+    session: SessionDep,
+    scope: ReadScope,
+    plugins: PluginsDep,
+    series_id: Annotated[str | None, Query(description="the series to resolve for (a UUID)")] = None,
+) -> SeriesThresholds:
+    """Why this threshold, for one series (spec 089): for every enabled single-series check
+    of the suite, each parameter's value on that series and its source (a rule of the suite,
+    the suite, the series' asset type, metadata, baseline or default), or that a rule keeps
+    the check from running there. 404 for a series that is not the workspace's; 422 without
+    `series_id` or for one that is no UUID."""
+    # The suite first: an id of another workspace is not found, whatever the query says.
+    suite = await _suite_or_404(session, scope, suite_id)
+    try:
+        wanted = uuid.UUID(series_id or "")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=[{"loc": ["query", "series_id"], "msg": "must be a series id", "type": "value_error"}],
+        ) from exc
+    series = await series_service.get_series(session, scope, wanted)
+    if series is None:
+        raise HTTPException(status_code=404, detail="series not found")
+    resolved = await suites_service.thresholds_for_series(session, scope, suite, series, plugins)
+    names = await asset_types_service.names(session, [series.asset_type_id])
+    asset_type = (
+        NamedRef(id=str(series.asset_type_id), name=names[series.asset_type_id])
+        if series.asset_type_id in names
+        else None
+    )
+    return SeriesThresholds(
+        series=SeriesRef(id=str(series.id), name=series.name, asset_type=asset_type),
+        checks=[
+            SeriesCheckOut(
+                id=check.id,
+                runs=check.runs,
+                rule=check.rule,
+                thresholds=[
+                    SeriesThresholdOut(
+                        param=t.param,
+                        value=t.value,
+                        source=t.source,
+                        note=t.note,
+                        asset_type=None if t.asset_type is None else NamedRef(**t.asset_type),
+                        rule=t.rule,
+                    )
+                    for t in check.thresholds
+                ],
+            )
+            for check in resolved
+        ],
+    )
 
 
 @router.put("/{suite_id}/yaml", response_model=SuiteOut)

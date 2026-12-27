@@ -5,9 +5,14 @@ For each series the first rule whose `where` matches decides: its `params` are l
 check's, or the check does not run on that series. A series no rule matches gets the
 check's `params`.
 
+A check of a run may also carry `templates` (spec 089, ADR-0036): the thresholds of the
+asset types of the run's series, by asset type id, as `{name, version, params}`. They lie
+under the check's own `params`: per parameter the matching rule decides, else the check,
+else the series' asset type, else the core. A `null` sets nothing on any level.
+
 Everything here is pure: no database, no core. `suites.validate_checks` calls `normalise`
 and then validates each rule's merged parameters; the dataset-run executor and the
-re-scoring call `decide` and `resolve`.
+re-scoring call `decide` and `resolve`; `explain` names the source of every parameter.
 """
 
 from __future__ import annotations
@@ -25,10 +30,22 @@ MAX_METADATA_KEYS = 20
 MAX_METADATA_KEY = 128
 MAX_METADATA_TEXT = 256
 MAX_PARAM_DEPTH = 8
+# An asset type's name (`db.models.ASSET_TYPE_NAME_MAX`); a test keeps the two equal.
+MAX_ASSET_TYPE = 100
 # The kinds a series can have (`db.models.SERIES_KINDS`); a test keeps the two equal.
 KINDS = ("measurement", "counter", "setpoint", "status")
 RULE_KEYS = ("where", "params", "skip")
-WHERE_KEYS = ("name", "unit", "kind", "metadata")
+WHERE_KEYS = ("name", "unit", "kind", "metadata", "asset_type")
+# Where a parameter's value comes from (`explain`), from the strongest source to the weakest.
+RULE, OVERRIDE, TEMPLATE, METADATA, BASELINE, DEFAULT = (
+    "rule",
+    "override",
+    "template",
+    "metadata",
+    "baseline",
+    "default",
+)
+SOURCES = (RULE, OVERRIDE, TEMPLATE, METADATA, BASELINE, DEFAULT)
 I64 = 2**63
 
 Scalar = bool | int | float | str
@@ -54,15 +71,20 @@ class SeriesFacts:
     unit: str | None = None
     kind: str = "measurement"
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    # The asset type the series is of (spec 089): its id and its name, None without one.
+    asset_type_id: str | None = None
+    asset_type: str | None = None
 
 
 @dataclass(frozen=True)
 class Decision:
     """How one check runs on one series: the index of the rule that decided (None: no rule
-    matched), and the parameters to use (None: the check does not run on the series)."""
+    matched), the parameters to use (None: the check does not run on the series), and the
+    names of those the series' asset type decided (spec 089)."""
 
     rule: int | None
     params: dict[str, Any] | None
+    templated: tuple[str, ...] = ()
 
     @property
     def skipped(self) -> bool:
@@ -91,7 +113,8 @@ def _text(value: object, place: str, limit: int) -> str:
 
 
 def _one_or_many(value: object, place: str, limit: int, allowed: Sequence[str] | None = None) -> list[str]:
-    """`unit` and `kind`: one value or a list of at most 20, stored as a list without repeats."""
+    """`unit`, `kind` and `asset_type`: one value or a list of at most 20, stored as a list
+    without repeats."""
     if isinstance(value, list):
         if not value:
             raise RuleError(place, "must name at least one value")
@@ -163,6 +186,20 @@ def _mapping(value: object, place: str, allowed: Sequence[str] | None = None) ->
     return value
 
 
+def storable_params(raw: object, place: str) -> dict[str, Any]:
+    """`raw` as a mapping of parameters by name with values the core's JSON reader and the
+    database can take (spec 089 validates an asset type's thresholds with it). Whether the
+    check has the parameters and accepts the values is the caller's part.
+
+    Raises:
+        RuleError: what is wrong, with its place.
+    """
+    params = _mapping(raw, place)
+    for name, value in params.items():
+        _storable(value, f"{place}.{name[:64]}")
+    return dict(params)
+
+
 def _where(raw: object, place: str) -> dict[str, Any]:
     data = _mapping(raw, place, WHERE_KEYS)
     if not data:
@@ -189,12 +226,14 @@ def _where(raw: object, place: str) -> dict[str, Any]:
                 )
             metadata[key] = _scalar(value, f"{place}.metadata.{key}")
         out["metadata"] = metadata
+    if "asset_type" in data:
+        out["asset_type"] = _one_or_many(data["asset_type"], f"{place}.asset_type", MAX_ASSET_TYPE)
     return out
 
 
 def normalise(raw: object, place: str = "rules") -> list[dict[str, Any]]:
     """A check's rules as they are stored: `[{where, params}]` or `[{where, skip: true}]`,
-    `unit` and `kind` always as lists. Checks the shape only; whether the parameters are
+    `unit`, `kind` and `asset_type` always as lists. Checks the shape only; whether the parameters are
     ones the check has and accepts is the caller's part.
 
     Raises:
@@ -296,7 +335,13 @@ def _equal(wanted: Scalar, stored: object) -> bool:
 def matches(where: Mapping[str, Any], series: SeriesFacts) -> bool:
     """Whether every condition of a stored `where` holds for the series. A glob matches the
     name or the external id; a series without a unit matches no `unit`; a `metadata`
-    condition on a key the series lacks does not match."""
+    condition on a key the series lacks does not match; `asset_type` names the series' asset
+    type whatever the case, and a series without one matches none (spec 089)."""
+    asset_type = where.get("asset_type")
+    if asset_type is not None:
+        mine = None if series.asset_type is None else series.asset_type.lower()
+        if mine is None or all(mine != wanted.lower() for wanted in asset_type):
+            return False
     unit = where.get("unit")
     if unit is not None and series.unit not in unit:
         return False
@@ -314,20 +359,102 @@ def matches(where: Mapping[str, Any], series: SeriesFacts) -> bool:
 
 
 def has_rules(checks: Iterable[Mapping[str, Any]] | None) -> bool:
-    """Whether an enabled check of a run's or suite's stored checks carries a rule. A
-    disabled check's rules are kept and not applied."""
-    return any(c.get("rules") and c.get("enabled", True) for c in checks or [])
+    """Whether an enabled check of a run's or suite's stored checks carries a rule, or the
+    thresholds of an asset type (spec 089): whether the checks must be resolved per series.
+    A disabled check's rules are kept and not applied."""
+    return any((c.get("rules") or c.get("templates")) and c.get("enabled", True) for c in checks or [])
+
+
+def _template(check: Mapping[str, Any], series: SeriesFacts) -> Mapping[str, Any]:
+    """The thresholds the series' asset type has for the check, from the check's `templates`."""
+    if series.asset_type_id is None:
+        return {}
+    entry = (check.get("templates") or {}).get(series.asset_type_id) or {}
+    return entry.get("params") or {}
+
+
+def _lay(*levels: Mapping[str, Any]) -> dict[str, Any]:
+    """The levels laid over each other, the weakest first. A `null` sets nothing: it stays
+    only where no level below has a value (the core then decides, as it does without it)."""
+    out: dict[str, Any] = {}
+    for level in levels:
+        for name, value in level.items():
+            if value is None and out.get(name) is not None:
+                continue
+            out[name] = value
+    return out
 
 
 def decide(check: Mapping[str, Any], series: SeriesFacts) -> Decision:
-    """How a stored check runs on the series: the first rule that matches decides."""
-    params = dict(check.get("params") or {})
-    for index, rule in enumerate(check.get("rules") or []):
+    """How a stored check runs on the series (ADR-0036). The first rule that matches decides
+    whether it runs; per parameter the rule's value applies, else the check's own, else the
+    one of the series' asset type. What none of them sets is left to the core."""
+    own = check.get("params") or {}
+    ruled: Mapping[str, Any] = {}
+    index: int | None = None
+    for at, rule in enumerate(check.get("rules") or []):
         if matches(rule.get("where") or {}, series):
             if rule.get("skip"):
-                return Decision(rule=index, params=None)
-            return Decision(rule=index, params={**params, **(rule.get("params") or {})})
-    return Decision(rule=None, params=params)
+                return Decision(rule=at, params=None)
+            index, ruled = at, rule.get("params") or {}
+            break
+    template = _template(check, series)
+    params = _lay(template, own, ruled)
+    templated = tuple(
+        name
+        for name, value in template.items()
+        if value is not None and own.get(name) is None and ruled.get(name) is None
+    )
+    return Decision(rule=index, params=params, templated=templated)
+
+
+@dataclass(frozen=True)
+class Explained:
+    """One parameter of a check on one series: the value that applies and where it comes
+    from (`SOURCES`). `rule` is the index of the rule for the source `rule`; `asset_type` is
+    `{id, name}` for the source `template`; `note` says how the core decides a value at run
+    time (`metadata`, `baseline`)."""
+
+    param: str
+    value: Any
+    source: str
+    note: str | None = None
+    rule: int | None = None
+    asset_type: dict[str, str] | None = None
+
+
+def explain(
+    check: Mapping[str, Any],
+    series: SeriesFacts,
+    defaults: Mapping[str, Any],
+    auto: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[Decision, list[Explained]]:
+    """The check's decision for the series and, for every parameter of `defaults` (the
+    check's catalogue entry), the value that applies and its source. `auto` names the
+    parameters the core decides at run time when nothing sets them, as `{param: {source,
+    note}}`. A check a rule skips has no parameters to explain."""
+    decision = decide(check, series)
+    if decision.params is None:
+        return decision, []
+    own = check.get("params") or {}
+    rules = check.get("rules") or []
+    ruled = {} if decision.rule is None else rules[decision.rule].get("params") or {}
+    entry = (check.get("templates") or {}).get(series.asset_type_id or "") or {}
+    out: list[Explained] = []
+    for param, default in defaults.items():
+        decided = (auto or {}).get(param)
+        if ruled.get(param) is not None:
+            out.append(Explained(param, ruled[param], RULE, rule=decision.rule))
+        elif own.get(param) is not None:
+            out.append(Explained(param, own[param], OVERRIDE))
+        elif param in decision.templated:
+            named = {"id": str(series.asset_type_id), "name": str(entry.get("name") or series.asset_type)}
+            out.append(Explained(param, decision.params[param], TEMPLATE, asset_type=named))
+        elif decided is not None and default is None:
+            out.append(Explained(param, None, str(decided["source"]), note=decided.get("note")))
+        else:
+            out.append(Explained(param, default, DEFAULT))
+    return decision, out
 
 
 @dataclass
@@ -335,11 +462,13 @@ class Resolution:
     """The enabled checks of a run resolved for its series.
 
     `per_series[series_id]` is `[(check_id, params)]`: the checks that run on the series, in
-    the suite's order, with the parameters that apply. `counts` is `runs.stats.rules`.
+    the suite's order, with the parameters that apply. `counts` is `runs.stats.rules`,
+    `templates` is `runs.stats.templates` (spec 089).
     """
 
     per_series: dict[str, list[tuple[str, dict[str, Any]]]] = field(default_factory=dict)
     counts: list[dict[str, Any]] = field(default_factory=list)
+    templates: list[dict[str, Any]] = field(default_factory=list)
 
     def params_for(self, series_id: str, check_id: str) -> dict[str, Any] | None:
         """The parameters of a check on a series, or None when it does not run there."""
@@ -353,10 +482,15 @@ def resolve(checks: Iterable[Mapping[str, Any]] | None, series: Iterable[SeriesF
     series it decided: `[{check, rule, series, skip}]` with `rule` the rule's index from 0,
     in the order of the checks and their rules. A rule that decided no series is listed with
     0: that is how a mistyped `where` shows.
+
+    `templates` lists, for each asset type of each enabled check's `templates`, on how many
+    of the series at least one parameter came from the asset type: `[{asset_type, name,
+    version, check, series}]`, in the order of the checks, the asset types by id.
     """
     enabled = [c for c in checks or [] if c.get("enabled", True)]
     out = Resolution()
     decided: dict[tuple[str, int], int] = {}
+    templated: dict[tuple[str, str], int] = {}
     for s in series:
         resolved: list[tuple[str, dict[str, Any]]] = []
         for check in enabled:
@@ -364,6 +498,9 @@ def resolve(checks: Iterable[Mapping[str, Any]] | None, series: Iterable[SeriesF
             if decision.rule is not None:
                 key = (str(check["id"]), decision.rule)
                 decided[key] = decided.get(key, 0) + 1
+            if decision.templated and s.asset_type_id is not None:
+                used = (str(check["id"]), s.asset_type_id)
+                templated[used] = templated.get(used, 0) + 1
             if decision.params is not None:
                 resolved.append((str(check["id"]), decision.params))
         out.per_series[s.id] = resolved
@@ -375,6 +512,16 @@ def resolve(checks: Iterable[Mapping[str, Any]] | None, series: Iterable[SeriesF
                     "rule": index,
                     "series": decided.get((str(check["id"]), index), 0),
                     "skip": bool(rule.get("skip")),
+                }
+            )
+        for asset_type, entry in sorted((check.get("templates") or {}).items()):
+            out.templates.append(
+                {
+                    "asset_type": asset_type,
+                    "name": entry.get("name"),
+                    "version": entry.get("version"),
+                    "check": str(check["id"]),
+                    "series": templated.get((str(check["id"]), asset_type), 0),
                 }
             )
     return out

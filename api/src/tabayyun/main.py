@@ -47,6 +47,7 @@ from tabayyun.request_log import RequestLogMiddleware
 from tabayyun.routers import (
     admin,
     alerts,
+    asset_types,
     auth,
     checks,
     compare,
@@ -190,6 +191,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         repair_flows,
         service_accounts,
         embeds,
+        asset_types,
     ):
         app.include_router(router.router, dependencies=signed_in)
     app.include_router(findings.filters_router, dependencies=signed_in)

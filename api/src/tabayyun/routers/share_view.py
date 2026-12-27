@@ -229,14 +229,16 @@ class SharedList(BaseModel):
 
 
 # What a series' summary says about things other than the series, or in free form.
-NOT_SHARED_OF_A_SERIES = frozenset({"source_id", "metadata"})
+# The asset type (spec 089) is the workspace's own configuration, like the source.
+NOT_SHARED_OF_A_SERIES = frozenset({"source_id", "metadata", "asset_type"})
 # What a finding says about people, runs and triage notes rather than about the data.
 NOT_SHARED_OF_A_FINDING = {"assignee": None, "status_reason": None, "first_run_id": None, "last_run_id": None}
 
 
 class SharedSeriesOut(BaseModel):
-    """A series as a share shows it: `GET /api/series/{id}` without the id of its source and
-    without its free-form metadata, which were not what was shared."""
+    """A series as a share shows it: `GET /api/series/{id}` without the id of its source,
+    without its free-form metadata and without its asset type, which were not what was
+    shared."""
 
     id: str
     external_id: str

@@ -15,7 +15,10 @@
    skipped checks as `{check, reason}` and costs nothing else;
    A suite's rules per series (spec 047) are resolved for every series with data first: a
    check runs on a series with the parameters of the first rule that matches it, or not at
-   all; `stats.rules` counts the series each rule decided;
+   all; `stats.rules` counts the series each rule decided. The thresholds of the series'
+   asset types (spec 089) were written into the run's checks as `templates` when the run was
+   created and lie under the suite's own values; `stats.templates` counts the series each
+   asset type decided a parameter for;
 5. runs the single-series checks on every series and the cross-series checks on every group
    whose members are all in the dataset and have data; other groups are listed in
    `stats.groups_skipped`; the plugin findings join each series' findings before it is scored;
@@ -32,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -48,6 +52,7 @@ from tabayyun.authz.scope import Scope
 from tabayyun.db.models import DatasetSeries, Run, Score, Series, Source
 from tabayyun.plugins import host as plugin_host
 from tabayyun.plugins.registry import Registry
+from tabayyun.services import asset_types as asset_types_service
 from tabayyun.services import baselines as baselines_service
 from tabayyun.services import coverage as coverage_service
 from tabayyun.services import datasets as datasets_service
@@ -104,9 +109,11 @@ class Plan:
     configs: list[dict[str, Any]] | None = None
     # The enabled plugin checks of the run, `[{id, params}]` (spec 046).
     plugin_checks: list[dict[str, Any]] = field(default_factory=list)
-    # The run's stored checks with their rules per series (spec 047); None without a suite.
+    # The run's stored checks with their rules per series (spec 047) and the thresholds of
+    # the asset types as they were when the run was created (spec 089); None without a suite.
     checks: list[dict[str, Any]] | None = None
-    # The rules resolved for the series with data; None when the run's checks have no rules.
+    # The checks resolved for the series with data; None when the run's checks have neither
+    # rules nor asset type thresholds.
     rules: suite_rules.Resolution | None = None
     # Stored baselines by series id, as `(version, profile)` (spec 028).
     baselines: dict[str, tuple[int, dict[str, Any]]] = field(default_factory=dict)
@@ -142,10 +149,17 @@ def plugin_configs(checks: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     ]
 
 
-def series_facts(series: Series) -> suite_rules.SeriesFacts:
+def series_facts(
+    series: Series, asset_types: Mapping[uuid.UUID, str] | None = None
+) -> suite_rules.SeriesFacts:
     """What a suite's rules can ask about a stored series (spec 047): name, external id,
-    unit, kind and metadata as stored."""
+    unit, kind and metadata as stored, and the asset type it is of (spec 089). `asset_types`
+    are the names of the asset types by id (`asset_types.names`); a rule's `asset_type`
+    matches no series without them."""
+    type_id = series.asset_type_id
     return suite_rules.SeriesFacts(
+        asset_type_id=None if type_id is None else str(type_id),
+        asset_type=None if type_id is None else (asset_types or {}).get(type_id),
         id=str(series.id),
         name=series.name,
         external_id=series.external_id,
@@ -203,7 +217,8 @@ async def create_dataset_run(
     """Queue a run of the dataset over its window resolved at `now`, in the caller's transaction.
 
     With `suite_id` it is that suite's run and executes `checks` (the suite's list as it is
-    now) instead of the default set.
+    now) instead of the default set. The run's checks take a snapshot of the thresholds of
+    the asset types of the dataset's series, as `templates` (spec 089).
 
     Raises DatasetNotFoundError, or DatasetError when that window lies outside the core's range.
     """
@@ -212,6 +227,8 @@ async def create_dataset_run(
         raise DatasetNotFoundError(str(dataset_id))
     start, end = datasets_service.resolve_window(dataset.window_policy, now)
     datasets_service.check_core_range(datetime_to_ns(start), datetime_to_ns(end))
+    if checks is not None:
+        checks = await asset_types_service.snapshot(session, scope, dataset.id, checks)
     run = Run(
         org_id=scope.org_id,
         workspace_id=scope.workspace_id,
@@ -244,14 +261,18 @@ async def _plan(session: AsyncSession, run: Run) -> Plan | None:
         return None
     window = (run.stats or {}).get("window") or {}
     start_ns, end_ns = int(window["start"]), int(window["end"])
-    rows = (
-        await session.execute(
-            select(Series)
-            .join(DatasetSeries, DatasetSeries.series_id == Series.id)
-            .where(DatasetSeries.dataset_id == run.dataset_id)
-            .order_by(Series.id)
-        )
-    ).scalars()
+    rows = list(
+        (
+            await session.execute(
+                select(Series)
+                .join(DatasetSeries, DatasetSeries.series_id == Series.id)
+                .where(DatasetSeries.dataset_id == run.dataset_id)
+                .order_by(Series.id)
+            )
+        ).scalars()
+    )
+    # Which type a series is of is read now, like its unit and kind (spec 089, behaviour 3).
+    type_names = await asset_types_service.names(session, [s.asset_type_id for s in rows])
     members = [
         Member(
             id=s.id,
@@ -259,7 +280,7 @@ async def _plan(session: AsyncSession, run: Run) -> Plan | None:
             source_id=s.source_id,
             # Keyed by series id: frames, groups and reports all use it (the name stays readable).
             meta=series_service.meta_for_core(str(s.id), series_service.merged_for_run(s, {})),
-            facts=series_facts(s),
+            facts=series_facts(s, type_names),
         )
         for s in rows
     ]
@@ -593,6 +614,7 @@ async def _persist(
             totals["n_findings_merged"] += outcome.merged
             series_out.append({"id": str(m.id), "external_id": m.external_id, "score": rep.score.overall})
             skipped_checks.extend({"series_id": str(m.id), **s} for s in rep.skipped)
+        resolved = plan.rules
         core_skipped = [s.model_dump() for s in report.groups_skipped]
         skipped_ids = {s["group_id"] for s in core_skipped}
         stats: dict[str, Any] = {
@@ -613,7 +635,9 @@ async def _persist(
             "baselines": {
                 str(m.id): plan.baselines[str(m.id)][0] for m in checked if str(m.id) in plan.baselines
             },
-            **({"rules": plan.rules.counts} if plan.rules is not None else {}),
+            # Each only when the run's checks have some: rules per series, asset type thresholds.
+            **({"rules": resolved.counts} if resolved is not None and resolved.counts else {}),
+            **({"templates": resolved.templates} if resolved is not None and resolved.templates else {}),
             **({"fetched": plan.fetched} if plan.fetched else {}),
             **({"fetch_errors": plan.fetch_errors} if plan.fetch_errors else {}),
         }

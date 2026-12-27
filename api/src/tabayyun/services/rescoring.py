@@ -25,6 +25,7 @@ from tabayyun import core, plugins
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import Run, Score, Series
 from tabayyun.jobs.names import RESCORE_CORRECTED_TASK, RUNS_QUEUE
+from tabayyun.services import asset_types as asset_types_service
 from tabayyun.services import baselines as baselines_service
 from tabayyun.services import corrections, dataset_runs, series_chart, suite_rules
 from tabayyun.services import layers as layer_names
@@ -103,7 +104,9 @@ def single_series_configs(
 
     With `series`, the run's rules per series (spec 047) are resolved for it: a check gets
     the parameters of the first rule that matches the series, and a check a rule skips for
-    it is not among the configs (nor among those left out: the run did not run it either)."""
+    it is not among the configs (nor among those left out: the run did not run it either).
+    The thresholds of the series' asset type come from the run's own snapshot, the
+    `templates` of its checks (spec 089), not from the asset type as it is now."""
     scopes = {c["id"]: c.get("scope") for c in core.check_catalogue()}
     # `run_configs` drops the plugin checks: the core knows the built-in ones only.
     configs = dataset_runs.run_configs(checks)
@@ -156,8 +159,11 @@ async def _inputs(session: AsyncSession, series_id: uuid.UUID, max_rows: int) ->
         meta = series_service.meta_for_core(str(series_id), series_service.merged_for_run(series, {}))
     except series_service.MetadataError:
         return "check_error"
+    type_names = await asset_types_service.names(session, [series.asset_type_id])
     configs, left_out = single_series_configs(
-        run.checks, dataset_run=run.dataset_id is not None, series=dataset_runs.series_facts(series)
+        run.checks,
+        dataset_run=run.dataset_id is not None,
+        series=dataset_runs.series_facts(series, type_names),
     )
     stored = (await baselines_service.current_for(session, [series_id])).get(series_id)
     layers = await corrections.approved_layers(session, series_id, version, *window)

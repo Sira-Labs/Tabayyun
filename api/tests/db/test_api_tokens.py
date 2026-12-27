@@ -332,6 +332,10 @@ async def test_a_token_reaches_its_workspace_only(env):
 # `token_not_allowed`; adding a route to the app without adding it here, or here without
 # `require()`, fails `test_the_walk_over_every_route`.
 VIEWER_ROUTES = {
+    # Spec 089: asset types are read like suites.
+    ("GET", "/api/asset-types"),
+    ("GET", "/api/asset-types/{type_id}"),
+    ("GET", "/api/suites/{suite_id}/thresholds"),
     ("GET", "/api/alerts"),
     ("GET", "/api/alerts/channels"),
     ("GET", "/api/alerts/{rule_id}"),
@@ -406,6 +410,12 @@ EDITOR_ROUTES = {
     ("POST", "/api/series/{series_id}/corrections/preview"),
     ("POST", "/api/sources/{source_id}/fetches"),
     ("POST", "/api/sources/{source_id}/ingest"),
+    # Spec 089: asset types are changed like suites.
+    ("POST", "/api/asset-types"),
+    ("PATCH", "/api/asset-types/{type_id}"),
+    ("DELETE", "/api/asset-types/{type_id}"),
+    ("PUT", "/api/asset-types/{type_id}/series"),
+    ("DELETE", "/api/asset-types/{type_id}/series"),
     ("POST", "/api/suites"),
     ("POST", "/api/suites/yaml"),
     ("PATCH", "/api/suites/{suite_id}"),
