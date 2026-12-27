@@ -18,6 +18,7 @@ from tabayyun.authz import Principal, ReadScope, Scope, WriteScope, get_principa
 from tabayyun.db import for_org
 from tabayyun.db.models import Score, Series, SeriesBaseline
 from tabayyun.routers.windows import layer_or_422, read_layer_or_503, version_or_422, window_or_422
+from tabayyun.services import asset_types as asset_types_service
 from tabayyun.services import baselines as baselines_service
 from tabayyun.services import findings as findings_service
 from tabayyun.services import series as series_service
@@ -79,6 +80,13 @@ class SeriesList(BaseModel):
     next_cursor: str | None
 
 
+class AssetTypeRef(BaseModel):
+    """An asset type by id and name (spec 089)."""
+
+    id: str
+    name: str
+
+
 class SeriesOut(SeriesSummary):
     """The full series: metadata, latest score and counts."""
 
@@ -90,6 +98,9 @@ class SeriesOut(SeriesSummary):
     resolution: float | None
     non_negative: bool | None
     asset_path: str | None
+    asset_type: AssetTypeRef | None = Field(
+        default=None, description="the asset type the series is of (spec 089), or null"
+    )
     metadata: dict[str, Any]
     n_runs: int
     created_at: datetime
@@ -113,6 +124,8 @@ class SeriesPatch(BaseModel):
     non_negative: bool | None = None
     asset_path: str | None = Field(default=None, max_length=512)
     metadata: dict[str, Any] | None = None
+    # The asset type the series is of (spec 089); null takes it away.
+    asset_type_id: uuid.UUID | None = None
 
 
 def _summary_fields(series: Series, stats: series_service.SeriesStats) -> dict[str, Any]:
@@ -131,9 +144,12 @@ def _summary_fields(series: Series, stats: series_service.SeriesStats) -> dict[s
     }
 
 
-def series_out(series: Series, stats: series_service.SeriesStats) -> SeriesOut:
-    """The full record of one series."""
+def series_out(series: Series, stats: series_service.SeriesStats, asset_type: str | None = None) -> SeriesOut:
+    """The full record of one series; `asset_type` is the name of its asset type, and
+    without it the record names none."""
+    named = series.asset_type_id is not None and asset_type is not None
     return SeriesOut(
+        asset_type=AssetTypeRef(id=str(series.asset_type_id), name=asset_type or "") if named else None,
         **_summary_fields(series, stats),
         expected_interval_ns=series.expected_interval_ns,
         physical_min=series.physical_min,
@@ -169,9 +185,11 @@ async def list_series(
     cursor: str | None = None,
     unit: Annotated[str | None, Query(max_length=32)] = None,
     score_max: Annotated[float | None, Query(ge=0, le=100)] = None,
+    asset_type_id: uuid.UUID | None = None,
 ) -> SeriesList:
     """Series by name; `q` matches name or external id case-insensitively, `unit` the unit,
-    `score_max` the latest overall score at or below it (spec 024)."""
+    `score_max` the latest overall score at or below it (spec 024), `asset_type_id` the asset
+    type the series is of (spec 089)."""
     parsed_source: uuid.UUID | None = None
     if source_id is not None:
         try:
@@ -189,6 +207,7 @@ async def list_series(
             cursor=cursor,
             unit=unit or None,
             score_max=score_max,
+            asset_type_id=asset_type_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -226,8 +245,15 @@ async def get_series(
     series = await series_service.get_series(session, scope, _parse_series_id(series_id))
     if series is None:
         raise HTTPException(status_code=404, detail="series not found")
+    return await _full(session, series)
+
+
+async def _full(session: AsyncSession, series: Series) -> SeriesOut:
+    """The series' full record, its asset type named."""
     stats = await series_service.series_stats(session, [series.id])
-    return series_out(series, stats[series.id])
+    names = await asset_types_service.names(session, [series.asset_type_id])
+    type_id = series.asset_type_id
+    return series_out(series, stats[series.id], None if type_id is None else names.get(type_id))
 
 
 @router.patch("/{series_id}", response_model=SeriesOut)
@@ -236,22 +262,49 @@ async def patch_series(
     patch: Annotated[SeriesPatch, Body()],
     session: Annotated[AsyncSession, Depends(get_session)],
     scope: WriteScope,
+    request: Request,
+    principal: Annotated[Principal, Depends(get_principal)],
 ) -> SeriesOut:
-    """Partial update; the merged metadata is validated and 422 names the offending field."""
+    """Partial update; the merged metadata is validated and 422 names the offending field.
+    `asset_type_id` sets or clears the series' asset type (spec 089), which is audited as
+    `asset_type.assigned` or `asset_type.unassigned`."""
     changes = patch.model_dump(include=patch.model_fields_set)
+    parsed_id = _parse_series_id(series_id)
     try:
-        series = await series_service.patch_series(
-            session, scope, _parse_series_id(series_id), changes, now=datetime.now(UTC)
-        )
+        patched = await series_service.patch_series(session, scope, parsed_id, changes, now=datetime.now(UTC))
     except series_service.MetadataError as exc:
         raise HTTPException(
             status_code=422,
             detail=[{"loc": ["body", exc.field], "msg": exc.message, "type": "value_error"}],
         ) from exc
-    if series is None:
+    if patched is None:
         raise HTTPException(status_code=404, detail="series not found")
-    stats = await series_service.series_stats(session, [series.id])
-    return series_out(series, stats[series.id])
+    # `before` was read under the row's lock: the handler reads nothing of the series first.
+    series, before = patched
+    if series_service.ASSET_TYPE_FIELD in changes and series.asset_type_id != before:
+        actor = audit.Actor(
+            user_id=principal.user_id,
+            org_id=principal.org_id,
+            ip_address=client_ip(request),
+            user_agent=request.headers.get("user-agent"),
+        )
+        # Named after the type the series is of now; a series left without one names the
+        # type it was of.
+        target = series.asset_type_id or before
+        await audit.record(
+            session,
+            actor,
+            "asset_type.assigned" if series.asset_type_id is not None else "asset_type.unassigned",
+            "asset_type",
+            str(target),
+            workspace_id=scope.workspace_id,
+            details={
+                "series_id": str(series.id),
+                "from": None if before is None else str(before),
+                "to": None if series.asset_type_id is None else str(series.asset_type_id),
+            },
+        )
+    return await _full(session, series)
 
 
 class MetricPoint(BaseModel):

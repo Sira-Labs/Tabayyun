@@ -11,7 +11,7 @@ import pytest
 import structlog
 
 from plugin_support import load, series
-from tabayyun.db.models import SERIES_KINDS
+from tabayyun.db.models import ASSET_TYPE_NAME_MAX, SERIES_KINDS
 from tabayyun.jobs import names
 from tabayyun.plugins import host
 from tabayyun.plugins.registry import Registry
@@ -541,3 +541,181 @@ def test_a_schedule_is_limited_in_length():
     with pytest.raises(suites.SuiteError) as caught:
         suites.validate_schedule("5,5," + LONGEST_SCHEDULE)
     assert (caught.value.field, caught.value.message) == ("schedule", "must be at most 256 characters")
+
+
+# Asset types (spec 089)
+
+PUMP_ID, FAN_ID = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+PUMP = SeriesFacts(
+    id="4", name="P-101.PT", external_id="P101", asset_type_id=PUMP_ID, asset_type="Pump pressure"
+)
+FAN = SeriesFacts(id="5", name="F-7.I", external_id="F7", asset_type_id=FAN_ID, asset_type="Fan current")
+
+
+def _templated(params: dict[str, Any], rules: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The spikes check of a run: the suite's `params`, its rules, and the thresholds of the
+    two asset types as the run's snapshot holds them."""
+    return {
+        "id": SPIKES,
+        "enabled": True,
+        "params": params,
+        "rules": normalise(rules or []),
+        "templates": {
+            PUMP_ID: {
+                "name": "Pump pressure",
+                "version": 3,
+                "params": {"t": 8, "window": 25, "min_scale": 0.5},
+            },
+            FAN_ID: {"name": "Fan current", "version": 1, "params": {"max_width": 5}},
+        },
+    }
+
+
+def test_an_asset_type_name_is_as_long_as_the_model_allows():
+    assert suite_rules.MAX_ASSET_TYPE == ASSET_TYPE_NAME_MAX
+
+
+def test_a_rule_lies_over_the_suite_and_the_suite_over_the_asset_type():
+    check = _templated({"window": 11}, [_rule({"name": "P-*"}, params={"t": 5})])
+    pump = decide(check, PUMP)
+    # Per parameter: `t` from the rule, `window` from the suite, `min_scale` from the type.
+    assert (pump.rule, pump.params) == (0, {"t": 5, "window": 11, "min_scale": 0.5})
+    assert pump.templated == ("min_scale",)
+    # No rule matches the fan: the suite's value, and its own type's `max_width`.
+    fan = decide(check, FAN)
+    assert (fan.rule, fan.params, fan.templated) == (None, {"window": 11, "max_width": 5}, ("max_width",))
+    # A series without a type, and one of a type the snapshot does not hold, get the suite's.
+    assert decide(check, FEEDER).params == {"window": 11}
+    gone = SeriesFacts(
+        id="6", name="x", external_id="x", asset_type_id="33333333-3333-3333-3333-333333333333"
+    )
+    assert decide(check, gone) == suite_rules.Decision(rule=None, params={"window": 11})
+    # Without the suite's own value the type's applies.
+    assert decide(_templated({}), PUMP).params == {"t": 8, "window": 25, "min_scale": 0.5}
+
+
+def test_a_rule_that_skips_wins_over_an_asset_type():
+    check = _templated({}, [_rule({"asset_type": "pump pressure"})])
+    assert decide(check, PUMP) == suite_rules.Decision(rule=0, params=None)
+    assert decide(check, FAN).params == {"max_width": 5}
+
+
+def test_null_sets_nothing_on_any_level():
+    # `min_scale` is decided at run time (the baseline) when nothing sets it.
+    rules = [_rule({"name": "P-*"}, params={"min_scale": None, "t": 5})]
+    # The rule's null leaves the suite's value, the suite's null the type's.
+    assert decide(_templated({"min_scale": 2.0}, rules), PUMP).params["min_scale"] == 2.0
+    by_type = decide(_templated({"min_scale": None}, rules), PUMP)
+    assert by_type.params["min_scale"] == 0.5 and "min_scale" in by_type.templated
+    # A null on the type's level sets nothing either: the core decides, as without it.
+    check = _templated({"min_scale": None})
+    check["templates"][PUMP_ID]["params"]["min_scale"] = None
+    nothing = decide(check, PUMP)
+    assert nothing.params == {"t": 8, "window": 25, "min_scale": None}
+    assert "min_scale" not in nothing.templated
+    # Without templates and rules a check's own null stays as it is stored.
+    assert decide({"id": SPIKES, "params": {"min_scale": None}}, PUMP).params == {"min_scale": None}
+
+
+def test_where_asset_type_compares_names_without_case():
+    assert normalise([_rule({"asset_type": "Pump pressure"})])[0]["where"] == {
+        "asset_type": ["Pump pressure"]
+    }
+    assert matches({"asset_type": ["PUMP PRESSURE"]}, PUMP)
+    assert matches({"asset_type": ["Fan current", "pump pressure"]}, PUMP)
+    assert not matches({"asset_type": ["Fan current"]}, PUMP)
+    # A series without an asset type matches none; other conditions still hold together.
+    assert not matches({"asset_type": ["Pump pressure"]}, FEEDER)
+    assert not matches({"asset_type": ["Pump pressure"], "name": "F-*"}, PUMP)
+    assert _error([_rule({"asset_type": []})]).place == "rules[0].where.asset_type"
+    assert _error([_rule({"asset_type": ["a"] * 21})]).message == "must name at most 20 values"
+    assert _error([_rule({"asset_type": "x" * 101})]).message == "must be at most 100 characters"
+    assert _error([_rule({"asset_type": 5})]).place == "rules[0].where.asset_type"
+
+
+def test_templates_alone_make_the_checks_resolve_per_series():
+    check = _templated({})
+    del check["rules"]
+    assert suite_rules.has_rules([check])
+    assert not suite_rules.has_rules([{**check, "enabled": False}])
+    assert not suite_rules.has_rules([{**check, "templates": {}}])
+    resolved = resolve([check], [PUMP, FAN, FEEDER])
+    assert resolved.per_series == {
+        "4": [(SPIKES, {"t": 8, "window": 25, "min_scale": 0.5})],
+        "5": [(SPIKES, {"max_width": 5})],
+        "1": [(SPIKES, {})],
+    }
+    assert resolved.counts == []
+    assert resolved.templates == [
+        {"asset_type": PUMP_ID, "name": "Pump pressure", "version": 3, "check": SPIKES, "series": 1},
+        {"asset_type": FAN_ID, "name": "Fan current", "version": 1, "check": SPIKES, "series": 1},
+    ]
+    # A series on which the suite sets every parameter of the type is not counted.
+    covered = resolve([_templated({"max_width": 3})], [PUMP, FAN])
+    assert [t["series"] for t in covered.templates] == [1, 0]
+    # The core gets an entry for the series whose parameters differ from the suite-wide ones.
+    configs = dataset_runs.run_configs([check])
+    assert dataset_runs.series_configs(configs, resolved) == {
+        "4": [{"id": SPIKES, "params": {"t": 8, "window": 25, "min_scale": 0.5}}],
+        "5": [{"id": SPIKES, "params": {"max_width": 5}}],
+    }
+    # A re-scoring resolves from the same snapshot.
+    rescored = rescoring.single_series_configs([check], dataset_run=True, series=PUMP)
+    assert rescored == ([{"id": SPIKES, "params": {"t": 8, "window": 25, "min_scale": 0.5}}], [])
+
+
+def test_explain_names_each_of_the_six_sources():
+    info = suites.catalogue()[SPIKES]
+    check = _templated({"window": 11, "severity": "low"}, [_rule({"name": "P-*"}, params={"t": 5})])
+    check["templates"][PUMP_ID]["params"] = {"t": 8, "window": 25, "max_width": 2}
+    decision, explained = suite_rules.explain(check, PUMP, info["defaults"], info["auto"])
+    assert (decision.rule, decision.skipped) == (0, False)
+    by_param = {e.param: e for e in explained}
+    assert list(by_param) == list(info["defaults"])
+    assert (by_param["t"].value, by_param["t"].source, by_param["t"].rule) == (5, "rule", 0)
+    assert (by_param["window"].value, by_param["window"].source) == (11, "override")
+    template = by_param["max_width"]
+    assert (template.value, template.source) == (2, "template")
+    assert template.asset_type == {"id": PUMP_ID, "name": "Pump pressure"}
+    baseline = by_param["min_scale"]
+    assert (baseline.value, baseline.source, baseline.rule, baseline.asset_type) == (
+        None,
+        "baseline",
+        None,
+        None,
+    )
+    assert baseline.note and "baseline" in baseline.note
+    assert (by_param["max_findings"].value, by_param["max_findings"].source) == (20, "default")
+    assert {e.source for e in explained} == {"rule", "override", "template", "baseline", "default"}
+    # `metadata`: the flatline check's tolerance comes from the series' resolution.
+    flat = suites.catalogue()["tby.flatline"]
+    _, flatline = suite_rules.explain({"id": "tby.flatline"}, PUMP, flat["defaults"], flat["auto"])
+    assert next(e for e in flatline if e.param == "atol").source == "metadata"
+    assert set(suite_rules.SOURCES) == {"rule", "override", "template", "metadata", "baseline", "default"}
+    # A check a rule skips has nothing to explain.
+    skipped = suite_rules.explain(
+        _templated({}, [_rule({"name": "P-*"})]), PUMP, info["defaults"], info["auto"]
+    )
+    assert (skipped[0].rule, skipped[0].skipped, skipped[1]) == (0, True, [])
+    # What `explain` says applies is what `decide` hands to the core.
+    for e in explained:
+        if e.source in ("rule", "override", "template"):
+            assert decision.params is not None and decision.params[e.param] == e.value
+
+
+def test_a_suite_takes_where_asset_type_and_never_templates():
+    rules = [{"where": {"asset_type": ["Pump pressure", "Fan current"]}, "params": {"t": 9}}]
+    stored = suites.validate_checks([{"id": SPIKES, "params": {}, "rules": rules, "templates": {"x": {}}}])
+    # What a client sends under `templates` is never stored (the routes refuse it before).
+    assert stored == [{"id": SPIKES, "enabled": True, "params": {}, "rules": rules}]
+    text = suite_yaml.export(name="s", dataset=None, schedule=None, enabled=True, checks=stored)
+    assert "asset_type:\n      - Pump pressure\n      - Fan current" in text
+    assert suite_yaml.parse(text).checks == [{"id": SPIKES, "enabled": True, "params": {}, "rules": rules}]
+    one = (
+        "suite: s\nchecks:\n  - check: tby.spikes\n    for_each: [{where: {asset_type: Pump}, skip: true}]\n"
+    )
+    assert suites.validate_checks(suite_yaml.parse(one).checks)[0]["rules"] == [
+        {"where": {"asset_type": ["Pump"]}, "skip": True}
+    ]
+    with pytest.raises(suite_yaml.SuiteYamlError, match=r"checks\[0\]\.templates: unknown key"):
+        suite_yaml.parse("suite: s\nchecks:\n  - check: tby.spikes\n    templates: {a: {params: {t: 1}}}\n")

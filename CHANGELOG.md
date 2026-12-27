@@ -7,6 +7,18 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Fleet baselines by asset type (spec 089, ADR-0036):** a workspace defines asset types
+  ("Centrifugal pump, discharge pressure") that carry thresholds for single-series checks
+  (`/api/asset-types`, "Asset types" page, migration 0043), and a series is of at most one
+  type (`PATCH /api/series/{id}` with `asset_type_id`, or in bulk). In a suite run each
+  parameter comes from the first of: a rule of the suite that matches the series, the
+  suite's own value, the series' asset type, the core (metadata, baseline or default). A
+  change of an asset type reaches the next run of every suite on its series; a run keeps
+  the types' values as they were, and a re-scoring resolves them from there (which type a
+  series is of is read again, like its unit and kind). Rules can ask for
+  `asset_type` in `where`, `GET /api/suites/{id}/thresholds?series_id=` and "Why this
+  threshold" on the suite page name the source of every value for one series, and
+  `runs.stats.templates` counts the series each asset type decided.
 - **Embedded charts with a signed token (spec 088, ADR-0035):** a workspace admin creates an
   embed key and names the origins that may frame its charts (`/api/embed-keys`, "Embeds" tab
   in the admin area, migration 0042). The customer's server signs a JWT (HS256, at most
@@ -224,6 +236,12 @@ All notable changes to this project are documented here. The format follows
   timezone the intervals, the estimated ones and their share as a percentage, for the layer
   the page shows (raw or `corrected@latest`), with previous/next year. Any other series
   shows no panel; no API changed.
+
+### Changed
+- **A `null` in a suite rule sets nothing (ADR-0036):** a rule's `params` with `null` for a
+  parameter used to send the series back to the core's decision even where the suite's
+  check set a value; the suite's value now applies. Only parameters the core decides at
+  run time accept `null` at all.
 
 ## [0.7.0] - 2026-12-20
 

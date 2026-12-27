@@ -15,6 +15,7 @@ const AREAS = [
   { value: "correction.", label: "Corrections" },
   { value: "finding.", label: "Findings" },
   { value: "suite.", label: "Suites" },
+  { value: "asset_type.", label: "Asset types" },
   { value: "publish_target.", label: "Publish targets" },
   { value: "threshold_suggestion.", label: "Suggestions" },
   { value: "share.", label: "Shares" },

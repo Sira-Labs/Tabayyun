@@ -16,6 +16,7 @@ export const DESTINATIONS = [
   { to: "/compare", label: "Compare" },
   { to: "/sources", label: "Sources" },
   { to: "/suites", label: "Suites" },
+  { to: "/asset-types", label: "Asset types" },
   { to: "/alerts", label: "Alerts" },
   { to: "/reports", label: "Reports" },
   { to: "/shared", label: "Shared with me" },

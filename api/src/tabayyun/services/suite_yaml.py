@@ -260,7 +260,7 @@ def _rule(rule: Mapping[str, Any]) -> dict[str, Any]:
     where: dict[str, Any] = {}
     if "name" in stored:
         where["name"] = stored["name"]
-    for key in ("unit", "kind"):
+    for key in ("unit", "kind", "asset_type"):
         if key in stored:
             where[key] = _one_or_list(stored[key])
     if "metadata" in stored:

@@ -199,7 +199,17 @@ async def _seed_org(app: Any, prefix: str, org_id: uuid.UUID, grantee: uuid.UUID
         assert flow.status_code == 201, flow.text
         flow_run = await c.post(f"/api/repair-flows/{flow.json()['id']}/run")
         assert flow_run.status_code == 202, flow_run.text
+        # Spec 089: an asset type with a threshold, and the second series of it.
+        asset_type = await c.post(
+            "/api/asset-types", json={"name": f"{prefix}-type", "thresholds": {"tby.spikes": {"t": 5}}}
+        )
+        assert asset_type.status_code == 201, asset_type.text
+        assigned = await c.put(
+            f"/api/asset-types/{asset_type.json()['id']}/series", json={"series_ids": [s2]}
+        )
+        assert assigned.status_code == 200, assigned.text
     return {
+        "asset_type": asset_type.json()["id"],
         "source": source.json()["id"],
         "run": run["id"],
         "series": s1,
@@ -592,6 +602,9 @@ ROUTES = [
         "suite",
         {"yaml": "suite: taken over\nchecks:\n  - check: tby.spikes\n"},
     ),
+    # Spec 089: how a suite resolves its thresholds for one series (the suite is looked up
+    # before the series the query names).
+    ("GET", "/api/suites/{suite_id}/thresholds", "suite", None),
     # Spec 028: baselines of a series.
     ("GET", "/api/series/{series_id}/baselines", "series", None),
     ("POST", "/api/series/{series_id}/baselines", "series", None),
@@ -672,6 +685,12 @@ ROUTES = [
     # Spec 088: embed keys.
     ("PATCH", "/api/embed-keys/{key_id}", "embed_key", {"origins": ["https://taken-over.example"]}),
     ("DELETE", "/api/embed-keys/{key_id}", "embed_key", None),
+    # Spec 089: asset types and their series.
+    ("GET", "/api/asset-types/{type_id}", "asset_type", None),
+    ("PATCH", "/api/asset-types/{type_id}", "asset_type", {"name": "taken over", "thresholds": {}}),
+    ("DELETE", "/api/asset-types/{type_id}", "asset_type", None),
+    ("PUT", "/api/asset-types/{type_id}/series", "asset_type", {"series_ids": [str(uuid.uuid4())]}),
+    ("DELETE", "/api/asset-types/{type_id}/series", "asset_type", {"series_ids": [str(uuid.uuid4())]}),
 ]
 READ_BACK = {
     "run": "/api/runs/{}",
@@ -694,6 +713,7 @@ READ_BACK = {
     "api_token": "/api/service-accounts/{service_account}/tokens",
     # An embed key has no route of its own to read it: the list holds it (checked below).
     "embed_key": "/api/embed-keys",
+    "asset_type": "/api/asset-types/{}",
 }
 # Scoped to the signed-in user, not to a tenant: `test_auth_flow.py` checks that another user's
 # session gives 404 (spec 013).
@@ -774,6 +794,7 @@ LISTS = [
     "/api/repair-flows",
     "/api/threshold-suggestions",
     "/api/service-accounts",
+    "/api/asset-types",
 ]
 
 
@@ -867,7 +888,8 @@ async def test_other_org_gets_404_for_every_admin_route(seed, app_for, method, t
                 "'correction.approved', 'correction.rejected', 'publish_target.create', "
                 "'repair_flow.created', 'repair_flow.run', "
                 "'share.created', 'share.viewed', 'report.created', 'report.issue_created', "
-                "'service_account.created', 'api_token.created', 'embed_key.created')"
+                "'service_account.created', 'api_token.created', 'embed_key.created', "
+                "'asset_type.created', 'asset_type.assigned')"
             )
             assert (
                 conn.execute(

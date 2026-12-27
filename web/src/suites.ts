@@ -27,12 +27,15 @@ export type CatalogueCheck = {
 export type Threshold = { param: string; value: unknown; source: ThresholdSource; note: string | null };
 
 /** The conditions of a rule; all of them must hold. `name` is a glob over the series' name
- * and external id, `metadata` compares keys of the series' metadata as equal. */
+ * and external id, `metadata` compares keys of the series' metadata as equal, `asset_type`
+ * names the asset type the series is of. */
 export type RuleWhere = {
   name?: string;
   unit?: string[];
   kind?: string[];
   metadata?: Record<string, string | number | boolean>;
+  /** Names of asset types (spec 089), compared without case; a series without one matches none. */
+  asset_type?: string[];
 };
 
 /** One rule of a check (spec 047): for the series its `where` matches, the parameters laid

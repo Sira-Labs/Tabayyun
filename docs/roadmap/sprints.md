@@ -341,7 +341,7 @@ Goal: a pilot site can install and trust it.
 
 | ID | Story | Prio | Done when |
 |---|---|---|---|
-| S20-1 | Fleet baselines: template-level thresholds by asset type, override inheritance | M | a template change propagates to all series of the type unless overridden; "why this threshold" shows the source |
+| S20-1 | Fleet baselines: template-level thresholds by asset type, override inheritance | M | a template change propagates to all series of the type unless overridden; "why this threshold" shows the source — ✅ spec 089: asset types per workspace, per-parameter order rule > suite > asset type > core, snapshot on the run |
 | S20-2 | Operating-mode segmentation (running, idle, maintenance) feeding all adaptive checks | M | profiles and findings are computed per mode; idle periods raise no operational-range findings |
 | S20-3 | Multi-node workers, queue partitioning, Arrow Flight service option | S | two worker nodes share a queue without duplicate runs; Flight endpoint streams a series |
 

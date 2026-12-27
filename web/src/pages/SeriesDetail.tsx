@@ -36,6 +36,7 @@ import type { Finding, Series } from "../types";
 import { ErrorLine, inputClass, linkButtonClass, panelClass } from "./admin/ui";
 import { SeriesPicker } from "./compare/SeriesPicker";
 import { ShareButton } from "./share/ShareDialog";
+import { AssetTypeField } from "./series/AssetTypeField";
 import { BaselinePanel } from "./series/BaselinePanel";
 import { Corrections, useCorrections } from "./series/Corrections";
 import { EstimatedSharePanel } from "./series/EstimatedSharePanel";
@@ -309,7 +310,7 @@ export function SeriesDetail() {
           )}
         </div>
         <aside className="space-y-4">
-          {s && <MetadataPanel series={s} />}
+          {s && <MetadataPanel series={s} canWrite={canWrite} />}
           <ProfilePanel profile={profile.data} error={profile.error} />
           <BaselinePanel key={seriesId} seriesId={seriesId} />
           <EstimatedSharePanel key={seriesId} seriesId={seriesId} layer={layer} />
@@ -631,7 +632,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 
 const num = (v: number | null | undefined) => (v === null || v === undefined ? "—" : formatNumber(v));
 
-function MetadataPanel({ series: s }: { series: Series }) {
+function MetadataPanel({ series: s, canWrite }: { series: Series; canWrite: boolean }) {
   const range = (lo: number | null, hi: number | null) => (lo === null && hi === null ? "not set" : `${num(lo)} to ${num(hi)}`);
   const extra = Object.entries(s.metadata ?? {}).filter(([, v]) => v === null || ["string", "number", "boolean"].includes(typeof v));
   return (
@@ -646,6 +647,9 @@ function MetadataPanel({ series: s }: { series: Series }) {
         <Row label="Resolution">{num(s.resolution)}</Row>
         <Row label="Never negative">{s.non_negative === null || s.non_negative === undefined ? "not set" : s.non_negative ? "yes" : "no"}</Row>
         <Row label="Asset path">{s.asset_path ?? "—"}</Row>
+        <Row label="Asset type">
+          <AssetTypeField series={s} canWrite={canWrite} />
+        </Row>
         {extra.map(([k, v]) => (
           <Row key={k} label={k}>
             {String(v)}

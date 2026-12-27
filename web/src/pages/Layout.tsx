@@ -149,6 +149,9 @@ export function Layout() {
             <Link to="/suites" className={navClass} activeProps={{ className: navActive }}>
               Suites
             </Link>
+            <Link to="/asset-types" className={navClass} activeProps={{ className: navActive }}>
+              Asset types
+            </Link>
             <Link to="/alerts" className={navClass} activeProps={{ className: navActive }}>
               Alerts
             </Link>

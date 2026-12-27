@@ -40,6 +40,8 @@ NS0 = int(DAY0.timestamp()) * 10**9
 FROM_NS, TO_NS = NS0 + 6 * HOUR_NS, NS0 + 12 * HOUR_NS
 WINDOW = {"from_ns": FROM_NS, "to_ns": TO_NS}
 NOT_FOUND = (404, {"detail": "share not found"})
+# What `GET /api/series/{id}` answers and a share of the series does not.
+NOT_SHARED = {"source_id", "metadata", "asset_type"}
 PASSWORD = "correct horse battery"
 PASSWORD_HEADER = "X-Tabayyun-Share-Password"
 SECRET_WORDS = ("token", "password_hash", "token_hash", "scrypt$")
@@ -313,9 +315,10 @@ async def test_link_reads_series_inside_scope_only(lab):
     status, series = await lab.get(token, "/series")
     assert status == 200
     theirs = (await lab.alice.get(f"/api/series/{lab.series['pump']}")).json()
-    # Without the id of its source and its free-form metadata: neither was shared.
-    assert {"source_id", "metadata"} <= theirs.keys()
-    assert series == {k: v for k, v in theirs.items() if k not in ("source_id", "metadata")}
+    # Without the id of its source, its free-form metadata and its asset type (spec 089):
+    # none of them was shared.
+    assert NOT_SHARED <= theirs.keys()
+    assert series == {k: v for k, v in theirs.items() if k not in NOT_SHARED}
     assert series["id"] == lab.series["pump"] and series["name"] == "pump"
 
     # The chart covers the scope's window on the raw layer, and only it.
@@ -927,7 +930,7 @@ async def test_grant_to_user_and_team(lab):
         }
         series = (await ned.get(f"/api/shared/{grant['id']}/series")).json()
         theirs = (await lab.alice.get(f"/api/series/{lab.series['pump']}")).json()
-        assert series == {k: v for k, v in theirs.items() if k not in ("source_id", "metadata")}
+        assert series == {k: v for k, v in theirs.items() if k not in NOT_SHARED}
         chart = (await ned.get(f"/api/shared/{grant['id']}/chart")).json()
         assert chart["window"] == {"from": str(FROM_NS), "to": str(TO_NS)} and chart["n_raw"] == 6
         assert (await ned.get(f"/api/shared/{grant['id']}/profile")).json()["profile"]["n_samples"] == 6

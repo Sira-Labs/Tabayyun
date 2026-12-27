@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tabayyun import core
 from tabayyun.authz.scope import Scope
-from tabayyun.db.models import Finding, Score, Series, Source
+from tabayyun.db.models import AssetType, Finding, Score, Series, Source
 
 log = structlog.get_logger()
 
@@ -68,6 +68,9 @@ EDITABLE_FIELDS = (
     "metadata",
 )
 NOT_NULLABLE = frozenset({"name", "kind", "metadata"})
+# A PATCH may also set the asset type the series is of (spec 089). Not among the fields
+# above: those are what a run hands to the core.
+ASSET_TYPE_FIELD = "asset_type_id"
 
 
 class MetadataError(ValueError):
@@ -596,10 +599,14 @@ async def list_series(
     cursor: str | None,
     unit: str | None = None,
     score_max: float | None = None,
+    asset_type_id: uuid.UUID | None = None,
 ) -> tuple[list[Series], str | None]:
     """Series by name, keyset-paginated on `(name, id)`; `q` matches name or external id, `unit`
-    the unit ignoring case, `score_max` the latest raw overall score (spec 024)."""
+    the unit ignoring case, `score_max` the latest raw overall score (spec 024),
+    `asset_type_id` the asset type the series is of (spec 089)."""
     stmt = select(Series).where(Series.workspace_id == scope.workspace_id)
+    if asset_type_id is not None:
+        stmt = stmt.where(Series.asset_type_id == asset_type_id)
     if unit is not None:
         stmt = stmt.where(func.lower(Series.unit) == unit.strip().lower())
     if score_max is not None:
@@ -650,18 +657,34 @@ async def list_units(session: AsyncSession, scope: Scope) -> list[tuple[str, int
 
 async def patch_series(
     session: AsyncSession, scope: Scope, series_id: uuid.UUID, changes: Mapping[str, Any], *, now: datetime
-) -> Series | None:
-    """Apply a partial update after validating the merged result; None when not found."""
+) -> tuple[Series, uuid.UUID | None] | None:
+    """Apply a partial update after validating the merged result; None when not found.
+    Returns the series and the asset type it was of before, read under the row's lock.
+    `asset_type_id` (spec 089) names an asset type of the workspace, or null for none; an id
+    that is no asset type of the workspace is a MetadataError."""
+    if changes.get(ASSET_TYPE_FIELD) is not None:
+        # Before the series' row, as every change of an asset type takes its locks: the type
+        # must stay while the series takes it.
+        known = await session.scalar(
+            select(AssetType.id)
+            .where(AssetType.id == changes[ASSET_TYPE_FIELD], AssetType.workspace_id == scope.workspace_id)
+            .with_for_update(read=True, key_share=True)
+        )
+        if known is None:
+            raise MetadataError(ASSET_TYPE_FIELD, "no such asset type in this workspace")
     stmt = (
         select(Series)
         .where(Series.id == series_id, Series.workspace_id == scope.workspace_id)
         .with_for_update()
+        # The row as it is under the lock, whatever the session loaded before.
+        .execution_options(populate_existing=True)
     )
     series = (await session.execute(stmt)).scalar_one_or_none()
     if series is None:
         return None
+    before = series.asset_type_id
     for field in changes:
-        if field not in EDITABLE_FIELDS:
+        if field not in EDITABLE_FIELDS and field != ASSET_TYPE_FIELD:
             raise MetadataError(field, "not an editable field")
         if field in NOT_NULLABLE and changes[field] is None:
             raise MetadataError(field, "cannot be null")
@@ -670,10 +693,11 @@ async def patch_series(
         validate_location(changes["metadata"])
         validate_irradiance_component(changes["metadata"])
         validate_capacity(changes["metadata"])
-    validate_limits({**_values(series), **changes}, changed=list(changes))
+    limits = {f: v for f, v in changes.items() if f != ASSET_TYPE_FIELD}
+    validate_limits({**_values(series), **limits}, changed=list(limits))
     for field, value in changes.items():
         setattr(series, "metadata_" if field == "metadata" else field, value)
     series.updated_at = now
     await session.flush()
     log.info("series.patched", series_id=str(series_id), fields=sorted(changes))
-    return series
+    return series, before

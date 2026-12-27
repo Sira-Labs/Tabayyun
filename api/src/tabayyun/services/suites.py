@@ -24,9 +24,10 @@ from tabayyun import core
 from tabayyun import plugins as plugin_ids
 from tabayyun.authz.scope import Scope
 from tabayyun.db import for_org
-from tabayyun.db.models import CheckSuite, Dataset, Run, ThresholdSuggestion, Workspace
+from tabayyun.db.models import CheckSuite, Dataset, Run, Series, ThresholdSuggestion, Workspace
 from tabayyun.plugins.manifest import validate_params
 from tabayyun.plugins.registry import Registry
+from tabayyun.services import asset_types as asset_types_service
 from tabayyun.services import dataset_runs, presets, suite_rules, suite_yaml
 from tabayyun.services import datasets as datasets_service
 from tabayyun.services import runs as runs_service
@@ -342,6 +343,49 @@ def thresholds(check: dict[str, Any], info: dict[str, Any]) -> list[Threshold]:
             out.append(Threshold(param, None, auto["source"], auto["note"]))
         else:
             out.append(Threshold(param, default, "default", None))
+    return out
+
+
+@dataclass(frozen=True)
+class SeriesCheck:
+    """One enabled check of a suite on one series (spec 089): whether it runs there, the
+    rule that decided (None: none matched), and its parameters with their sources."""
+
+    id: str
+    runs: bool
+    rule: int | None
+    thresholds: list[suite_rules.Explained]
+
+
+async def thresholds_for_series(
+    session: AsyncSession, scope: Scope, suite: CheckSuite, series: Series, plugins: Registry = NO_PLUGINS
+) -> list[SeriesCheck]:
+    """For every enabled check of the suite that looks at one series: the value of each
+    parameter on this series and where it comes from, as the suite's next run resolves it
+    (ADR-0036) with the series' asset type as it is now. Checks across series are left out:
+    neither rules nor asset types reach them. A plugin check whose plugin is not installed
+    lists the parameters something sets."""
+    known = catalogue(plugins)
+    checks = await asset_types_service.live(session, scope, suite.checks, series)
+    names = await asset_types_service.names(session, [series.asset_type_id])
+    facts = dataset_runs.series_facts(series, names)
+    out: list[SeriesCheck] = []
+    for check in checks:
+        if not check.get("enabled", True):
+            continue
+        info = known.get(check["id"])
+        if info is None and not plugin_ids.is_plugin_id(check["id"]):
+            continue  # a check a later version no longer ships
+        if info is not None and info["scope"] != SERIES_SCOPE:
+            continue
+        if info is None:
+            decided = suite_rules.decide(check, facts).params or {}
+            defaults: dict[str, Any] = dict.fromkeys(decided)
+            auto: dict[str, Any] = {}
+        else:
+            defaults, auto = info["defaults"], info["auto"]
+        decision, explained = suite_rules.explain(check, facts, defaults, auto)
+        out.append(SeriesCheck(check["id"], not decision.skipped, decision.rule, explained))
     return out
 
 

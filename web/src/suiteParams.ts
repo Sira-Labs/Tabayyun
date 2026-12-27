@@ -156,6 +156,7 @@ export function whereText(where: RuleWhere): string {
   if (where.name !== undefined) parts.push(`name is ${where.name}`);
   if (where.unit?.length) parts.push(`unit is ${oneOf(where.unit)}`);
   if (where.kind?.length) parts.push(`kind is ${oneOf(where.kind)}`);
+  if (where.asset_type?.length) parts.push(`asset type is ${oneOf(where.asset_type)}`);
   for (const [key, value] of Object.entries(where.metadata ?? {})) parts.push(`${key} is ${valueText(value)}`);
   return parts.join(", ");
 }

@@ -1216,7 +1216,7 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       Seen 24 Dec 22:19 UTC: no HTTP answer at all, the connection to the host is reset
       during the TLS handshake, for the web as well. Nothing has been released since
       v0.7.14 (21 Dec); `main` holds the merges since, with migrations 0038 to 0040.
-      Seen 25 Dec 22:19 UTC: unchanged from here, and the deploy job of `c8dec4e` says
+      Seen again 26 Dec 22:18 UTC, unchanged. Seen 25 Dec 22:19 UTC: unchanged from here, and the deploy job of `c8dec4e` says
       `Unable to reach CapRover: connect ECONNREFUSED` on port 443 of the server, so
       nothing listens there at all (CapRover's own proxy is down, or the machine's Docker).
       `main` now holds migrations 0038 to 0041.
@@ -1228,6 +1228,29 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 - [ ] Owner: S19-1, per-organisation OIDC/SAML: needs an Entra (or other) test tenant and
       admin access to staging's Keycloak. Blocks S19-1 and S19-4. Default: skipped; S19-2
       is taken next.
+- [x] **Spec 089, fleet baselines: thresholds by asset type with inheritance** (S20-1):
+      migration 0043, ADR-0036. Done 27 Dec 2026.
+      - Asset types belong to a workspace and a series is of at most one; per parameter the
+        order is matching rule, suite, asset type, core. A suite that sets only `severity`
+        still takes the type's thresholds.
+      - A run stores the types' values in its checks (`templates`); which type a series is
+        of is read when the run resolves, like unit and kind. Clients cannot send
+        `templates`.
+      - A `null` in a rule no longer overrides the suite's value (changes spec 047; in the
+        CHANGELOG under Changed). No stored test relied on the old meaning.
+      - An asset type's thresholds are validated one by one. The core does not refuse
+        contradicting pairs (a `min` above a `max`) from a suite either, so a type and a
+        suite can contradict each other and the run then reports accordingly.
+      - Taking a type from series is its own audit event, `asset_type.unassigned`; a
+        request that changes nothing writes none.
+      - A share of a series does not show its asset type (workspace configuration, like
+        the source). The thresholds endpoint answers for any series of the workspace, not
+        only those of the suite's dataset.
+      - Not verified: two changes of one asset type at the same moment (locks reasoned,
+        no test); plugin checks with asset type thresholds in a sandboxed run; the web in
+        a browser (vitest only); the new Mermaid diagrams.
+      - Follow-up: set a series' asset type from connector metadata (asset model of the
+        historian) instead of by hand.
 - [x] **Spec 088, embeds with a signed JWT and a locked scope** (S19-3): migration 0042,
       ADR-0035. Done 26 Dec 2026.
       - Keys belong to a workspace, not to the org as the architecture sketch had it, and

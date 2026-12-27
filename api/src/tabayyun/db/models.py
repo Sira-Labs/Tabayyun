@@ -105,6 +105,9 @@ API_TOKEN_ROLES = ("viewer", "editor")
 SERVICE_NAME_MAX = 100
 # Spec 088: the origins one embed key may name.
 EMBED_ORIGINS_MAX = 10
+# Spec 089: an asset type's name and description.
+ASSET_TYPE_NAME_MAX = 100
+ASSET_TYPE_DESCRIPTION_MAX = 500
 SIGN_IN_METHODS = ("google", "github", "passkey")
 INVITABLE_ORG_ROLES = ("admin", "member")
 EMAIL_STATUSES = ("not_configured", "queued", "sent", "failed")
@@ -434,6 +437,39 @@ class LoginFlow(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+class AssetType(OrgMixin, Base):
+    """A kind of series of a workspace with thresholds for its checks (spec 089, ADR-0036):
+    `{"<check id>": {"<param>": value}}`. A suite run lays them under the suite's own values
+    for every series of the type. `version` counts the changes of `thresholds`."""
+
+    __tablename__ = "asset_types"
+    __table_args__ = (
+        CheckConstraint(f"char_length(name) BETWEEN 1 AND {ASSET_TYPE_NAME_MAX}", name="name"),
+        CheckConstraint(
+            f"description IS NULL OR char_length(description) <= {ASSET_TYPE_DESCRIPTION_MAX}",
+            name="description",
+        ),
+        # Names are compared without case within a workspace.
+        Index("uq_asset_types_workspace_id_lower_name", "workspace_id", text("lower(name)"), unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    thresholds: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
 class Source(TenantMixin, Base):
     __tablename__ = "sources"
     __table_args__ = (
@@ -479,6 +515,10 @@ class Series(TenantMixin, Base):
     resolution: Mapped[float | None] = mapped_column(Double)
     non_negative: Mapped[bool | None] = mapped_column(Boolean)
     asset_path: Mapped[str | None] = mapped_column(Text)
+    # The asset type the series is of (spec 089); a deleted type leaves the series without one.
+    asset_type_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("asset_types.id", ondelete="SET NULL"), index=True
+    )
     metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, nullable=False, server_default="{}")
     # When the baseline scheduler last queued the series (spec 028); not a change of the series.
     baseline_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

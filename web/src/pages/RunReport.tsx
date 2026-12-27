@@ -9,7 +9,7 @@ import { FindingsTimeline } from "../components/FindingsTimeline";
 import { useRunPolling } from "../hooks/useRunPolling";
 import { formatDuration, formatLocalTime, formatNumber, severityRank } from "../format";
 import { formatSpan, formatStep } from "../timeline";
-import type { Finding, RuleCount, Run, SkippedCheck } from "../types";
+import type { Finding, RuleCount, Run, SkippedCheck, TemplateCount } from "../types";
 
 const PROGRESS_TEXT: Record<string, string> = {
   queued: "Waiting for a worker to pick up the run…",
@@ -348,6 +348,16 @@ export function ruleLines(rules: RuleCount[]): { key: string; check: string; tex
   });
 }
 
+/** What the asset types of the run's snapshot decided (spec 089), one line per asset type
+ * and check: "Pump pressure (version 3) on 12 series", or that it decided none. */
+export function templateLines(templates: TemplateCount[]): { key: string; check: string; text: string }[] {
+  return templates.map((t) => {
+    const type = `${t.name} (version ${t.version})`;
+    const text = t.series === 0 ? `${type} decided no series` : `${type} on ${t.series} series`;
+    return { key: `${t.check} ${t.asset_type}`, check: t.check, text };
+  });
+}
+
 /** `/runs/$runId`: polls until the run is terminal, then shows the report. */
 export function RunReport() {
   const { runId } = useParams({ from: "/_app/runs/$runId" });
@@ -368,6 +378,7 @@ export function RunReport() {
   const data = run.data;
   const skipped = data.stats.skipped_checks ?? [];
   const rules = data.stats.rules ?? [];
+  const templates = data.stats.templates ?? [];
 
   return (
     <article className="space-y-6">
@@ -418,6 +429,20 @@ export function RunReport() {
               </h2>
               <ul className="list-disc pl-5 text-sm">
                 {ruleLines(rules).map((line) => (
+                  <li key={line.key}>
+                    <span className="font-mono text-xs">{line.check}</span>: {line.text}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {templates.length > 0 && (
+            <section aria-labelledby="templates-heading" className="space-y-2">
+              <h2 id="templates-heading" className="text-base font-semibold">
+                Thresholds from asset types
+              </h2>
+              <ul className="list-disc pl-5 text-sm">
+                {templateLines(templates).map((line) => (
                   <li key={line.key}>
                     <span className="font-mono text-xs">{line.check}</span>: {line.text}
                   </li>

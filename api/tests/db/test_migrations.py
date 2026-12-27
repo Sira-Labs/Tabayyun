@@ -78,6 +78,8 @@ EXPECTED_TABLES = {
     "api_tokens",
     # Spec 088.
     "embed_keys",
+    # Spec 089.
+    "asset_types",
 }
 HYPERTABLES = {"findings", "metrics", "scores"}
 # Spec 042: every member role after migration 0025.
@@ -3215,6 +3217,147 @@ def test_0042_adds_embed_keys_and_downgrades(db_url, fresh_schema):
             assert conn.execute(text("SELECT count(*) FROM embed_keys")).scalar_one() == 0
             assert conn.execute(may_call, {"role": "tabayyun_app"}).scalar_one() is True
             assert conn.execute(may_call, {"role": "public"}).scalar_one() is False
+        migrate.check(db_url)
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
+def test_0043_adds_asset_types_and_downgrades(db_url, fresh_schema):
+    """0043 brings `asset_types` with the tenant policy and the app role's DML, a name that
+    is unique within its workspace whatever the case and of 1 to 100 characters, a
+    description of at most 500, empty thresholds and version 1 by default; and
+    `series.asset_type_id`, indexed, which a deleted asset type leaves null. An asset type
+    goes with its workspace.
+
+    Its downgrade removes the column and the table; an upgrade brings them back empty."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
+    pump, other_ws = "00000000-0000-0000-0000-000000004301", "00000000-0000-0000-0000-000000004302"
+    series = "00000000-0000-0000-0000-000000004303"
+    may = text("SELECT has_table_privilege('tabayyun_app', 'asset_types', :p)")
+    add = text("INSERT INTO asset_types (id, org_id, workspace_id, name) VALUES (:id, :org, :ws, :name)")
+
+    def refused(match: str, statement: str, **params: object) -> None:
+        with pytest.raises(IntegrityError, match=match), engine.begin() as conn:
+            conn.execute(text(statement), params)
+
+    try:
+        assert _current_revision(db_url) == migrate.head_revision()
+        columns = {c["name"]: bool(c["nullable"]) for c in inspect(engine).get_columns("asset_types")}
+        assert columns == {
+            "id": False,
+            "org_id": False,
+            "workspace_id": False,
+            "name": False,
+            "description": True,
+            "thresholds": False,
+            "version": False,
+            "created_at": False,
+            "updated_at": False,
+            "updated_by": True,
+        }
+        checks = {str(c["name"]) for c in inspect(engine).get_check_constraints("asset_types")}
+        assert checks == {"ck_asset_types_name", "ck_asset_types_description"}
+        [index] = [i for i in inspect(engine).get_indexes("asset_types") if i["unique"]]
+        assert index["name"] == "uq_asset_types_workspace_id_lower_name"
+        assert index["expressions"] == ["workspace_id", "lower(name)"]
+        on_series = {c["name"]: bool(c["nullable"]) for c in inspect(engine).get_columns("series")}
+        assert on_series["asset_type_id"] is True
+        assert "ix_series_asset_type_id" in {i["name"] for i in inspect(engine).get_indexes("series")}
+        [foreign] = [
+            f for f in inspect(engine).get_foreign_keys("series") if f["referred_table"] == "asset_types"
+        ]
+        assert (foreign["name"], foreign["options"]) == (
+            "fk_series_asset_type_id_asset_types",
+            {"ondelete": "SET NULL"},
+        )
+        with engine.connect() as conn:
+            [(name, command, using, check)] = conn.execute(
+                text(
+                    "SELECT policyname, cmd, qual, with_check FROM pg_policies "
+                    "WHERE tablename = 'asset_types'"
+                )
+            ).all()
+            assert (name, command) == ("tenant", "ALL")
+            assert "org_id" in using and "app.org_id" in using and using == check
+            secured = text("SELECT relrowsecurity FROM pg_class WHERE relname = 'asset_types'")
+            assert conn.execute(secured).scalar_one() is True
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                assert conn.execute(may, {"p": privilege}).scalar_one() is True
+
+        with engine.begin() as conn:
+            conn.execute(
+                text("INSERT INTO workspaces (id, org_id, name) VALUES (:id, :org, 'other')"),
+                {"id": other_ws, **tenant},
+            )
+            conn.execute(add, {"id": pump, "name": "Pump pressure", **tenant})
+            row = conn.execute(text("SELECT thresholds, version FROM asset_types WHERE id = :i"), {"i": pump})
+            assert tuple(row.one()) == ({}, 1)
+            # The same name in another workspace is free.
+            conn.execute(
+                add, {"id": str(uuid.uuid4()), "name": "pump pressure", "org": tenant["org"], "ws": other_ws}
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO sources (org_id, workspace_id, id, type, name) "
+                    "VALUES (:org, :ws, :id, 'upload', 's')"
+                ),
+                {"id": series, **tenant},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO series "
+                    "(org_id, workspace_id, id, source_id, external_id, name, asset_type_id) "
+                    "VALUES (:org, :ws, :id, :id, 'x', 'x', :type)"
+                ),
+                {"id": series, "type": pump, **tenant},
+            )
+        one = {"id": str(uuid.uuid4()), **tenant}
+        refused("uq_asset_types_workspace_id_lower_name", add.text, name="PUMP PRESSURE", **one)
+        for name in ("", "x" * 101):
+            refused("ck_asset_types_name", add.text, name=name, **one)
+        refused(
+            "ck_asset_types_description",
+            "INSERT INTO asset_types (id, org_id, workspace_id, name, description) "
+            "VALUES (:id, :org, :ws, 'n', :d)",
+            d="x" * 501,
+            **one,
+        )
+        refused(
+            "fk_series_asset_type_id_asset_types",
+            "UPDATE series SET asset_type_id = :type WHERE id = :series",
+            type=str(uuid.uuid4()),
+            series=series,
+        )
+        with engine.begin() as conn:
+            # An asset type goes with its workspace; a deleted one leaves its series without.
+            conn.execute(text("DELETE FROM workspaces WHERE id = :id"), {"id": other_ws})
+            assert conn.execute(text("SELECT count(*) FROM asset_types")).scalar_one() == 1
+            conn.execute(text("DELETE FROM asset_types WHERE id = :id"), {"id": pump})
+            left = conn.execute(text("SELECT asset_type_id FROM series WHERE id = :id"), {"id": series})
+            assert left.scalar_one() is None
+            conn.execute(add, {"id": pump, "name": "Pump pressure", **tenant})
+            conn.execute(
+                text("UPDATE series SET asset_type_id = :t WHERE id = :id"), {"t": pump, "id": series}
+            )
+
+        migrate.downgrade(db_url, "0042")
+        assert _current_revision(db_url) == "0042"
+        assert "asset_types" not in inspect(engine).get_table_names()
+        assert "asset_type_id" not in {c["name"] for c in inspect(engine).get_columns("series")}
+        with engine.connect() as conn:
+            # The series stays, and what 0042 brought is untouched.
+            assert conn.execute(text("SELECT count(*) FROM series")).scalar_one() == 1
+            assert "embed_keys" in inspect(engine).get_table_names()
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM asset_types")).scalar_one() == 0
+            assert conn.execute(text("SELECT asset_type_id FROM series")).scalar_one() is None
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                assert conn.execute(may, {"p": privilege}).scalar_one() is True
         migrate.check(db_url)
     finally:
         engine.dispose()

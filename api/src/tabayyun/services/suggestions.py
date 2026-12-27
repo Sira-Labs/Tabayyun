@@ -46,6 +46,7 @@ from tabayyun.db.models import (
 )
 from tabayyun.plugins import is_plugin_id
 from tabayyun.plugins.registry import Registry
+from tabayyun.services import asset_types as asset_types_service
 from tabayyun.services import suggestion_values as values
 from tabayyun.services import suite_rules, suites
 from tabayyun.services.dataset_runs import series_facts
@@ -326,21 +327,42 @@ class Applied:
     value: Any
 
 
-def applied(rule: values.Rule, checks: Sequence[dict[str, Any]], series: Series) -> Applied | None:
+def applied(
+    rule: values.Rule,
+    checks: Sequence[dict[str, Any]],
+    series: Series,
+    asset_types: Mapping[uuid.UUID, str] | None = None,
+) -> Applied | None:
     """The rule's parameter for the series as a run of the suite resolves it (spec 047): the
-    first matching rule's params over the check's params over the check's default. None when
-    the check is not in the suite, is switched off, or a rule skips the series."""
+    first matching rule's params over the check's params over the thresholds of the series'
+    asset type (spec 089; the check's `templates`, when `checks` carry them) over the check's
+    default. `asset_types` names the asset types by id, for rules that ask for one. None
+    when the check is not in the suite, is switched off, or a rule skips the series."""
     for index, check in enumerate(checks):
         if check.get("id") != rule.check_id:
             continue
         if not check.get("enabled", True):
             return None
-        decision = suite_rules.decide(check, series_facts(series))
+        decision = suite_rules.decide(check, series_facts(series, asset_types))
         if decision.params is None:
             return None
         defaults = suites.catalogue()[rule.check_id]["defaults"]
-        return Applied(index, check, decision, decision.params.get(rule.param, defaults.get(rule.param)))
+        value = decision.params.get(rule.param)
+        # The check as the suite stores it: the templates are the server's, never written back.
+        own = {key: item for key, item in check.items() if key != "templates"}
+        return Applied(index, own, decision, defaults.get(rule.param) if value is None else value)
     return None
+
+
+async def applied_now(
+    session: AsyncSession, rule: values.Rule, suite: CheckSuite, series: Series
+) -> Applied | None:
+    """`applied` for the suite and the series' asset type as they are now: what the suite's
+    next run resolves for the series (spec 089, behaviour 6)."""
+    scope = Scope(org_id=series.org_id, workspace_id=series.workspace_id)
+    checks = await asset_types_service.live(session, scope, suite.checks, series)
+    names = await asset_types_service.names(session, [series.asset_type_id])
+    return applied(rule, checks, series, names)
 
 
 async def _in_dataset(session: AsyncSession, suite: CheckSuite, series: Series) -> bool:
@@ -397,7 +419,7 @@ async def _value_for(
     if suite is None:
         return NO_VALUE
     without = ValueFields(suite_id=suite.id)
-    found = applied(rule, suite.checks, series)
+    found = await applied_now(session, rule, suite, series)
     if found is None or not await _in_dataset(session, suite, series):
         return without
     marked_in_window = and_(
@@ -787,7 +809,7 @@ async def accept(
     ).scalar_one_or_none()
     if suite is None:
         raise SuiteGoneError
-    found = applied(rule, suite.checks, series)
+    found = await applied_now(session, rule, suite, series)
     if (
         found is None
         or found.value != suggestion.current_value

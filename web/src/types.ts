@@ -16,6 +16,10 @@ export type SkippedCheck =
  * the check's rules from 0; `skip` says the rule keeps the check from running. */
 export type RuleCount = { check: string; rule: number; series: number; skip: boolean };
 
+/** On how many series of a run an asset type decided a parameter of a check (spec 089);
+ * `version` is the asset type's when the run took its snapshot. */
+export type TemplateCount = { asset_type: string; name: string; version: number; check: string; series: number };
+
 export type RunStats = {
   n_series?: number;
   n_samples?: number;
@@ -27,6 +31,8 @@ export type RunStats = {
   skipped_checks?: SkippedCheck[];
   /** Present on a run whose suite has rules per series (spec 047). */
   rules?: RuleCount[];
+  /** Present on a run whose checks took thresholds of asset types (spec 089). */
+  templates?: TemplateCount[];
   ts_unit?: string;
 };
 
@@ -93,6 +99,8 @@ export type Series = {
   resolution?: number | null;
   non_negative?: boolean | null;
   asset_path?: string | null;
+  /** The asset type the series is of (spec 089), or null; only the detail route returns it. */
+  asset_type?: { id: string; name: string } | null;
   /** Declared sampling step in ns; only the detail route returns it. */
   expected_interval_ns?: number | null;
   /** Free-form metadata; `example` is set by `deploy/examples/public.py` (spec 019). */

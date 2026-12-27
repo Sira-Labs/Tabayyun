@@ -11,6 +11,7 @@ import { suitesApi, type Suite, type SuiteCheck } from "../../suites";
 import type { Page } from "../../types";
 import { ErrorLine, dangerButtonClass, dialogs, linkButtonClass, panelClass } from "../admin/ui";
 import { SuiteYaml } from "./SuiteYaml";
+import { WhyThreshold } from "./WhyThreshold";
 import { DatasetName, PluginBadge, RunLink, ScheduleText, SourceBadge, mutedClass } from "./parts";
 import { detailKey, yamlKey } from "./keys";
 
@@ -52,6 +53,7 @@ export function SuiteDetail() {
       <Configuration suite={s} />
       {canWrite && <Actions suite={s} />}
       <Checks checks={s.checks} />
+      <WhyThreshold key={`${s.id} ${s.dataset_id}`} suite={s} />
       <SuiteYaml suiteId={s.id} canWrite={canWrite} />
       <History suiteId={s.id} />
     </section>
