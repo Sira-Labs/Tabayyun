@@ -17,7 +17,13 @@ from tabayyun.auth.deps import client_ip
 from tabayyun.authz import Principal, ReadScope, Scope, WriteScope, get_principal, get_session
 from tabayyun.db import for_org
 from tabayyun.db.models import Score, Series, SeriesBaseline
-from tabayyun.routers.windows import layer_or_422, read_layer_or_503, version_or_422, window_or_422
+from tabayyun.routers.windows import (
+    layer_or_422,
+    read_layer_or_503,
+    read_or_503,
+    version_or_422,
+    window_or_422,
+)
 from tabayyun.services import asset_types as asset_types_service
 from tabayyun.services import baselines as baselines_service
 from tabayyun.services import findings as findings_service
@@ -641,6 +647,86 @@ async def get_profile(
     window = requested or (series_chart.default_profile_window(ext) if ext else None)
     size_or_422(request, ext, window)
     return await profile_out(request, session, series, ref, window, read_version)
+
+
+# Operating modes (spec 090)
+
+MODE_WINDOWS_MAX = 500
+
+
+class ModeSharesOut(BaseModel):
+    """Share of the window's samples in each mode; they sum to 1 when there are samples."""
+
+    running: float
+    idle: float
+    maintenance: float
+
+
+class ModeWindowOut(BaseModel):
+    """One idle or maintenance window `[from, to)`, ns since the epoch as strings."""
+
+    mode: Literal["idle", "maintenance"]
+    from_: str = Field(alias="from")
+    to: str
+
+
+class ModesOut(BaseModel):
+    """The operating modes of a series over a window; `defined` is false, with zero shares
+    and no windows, for a series whose metadata defines none."""
+
+    defined: bool
+    window: TimeWindow | None
+    shares: ModeSharesOut
+    windows: list[ModeWindowOut]
+    truncated: bool
+
+
+@router.get("/{series_id}/modes", response_model=ModesOut)
+async def get_modes(
+    series_id: str,
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    scope: ReadScope,
+    from_: Annotated[str | None, Query(alias="from")] = None,
+    to: str | None = None,
+) -> ModesOut:
+    """The modes of a window of the raw layer (default: the chart's default window): the share
+    of its samples that are running, idle and in maintenance, and the idle and maintenance
+    windows cut to it, the newest first, at most 500 (`truncated` says that there are more).
+    The core segments the samples as a run does (spec 090).
+
+    422 `window_too_large` when the window holds more rows than `TABAYYUN_CHART_MAX_ROWS`.
+    """
+    series = await _series_or_404(session, scope, series_id)
+    requested = window_or_422(from_, to)
+    definition = series_service.operating_modes_of(series.metadata_)
+    none = ModeSharesOut(running=0.0, idle=0.0, maintenance=0.0)
+    if definition is None:
+        return ModesOut(
+            defined=False, window=_window_out(requested), shares=none, windows=[], truncated=False
+        )
+    ext = await series_chart.extent(session, series.id)
+    window = requested or (series_chart.default_chart_window(ext) if ext else None)
+    size_or_422(request, ext, window)
+    if window is None:
+        return ModesOut(defined=True, window=None, shares=none, windows=[], truncated=False)
+    meta = core.SeriesMetaIn(
+        id=str(series.id), expected_interval_ns=series.expected_interval_ns, operating_modes=definition
+    )
+    batch = await read_or_503(request.app.state.run_cache, series, window)
+    found = await series_chart.modes(batch, meta, window, MODE_WINDOWS_MAX)
+    return ModesOut(
+        defined=True,
+        window=_window_out(window),
+        shares=ModeSharesOut(**found["shares"]),
+        windows=[
+            ModeWindowOut.model_validate(
+                {"mode": w["mode"], "from": str(w["from_ns"]), "to": str(w["to_ns"])}
+            )
+            for w in found["windows"]
+        ],
+        truncated=found["truncated"],
+    )
 
 
 # Baselines (spec 028)

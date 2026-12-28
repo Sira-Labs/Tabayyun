@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tabayyun import core
 from tabayyun.db.models import Finding, Series, SeriesBaseline
 from tabayyun.jobs.names import MAINTENANCE_QUEUE, PROFILE_SERIES_TASK
+from tabayyun.services import series as series_service
 from tabayyun.services import series_chart
 from tabayyun.services.cache import RunCache
 from tabayyun.services.fetches import DEFER_LOCKED_SQL
@@ -68,6 +69,8 @@ class _Inputs:
     windows: list[tuple[int, int]]
     # The current version when the inputs were read (0: none), to notice a store in between.
     seen_version: int
+    # The series' operating modes when the inputs were read (spec 090); None: no modes.
+    modes: core.OperatingModesIn | None
 
 
 def fit_window(ext: series_chart.Extent, max_rows: int) -> tuple[int, int] | None:
@@ -143,7 +146,20 @@ async def _inputs(session: AsyncSession, series_id: uuid.UUID, max_rows: int) ->
         end_ns=window[1],
         windows=windows,
         seen_version=0 if current is None else current.version,
+        modes=series_service.operating_modes_of(series.metadata_),
     )
+
+
+def profile_meta(series: Series, modes: core.OperatingModesIn | None) -> dict[str, Any]:
+    """The metadata a baseline is profiled with: the series' id, and with operating modes
+    (spec 090) the definition and the declared interval the core segments the samples with,
+    so that the profile holds one of the running and one of the idle samples."""
+    meta: dict[str, Any] = {"id": str(series.id)}
+    if modes is not None:
+        meta["operating_modes"] = modes.model_dump(exclude_none=True)
+        if series.expected_interval_ns is not None:
+            meta["expected_interval_ns"] = series.expected_interval_ns
+    return meta
 
 
 async def compute_baseline(
@@ -202,7 +218,7 @@ async def _attempt(
     if kept.num_rows < MIN_SAMPLES:
         return Outcome("too_few")
     profile: dict[str, Any] = await asyncio.to_thread(
-        tabayyun_core.profile, kept, {"id": str(series_id)}, quality_col="quality"
+        tabayyun_core.profile, kept, profile_meta(inputs.series, inputs.modes), quality_col="quality"
     )
     excluded = {"bad": n_bad, "findings": n_findings, "windows": [list(w) for w in inputs.windows]}
     window_start, window_end = ns_to_datetime(inputs.start_ns), ns_to_datetime_ceil(inputs.end_ns)
@@ -213,6 +229,9 @@ async def _attempt(
             return Outcome("gone")
         current = await latest(session, series_id)
         if (0 if current is None else current.version) != inputs.seen_version:
+            return None
+        # The modes were redefined while the profile was computed: it is of the old ones.
+        if series_service.operating_modes_of(series.metadata_) != inputs.modes:
             return None
         if (
             current is not None

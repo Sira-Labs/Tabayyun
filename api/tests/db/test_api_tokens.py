@@ -378,6 +378,8 @@ VIEWER_ROUTES = {
     ("GET", "/api/series/{series_id}/corrections"),
     ("GET", "/api/series/{series_id}/export"),
     ("GET", "/api/series/{series_id}/metrics"),
+    # Spec 090: the operating modes of a window, read like the chart.
+    ("GET", "/api/series/{series_id}/modes"),
     ("GET", "/api/series/{series_id}/profile"),
     ("GET", "/api/series/{series_id}/publications"),
     ("GET", "/api/series/{series_id}/scores"),
