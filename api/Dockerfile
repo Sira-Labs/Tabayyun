@@ -41,8 +41,10 @@ ENV TABAYYUN_COMMIT=${TABAYYUN_COMMIT}
 # /api/version. Empty on a plain main build: the version of api/pyproject.toml is shown.
 ARG TABAYYUN_VERSION=
 ENV TABAYYUN_VERSION=${TABAYYUN_VERSION}
-EXPOSE 8000
-# api role: probes /healthz; worker role: healthy while the process runs (no HTTP).
+# 8000: the api role. 8815: the flight role (gRPC, spec 091), when that role is started.
+EXPOSE 8000 8815
+# api role: probes /healthz; worker and flight roles: healthy while the process runs (no HTTP).
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 CMD ["tabayyun-api", "healthcheck"]
 # api role: migrate (packaged Alembic scripts), then uvicorn. worker role: python -m tabayyun.jobs.
+# flight role: python -m tabayyun.flight.
 CMD ["tabayyun-api"]
