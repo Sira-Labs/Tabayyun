@@ -12,10 +12,11 @@ import base64
 import binascii
 import json
 import math
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, cast
 
 import structlog
@@ -27,6 +28,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tabayyun import core
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import AssetType, Finding, Score, Series, Source
+from tabayyun.services.suggestion_values import parse_duration
+from tabayyun.services.timeconv import CORE_NS_MAX, CORE_NS_MIN, EPOCH
 
 log = structlog.get_logger()
 
@@ -49,6 +52,17 @@ COMPRESSION_KEY = "compression"
 # Key under which the PI Web API connector's metadata import keeps a point's attributes; the
 # compression is derived from them when the series has no `compression` key of its own.
 PI_KEY = "pi_web_api"
+# Key of a series' `metadata` object that says when its asset is idle or in maintenance
+# (spec 090, ADR-0037): `{"idle": {"below": 0.5, "min_duration": "10m"}, "maintenance":
+# [{"from": "2026-12-01T06:00:00Z", "to": "2026-12-03T18:00:00Z", "note": "seal change"}]}`.
+OPERATING_MODES_KEY = "operating_modes"
+MAX_MAINTENANCE_WINDOWS = 200
+MAX_MAINTENANCE_NOTE = 200
+IDLE_MIN_DURATION_DEFAULT = "10m"
+# The shortest and the longest `min_duration` of an idle rule: 30 seconds and 30 days.
+IDLE_MIN_DURATION_NS = (30 * 10**9, 30 * 86_400 * 10**9)
+# An RFC 3339 instant: a date, `T`, a time, an optional fraction and an offset or `Z`.
+_INSTANT = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})")
 I64_MAX = 2**63 - 1
 # Upload form fields that are series facts: saved on the series when a run succeeds.
 UPLOAD_METADATA_FIELDS = ("unit", "physical_min", "physical_max")
@@ -187,6 +201,117 @@ def validate_capacity(metadata: Mapping[str, Any]) -> None:
         raise MetadataError(field, "must be a number above 0, and not too large for a float") from None
     if not math.isfinite(number) or number <= 0:
         raise MetadataError(field, "must be a number above 0")
+
+
+def _instant_ns(value: Any) -> int | None:
+    """An RFC 3339 instant with an offset as ns since the epoch, exact to the nanosecond; None
+    for anything else, and for an instant outside what 64-bit nanoseconds hold."""
+    match = _INSTANT.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return None
+    seconds, fraction, offset = match.groups()
+    try:
+        parsed = datetime.fromisoformat(seconds + ("+00:00" if offset == "Z" else offset))
+        whole = (parsed - EPOCH) // timedelta(seconds=1)
+    except (ValueError, OverflowError):  # no such date, or outside the years 1 to 9999
+        return None
+    # The fraction is read as digits: `fromisoformat` keeps six of them at most.
+    ns = whole * 10**9 + int((fraction or "").ljust(9, "0"))
+    return ns if CORE_NS_MIN <= ns <= CORE_NS_MAX else None
+
+
+def _idle_mode(value: Any, field: str) -> core.IdleModeIn:
+    """The idle rule of an `operating_modes` object; MetadataError naming the key."""
+    if not isinstance(value, dict):
+        raise MetadataError(field, "must be an object with below or above, and min_duration")
+    for key in value:
+        if key not in ("below", "above", "min_duration"):
+            raise MetadataError(f"{field}.{key}", "unknown key (below, above and min_duration are known)")
+    given = [key for key in ("below", "above") if value.get(key) is not None]
+    if len(given) != 1:
+        raise MetadataError(field, "needs exactly one of below and above")
+    key = given[0]
+    threshold = _number(value[key])
+    if threshold is None or not math.isfinite(threshold):
+        raise MetadataError(f"{field}.{key}", "must be a finite number")
+    text_ = value.get("min_duration", IDLE_MIN_DURATION_DEFAULT)
+    duration = parse_duration(text_) if isinstance(text_, str) else None
+    shortest, longest = IDLE_MIN_DURATION_NS
+    if duration is None or not shortest <= duration <= longest:
+        raise MetadataError(f"{field}.min_duration", "must be a duration from 30s to 30d, such as 10m")
+    return core.IdleModeIn(**{key: threshold}, min_duration_ns=duration)
+
+
+def _maintenance_window(value: Any, field: str) -> core.MaintenanceWindowIn:
+    """One maintenance window of an `operating_modes` object; MetadataError naming the key."""
+    if not isinstance(value, dict):
+        raise MetadataError(field, "must be an object with from and to")
+    for key in value:
+        if key not in ("from", "to", "note"):
+            raise MetadataError(f"{field}.{key}", "unknown key (from, to and note are known)")
+    bounds = []
+    for key in ("from", "to"):
+        ns = _instant_ns(value.get(key))
+        if ns is None:
+            raise MetadataError(
+                f"{field}.{key}", "must be an RFC 3339 instant with an offset, such as 2026-12-01T06:00:00Z"
+            )
+        bounds.append(ns)
+    if bounds[0] >= bounds[1]:
+        raise MetadataError(f"{field}.to", "must be later than from")
+    note = value.get("note")
+    if note is not None and (not isinstance(note, str) or len(note) > MAX_MAINTENANCE_NOTE):
+        raise MetadataError(f"{field}.note", f"must be text of at most {MAX_MAINTENANCE_NOTE} characters")
+    return core.MaintenanceWindowIn(from_ns=bounds[0], to_ns=bounds[1])
+
+
+def _operating_modes(value: Any) -> core.OperatingModesIn | None:
+    """The core's form of an `operating_modes` object, None for one that defines nothing;
+    MetadataError naming the key that is wrong."""
+    field = f"metadata.{OPERATING_MODES_KEY}"
+    if not isinstance(value, dict):
+        raise MetadataError(field, "must be an object with idle and maintenance")
+    for key in value:
+        if key not in ("idle", "maintenance"):
+            raise MetadataError(f"{field}.{key}", "unknown key (idle and maintenance are known)")
+    idle = None if value.get("idle") is None else _idle_mode(value["idle"], f"{field}.idle")
+    windows = value.get("maintenance")
+    if windows is None:
+        windows = []
+    if not isinstance(windows, list):
+        raise MetadataError(f"{field}.maintenance", "must be a list of windows")
+    if len(windows) > MAX_MAINTENANCE_WINDOWS:
+        raise MetadataError(f"{field}.maintenance", f"holds at most {MAX_MAINTENANCE_WINDOWS} windows")
+    maintenance = [_maintenance_window(w, f"{field}.maintenance[{i}]") for i, w in enumerate(windows)]
+    if idle is None and not maintenance:
+        return None
+    return core.OperatingModesIn(idle=idle, maintenance=maintenance)
+
+
+def validate_operating_modes(metadata: Mapping[str, Any]) -> None:
+    """`operating_modes` of a metadata object, when present (spec 090): an object with the
+    keys `idle` and `maintenance` only. `idle` has exactly one of `below` and `above` (a
+    finite number) and a `min_duration` from 30s to 30d (default 10m); `maintenance` is a
+    list of at most 200 windows `{from, to, note?}` with RFC 3339 instants, `from` before
+    `to`, and a note of at most 200 characters.
+
+    Raises MetadataError naming the key (`metadata.operating_modes.idle.below`,
+    `metadata.operating_modes.maintenance[3].to`, …).
+    """
+    if OPERATING_MODES_KEY in metadata:
+        _operating_modes(metadata[OPERATING_MODES_KEY])
+
+
+def operating_modes_of(metadata: Any) -> core.OperatingModesIn | None:
+    """The operating modes of a stored metadata object in the core's form, or None when it
+    defines none or holds no valid definition (as `location_of`: a stored value that would be
+    refused on write is absent, and the series is checked as one without modes)."""
+    if not isinstance(metadata, dict) or OPERATING_MODES_KEY not in metadata:
+        return None
+    try:
+        return _operating_modes(metadata[OPERATING_MODES_KEY])
+    except MetadataError:
+        return None
 
 
 def capacity_of(metadata: Any) -> float | None:
@@ -355,7 +480,8 @@ def meta_for_core(external_id: str, values: Mapping[str, Any]) -> core.SeriesMet
     The site's location comes from the keys `latitude` and `longitude` of the series'
     `metadata` object (ADR-0022), the irradiance component from its key `irradiance_component`,
     the plant's AC capacity from its key `ac_capacity` (ADR-0023), the historian's compression
-    from its key `compression` or the PI connector's point attributes (ADR-0031).
+    from its key `compression` or the PI connector's point attributes (ADR-0031), the
+    operating modes from its key `operating_modes` (ADR-0037).
     """
     latitude, longitude = location_of(values.get("metadata")) or (None, None)
     return core.SeriesMetaIn(
@@ -373,6 +499,7 @@ def meta_for_core(external_id: str, values: Mapping[str, Any]) -> core.SeriesMet
         irradiance_component=irradiance_component_of(values.get("metadata")),
         ac_capacity=capacity_of(values.get("metadata")),
         compression=compression_of(values.get("metadata"), series_id=external_id),
+        operating_modes=operating_modes_of(values.get("metadata")),
     )
 
 
@@ -661,7 +788,11 @@ async def patch_series(
     """Apply a partial update after validating the merged result; None when not found.
     Returns the series and the asset type it was of before, read under the row's lock.
     `asset_type_id` (spec 089) names an asset type of the workspace, or null for none; an id
-    that is no asset type of the workspace is a MetadataError."""
+    that is no asset type of the workspace is a MetadataError.
+
+    A change of the series' operating modes (spec 090) makes its baseline due: the scheduler's
+    next tick claims the series first, and the new baseline holds the profiles of the modes as
+    they are defined now."""
     if changes.get(ASSET_TYPE_FIELD) is not None:
         # Before the series' row, as every change of an asset type takes its locks: the type
         # must stay while the series takes it.
@@ -693,8 +824,17 @@ async def patch_series(
         validate_location(changes["metadata"])
         validate_irradiance_component(changes["metadata"])
         validate_capacity(changes["metadata"])
+        validate_operating_modes(changes["metadata"])
     limits = {f: v for f, v in changes.items() if f != ASSET_TYPE_FIELD}
     validate_limits({**_values(series), **limits}, changed=list(limits))
+    modes_before = operating_modes_of(series.metadata_)
+    modes_after = operating_modes_of(changes["metadata"]) if "metadata" in changes else modes_before
+    interval_after = changes.get("expected_interval_ns", series.expected_interval_ns)
+    # The interval decides where a gap ends an idle stretch, so it is part of the modes.
+    if modes_after != modes_before or (
+        modes_after is not None and interval_after != series.expected_interval_ns
+    ):
+        series.baseline_checked_at = None
     for field, value in changes.items():
         setattr(series, "metadata_" if field == "metadata" else field, value)
     series.updated_at = now

@@ -104,6 +104,29 @@ class CompressionIn(BaseModel):
     comp_max_ns: int | None = Field(default=None, gt=0, le=2**63 - 1)
 
 
+class IdleModeIn(BaseModel):
+    """When a series' asset is idle; mirrors ``IdleSpec`` in the core (spec 090): at or below
+    ``below`` or at or above ``above`` (one of them) for at least ``min_duration_ns``."""
+
+    below: float | None = Field(default=None, allow_inf_nan=False)
+    above: float | None = Field(default=None, allow_inf_nan=False)
+    min_duration_ns: int = Field(gt=0, le=2**63 - 1)
+
+
+class MaintenanceWindowIn(BaseModel):
+    """One maintenance window ``[from_ns, to_ns)``; mirrors ``MaintenanceWindow`` in the core."""
+
+    from_ns: int = Field(ge=-(2**63), le=2**63 - 1)
+    to_ns: int = Field(ge=-(2**63), le=2**63 - 1)
+
+
+class OperatingModesIn(BaseModel):
+    """A series' operating modes; mirrors ``ModeSpec`` in the core (ADR-0037)."""
+
+    idle: IdleModeIn | None = None
+    maintenance: list[MaintenanceWindowIn] = Field(default_factory=list)
+
+
 class SeriesMetaIn(BaseModel):
     """Series metadata accepted from clients; mirrors ``SeriesMeta`` in the core."""
 
@@ -125,6 +148,8 @@ class SeriesMetaIn(BaseModel):
     ac_capacity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     # How the historian compressed the series (ADR-0031); None: not said.
     compression: CompressionIn | None = None
+    # When the asset is idle or in maintenance (ADR-0037); None: no modes.
+    operating_modes: OperatingModesIn | None = None
 
 
 class CheckConfigIn(BaseModel):
@@ -352,6 +377,23 @@ def _lenient_text_ts(ts: pa.ChunkedArray, name: str) -> pa.ChunkedArray:
         first = ts.filter(unparsed)[0].as_py()
         raise ValueError(f"column {name!r} is not a timestamp or integer column (cannot parse {first!r})")
     return combined
+
+
+def modes(
+    table: pa.Table | pa.RecordBatch,
+    meta: SeriesMetaIn,
+    *,
+    window: tuple[int, int],
+    limit: int,
+    quality_col: str | None = None,
+) -> dict[str, Any]:
+    """The operating modes of one series over `window` (spec 090): `{"defined", "shares",
+    "windows": [{"mode", "from_ns", "to_ns"}], "truncated"}`, the idle and maintenance windows
+    cut to `window`, the newest first and at most `limit`."""
+    found: dict[str, Any] = tc.modes(
+        table, meta.model_dump(exclude_none=True), window=window, limit=limit, quality_col=quality_col
+    )
+    return found
 
 
 def check_catalogue() -> list[dict[str, Any]]:

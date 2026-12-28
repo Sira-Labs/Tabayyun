@@ -1,6 +1,7 @@
 //! [`SeriesFrame`]: one time series plus metadata, with Arrow conversion.
 
 use crate::error::{Error, Result};
+use crate::modes::ModeSpec;
 use crate::quality::Quality;
 use crate::time::snap_to_nice;
 use arrow::array::{
@@ -131,6 +132,10 @@ pub struct SeriesMeta {
     /// `tby.resolution_loss` and `tby.interpolation_artifacts` read it.
     #[serde(default)]
     pub compression: Option<Compression>,
+    /// When the asset is idle or in maintenance (spec 090, ADR-0037); `None`: no modes. The
+    /// registry segments the frame with it and the mode-aware checks see the running samples.
+    #[serde(default)]
+    pub operating_modes: Option<ModeSpec>,
 }
 
 impl SeriesMeta {
@@ -157,11 +162,21 @@ impl SeriesMeta {
         self.compression.as_ref().filter(|c| c.validate().is_ok() && c.compresses())
     }
 
+    /// The operating-mode definition when the metadata carries one that defines something
+    /// (an idle rule or a maintenance window) and validates.
+    pub fn operating_modes(&self) -> Option<&ModeSpec> {
+        self.operating_modes.as_ref().filter(|m| !m.is_empty() && m.validate().is_ok())
+    }
+
     /// What the metadata must hold wherever it enters the core: latitude and longitude come
     /// together, as numbers within −90..90 and −180..180; a capacity is a number above 0; a
-    /// compression's deviations are numbers of 0 or above and its `comp_max_ns` is above 0.
+    /// compression's deviations are numbers of 0 or above and its `comp_max_ns` is above 0;
+    /// operating modes hold what [`ModeSpec::validate`] asks.
     pub fn validate(&self) -> Result<()> {
         self.validate_location()?;
+        if let Some(Err(reason)) = self.operating_modes.as_ref().map(ModeSpec::validate) {
+            return Err(Error::InvalidFrame(format!("series {}: {reason}", self.id)));
+        }
         if let Some(Err(reason)) = self.compression.as_ref().map(Compression::validate) {
             return Err(Error::InvalidFrame(format!("series {}: {reason}", self.id)));
         }

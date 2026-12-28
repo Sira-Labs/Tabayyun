@@ -212,9 +212,11 @@ def operation(method: str, params: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def series_meta(series: Series) -> dict[str, Any]:
-    """The core's metadata of a stored series (interval, physical limits, kind)."""
+    """The core's metadata of a stored series (interval, physical limits, kind), without its
+    operating modes: a repair reads and fills every sample, whatever its mode (spec 090)."""
     values = series_service.merged_for_run(series, {})
-    return series_service.meta_for_core(str(series.id), values).model_dump(exclude_none=True)
+    meta = series_service.meta_for_core(str(series.id), values)
+    return meta.model_dump(exclude_none=True, exclude={"operating_modes"})
 
 
 def context_margin_ns(method: str, params: Mapping[str, Any], interval_ns: int | None) -> int:

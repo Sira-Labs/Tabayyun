@@ -3,7 +3,7 @@ import { Link, useParams } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, api } from "../api";
 import { compareSearchOfFinding } from "../compare/findings";
-import { ScoreTile, SeverityBadge, StatusBadge } from "../components/Badges";
+import { FindingMode, ScoreTile, SeverityBadge, StatusBadge } from "../components/Badges";
 import { Evidence } from "../components/Evidence";
 import { FindingsTimeline } from "../components/FindingsTimeline";
 import { useRunPolling } from "../hooks/useRunPolling";
@@ -71,7 +71,7 @@ function FindingRow({ finding, open, onToggle, focus }: RowProps) {
           <span className="block text-slate-600 dark:text-slate-400">{formatDuration(finding.window.end - finding.window.start)}</span>
         </span>
         <span>
-          {finding.summary}
+          {finding.summary} <FindingMode finding={finding} />
           {(finding.occurrences > 1 || finding.status !== "open") && (
             <span className="block text-xs text-slate-600 dark:text-slate-400">
               {finding.occurrences > 1 && `seen in ${finding.occurrences} runs`}

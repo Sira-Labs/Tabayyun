@@ -4,6 +4,7 @@ import { ApiError } from "../../api";
 import { buttonClass } from "../../components/Brand";
 import { formatLocalTime, formatNumber } from "../../format";
 import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
+import { modeBands } from "../../operatingModes";
 import { chartApi, type Baseline, type BaselineThreshold } from "../../seriesChart";
 import { ErrorLine, panelClass } from "../admin/ui";
 
@@ -100,6 +101,7 @@ export function BaselinePanel({ seriesId }: { seriesId: string }) {
       <ErrorLine error={baselines.error} prefix="Could not load the baseline" />
       {baselines.isPending && <p className={mutedClass}>Loading…</p>}
       {current && <Current baseline={current} />}
+      {current && <Bands baseline={current} />}
       {current && <Thresholds current={current} previous={previous} />}
       {baselines.data && !current && <p className={mutedClass}>No baseline yet. Runs judge this series against the window they check.</p>}
       {canWrite && baselines.data && (
@@ -137,6 +139,48 @@ function Current({ baseline: b }: { baseline: Baseline }) {
         {count(b.n_samples, "sample")} used{excluded ? `; ${excluded}` : ""}.
       </p>
     </div>
+  );
+}
+
+const fixed = (v: number | null) => (v === null ? DASH : formatNumber(v));
+
+/** The band of the whole profile beside those of the running and the idle samples, for a
+ * baseline of a series with operating modes (spec 090): the value checks judge the running
+ * samples against the running band. */
+function Bands({ baseline }: { baseline: Baseline }) {
+  const bands = modeBands(baseline.profile);
+  if (!bands) return null;
+  return (
+    <table aria-label="Band of each operating mode" className="w-full text-left tabular-nums">
+      <thead className={`text-xs ${mutedClass}`}>
+        <tr>
+          <th scope="col" className="font-normal">
+            Samples
+          </th>
+          <th scope="col" className="font-normal">
+            p0.1
+          </th>
+          <th scope="col" className="font-normal">
+            Median
+          </th>
+          <th scope="col" className="font-normal">
+            p99.9
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {bands.map((b) => (
+          <tr key={b.mode}>
+            <th scope="row" className="font-normal">
+              {b.mode}
+            </th>
+            <td>{fixed(b.p001)}</td>
+            <td>{fixed(b.median)}</td>
+            <td>{fixed(b.p999)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 

@@ -22,6 +22,7 @@ import tabayyun_core
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from tabayyun import core
 from tabayyun.db.models import Coverage, Series
 from tabayyun.services.cache import RAW_LAYER, RunCache
 from tabayyun.services.timeconv import datetime_to_ns
@@ -179,6 +180,18 @@ async def chart_points(
     quality = [(int(s), int(e), str(q)) for s, e, q in out["quality"]]
     ts = [int(t) for t in out["ts"]]
     return ChartPoints(ts=ts, values=values, quality=quality, n_raw=int(out["n_raw"]))
+
+
+_NO_ROWS = pa.schema([("ts", pa.timestamp("ns", tz="UTC")), ("value", pa.float64()), ("quality", pa.uint8())])
+
+
+async def modes(
+    batch: pa.RecordBatch | None, meta: core.SeriesMetaIn, window: tuple[int, int], limit: int
+) -> dict[str, Any]:
+    """The operating modes of a window's rows (spec 090), as `core.modes` returns them. A
+    window without rows still has the maintenance windows of the definition that touch it."""
+    rows = batch if batch is not None else pa.RecordBatch.from_pylist([], schema=_NO_ROWS)
+    return await asyncio.to_thread(core.modes, rows, meta, window=window, limit=limit, quality_col="quality")
 
 
 def quality_counts(batch: pa.RecordBatch | None) -> dict[str, int]:

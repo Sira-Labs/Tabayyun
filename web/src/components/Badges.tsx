@@ -1,4 +1,6 @@
 import { severityClass, statusClass } from "../format";
+import { modeOfFinding, modeWords } from "../operatingModes";
+import type { Finding } from "../types";
 
 /** Run status as a coloured label. */
 export function StatusBadge({ status }: { status: string }) {
@@ -8,6 +10,18 @@ export function StatusBadge({ status }: { status: string }) {
 /** Finding severity as a coloured label. */
 export function SeverityBadge({ severity }: { severity: string }) {
   return <span className={`rounded px-2 py-0.5 text-xs font-medium ${severityClass[severity] ?? ""}`}>{severity}</span>;
+}
+
+/** The operating mode a finding lies in ("while idle"), when its run segmented the series
+ * (spec 090); nothing for a finding of a series without modes. */
+export function FindingMode({ finding }: { finding: Pick<Finding, "evidence"> }) {
+  const mode = modeOfFinding(finding);
+  if (!mode) return null;
+  return (
+    <span data-testid="finding-mode" className="rounded border border-slate-300 px-1.5 text-xs dark:border-slate-600">
+      {modeWords(mode)}
+    </span>
+  );
 }
 
 /** The text colour of a score (0–100): good from 90, fair from 70, poor below. */

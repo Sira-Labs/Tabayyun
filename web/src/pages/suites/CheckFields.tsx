@@ -83,6 +83,14 @@ function CheckField({ check, draft, errors, onChange }: CheckProps) {
         />
         <span className="font-mono font-medium">{check.id}</span>
         <span className={`text-xs ${mutedClass}`}>{check.scope === "group" ? "across series" : "per series"}</span>
+        {check.mode_aware && (
+          <span
+            title="On a series with operating modes this check judges the running samples only"
+            className="rounded bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-900 dark:bg-sky-950 dark:text-sky-200"
+          >
+            running samples only
+          </span>
+        )}
         {check.origin === "plugin" && <PluginBadge plugin={check.plugin} />}
       </label>
       {check.origin === "plugin" && check.summary && (
