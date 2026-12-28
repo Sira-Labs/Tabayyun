@@ -718,6 +718,21 @@ def test_check_catalogue_and_validate_configs():
     assert spikes["auto"]["min_scale"]["source"] == "baseline"
     assert by_id["tby.physical_range"]["auto"]["min"]["source"] == "metadata"
     assert by_id["tby.balance_residual"]["defaults"]["loss_max"] == 0.05
+    # Spec 090: the checks that judge the running samples only on a series with operating modes.
+    assert [c["id"] for c in catalogue if c["mode_aware"]] == [
+        "tby.flatline",
+        "tby.operational_range",
+        "tby.spikes",
+        "tby.rate_of_change",
+        "tby.resolution_loss",
+        "tby.interpolation_artifacts",
+        "tby.scale_shift",
+        "tby.noise_level",
+        "tby.level_drift",
+        "tby.distribution_drift",
+        "tby.changepoint",
+        "tby.seasonality_break",
+    ]
     # Spec 042: the metering checks, one for a series and two for a metering group.
     usage = by_id["energy.metering.usage_plausibility"]
     assert usage["scope"] == "series" and usage["auto"] == {}
@@ -1512,3 +1527,103 @@ def test_spec_075_compression_in_the_meta():
             tc.run_checks(table, dict(meta, compression=bad), configs=configs)
     with pytest.raises(ValueError):
         tc.run_checks(table, dict(meta, compression={"comp_dev": "wide"}), configs=configs)
+
+
+def test_spec_090_operating_modes_in_the_meta():
+    """Spec 090: a pump at one minute for three days that stops for six hours on the second night and is
+    serviced on the third day. The meta carries the modes; the profile's ``by_mode`` round-trips."""
+    t0, step, hour = 1_717_200_000 * 10**9, 60 * 10**9, 60
+    values = [50 + 0.4 * math.sin(1.7 * i) + 0.3 * math.sin(0.31 * i) for i in range(3 * 1440)]
+    stop, service = (1440 + hour, 1440 + 7 * hour), (2 * 1440 + 8 * hour, 2 * 1440 + 10 * hour)
+    values[stop[0] : stop[1]] = [0.2] * (stop[1] - stop[0])
+    values[service[0] : service[1]] = [120.0] * (service[1] - service[0])
+    at = lambda i: t0 + i * step  # noqa: E731
+    table = _ns_table([at(i) for i in range(len(values))], values)
+    meta = {"id": "p", "unit": "bar"}
+    modes = {
+        "idle": {"below": 0.5, "min_duration_ns": 10 * step},
+        "maintenance": [{"from_ns": at(service[0]), "to_ns": at(service[1])}],
+    }
+    configs = [{"id": c} for c in ("tby.flatline", "tby.operational_range", "tby.physical_range")]
+
+    plain = tc.run_checks(table, meta, configs=configs)
+    assert {f["check_id"] for f in plain["findings"]} == {"tby.flatline"}
+    assert all("mode" not in f["evidence"] for f in plain["findings"])
+    assert plain["profile"]["by_mode"] == {}
+    assert tc.modes(table, meta) == {
+        "defined": False,
+        "shares": {"running": 0.0, "idle": 0.0, "maintenance": 0.0},
+        "windows": [],
+        "truncated": False,
+    }
+
+    with_modes = dict(meta, operating_modes=modes)
+    report = tc.run_checks(table, with_modes, configs=configs)
+    assert report["findings"] == []
+    metrics = {m["name"]: m["value"] for m in report["metrics"] if m["check_id"] == "tby.operating_modes"}
+    assert metrics == {"idle_fraction": 360 / 4320, "maintenance_fraction": 120 / 4320}
+    by_mode = report["profile"]["by_mode"]
+    assert sorted(by_mode) == ["idle", "running"]
+    assert (by_mode["idle"]["min"], by_mode["idle"]["max"], by_mode["idle"]["n_finite"]) == (0.2, 0.2, 360)
+    assert by_mode["running"]["min"] > 49 and by_mode["running"]["max"] < 51
+    assert by_mode["running"]["n_finite"] == 4320 - 360 - 120
+    assert (report["profile"]["min"], report["profile"]["max"]) == (0.2, 120.0)
+    assert tc.profile(table, with_modes)["by_mode"] == by_mode
+    assert report["profile"]["modes"] == {
+        "idle": {"below": 0.5, "above": None, "min_duration_ns": 10 * step},
+        "maintenance": modes["maintenance"],
+    }
+    assert plain["profile"]["modes"] is None
+
+    # A stored profile with its by_mode is what the multi run judges against: the same report. A profile
+    # stored before the modes (no by_mode) makes the checks profile the running samples themselves.
+    stored = {"p": report["profile"]}
+    multi = tc.run_checks_multi({"p": table}, {"p": with_modes}, configs=configs, profiles=stored)
+    assert multi["reports"]["p"]["findings"] == []
+    kept = multi["reports"]["p"]["profile"]
+    assert sorted(kept["by_mode"]) == ["idle", "running"] and kept["modes"] == report["profile"]["modes"]
+    # A float may come back from the JSON a last digit off, so the statistics are compared closely.
+    for mode in ("idle", "running"):
+        assert kept["by_mode"][mode]["n_finite"] == by_mode[mode]["n_finite"]
+        for key in ("min", "max", "median", "mad", "p001", "p999", "quantiles"):
+            assert kept["by_mode"][mode][key] == pytest.approx(by_mode[mode][key], rel=1e-12)
+    excursion = list(values)
+    excursion[600:660] = [80.0 + 0.01 * i for i in range(60)]
+    faulty = _ns_table([at(i) for i in range(len(values))], excursion)
+    found = tc.run_checks_multi({"p": faulty}, {"p": with_modes}, configs=configs, profiles=stored)
+    (finding,) = found["reports"]["p"]["findings"]
+    assert (finding["check_id"], finding["evidence"]["mode"]) == ("tby.operational_range", "running")
+    assert (finding["evidence"]["baseline"], finding["evidence"]["count"]) == ("baseline", 60)
+    old = {"p": {k: v for k, v in report["profile"].items() if k not in ("by_mode", "modes")}}
+    quiet = tc.run_checks_multi({"p": table}, {"p": with_modes}, configs=configs, profiles=old)
+    assert quiet["reports"]["p"]["findings"] == []
+
+    # The windows, the newest first, cut to a window and to a limit.
+    listed = tc.modes(table, with_modes)
+    assert listed == {
+        "defined": True,
+        "shares": {"running": (4320 - 480) / 4320, "idle": 360 / 4320, "maintenance": 120 / 4320},
+        "windows": [
+            {"mode": "maintenance", "from_ns": at(service[0]), "to_ns": at(service[1])},
+            {"mode": "idle", "from_ns": at(stop[0]), "to_ns": at(stop[1])},
+        ],
+        "truncated": False,
+    }
+    cut = tc.modes(table, with_modes, window=(at(stop[0] + 30), at(service[0] + 30)))
+    assert cut["windows"] == [
+        {"mode": "maintenance", "from_ns": at(service[0]), "to_ns": at(service[0] + 30)},
+        {"mode": "idle", "from_ns": at(stop[0] + 30), "to_ns": at(stop[1])},
+    ]
+    first = tc.modes(table, with_modes, limit=1)
+    assert first["truncated"] and [w["mode"] for w in first["windows"]] == ["maintenance"]
+
+    # An empty definition is none; one the core cannot use is refused where the meta enters it.
+    assert tc.run_checks(table, dict(meta, operating_modes={}), configs=configs)["findings"] == plain["findings"]
+    for bad, message in [
+        ({"idle": {"below": 1, "above": 2}}, "takes one of below and above"),
+        ({"idle": {}}, "needs below or above"),
+        ({"idle": {"below": 1, "min_duration_ns": 0}}, "min_duration_ns must be above 0"),
+        ({"maintenance": [{"from_ns": 5, "to_ns": 5}]}, "from must be before its to"),
+    ]:
+        with pytest.raises(ValueError, match=f"series p: operating_modes.*{message}"):
+            tc.run_checks(table, dict(meta, operating_modes=bad), configs=configs)

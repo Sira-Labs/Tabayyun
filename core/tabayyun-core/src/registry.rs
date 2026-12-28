@@ -6,6 +6,7 @@ use crate::cross::{CrossCheck, GroupSkip, SeriesGroup};
 use crate::error::{Error, Result};
 use crate::finding::{Dimension, Finding, Severity, Window};
 use crate::frame::SeriesFrame;
+use crate::modes::{Mode, Modes};
 use crate::profile::Profile;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -51,7 +52,33 @@ pub struct CheckInfo {
     /// The check's `Default`, serialised: an object of parameter name to value.
     pub defaults: serde_json::Value,
     pub auto: BTreeMap<String, AutoParam>,
+    /// Whether the check judges the running samples only on a series with operating modes
+    /// (spec 090).
+    #[serde(default)]
+    pub mode_aware: bool,
 }
+
+/// Id of the metrics the registry itself reports for a series with operating modes
+/// (spec 090): `idle_fraction` and `maintenance_fraction`. It is no check.
+pub const OPERATING_MODES_ID: &str = "tby.operating_modes";
+
+/// The mode-aware checks (spec 090, ADR-0037): those that judge values against what is usual
+/// for the series. On a series with operating modes they get the frame with every sample
+/// that is not running as NaN, and the running profile as their baseline.
+const MODE_AWARE: &[&str] = &[
+    checks::flatline::ID,
+    checks::operational_range::ID,
+    checks::spikes::ID,
+    checks::rate_of_change::ID,
+    checks::resolution_loss::ID,
+    checks::interpolation_artifacts::ID,
+    checks::scale_shift::ID,
+    checks::noise_level::ID,
+    checks::level_drift::ID,
+    checks::distribution_drift::ID,
+    checks::changepoint::ID,
+    checks::seasonality_break::ID,
+];
 
 /// Parameters whose default is "decide at run time", per check: `(check, param, source, note)`.
 const AUTO_PARAMS: &[(&str, &str, &str, &str)] = &[
@@ -135,6 +162,9 @@ const AUTO_PARAMS: &[(&str, &str, &str, &str)] = &[
 pub struct MultiOutput {
     pub per_series: BTreeMap<String, CheckOutput>,
     pub groups_skipped: Vec<GroupSkip>,
+    /// The operating modes of the series that define some (spec 090), by series id: findings
+    /// added after the run ([`MultiOutput::add_extra`]) say their mode like the run's own.
+    modes: BTreeMap<String, Modes>,
 }
 
 /// Prefix of the ids of checks that run outside the core (spec 046).
@@ -196,6 +226,9 @@ impl MultiOutput {
                     f.evidence.clone(),
                 )
             }));
+            if let Some(modes) = self.modes.get(series_id) {
+                tag_modes(&mut output.findings, modes);
+            }
         }
         Ok(())
     }
@@ -404,8 +437,14 @@ impl Registry {
                         (param.to_string(), AutoParam { source: source.to_string(), note: note.to_string() })
                     })
                     .collect(),
+                mode_aware: Self::is_mode_aware(id),
             })
             .collect()
+    }
+
+    /// Whether a check judges the running samples only on a series with operating modes.
+    pub fn is_mode_aware(id: &str) -> bool {
+        MODE_AWARE.contains(&id)
     }
 
     /// Check that every configured check exists and accepts its parameters, without running it.
@@ -430,17 +469,51 @@ impl Registry {
 
     /// Run the configured checks on one frame. Checks that need metadata the frame lacks
     /// are skipped and reported in `CheckOutput::skipped`.
+    ///
+    /// A series with operating modes (spec 090) is segmented once: the mode-aware checks get
+    /// the frame with every sample that is not running as NaN and the baseline's `running`
+    /// profile (none, or one of another definition: they profile the masked frame
+    /// themselves), every finding says in which
+    /// mode its window starts (`evidence.mode`), and the output carries the `idle_fraction`
+    /// and `maintenance_fraction` metrics. Without modes nothing of this happens.
     pub fn run(configs: &[CheckConfig], frame: &SeriesFrame, ctx: &CheckContext) -> Result<CheckOutput> {
+        Self::run_series(configs, frame, ctx).map(|(out, _)| out)
+    }
+
+    /// [`Registry::run`], and the modes it segmented the frame into.
+    fn run_series(
+        configs: &[CheckConfig],
+        frame: &SeriesFrame,
+        ctx: &CheckContext,
+    ) -> Result<(CheckOutput, Option<Modes>)> {
+        let modes = Modes::segment(frame);
+        let running = modes.as_ref().zip(frame.meta.operating_modes()).map(|(m, spec)| {
+            let profile = ctx.profile.as_ref().and_then(|p| p.running(spec)).cloned();
+            (m.masked(frame, Mode::Running), CheckContext { profile, ..ctx.clone() })
+        });
         let mut out = CheckOutput::default();
         for cfg in configs.iter().filter(|c| c.enabled) {
             let check = Self::build(&cfg.id, &cfg.params)?;
+            let (frame, ctx) = match &running {
+                Some((masked, masked_ctx)) if Self::is_mode_aware(&cfg.id) => (masked, masked_ctx),
+                _ => (frame, ctx),
+            };
             match check.run(frame, ctx) {
                 Ok(o) => out.extend(o),
                 Err(Error::MissingMetadata { check, field }) => out.skipped.push((check, field.to_string())),
                 Err(e) => return Err(e),
             }
         }
-        Ok(out)
+        if let Some(modes) = &modes {
+            tag_modes(&mut out.findings, modes);
+            let shares = modes.shares();
+            for (name, value) in
+                [("idle_fraction", shares.idle), ("maintenance_fraction", shares.maintenance)]
+            {
+                out.metrics.push(checks::metric(OPERATING_MODES_ID, frame, name, ctx.window.end, value));
+            }
+        }
+        Ok((out, modes))
     }
 
     /// Built-in cross-series check ids in catalogue order.
@@ -661,17 +734,21 @@ impl Registry {
         // run: a shut-in window comes from the group's state member, so the whole group has to
         // be known first. A group whose required members are not all in this run masks nothing.
         let masks = Self::shut_in_masks(groups, &by_id)?;
+        let mut modes_of: BTreeMap<String, Modes> = BTreeMap::new();
         for frame in frames {
             let configs = per_series.get(&frame.meta.id).map_or(configs, Vec::as_slice);
             let mut frame_ctx = ctx.clone();
             if let Some(mask) = masks.get(frame.meta.id.as_str()) {
                 frame_ctx = frame_ctx.with_shut_in(mask.clone());
             }
-            let output = match profiles.get(&frame.meta.id) {
-                Some(p) => Self::run(configs, frame, &frame_ctx.with_profile(p.clone()))?,
-                None => Self::run(configs, frame, &frame_ctx)?,
+            let (output, modes) = match profiles.get(&frame.meta.id) {
+                Some(p) => Self::run_series(configs, frame, &frame_ctx.with_profile(p.clone()))?,
+                None => Self::run_series(configs, frame, &frame_ctx)?,
             };
             out.per_series.insert(frame.meta.id.clone(), output);
+            if let Some(modes) = modes {
+                modes_of.insert(frame.meta.id.clone(), modes);
+            }
         }
         for group in groups {
             group.validate()?;
@@ -709,6 +786,13 @@ impl Registry {
                 route(&mut out.per_series, group, first, result)?;
             }
         }
+        // The cross-series findings of a series with operating modes say their mode too.
+        for (id, modes) in &modes_of {
+            if let Some(output) = out.per_series.get_mut(id) {
+                tag_modes(&mut output.findings, modes);
+            }
+        }
+        out.modes = modes_of;
         Ok(out)
     }
 
@@ -747,6 +831,20 @@ impl Registry {
             }
         }
         Ok(masks)
+    }
+}
+
+/// Write the mode at the start of each finding's window into its evidence (`mode`), unless
+/// it is there already (spec 090).
+fn tag_modes(findings: &mut [Finding], modes: &Modes) {
+    for finding in findings {
+        if finding.evidence.is_null() {
+            finding.evidence = serde_json::json!({});
+        }
+        if let Some(evidence) = finding.evidence.as_object_mut() {
+            let mode = modes.mode_at(finding.window.start).as_str();
+            evidence.entry("mode").or_insert_with(|| mode.into());
+        }
     }
 }
 

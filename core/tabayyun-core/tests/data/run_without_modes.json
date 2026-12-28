@@ -1,0 +1,4307 @@
+{
+  "clean": {
+    "findings": [],
+    "metrics": [
+      {
+        "check_id": "tby.completeness",
+        "name": "completeness",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.completeness",
+        "name": "gap_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.staleness",
+        "name": "stale_age_ns",
+        "series_id": "s",
+        "ts": 1700259140000000000,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "exact_duplicates",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "conflicting_duplicates",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "out_of_order",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "regularity",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700006400000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700092800000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "nan_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "inf_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "flat_fraction",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "floor_runs",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "bad_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "uncertain_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "estimated_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.operational_range",
+        "name": "out_of_band_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_clusters",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "excursion_runs",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "name": "rate_violations",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.interpolation_artifacts",
+        "name": "linear_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.9995480547819718
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.9999240554478643
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0004592662529987
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0060777609383837
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.9887767333923
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.015288128525803
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.0001457038330693745
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.00321329520891131
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.0011560734610308507
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.002701232760019287
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.001050993793410121
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0034978262111674038
+      }
+    ],
+    "skipped": [
+      [
+        "tby.physical_range",
+        "physical_min/physical_max (or unit)"
+      ],
+      [
+        "tby.non_negative",
+        "non_negative (or unit)"
+      ],
+      [
+        "tby.latency",
+        "ingest_ts"
+      ],
+      [
+        "tby.seasonality_break",
+        "insufficient baseline (0 usable segments of 7d)"
+      ],
+      [
+        "energy.metering.usage_plausibility",
+        "not a metering series"
+      ],
+      [
+        "energy.pv.irradiance_limits",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.time_shift",
+        "not a PV or irradiance series"
+      ],
+      [
+        "energy.pv.clipping",
+        "not a power series"
+      ],
+      [
+        "energy.pv.clearsky",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.capacity_shift",
+        "not a power series"
+      ],
+      [
+        "energy.wind.speed_limits",
+        "not a wind-speed series"
+      ]
+    ]
+  },
+  "clean_with_profile": {
+    "findings": [],
+    "metrics": [
+      {
+        "check_id": "tby.completeness",
+        "name": "completeness",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.completeness",
+        "name": "gap_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.staleness",
+        "name": "stale_age_ns",
+        "series_id": "s",
+        "ts": 1700259140000000000,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "exact_duplicates",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "conflicting_duplicates",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "out_of_order",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "regularity",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700006400000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700092800000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "nan_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "inf_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "flat_fraction",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "floor_runs",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "bad_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "uncertain_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "estimated_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.operational_range",
+        "name": "out_of_band_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_clusters",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "excursion_runs",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "name": "rate_violations",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.interpolation_artifacts",
+        "name": "linear_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.9995480547819718
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.9999240554478643
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0004592662529987
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0060777609383837
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.9887767333923
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.015288128525803
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.0001457038330693745
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.00321329520891131
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.0011560734610308507
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.002701232760019287
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.001050993793410121
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0034978262111674038
+      }
+    ],
+    "skipped": [
+      [
+        "tby.physical_range",
+        "physical_min/physical_max (or unit)"
+      ],
+      [
+        "tby.non_negative",
+        "non_negative (or unit)"
+      ],
+      [
+        "tby.latency",
+        "ingest_ts"
+      ],
+      [
+        "tby.seasonality_break",
+        "insufficient baseline (0 usable segments of 7d)"
+      ],
+      [
+        "energy.metering.usage_plausibility",
+        "not a metering series"
+      ],
+      [
+        "energy.pv.irradiance_limits",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.time_shift",
+        "not a PV or irradiance series"
+      ],
+      [
+        "energy.pv.clipping",
+        "not a power series"
+      ],
+      [
+        "energy.pv.clearsky",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.capacity_shift",
+        "not a power series"
+      ],
+      [
+        "energy.wind.speed_limits",
+        "not a wind-speed series"
+      ]
+    ]
+  },
+  "limits_with_profile": {
+    "findings": [
+      {
+        "check_id": "tby.flatline",
+        "dimension": "plausibility",
+        "evidence": {
+          "atol": 0.000021653615949190907,
+          "floor": null,
+          "max_floor_run_ns": null,
+          "min_duration_ns": 3600000000000,
+          "min_run": 10,
+          "on_floor": false,
+          "run_duration_ns": 3600000000000,
+          "run_samples": 60,
+          "value": 120.0
+        },
+        "score_impact": 0.008335262792313003,
+        "series_id": "s",
+        "severity": "high",
+        "summary": "Value stuck at 120 for 1h (60 samples)",
+        "window": {
+          "end": 1700123600000000000,
+          "start": 1700120000000000000
+        }
+      },
+      {
+        "check_id": "tby.physical_range",
+        "dimension": "validity",
+        "evidence": {
+          "cluster_gap_ns": 3600000000000,
+          "count": 30,
+          "first_ts": 1700042000000000000,
+          "last_ts": 1700043800000000000,
+          "limit_max": 200.0,
+          "limit_min": 0.0,
+          "max_observed": -9999.0,
+          "min_observed": -9999.0,
+          "n_excursions": 1
+        },
+        "score_impact": 0.006944444444444444,
+        "series_id": "s",
+        "severity": "critical",
+        "summary": "30 values outside physical limits [0, 200] (observed -9999 to -9999)",
+        "window": {
+          "end": 1700043800000000000,
+          "start": 1700042000000000000
+        }
+      },
+      {
+        "check_id": "tby.non_negative",
+        "dimension": "validity",
+        "evidence": {
+          "count": 30,
+          "min_observed": -9999.0,
+          "tolerance": 0.000043307231898381815
+        },
+        "score_impact": 0.004166666666666667,
+        "series_id": "s",
+        "severity": "high",
+        "summary": "30 negative values (down to -9999) for a non-negative quantity",
+        "window": {
+          "end": 1700043800000000000,
+          "start": 1700042000000000000
+        }
+      },
+      {
+        "check_id": "tby.operational_range",
+        "dimension": "plausibility",
+        "evidence": {
+          "band_max": 67.74003691415894,
+          "band_min": 32.416967417084855,
+          "baseline": "baseline",
+          "count": 30,
+          "k": 1.0,
+          "max_observed": -9999.0,
+          "min_observed": -9999.0,
+          "share": 0.020833333333333332
+        },
+        "score_impact": 0.0020833333333333333,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "30 values outside the usual operating band [32.4170, 67.7400] (observed -9999.0000 to -9999.0000)",
+        "window": {
+          "end": 1700043800000000000,
+          "start": 1700042000000000000
+        }
+      },
+      {
+        "check_id": "tby.operational_range",
+        "dimension": "plausibility",
+        "evidence": {
+          "band_max": 67.74003691415894,
+          "band_min": 32.416967417084855,
+          "baseline": "baseline",
+          "count": 60,
+          "k": 1.0,
+          "max_observed": 120.0,
+          "min_observed": 120.0,
+          "share": 0.020833333333333332
+        },
+        "score_impact": 0.004166666666666667,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "60 values outside the usual operating band [32.4170, 67.7400] (observed 120.0000 to 120.0000)",
+        "window": {
+          "end": 1700123600000000000,
+          "start": 1700120000000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 167.63369234467382,
+          "samples": 1
+        },
+        "score_impact": 0.00006944444444444444,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 167.6337 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700042060000000000,
+          "start": 1700041940000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 167.64082483578346,
+          "samples": 1
+        },
+        "score_impact": 0.00006944444444444444,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 167.6408 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700043860000000000,
+          "start": 1700043740000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 1.0679227048584357,
+          "samples": 1
+        },
+        "score_impact": 0.00006944444444444444,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 1.0679 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700120060000000000,
+          "start": 1700119940000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 1.050650916800754,
+          "samples": 1
+        },
+        "score_impact": 0.00006944444444444444,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 1.0507 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700123660000000000,
+          "start": 1700123540000000000
+        }
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "dimension": "plausibility",
+        "evidence": {
+          "baseline": "baseline",
+          "outside_physical_limits": 30,
+          "psi": 0.02544379473909799,
+          "psi_alert": 0.25,
+          "psi_per_segment": [
+            0.02544379473909799
+          ],
+          "psi_valid": true,
+          "psi_warn": 0.1,
+          "segment_ns": 86400000000000,
+          "segments": 1,
+          "wasserstein_alert": 0.1,
+          "wasserstein_norm": 0.3004430162834718,
+          "wasserstein_per_segment": [
+            0.3004430162834718
+          ],
+          "whole_window": false
+        },
+        "score_impact": 0.09995369298448793,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value distribution shifted: PSI 0.025 (warn 0.10, alert 0.25), normalised Wasserstein 0.300",
+        "window": {
+          "end": 1700172740000000001,
+          "start": 1700086400000000000
+        }
+      }
+    ],
+    "metrics": [
+      {
+        "check_id": "tby.completeness",
+        "name": "completeness",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.completeness",
+        "name": "gap_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.staleness",
+        "name": "stale_age_ns",
+        "series_id": "s",
+        "ts": 1700259140000000000,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "exact_duplicates",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "conflicting_duplicates",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "out_of_order",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "regularity",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700006400000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700092800000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "nan_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "inf_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "flat_fraction",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.013888888888888888
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "floor_runs",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.physical_range",
+        "name": "out_of_range_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.006944444444444444
+      },
+      {
+        "check_id": "tby.physical_range",
+        "name": "range_episodes",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.non_negative",
+        "name": "negative_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.006944444444444444
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "bad_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "uncertain_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "estimated_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.operational_range",
+        "name": "out_of_band_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.020833333333333332
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_clusters",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "excursion_runs",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "name": "rate_violations",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 4.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.9798611111111111
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.9590277777777778
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.interpolation_artifacts",
+        "name": "linear_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.9925001458752732
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.9999240554478643
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0004592662529987
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0124284771671632
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.9376220195752674
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.015288128525803
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.004274362726288039
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.02449519266940381
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.02544379473909799
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.3004430162834718
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.001050993793410121
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0034978262111674038
+      }
+    ],
+    "skipped": [
+      [
+        "tby.latency",
+        "ingest_ts"
+      ],
+      [
+        "tby.seasonality_break",
+        "insufficient baseline (0 usable segments of 7d)"
+      ],
+      [
+        "energy.metering.usage_plausibility",
+        "not a metering series"
+      ],
+      [
+        "energy.pv.irradiance_limits",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.time_shift",
+        "not a PV or irradiance series"
+      ],
+      [
+        "energy.pv.clipping",
+        "not a power series"
+      ],
+      [
+        "energy.pv.clearsky",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.capacity_shift",
+        "not a power series"
+      ],
+      [
+        "energy.wind.speed_limits",
+        "not a wind-speed series"
+      ]
+    ]
+  },
+  "stops": {
+    "findings": [
+      {
+        "check_id": "tby.flatline",
+        "dimension": "plausibility",
+        "evidence": {
+          "atol": 0.000029286839478004367,
+          "floor": 0.2,
+          "max_floor_run_ns": 64800000000000,
+          "min_duration_ns": 3600000000000,
+          "min_run": 10,
+          "on_floor": true,
+          "run_duration_ns": 172800000000000,
+          "run_samples": 2880,
+          "value": 0.2
+        },
+        "score_impact": 0.11996666435169163,
+        "series_id": "s",
+        "severity": "high",
+        "summary": "Value stuck on the floor 0.2 for 2d (2880 samples), far longer than the usual resting run",
+        "window": {
+          "end": 1700864000000000000,
+          "start": 1700691200000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.049235231419657306,
+          "limit_source": "self",
+          "peak_rate": 0.6860919132617411,
+          "samples": 1
+        },
+        "score_impact": 0.000020833333333333333,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.6861 units/s, above the limit of 0.0492 units/s (self)",
+        "window": {
+          "end": 1700176460000000000,
+          "start": 1700176340000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.049235231419657306,
+          "limit_source": "self",
+          "peak_rate": 0.857570161336139,
+          "samples": 1
+        },
+        "score_impact": 0.000020833333333333333,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.8576 units/s, above the limit of 0.0492 units/s (self)",
+        "window": {
+          "end": 1700198060000000000,
+          "start": 1700197940000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.049235231419657306,
+          "limit_source": "self",
+          "peak_rate": 0.6984272533519039,
+          "samples": 1
+        },
+        "score_impact": 0.000020833333333333333,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.6984 units/s, above the limit of 0.0492 units/s (self)",
+        "window": {
+          "end": 1700435660000000000,
+          "start": 1700435540000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.049235231419657306,
+          "limit_source": "self",
+          "peak_rate": 0.8639032325615478,
+          "samples": 1
+        },
+        "score_impact": 0.000020833333333333333,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.8639 units/s, above the limit of 0.0492 units/s (self)",
+        "window": {
+          "end": 1700457260000000000,
+          "start": 1700457140000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.049235231419657306,
+          "limit_source": "self",
+          "peak_rate": 0.6699669103962864,
+          "samples": 1
+        },
+        "score_impact": 0.000020833333333333333,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.6700 units/s, above the limit of 0.0492 units/s (self)",
+        "window": {
+          "end": 1700691260000000000,
+          "start": 1700691140000000000
+        }
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "dimension": "validity",
+        "evidence": {
+          "baseline": "self",
+          "baseline_density": 0.7500694444444445,
+          "baseline_step": 0.000058573678956008735,
+          "density": 0.0006944444444444445,
+          "distinct": 1,
+          "samples": 1440,
+          "step": 0.0
+        },
+        "score_impact": 0.02998124869782655,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Only 1 distinct values in 1440 samples (0% of the usual variety)",
+        "window": {
+          "end": 1700777540000000001,
+          "start": 1700691200000000000
+        }
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "dimension": "validity",
+        "evidence": {
+          "baseline": "self",
+          "baseline_density": 0.7500694444444445,
+          "baseline_step": 0.000058573678956008735,
+          "density": 0.0006944444444444445,
+          "distinct": 1,
+          "samples": 1440,
+          "step": 0.0
+        },
+        "score_impact": 0.02998124869782655,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Only 1 distinct values in 1440 samples (0% of the usual variety)",
+        "window": {
+          "end": 1700863940000000001,
+          "start": 1700777600000000000
+        }
+      },
+      {
+        "check_id": "tby.noise_level",
+        "dimension": "plausibility",
+        "evidence": {
+          "baseline": "self",
+          "baseline_sigma": 0.19335715738163972,
+          "direction": "smoother",
+          "outside_physical_limits": 0,
+          "ratio": 0.0,
+          "ratio_per_segment": [
+            0.0,
+            0.0
+          ],
+          "segment_sigma": 0.0,
+          "segments": 2,
+          "whole_window": false
+        },
+        "score_impact": 0.05998333217584582,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Signal is suspiciously smooth for 2 consecutive segments (1d23h): noise down to 0.00× the usual (0.0000 vs 0.1934)",
+        "window": {
+          "end": 1700863940000000001,
+          "start": 1700691200000000000
+        }
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "dimension": "plausibility",
+        "evidence": {
+          "baseline": "self",
+          "median_drift_score": 8.28185571119505,
+          "outside_physical_limits": 0,
+          "psi_alert": 0.25,
+          "psi_median": 0.0,
+          "psi_valid": false,
+          "psi_warn": 0.1,
+          "segment_ns": 86400000000000,
+          "segments": 10,
+          "wasserstein_alert": 0.1,
+          "wasserstein_median": 0.828185571119505,
+          "whole_window": true
+        },
+        "score_impact": 0.3,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value distribution differs from the baseline throughout: the median of 10 segments is 8.3× the alert level (PSI 0.000, normalised Wasserstein 0.828); re-baseline or accept",
+        "window": {
+          "end": 1700863940000000001,
+          "start": 1700000000000000000
+        }
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "dimension": "plausibility",
+        "evidence": {
+          "baseline": "self",
+          "outside_physical_limits": 0,
+          "psi": 0.0,
+          "psi_alert": 0.25,
+          "psi_per_segment": [
+            0.0,
+            0.0
+          ],
+          "psi_valid": false,
+          "psi_warn": 0.1,
+          "segment_ns": 86400000000000,
+          "segments": 2,
+          "wasserstein_alert": 0.1,
+          "wasserstein_norm": 2.694127114146013,
+          "wasserstein_per_segment": [
+            2.694127114146013,
+            2.694127114146013
+          ],
+          "whole_window": false
+        },
+        "score_impact": 0.05998333217584582,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value distribution shifted for 2 consecutive segments (1d23h): PSI up to 0.000 (warn 0.10, alert 0.25), normalised Wasserstein up to 2.694",
+        "window": {
+          "end": 1700863940000000001,
+          "start": 1700691200000000000
+        }
+      }
+    ],
+    "metrics": [
+      {
+        "check_id": "tby.completeness",
+        "name": "completeness",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.completeness",
+        "name": "gap_count",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.staleness",
+        "name": "stale_age_ns",
+        "series_id": "s",
+        "ts": 1700863940000000000,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "exact_duplicates",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "conflicting_duplicates",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "out_of_order",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "regularity",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700006400000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700092800000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700179200000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700265600000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700352000000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700438400000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700524800000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700611200000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700697600000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "nan_ratio",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "inf_count",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "flat_fraction",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.2
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "floor_runs",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 2.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "bad_share",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "uncertain_share",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "estimated_share",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.operational_range",
+        "name": "out_of_band_share",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_count",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_clusters",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "excursion_runs",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "name": "rate_violations",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 5.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.7506944444444444
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700345540000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700431940000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700518340000000001,
+        "value": 0.7506944444444444
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700604740000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700691140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700777540000000001,
+        "value": 0.0006944444444444445
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0006944444444444445
+      },
+      {
+        "check_id": "tby.interpolation_artifacts",
+        "name": "linear_share",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0647349507015769
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 1.0651354727660713
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0293750491565294
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700345540000000001,
+        "value": 1.067118374798349
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700431940000000001,
+        "value": 1.065452612470739
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700518340000000001,
+        "value": 1.0282920017821382
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700604740000000001,
+        "value": 1.0672182963085317
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700691140000000001,
+        "value": 1.0658905615274135
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700777540000000001,
+        "value": 0.004264527321819064
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.004264527321819064
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.5987513182708342
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 1.5712583732215941
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0389934662269016
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700345540000000001,
+        "value": 1.5160301147845658
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700431940000000001,
+        "value": 1.5300758227773819
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700518340000000001,
+        "value": 1.0055560962629104
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700604740000000001,
+        "value": 1.6009345221746032
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700691140000000001,
+        "value": 1.7167573897754211
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700777540000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.level_drift",
+        "name": "slope_per_day",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": -0.07812178006631854
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.8275446224739921
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.8282098784963702
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.04935349164384316
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700345540000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700345540000000001,
+        "value": 0.828185571119505
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700431940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700431940000000001,
+        "value": 0.8281190180762826
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700518340000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700518340000000001,
+        "value": 0.049704971563791014
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700604740000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700604740000000001,
+        "value": 0.8281401741249356
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700691140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700691140000000001,
+        "value": 0.8283801952731127
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700777540000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700777540000000001,
+        "value": 2.694127114146013
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 2.694127114146013
+      },
+      {
+        "check_id": "tby.changepoint",
+        "name": "changepoints",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.changepoint",
+        "name": "level_changes",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.seasonality_break",
+        "name": "seasonal_strength",
+        "series_id": "s",
+        "ts": 1700092800000000000,
+        "value": 0.5563729850492718
+      }
+    ],
+    "skipped": [
+      [
+        "tby.physical_range",
+        "physical_min/physical_max (or unit)"
+      ],
+      [
+        "tby.non_negative",
+        "non_negative (or unit)"
+      ],
+      [
+        "tby.latency",
+        "ingest_ts"
+      ],
+      [
+        "tby.seasonality_break",
+        "insufficient baseline (1 usable segments of 7d)"
+      ],
+      [
+        "energy.metering.usage_plausibility",
+        "not a metering series"
+      ],
+      [
+        "energy.pv.irradiance_limits",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.time_shift",
+        "not a PV or irradiance series"
+      ],
+      [
+        "energy.pv.clipping",
+        "not a power series"
+      ],
+      [
+        "energy.pv.clearsky",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.capacity_shift",
+        "not a power series"
+      ],
+      [
+        "energy.wind.speed_limits",
+        "not a wind-speed series"
+      ]
+    ]
+  },
+  "stops_with_profile": {
+    "findings": [
+      {
+        "check_id": "tby.flatline",
+        "dimension": "plausibility",
+        "evidence": {
+          "atol": 0.000021653615949190907,
+          "floor": 0.2,
+          "max_floor_run_ns": 64800000000000,
+          "min_duration_ns": 3600000000000,
+          "min_run": 10,
+          "on_floor": true,
+          "run_duration_ns": 172800000000000,
+          "run_samples": 2880,
+          "value": 0.2
+        },
+        "score_impact": 0.11996666435169163,
+        "series_id": "s",
+        "severity": "high",
+        "summary": "Value stuck on the floor 0.2 for 2d (2880 samples), far longer than the usual resting run",
+        "window": {
+          "end": 1700864000000000000,
+          "start": 1700691200000000000
+        }
+      },
+      {
+        "check_id": "tby.operational_range",
+        "dimension": "plausibility",
+        "evidence": {
+          "band_max": 67.74003691415894,
+          "band_min": 32.416967417084855,
+          "baseline": "baseline",
+          "count": 360,
+          "k": 1.0,
+          "max_observed": 0.2,
+          "min_observed": 0.2,
+          "share": 0.25
+        },
+        "score_impact": 0.0075,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "360 values outside the usual operating band [32.4170, 67.7400] (observed 0.2000 to 0.2000)",
+        "window": {
+          "end": 1700198000000000000,
+          "start": 1700176400000000000
+        }
+      },
+      {
+        "check_id": "tby.operational_range",
+        "dimension": "plausibility",
+        "evidence": {
+          "band_max": 67.74003691415894,
+          "band_min": 32.416967417084855,
+          "baseline": "baseline",
+          "count": 360,
+          "k": 1.0,
+          "max_observed": 0.2,
+          "min_observed": 0.2,
+          "share": 0.25
+        },
+        "score_impact": 0.0075,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "360 values outside the usual operating band [32.4170, 67.7400] (observed 0.2000 to 0.2000)",
+        "window": {
+          "end": 1700457200000000000,
+          "start": 1700435600000000000
+        }
+      },
+      {
+        "check_id": "tby.operational_range",
+        "dimension": "plausibility",
+        "evidence": {
+          "band_max": 67.74003691415894,
+          "band_min": 32.416967417084855,
+          "baseline": "baseline",
+          "count": 2880,
+          "k": 1.0,
+          "max_observed": 0.2,
+          "min_observed": 0.2,
+          "share": 0.25
+        },
+        "score_impact": 0.06,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "2880 values outside the usual operating band [32.4170, 67.7400] (observed 0.2000 to 0.2000)",
+        "window": {
+          "end": 1700864000000000000,
+          "start": 1700691200000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 0.6860919132617411,
+          "samples": 1
+        },
+        "score_impact": 0.000020833333333333333,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.6861 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700176460000000000,
+          "start": 1700176340000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 0.857570161336139,
+          "samples": 1
+        },
+        "score_impact": 0.000020833333333333333,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.8576 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700198060000000000,
+          "start": 1700197940000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 0.6984272533519039,
+          "samples": 1
+        },
+        "score_impact": 0.000020833333333333333,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.6984 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700435660000000000,
+          "start": 1700435540000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 0.8639032325615478,
+          "samples": 1
+        },
+        "score_impact": 0.000020833333333333333,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.8639 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700457260000000000,
+          "start": 1700457140000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 0.6699669103962864,
+          "samples": 1
+        },
+        "score_impact": 0.000020833333333333333,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.6700 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700691260000000000,
+          "start": 1700691140000000000
+        }
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "dimension": "validity",
+        "evidence": {
+          "baseline": "baseline",
+          "baseline_density": 1.0,
+          "baseline_step": 0.000043307231898381815,
+          "density": 0.0006944444444444445,
+          "distinct": 1,
+          "samples": 1440,
+          "step": 0.0
+        },
+        "score_impact": 0.02998124869782655,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Only 1 distinct values in 1440 samples (0% of the usual variety)",
+        "window": {
+          "end": 1700777540000000001,
+          "start": 1700691200000000000
+        }
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "dimension": "validity",
+        "evidence": {
+          "baseline": "baseline",
+          "baseline_density": 1.0,
+          "baseline_step": 0.000043307231898381815,
+          "density": 0.0006944444444444445,
+          "distinct": 1,
+          "samples": 1440,
+          "step": 0.0
+        },
+        "score_impact": 0.02998124869782655,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Only 1 distinct values in 1440 samples (0% of the usual variety)",
+        "window": {
+          "end": 1700863940000000001,
+          "start": 1700777600000000000
+        }
+      },
+      {
+        "check_id": "tby.noise_level",
+        "dimension": "plausibility",
+        "evidence": {
+          "baseline": "baseline",
+          "baseline_sigma": 0.30726254198548975,
+          "direction": "smoother",
+          "outside_physical_limits": 0,
+          "ratio": 0.0,
+          "ratio_per_segment": [
+            0.0,
+            0.0
+          ],
+          "segment_sigma": 0.0,
+          "segments": 2,
+          "whole_window": false
+        },
+        "score_impact": 0.05998333217584582,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Signal is suspiciously smooth for 2 consecutive segments (1d23h): noise down to 0.00× the usual (0.0000 vs 0.3073)",
+        "window": {
+          "end": 1700863940000000001,
+          "start": 1700691200000000000
+        }
+      },
+      {
+        "check_id": "tby.level_drift",
+        "dimension": "accuracy",
+        "evidence": {
+          "baseline": "baseline",
+          "drift_over_horizon": -2.343653401989556,
+          "horizon_ns": 2592000000000000,
+          "reference": 0.7388568738586855,
+          "segment_ns": 86400000000000,
+          "segments": 10,
+          "slope_per_day": -0.07812178006631854
+        },
+        "score_impact": 0.15,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Level drifts by -0.0781 per day (-2.3437 over 30d, 3.2× the noise reference)",
+        "window": {
+          "end": 1700863940000000001,
+          "start": 1700000000000000000
+        }
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "dimension": "plausibility",
+        "evidence": {
+          "baseline": "baseline",
+          "outside_physical_limits": 0,
+          "psi": 0.44905537062809847,
+          "psi_alert": 0.25,
+          "psi_per_segment": [
+            0.44905537062809847
+          ],
+          "psi_valid": true,
+          "psi_warn": 0.1,
+          "segment_ns": 86400000000000,
+          "segments": 1,
+          "wasserstein_alert": 0.1,
+          "wasserstein_norm": 1.1094551372849422,
+          "wasserstein_per_segment": [
+            1.1094551372849422
+          ],
+          "whole_window": false
+        },
+        "score_impact": 0.02998124869782655,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value distribution shifted: PSI 0.449 (warn 0.10, alert 0.25), normalised Wasserstein 1.109",
+        "window": {
+          "end": 1700259140000000001,
+          "start": 1700172800000000000
+        }
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "dimension": "plausibility",
+        "evidence": {
+          "baseline": "baseline",
+          "outside_physical_limits": 0,
+          "psi": 0.45841715462792426,
+          "psi_alert": 0.25,
+          "psi_per_segment": [
+            0.45841715462792426
+          ],
+          "psi_valid": true,
+          "psi_warn": 0.1,
+          "segment_ns": 86400000000000,
+          "segments": 1,
+          "wasserstein_alert": 0.1,
+          "wasserstein_norm": 1.1122035866601927,
+          "wasserstein_per_segment": [
+            1.1122035866601927
+          ],
+          "whole_window": false
+        },
+        "score_impact": 0.02998124869782655,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value distribution shifted: PSI 0.458 (warn 0.10, alert 0.25), normalised Wasserstein 1.112",
+        "window": {
+          "end": 1700518340000000001,
+          "start": 1700432000000000000
+        }
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "dimension": "plausibility",
+        "evidence": {
+          "baseline": "baseline",
+          "outside_physical_limits": 0,
+          "psi": 8.283089355027483,
+          "psi_alert": 0.25,
+          "psi_per_segment": [
+            8.283089355027483,
+            8.283089355027483
+          ],
+          "psi_valid": true,
+          "psi_warn": 0.1,
+          "segment_ns": 86400000000000,
+          "segments": 2,
+          "wasserstein_alert": 0.1,
+          "wasserstein_norm": 4.997314244180762,
+          "wasserstein_per_segment": [
+            4.997314244180762,
+            4.997314244180762
+          ],
+          "whole_window": false
+        },
+        "score_impact": 0.05998333217584582,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value distribution shifted for 2 consecutive segments (1d23h): PSI up to 8.283 (warn 0.10, alert 0.25), normalised Wasserstein up to 4.997",
+        "window": {
+          "end": 1700863940000000001,
+          "start": 1700691200000000000
+        }
+      }
+    ],
+    "metrics": [
+      {
+        "check_id": "tby.completeness",
+        "name": "completeness",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.completeness",
+        "name": "gap_count",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.staleness",
+        "name": "stale_age_ns",
+        "series_id": "s",
+        "ts": 1700863940000000000,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "exact_duplicates",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "conflicting_duplicates",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "out_of_order",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "regularity",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700006400000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700092800000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700179200000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700265600000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700352000000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700438400000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700524800000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700611200000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700697600000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "nan_ratio",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "inf_count",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "flat_fraction",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.2
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "floor_runs",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 2.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "bad_share",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "uncertain_share",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "estimated_share",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.operational_range",
+        "name": "out_of_band_share",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.25
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_count",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_clusters",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "excursion_runs",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "name": "rate_violations",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 5.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.7506944444444444
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700345540000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700431940000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700518340000000001,
+        "value": 0.7506944444444444
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700604740000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700691140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700777540000000001,
+        "value": 0.0006944444444444445
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0006944444444444445
+      },
+      {
+        "check_id": "tby.interpolation_artifacts",
+        "name": "linear_share",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.9995480547819718
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.9999240554478643
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.9663530133462181
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700345540000000001,
+        "value": 1.001785557099407
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700431940000000001,
+        "value": 1.0002217787213288
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700518340000000001,
+        "value": 0.9653362740200635
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700604740000000001,
+        "value": 1.0018793610560333
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700691140000000001,
+        "value": 1.0006329149645825
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700777540000000001,
+        "value": 0.004003437650168334
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.004003437650168334
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0060777609383837
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.9887767333923
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.6538279019289556
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700345540000000001,
+        "value": 0.954022158397517
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700431940000000001,
+        "value": 0.9628609779729658
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700518340000000001,
+        "value": 0.632786108924259
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700604740000000001,
+        "value": 1.0074516287001014
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700691140000000001,
+        "value": 1.080337768007449
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700777540000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.level_drift",
+        "name": "slope_per_day",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": -0.07812178006631854
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.0001457038330693745
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.00321329520891131
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.0011560734610308507
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.002701232760019287
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.44905537062809847
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.1094551372849422
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700345540000000001,
+        "value": 0.000881984014909259
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700345540000000001,
+        "value": 0.00330323399488331
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700431940000000001,
+        "value": 0.002075813447790925
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700431940000000001,
+        "value": 0.004229700211414757
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700518340000000001,
+        "value": 0.45841715462792426
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700518340000000001,
+        "value": 1.1122035866601927
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700604740000000001,
+        "value": 0.0013633153861214585
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700604740000000001,
+        "value": 0.006126027904451572
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700691140000000001,
+        "value": 0.0008731848115147716
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700691140000000001,
+        "value": 0.003229269601757484
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700777540000000001,
+        "value": 8.283089355027483
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700777540000000001,
+        "value": 4.997314244180762
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 8.283089355027483
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 4.997314244180762
+      },
+      {
+        "check_id": "tby.changepoint",
+        "name": "changepoints",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.changepoint",
+        "name": "level_changes",
+        "series_id": "s",
+        "ts": 1700863940000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.seasonality_break",
+        "name": "seasonal_strength",
+        "series_id": "s",
+        "ts": 1700092800000000000,
+        "value": 0.5563729850492718
+      }
+    ],
+    "skipped": [
+      [
+        "tby.physical_range",
+        "physical_min/physical_max (or unit)"
+      ],
+      [
+        "tby.non_negative",
+        "non_negative (or unit)"
+      ],
+      [
+        "tby.latency",
+        "ingest_ts"
+      ],
+      [
+        "tby.seasonality_break",
+        "insufficient baseline (1 usable segments of 7d)"
+      ],
+      [
+        "energy.metering.usage_plausibility",
+        "not a metering series"
+      ],
+      [
+        "energy.pv.irradiance_limits",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.time_shift",
+        "not a PV or irradiance series"
+      ],
+      [
+        "energy.pv.clipping",
+        "not a power series"
+      ],
+      [
+        "energy.pv.clearsky",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.capacity_shift",
+        "not a power series"
+      ],
+      [
+        "energy.wind.speed_limits",
+        "not a wind-speed series"
+      ]
+    ]
+  },
+  "typical": {
+    "findings": [
+      {
+        "check_id": "tby.completeness",
+        "dimension": "completeness",
+        "evidence": {
+          "expected_interval_ns": 60000000000,
+          "gap_duration_ns": 5220000000000,
+          "gap_end": 1700069960000000000,
+          "gap_start": 1700064740000000000,
+          "gap_threshold_ns": 300000000000
+        },
+        "score_impact": 0.012086131048853855,
+        "series_id": "s",
+        "severity": "high",
+        "summary": "No data for 1h27m (expected a sample every 1m)",
+        "window": {
+          "end": 1700069960000000000,
+          "start": 1700064740000000000
+        }
+      },
+      {
+        "check_id": "tby.completeness",
+        "dimension": "completeness",
+        "evidence": {
+          "expected_interval_ns": 60000000000,
+          "gap_duration_ns": 2640000000000,
+          "gap_end": 1700196980000000000,
+          "gap_start": 1700194340000000000,
+          "gap_threshold_ns": 300000000000
+        },
+        "score_impact": 0.006112526047696202,
+        "series_id": "s",
+        "severity": "high",
+        "summary": "No data for 44m (expected a sample every 1m)",
+        "window": {
+          "end": 1700196980000000000,
+          "start": 1700194340000000000
+        }
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "dimension": "integrity",
+        "evidence": {
+          "examples": [
+            1700091560000000000
+          ],
+          "out_of_order": 1
+        },
+        "score_impact": 0.00007083825265643447,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "1 samples arrived out of chronological order",
+        "window": {
+          "end": 1700259140000000001,
+          "start": 1700000000000000000
+        }
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "dimension": "integrity",
+        "evidence": {
+          "day": 1700006400000000000,
+          "day_seconds": 86400.0,
+          "expected": 1440,
+          "interval_ns": 60000000000,
+          "local_date": "2023-11-15",
+          "observed": 1354,
+          "timezone": "UTC"
+        },
+        "score_impact": 0.10002315350775604,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "2023-11-15 has 1354 intervals in UTC, expected 1440 (a 1d day)",
+        "window": {
+          "end": 1700092800000000000,
+          "start": 1700006400000000000
+        }
+      },
+      {
+        "check_id": "tby.value_type",
+        "dimension": "validity",
+        "evidence": {
+          "max_nan": 0.01,
+          "nan_ratio": 0.010155880963627776,
+          "nan_run": 43
+        },
+        "score_impact": 0.006093528578176665,
+        "series_id": "s",
+        "severity": "high",
+        "summary": "43 null/NaN values in a row (NaN share over window 1.0%, limit 1.0%)",
+        "window": {
+          "end": 1700196980000000000,
+          "start": 1700194400000000000
+        }
+      },
+      {
+        "check_id": "tby.flatline",
+        "dimension": "plausibility",
+        "evidence": {
+          "atol": 0.000021653615949190907,
+          "floor": null,
+          "max_floor_run_ns": null,
+          "min_duration_ns": 3600000000000,
+          "min_run": 10,
+          "on_floor": false,
+          "run_duration_ns": 12960000000000,
+          "run_samples": 216,
+          "value": 59.9196273176273
+        },
+        "score_impact": 0.03000694605232681,
+        "series_id": "s",
+        "severity": "high",
+        "summary": "Value stuck at 59.9196273176273 for 3h36m (216 samples)",
+        "window": {
+          "end": 1700142560000000000,
+          "start": 1700129600000000000
+        }
+      },
+      {
+        "check_id": "tby.spikes",
+        "dimension": "plausibility",
+        "evidence": {
+          "cluster_gap_ns": 3600000000000,
+          "count": 1,
+          "end_ts": 1700023160000000000,
+          "max_width": 3,
+          "peak_local_median": 50.586430189749024,
+          "peak_ts": 1700023100000000000,
+          "peak_value": 100.33580268437085,
+          "peak_z": 109.35662231128094,
+          "start_ts": 1700023100000000000,
+          "t": 4.0,
+          "ts": [
+            1700023100000000000
+          ],
+          "values": [
+            100.33580268437085
+          ],
+          "window": 21
+        },
+        "score_impact": 0.00007085498346717053,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Spike: value 100.3358 is 109.4 robust standard deviations from the local median 50.5864",
+        "window": {
+          "end": 1700023160000000000,
+          "start": 1700023100000000000
+        }
+      },
+      {
+        "check_id": "tby.spikes",
+        "dimension": "plausibility",
+        "evidence": {
+          "cluster_gap_ns": 3600000000000,
+          "count": 2,
+          "end_ts": 1700097080000000000,
+          "max_width": 3,
+          "peak_local_median": 45.16936204090182,
+          "peak_ts": 1700097020000000000,
+          "peak_value": 94.67962868688281,
+          "peak_z": 108.89569109579465,
+          "start_ts": 1700094740000000000,
+          "t": 4.0,
+          "ts": [
+            1700094740000000000,
+            1700097020000000000
+          ],
+          "values": [
+            -5.687247254139493,
+            94.67962868688281
+          ],
+          "window": 21
+        },
+        "score_impact": 0.00014170996693434106,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "2 spikes within 39m: largest is value 94.6796, 108.9 robust standard deviations from the local median 45.1694",
+        "window": {
+          "end": 1700097080000000000,
+          "start": 1700094740000000000
+        }
+      },
+      {
+        "check_id": "tby.spikes",
+        "dimension": "plausibility",
+        "evidence": {
+          "cluster_gap_ns": 3600000000000,
+          "count": 1,
+          "end_ts": 1700212640000000000,
+          "max_width": 3,
+          "peak_local_median": 58.30292249602156,
+          "peak_ts": 1700212580000000000,
+          "peak_value": 8.325652320859682,
+          "peak_z": 172.20945298697362,
+          "start_ts": 1700212580000000000,
+          "t": 4.0,
+          "ts": [
+            1700212580000000000
+          ],
+          "values": [
+            8.325652320859682
+          ],
+          "window": 21
+        },
+        "score_impact": 0.00007085498346717053,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Spike: value 8.3257 is 172.2 robust standard deviations from the local median 58.3029",
+        "window": {
+          "end": 1700212640000000000,
+          "start": 1700212580000000000
+        }
+      },
+      {
+        "check_id": "tby.spikes",
+        "dimension": "plausibility",
+        "evidence": {
+          "cluster_gap_ns": 3600000000000,
+          "count": 1,
+          "end_ts": 1700221100000000000,
+          "max_width": 3,
+          "peak_local_median": 57.636462605608834,
+          "peak_ts": 1700221040000000000,
+          "peak_value": 107.26580578745501,
+          "peak_z": 164.5774115525535,
+          "start_ts": 1700221040000000000,
+          "t": 4.0,
+          "ts": [
+            1700221040000000000
+          ],
+          "values": [
+            107.26580578745501
+          ],
+          "window": 21
+        },
+        "score_impact": 0.00007085498346717053,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Spike: value 107.2658 is 164.6 robust standard deviations from the local median 57.6365",
+        "window": {
+          "end": 1700221100000000000,
+          "start": 1700221040000000000
+        }
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "dimension": "plausibility",
+        "evidence": {
+          "baseline": "self",
+          "outside_physical_limits": 0,
+          "psi": 0.04359696951865931,
+          "psi_alert": 0.25,
+          "psi_per_segment": [
+            0.04359696951865931
+          ],
+          "psi_valid": true,
+          "psi_warn": 0.1,
+          "segment_ns": 86400000000000,
+          "segments": 1,
+          "wasserstein_alert": 0.1,
+          "wasserstein_norm": 0.2600010515068951,
+          "wasserstein_per_segment": [
+            0.2600010515068951
+          ],
+          "whole_window": false
+        },
+        "score_impact": 0.09995369298448793,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value distribution shifted: PSI 0.044 (warn 0.10, alert 0.25), normalised Wasserstein 0.260",
+        "window": {
+          "end": 1700086340000000001,
+          "start": 1700000000000000000
+        }
+      }
+    ],
+    "metrics": [
+      {
+        "check_id": "tby.completeness",
+        "name": "completeness",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.9703635100717759
+      },
+      {
+        "check_id": "tby.completeness",
+        "name": "gap_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 2.0
+      },
+      {
+        "check_id": "tby.staleness",
+        "name": "stale_age_ns",
+        "series_id": "s",
+        "ts": 1700259140000000000,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "exact_duplicates",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "conflicting_duplicates",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "out_of_order",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "regularity",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700006400000000000,
+        "value": 1354.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700092800000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "nan_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.010155880963627776
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "inf_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "flat_fraction",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.05101558809636278
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "floor_runs",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "bad_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "uncertain_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "estimated_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.operational_range",
+        "name": "out_of_band_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0011809163911195087
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 5.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_clusters",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 4.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "excursion_runs",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "name": "rate_violations",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.8506944444444444
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.interpolation_artifacts",
+        "name": "linear_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0091018375933336
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.9975929533188246
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.9922795705935155
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0620993371491876
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.8273729239182631
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0868788863028396
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.04359696951865931
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.2600010515068951
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.09094434670941698
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.09084187499318573
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.031834337302531115
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.08305603377928279
+      }
+    ],
+    "skipped": [
+      [
+        "tby.physical_range",
+        "physical_min/physical_max (or unit)"
+      ],
+      [
+        "tby.non_negative",
+        "non_negative (or unit)"
+      ],
+      [
+        "tby.latency",
+        "ingest_ts"
+      ],
+      [
+        "tby.seasonality_break",
+        "insufficient baseline (0 usable segments of 7d)"
+      ],
+      [
+        "energy.metering.usage_plausibility",
+        "not a metering series"
+      ],
+      [
+        "energy.pv.irradiance_limits",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.time_shift",
+        "not a PV or irradiance series"
+      ],
+      [
+        "energy.pv.clipping",
+        "not a power series"
+      ],
+      [
+        "energy.pv.clearsky",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.capacity_shift",
+        "not a power series"
+      ],
+      [
+        "energy.wind.speed_limits",
+        "not a wind-speed series"
+      ]
+    ]
+  },
+  "typical_with_profile": {
+    "findings": [
+      {
+        "check_id": "tby.completeness",
+        "dimension": "completeness",
+        "evidence": {
+          "expected_interval_ns": 60000000000,
+          "gap_duration_ns": 5220000000000,
+          "gap_end": 1700069960000000000,
+          "gap_start": 1700064740000000000,
+          "gap_threshold_ns": 300000000000
+        },
+        "score_impact": 0.012086131048853855,
+        "series_id": "s",
+        "severity": "high",
+        "summary": "No data for 1h27m (expected a sample every 1m)",
+        "window": {
+          "end": 1700069960000000000,
+          "start": 1700064740000000000
+        }
+      },
+      {
+        "check_id": "tby.completeness",
+        "dimension": "completeness",
+        "evidence": {
+          "expected_interval_ns": 60000000000,
+          "gap_duration_ns": 2640000000000,
+          "gap_end": 1700196980000000000,
+          "gap_start": 1700194340000000000,
+          "gap_threshold_ns": 300000000000
+        },
+        "score_impact": 0.006112526047696202,
+        "series_id": "s",
+        "severity": "high",
+        "summary": "No data for 44m (expected a sample every 1m)",
+        "window": {
+          "end": 1700196980000000000,
+          "start": 1700194340000000000
+        }
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "dimension": "integrity",
+        "evidence": {
+          "examples": [
+            1700091560000000000
+          ],
+          "out_of_order": 1
+        },
+        "score_impact": 0.00007083825265643447,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "1 samples arrived out of chronological order",
+        "window": {
+          "end": 1700259140000000001,
+          "start": 1700000000000000000
+        }
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "dimension": "integrity",
+        "evidence": {
+          "day": 1700006400000000000,
+          "day_seconds": 86400.0,
+          "expected": 1440,
+          "interval_ns": 60000000000,
+          "local_date": "2023-11-15",
+          "observed": 1354,
+          "timezone": "UTC"
+        },
+        "score_impact": 0.10002315350775604,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "2023-11-15 has 1354 intervals in UTC, expected 1440 (a 1d day)",
+        "window": {
+          "end": 1700092800000000000,
+          "start": 1700006400000000000
+        }
+      },
+      {
+        "check_id": "tby.value_type",
+        "dimension": "validity",
+        "evidence": {
+          "max_nan": 0.01,
+          "nan_ratio": 0.010155880963627776,
+          "nan_run": 43
+        },
+        "score_impact": 0.006093528578176665,
+        "series_id": "s",
+        "severity": "high",
+        "summary": "43 null/NaN values in a row (NaN share over window 1.0%, limit 1.0%)",
+        "window": {
+          "end": 1700196980000000000,
+          "start": 1700194400000000000
+        }
+      },
+      {
+        "check_id": "tby.flatline",
+        "dimension": "plausibility",
+        "evidence": {
+          "atol": 0.000021653615949190907,
+          "floor": null,
+          "max_floor_run_ns": null,
+          "min_duration_ns": 3600000000000,
+          "min_run": 10,
+          "on_floor": false,
+          "run_duration_ns": 12960000000000,
+          "run_samples": 216,
+          "value": 59.9196273176273
+        },
+        "score_impact": 0.03000694605232681,
+        "series_id": "s",
+        "severity": "high",
+        "summary": "Value stuck at 59.9196273176273 for 3h36m (216 samples)",
+        "window": {
+          "end": 1700142560000000000,
+          "start": 1700129600000000000
+        }
+      },
+      {
+        "check_id": "tby.spikes",
+        "dimension": "plausibility",
+        "evidence": {
+          "cluster_gap_ns": 3600000000000,
+          "count": 1,
+          "end_ts": 1700023160000000000,
+          "max_width": 3,
+          "peak_local_median": 50.586430189749024,
+          "peak_ts": 1700023100000000000,
+          "peak_value": 100.33580268437085,
+          "peak_z": 109.35662231128094,
+          "start_ts": 1700023100000000000,
+          "t": 4.0,
+          "ts": [
+            1700023100000000000
+          ],
+          "values": [
+            100.33580268437085
+          ],
+          "window": 21
+        },
+        "score_impact": 0.00007085498346717053,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Spike: value 100.3358 is 109.4 robust standard deviations from the local median 50.5864",
+        "window": {
+          "end": 1700023160000000000,
+          "start": 1700023100000000000
+        }
+      },
+      {
+        "check_id": "tby.spikes",
+        "dimension": "plausibility",
+        "evidence": {
+          "cluster_gap_ns": 3600000000000,
+          "count": 2,
+          "end_ts": 1700097080000000000,
+          "max_width": 3,
+          "peak_local_median": 45.16936204090182,
+          "peak_ts": 1700097020000000000,
+          "peak_value": 94.67962868688281,
+          "peak_z": 108.89569109579465,
+          "start_ts": 1700094740000000000,
+          "t": 4.0,
+          "ts": [
+            1700094740000000000,
+            1700097020000000000
+          ],
+          "values": [
+            -5.687247254139493,
+            94.67962868688281
+          ],
+          "window": 21
+        },
+        "score_impact": 0.00014170996693434106,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "2 spikes within 39m: largest is value 94.6796, 108.9 robust standard deviations from the local median 45.1694",
+        "window": {
+          "end": 1700097080000000000,
+          "start": 1700094740000000000
+        }
+      },
+      {
+        "check_id": "tby.spikes",
+        "dimension": "plausibility",
+        "evidence": {
+          "cluster_gap_ns": 3600000000000,
+          "count": 1,
+          "end_ts": 1700212640000000000,
+          "max_width": 3,
+          "peak_local_median": 58.30292249602156,
+          "peak_ts": 1700212580000000000,
+          "peak_value": 8.325652320859682,
+          "peak_z": 162.65331222027714,
+          "start_ts": 1700212580000000000,
+          "t": 4.0,
+          "ts": [
+            1700212580000000000
+          ],
+          "values": [
+            8.325652320859682
+          ],
+          "window": 21
+        },
+        "score_impact": 0.00007085498346717053,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Spike: value 8.3257 is 162.7 robust standard deviations from the local median 58.3029",
+        "window": {
+          "end": 1700212640000000000,
+          "start": 1700212580000000000
+        }
+      },
+      {
+        "check_id": "tby.spikes",
+        "dimension": "plausibility",
+        "evidence": {
+          "cluster_gap_ns": 3600000000000,
+          "count": 1,
+          "end_ts": 1700221100000000000,
+          "max_width": 3,
+          "peak_local_median": 57.636462605608834,
+          "peak_ts": 1700221040000000000,
+          "peak_value": 107.26580578745501,
+          "peak_z": 161.52096790304458,
+          "start_ts": 1700221040000000000,
+          "t": 4.0,
+          "ts": [
+            1700221040000000000
+          ],
+          "values": [
+            107.26580578745501
+          ],
+          "window": 21
+        },
+        "score_impact": 0.00007085498346717053,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Spike: value 107.2658 is 161.5 robust standard deviations from the local median 57.6365",
+        "window": {
+          "end": 1700221100000000000,
+          "start": 1700221040000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 0.8311052295340521,
+          "samples": 2
+        },
+        "score_impact": 0.00014170996693434106,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.8311 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700023220000000000,
+          "start": 1700023040000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 0.8275482702291608,
+          "samples": 2
+        },
+        "score_impact": 0.00014170996693434106,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.8275 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700094860000000000,
+          "start": 1700094680000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 0.8366048888905071,
+          "samples": 2
+        },
+        "score_impact": 0.00014170996693434106,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.8366 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700097140000000000,
+          "start": 1700096960000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 0.1025981102235292,
+          "samples": 1
+        },
+        "score_impact": 0.00007085498346717053,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.1026 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700142620000000000,
+          "start": 1700142500000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 0.8313308906283422,
+          "samples": 2
+        },
+        "score_impact": 0.00014170996693434106,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.8313 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700212700000000000,
+          "start": 1700212520000000000
+        }
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "dimension": "plausibility",
+        "evidence": {
+          "limit": 0.04878838835498733,
+          "limit_source": "baseline",
+          "peak_rate": 0.8328819185685297,
+          "samples": 2
+        },
+        "score_impact": 0.00014170996693434106,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value changed at 0.8329 units/s, above the limit of 0.0488 units/s (baseline)",
+        "window": {
+          "end": 1700221160000000000,
+          "start": 1700220980000000000
+        }
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "dimension": "plausibility",
+        "evidence": {
+          "baseline": "baseline",
+          "outside_physical_limits": 0,
+          "psi": 0.13689672215915916,
+          "psi_alert": 0.25,
+          "psi_per_segment": [
+            0.027434943997568545,
+            0.13689672215915916,
+            0.0066565792796513
+          ],
+          "psi_valid": true,
+          "psi_warn": 0.1,
+          "segment_ns": 86400000000000,
+          "segments": 3,
+          "wasserstein_alert": 0.1,
+          "wasserstein_norm": 0.4240598169366208,
+          "wasserstein_per_segment": [
+            0.21908560084339368,
+            0.4240598169366208,
+            0.3864122940789157
+          ],
+          "whole_window": false
+        },
+        "score_impact": 0.3,
+        "series_id": "s",
+        "severity": "medium",
+        "summary": "Value distribution shifted for 3 consecutive segments (2d23h): PSI up to 0.137 (warn 0.10, alert 0.25), normalised Wasserstein up to 0.424",
+        "window": {
+          "end": 1700259140000000001,
+          "start": 1700000000000000000
+        }
+      }
+    ],
+    "metrics": [
+      {
+        "check_id": "tby.completeness",
+        "name": "completeness",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.9703635100717759
+      },
+      {
+        "check_id": "tby.completeness",
+        "name": "gap_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 2.0
+      },
+      {
+        "check_id": "tby.staleness",
+        "name": "stale_age_ns",
+        "series_id": "s",
+        "ts": 1700259140000000000,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "exact_duplicates",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "conflicting_duplicates",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.timestamp_integrity",
+        "name": "out_of_order",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "regularity",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700006400000000000,
+        "value": 1354.0
+      },
+      {
+        "check_id": "tby.sampling_regularity",
+        "name": "day_intervals",
+        "series_id": "s",
+        "ts": 1700092800000000000,
+        "value": 1440.0
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "nan_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.010155880963627776
+      },
+      {
+        "check_id": "tby.value_type",
+        "name": "inf_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "flat_fraction",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.05101558809636278
+      },
+      {
+        "check_id": "tby.flatline",
+        "name": "floor_runs",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "bad_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "uncertain_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.quality_flags",
+        "name": "estimated_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.operational_range",
+        "name": "out_of_band_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0011809163911195087
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_count",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 5.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "spike_clusters",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 4.0
+      },
+      {
+        "check_id": "tby.spikes",
+        "name": "excursion_runs",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.rate_of_change",
+        "name": "rate_violations",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 11.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.8506944444444444
+      },
+      {
+        "check_id": "tby.resolution_loss",
+        "name": "distinct_density",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0
+      },
+      {
+        "check_id": "tby.interpolation_artifacts",
+        "name": "linear_share",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0118119584900604
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 1.0002721650777335
+      },
+      {
+        "check_id": "tby.scale_shift",
+        "name": "median_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.9949445123263283
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 1.0031619757095667
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.7814608558501168
+      },
+      {
+        "check_id": "tby.noise_level",
+        "name": "noise_ratio",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 1.0265664734026845
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.027434943997568545
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700086340000000001,
+        "value": 0.21908560084339368
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.13689672215915916
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700172740000000001,
+        "value": 0.4240598169366208
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "psi",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.0066565792796513
+      },
+      {
+        "check_id": "tby.distribution_drift",
+        "name": "wasserstein_norm",
+        "series_id": "s",
+        "ts": 1700259140000000001,
+        "value": 0.3864122940789157
+      }
+    ],
+    "skipped": [
+      [
+        "tby.physical_range",
+        "physical_min/physical_max (or unit)"
+      ],
+      [
+        "tby.non_negative",
+        "non_negative (or unit)"
+      ],
+      [
+        "tby.latency",
+        "ingest_ts"
+      ],
+      [
+        "tby.seasonality_break",
+        "insufficient baseline (0 usable segments of 7d)"
+      ],
+      [
+        "energy.metering.usage_plausibility",
+        "not a metering series"
+      ],
+      [
+        "energy.pv.irradiance_limits",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.time_shift",
+        "not a PV or irradiance series"
+      ],
+      [
+        "energy.pv.clipping",
+        "not a power series"
+      ],
+      [
+        "energy.pv.clearsky",
+        "not an irradiance series"
+      ],
+      [
+        "energy.pv.capacity_shift",
+        "not a power series"
+      ],
+      [
+        "energy.wind.speed_limits",
+        "not a wind-speed series"
+      ]
+    ]
+  }
+}

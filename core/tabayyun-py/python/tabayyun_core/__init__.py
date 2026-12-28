@@ -21,6 +21,7 @@ __all__ = [
     "check_catalogue",
     "compare_series",
     "downsample_m4",
+    "modes",
     "profile",
     "repair",
     "residual",
@@ -41,8 +42,9 @@ def builtin_checks() -> list[str]:
 
 def check_catalogue() -> list[dict[str, Any]]:
     """Every built-in check: ``id``, ``scope`` (``series`` or ``group``), ``defaults`` (its
-    default parameters) and ``auto`` (parameters decided at run time, with ``source`` and
-    ``note``). Single-series checks come first (spec 027)."""
+    default parameters), ``auto`` (parameters decided at run time, with ``source`` and
+    ``note``) and ``mode_aware`` (whether it judges the running samples only on a series with
+    operating modes, spec 090). Single-series checks come first (spec 027)."""
     return list(json.loads(_native.check_catalogue()))
 
 
@@ -125,6 +127,10 @@ def run_checks_multi(
     the series' unit, 0 or above, and the longest time without an archived point in ns, above 0; spec 075)
     says how the historian compressed the series: ``tby.flatline``, ``tby.resolution_loss`` and
     ``tby.interpolation_artifacts`` then say once what the compression explains.
+    ``operating_modes`` (``{"idle": {"below" or "above", "min_duration_ns"}, "maintenance":
+    [{"from_ns", "to_ns"}]}``, each optional; spec 090) says when the asset is idle or in maintenance: the
+    mode-aware checks (``mode_aware`` in :func:`check_catalogue`) then judge the running samples only, every
+    finding carries ``evidence.mode`` and the profile a ``by_mode``.
     ``window`` is ``(start_ns, end_ns)``; without it the window spans the data. Returns
     ``{"reports": {series_id: report}, "groups_skipped": [{"group_id", "reason", "missing"}]}``
     where each report has the shape :func:`run_checks` returns.
@@ -176,6 +182,27 @@ def profile(
     """Baseline profile (sampling interval, robust statistics, noise floor, quality mix)."""
     meta_json = meta if isinstance(meta, str) else json.dumps(meta)
     return json.loads(_native.profile(data, meta_json, ts_col, value_col, quality_col))
+
+
+def modes(
+    data: Any,
+    meta: dict[str, Any] | str,
+    *,
+    window: tuple[int, int] | None = None,
+    limit: int = 500,
+    ts_col: str = "ts",
+    value_col: str = "value",
+    quality_col: str | None = None,
+) -> dict[str, Any]:
+    """The operating modes of one series (spec 090), from ``meta["operating_modes"]``.
+
+    Returns ``{"defined", "shares": {"running", "idle", "maintenance"}, "windows": [{"mode",
+    "from_ns", "to_ns"}], "truncated"}``: the share of the samples in each mode and the idle and
+    maintenance windows, cut to ``window`` (``(start_ns, end_ns)``), the newest first and at most
+    ``limit`` (``truncated`` says that there were more). Without a definition ``defined`` is false.
+    """
+    meta_json = meta if isinstance(meta, str) else json.dumps(meta)
+    return json.loads(_native.modes(data, meta_json, window, limit, ts_col, value_col, quality_col))
 
 
 def downsample_m4(data: Any, buckets: int, *, ts_col: str = "ts", value_col: str = "value") -> Any:

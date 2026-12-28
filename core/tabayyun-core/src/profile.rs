@@ -4,7 +4,9 @@
 //! seasonal strength (`seasonal`, spec 012).
 
 use crate::frame::{modal_interval, SeriesFrame};
+use crate::modes::{Mode, ModeSpec, Modes};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Stored as JSON between runs (spec 028): a field missing from an older stored profile
 /// deserialises as its default, so adding a statistic does not invalidate stored baselines.
@@ -49,10 +51,43 @@ pub struct Profile {
     pub dominant_period_ns: Option<i64>,
     /// Hyndman's seasonal strength F_S (0–1) at `dominant_period_ns`.
     pub seasonal_strength: Option<f64>,
+    /// The profile of the samples of one operating mode, under `running` and `idle`
+    /// (spec 090); empty for a series without modes. Each is the profile of the frame with
+    /// the samples of every other mode as NaN, so its value statistics are the mode's, while
+    /// `n_samples`, the timing, the quality shares and the denominators of
+    /// `constant_fraction` and `linear_fraction` stay those of the whole frame. Maintenance
+    /// samples are in neither. A mode's profile has no `by_mode` of its own.
+    pub by_mode: BTreeMap<String, Profile>,
+    /// The definition `by_mode` was computed with; `None` without modes. A run takes the
+    /// running profile of a baseline only while the series still has this definition.
+    pub modes: Option<ModeSpec>,
 }
 
 impl Profile {
+    /// The profile of a frame. The top-level statistics are those of the whole frame; a
+    /// series with operating modes also gets `by_mode.running` and `by_mode.idle`.
     pub fn compute(frame: &SeriesFrame) -> Self {
+        let mut p = Self::whole(frame);
+        if let Some(modes) = Modes::segment(frame) {
+            for mode in [Mode::Running, Mode::Idle] {
+                p.by_mode.insert(mode.as_str().to_string(), Self::whole(&modes.masked(frame, mode)));
+            }
+            p.modes = frame.meta.operating_modes().cloned();
+        }
+        p
+    }
+
+    /// The profile of the running samples, when this profile was computed with the modes
+    /// definition `spec` (the series' current one). A baseline stored before the modes were
+    /// defined, or with another definition, has none.
+    pub fn running(&self, spec: &ModeSpec) -> Option<&Profile> {
+        self.by_mode
+            .get(Mode::Running.as_str())
+            .filter(|_| self.modes.as_ref().is_some_and(|m| m.same_as(spec)))
+    }
+
+    /// The statistics of every sample of the frame, whatever its mode.
+    fn whole(frame: &SeriesFrame) -> Self {
         let (f, _) = frame.normalized();
         let n = f.len();
         let mut p = Profile { series_id: f.meta.id.clone(), n_samples: n, ..Default::default() };
@@ -311,6 +346,58 @@ mod tests {
         assert_eq!(loaded.n_samples, 200);
         let empty: Profile = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, Profile::default());
+        // A profile stored before the operating modes (spec 090) has no `by_mode`.
+        let mut json = serde_json::to_value(&full).unwrap();
+        json.as_object_mut().unwrap().remove("by_mode");
+        let loaded: Profile = serde_json::from_value(json).unwrap();
+        assert!(loaded.by_mode.is_empty());
+        assert_eq!(loaded, full);
+    }
+
+    #[test]
+    fn a_series_with_modes_gets_a_profile_per_mode() {
+        use crate::modes::{IdleSpec, MaintenanceWindow, ModeSpec};
+        // A day at one sample a minute: values 40 to 46 while running, 0 for the eight hours
+        // from 01:00, and a fault code in a maintenance hour.
+        let ts: Vec<i64> = (0..1440).map(|i| i * NS_PER_MIN).collect();
+        let mut values: Vec<f64> = (0..1440).map(|i| 40.0 + (i % 7) as f64).collect();
+        values[60..540].fill(0.0);
+        values[900..960].fill(-999.0);
+        let plain = SeriesFrame::with_default_quality(SeriesMeta::new("s"), ts, values).unwrap();
+        assert!(Profile::compute(&plain).by_mode.is_empty());
+        let mut f = plain.clone();
+        f.meta.operating_modes = Some(ModeSpec {
+            idle: Some(IdleSpec { below: Some(0.5), above: None, min_duration_ns: 10 * NS_PER_MIN }),
+            maintenance: vec![MaintenanceWindow { from_ns: 900 * NS_PER_MIN, to_ns: 960 * NS_PER_MIN }],
+        });
+        let p = Profile::compute(&f);
+        assert_eq!(p.by_mode.keys().collect::<Vec<_>>(), ["idle", "running"]);
+        // The top level stays that of the whole frame, so a stored baseline reads as before.
+        let top = Profile { by_mode: BTreeMap::new(), modes: None, ..p.clone() };
+        assert_eq!(top, Profile::compute(&plain));
+        assert_eq!((p.min, p.n_finite), (Some(-999.0), 1440));
+        let (running, idle) = (&p.by_mode["running"], &p.by_mode["idle"]);
+        assert_eq!((running.min, running.max, running.n_finite), (Some(40.0), Some(46.0), 900));
+        assert_eq!((idle.min, idle.max, idle.n_finite), (Some(0.0), Some(0.0), 480));
+        assert_eq!((running.n_samples, idle.n_samples), (1440, 1440));
+        assert!(running.by_mode.is_empty() && idle.by_mode.is_empty());
+        // The profile says which definition it was computed with, and gives its running
+        // profile for that definition only.
+        let spec = f.meta.operating_modes.clone().unwrap();
+        assert_eq!(p.modes.as_ref(), Some(&spec));
+        assert_eq!(p.running(&spec), Some(running));
+        let other = ModeSpec { maintenance: Vec::new(), ..spec.clone() };
+        assert_eq!(p.running(&other), None);
+        assert_eq!(Profile::compute(&plain).running(&spec), None);
+        assert_eq!((running.modes.as_ref(), idle.modes.as_ref()), (None, None));
+        // It round-trips through the JSON it is stored as (the quality shares are sums of
+        // floats, which JSON text does not carry to the last bit, so they are left out).
+        let loaded: Profile = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        let values = |q: &Profile| (q.n_finite, q.median, q.mad, q.p001, q.p999, q.quantiles.clone());
+        assert_eq!(loaded.by_mode.keys().collect::<Vec<_>>(), ["idle", "running"]);
+        assert_eq!(loaded.modes, p.modes);
+        assert_eq!(values(&loaded.by_mode["running"]), values(running));
+        assert_eq!(values(&loaded.by_mode["idle"]), values(idle));
     }
 
     #[test]

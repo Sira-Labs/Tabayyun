@@ -10,6 +10,7 @@
 //! - [`score`] turns findings into per-dimension and overall scores.
 //! - [`repair`] holds the repair operations: each returns a new frame and the lineage of what
 //!   it changed, and never touches the raw frame (ADR-0010, spec 034).
+//! - [`modes`] segments a frame into running, idle and maintenance (spec 090, ADR-0037).
 //! - [`solar`] computes the sun's position for the PV checks (spec 043, ADR-0022).
 //! - [`seasonal`] detects a series' dominant period and seasonal strength (spec 012).
 //! - [`cache`] stores raw observations as Parquet on local disk or S3 (spec 006); it is the
@@ -28,6 +29,7 @@ pub mod downsample;
 pub mod error;
 pub mod finding;
 pub mod frame;
+pub mod modes;
 pub mod profile;
 pub mod quality;
 pub mod registry;
@@ -45,6 +47,7 @@ pub use cross::{CrossCheck, GroupKind, GroupMember, GroupSkip, MemberRole, Serie
 pub use error::{Error, Result};
 pub use finding::{Dimension, Finding, Metric, Severity, Window};
 pub use frame::{Compression, IrradianceComponent, SeriesFrame, SeriesKind, SeriesMeta};
+pub use modes::{Mode, ModeSpec, Modes};
 pub use profile::Profile;
 pub use quality::Quality;
 pub use registry::{CheckConfig, ExtraFinding, MultiOutput, Registry, PLUGIN_PREFIX};

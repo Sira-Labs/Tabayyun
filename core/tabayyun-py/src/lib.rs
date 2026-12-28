@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use tabayyun_core::cache::{catch_panic, Cache, StoreConfig};
 use tabayyun_core::downsample::{gap_breaks, m4, m4_window, quality_runs, window_stats};
 use tabayyun_core::frame::modal_interval;
+use tabayyun_core::modes::Modes;
 use tabayyun_core::repair::{repair_with, Action, Context, Op};
 use tabayyun_core::residual::{residual as group_residual, residual_chart};
 use tabayyun_core::scatter::scatter as pair_scatter;
@@ -220,6 +221,54 @@ fn profile(
 ) -> PyResult<String> {
     let frame = frame_from_py(data, meta_json, ts_col, value_col, quality_col, None)?;
     py.detach(move || serde_json::to_string(&Profile::compute(&frame)).map_err(err))
+}
+
+/// The operating modes of an Arrow batch/stream (spec 090) as JSON: `{"defined", "shares":
+/// {"running", "idle", "maintenance"}, "windows": [{"mode", "from_ns", "to_ns"}],
+/// "truncated"}`. The windows are the idle and maintenance windows the core segments the
+/// frame into, cut to `window` (`(start_ns, end_ns)`) when one is given, the newest first
+/// and at most `limit`; `truncated` says that there were more. A series whose meta defines
+/// no modes gives `defined: false`, zero shares and no window.
+#[pyfunction]
+#[pyo3(signature = (data, meta_json, window=None, limit=500, ts_col="ts", value_col="value", quality_col=None))]
+#[allow(clippy::too_many_arguments)]
+fn modes(
+    py: Python<'_>,
+    data: &Bound<'_, PyAny>,
+    meta_json: &str,
+    window: Option<(i64, i64)>,
+    limit: usize,
+    ts_col: &str,
+    value_col: &str,
+    quality_col: Option<&str>,
+) -> PyResult<String> {
+    let frame = frame_from_py(data, meta_json, ts_col, value_col, quality_col, None)?;
+    py.detach(move || {
+        let Some(modes) = Modes::segment(&frame) else {
+            let shares = tabayyun_core::modes::ModeShares::default();
+            let none =
+                serde_json::json!({"defined": false, "shares": shares, "windows": [], "truncated": false});
+            return serde_json::to_string(&none).map_err(err);
+        };
+        let (lo, hi) = window.unwrap_or((i64::MIN, i64::MAX));
+        let mut windows: Vec<(&'static str, i64, i64)> = modes
+            .windows()
+            .into_iter()
+            .map(|(mode, s, e)| (mode.as_str(), s.max(lo), e.min(hi)))
+            .filter(|&(_, s, e)| s < e)
+            .collect();
+        windows.reverse();
+        let truncated = windows.len() > limit;
+        windows.truncate(limit);
+        let windows: Vec<serde_json::Value> = windows
+            .into_iter()
+            .map(|(mode, s, e)| serde_json::json!({"mode": mode, "from_ns": s, "to_ns": e}))
+            .collect();
+        let result = serde_json::json!({
+            "defined": true, "shares": modes.shares(), "windows": windows, "truncated": truncated,
+        });
+        serde_json::to_string(&result).map_err(err)
+    })
 }
 
 /// M4 downsampling to at most `buckets` buckets; returns a pyarrow RecordBatch (ts, value).
@@ -728,6 +777,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_checks, m)?)?;
     m.add_function(wrap_pyfunction!(run_checks_multi, m)?)?;
     m.add_function(wrap_pyfunction!(profile, m)?)?;
+    m.add_function(wrap_pyfunction!(modes, m)?)?;
     m.add_function(wrap_pyfunction!(downsample_m4, m)?)?;
     m.add_function(wrap_pyfunction!(chart, m)?)?;
     m.add_function(wrap_pyfunction!(compare_series, m)?)?;
