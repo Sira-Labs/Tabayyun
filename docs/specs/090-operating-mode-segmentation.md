@@ -51,6 +51,11 @@ ADR-0022, and the compression, ADR-0031; no migration):
   windows are merged. Maintenance wins over idle.
 - An empty or absent object means no modes: the series behaves exactly as before this spec.
 
+*Edited during implementation:* the `metadata` object holds at most 8 KiB (spec 004), and
+that limit is reached first: about 120 windows without notes fit. A request with more is
+refused as `metadata` that is too large, before the limit of 200 windows is looked at. The
+limit of 200 stays (it is what the core refuses), and ADR-0037 records the consequence.
+
 `PATCH /api/series/{id}` validates the key with the rest of `metadata` and answers 422 with
 `{"field": "metadata.operating_modes…", "message": …}` in the shape the route already uses
 for metadata errors. Unknown keys inside `operating_modes` are refused.
@@ -58,7 +63,10 @@ for metadata errors. Unknown keys inside `operating_modes` are refused.
 ### Core
 
 - `SeriesMeta.operating_modes: Option<ModeSpec>` (serde, default none), carried by
-  `SeriesMetaIn` of the bindings.
+  `SeriesMetaIn` of the bindings. *Edited during implementation:* the core's form is in
+  nanoseconds, like `compression.comp_max_ns`: `{"idle": {"below" | "above",
+  "min_duration_ns"}, "maintenance": [{"from_ns", "to_ns"}]}`. The api turns the stored
+  definition into it (`operating_modes_of`); a window's `note` stays in the api.
 - `modes::Modes`: the sorted, disjoint windows `[start, end)` of `idle` and `maintenance`
   of one frame; `Modes::segment(frame)` builds them from the frame and its meta;
   `mode_at(ts)`; the share of the frame's samples in each mode.
@@ -66,6 +74,11 @@ for metadata errors. Unknown keys inside `operating_modes` are refused.
   `Profile::compute` fills `running` and `idle` with the profile of the samples of that
   mode (each without a `by_mode` of its own). The top-level statistics stay those of the
   whole frame, so a stored baseline reads as before. Maintenance samples are in neither.
+  *Edited during implementation:* a mode's profile is that of the frame with every other
+  sample as NaN, which is what a mode-aware check computes itself for behaviour 4; so its
+  value statistics are the mode's, and `n_samples`, the timing and the quality shares stay
+  the whole frame's. The profile also records the definition it was computed with
+  (`Profile.modes`, none without modes): see behaviour 4.
 - `Registry::run` segments once per series. The **mode-aware checks** get the frame with
   every sample that is not running set to NaN (the idiom of spec 054) and the running
   profile as their baseline: `tby.flatline`, `tby.operational_range`, `tby.spikes`,
@@ -78,23 +91,41 @@ for metadata errors. Unknown keys inside `operating_modes` are refused.
   were defined), the mode-aware checks compute it from the masked frame (`"baseline":
   "self"` in the evidence), not from the mixed baseline.
 - With modes, every finding of the series carries `evidence.mode`: the mode at the start
-  of its window. Two metrics per series and run: `idle_fraction` and `maintenance_fraction`
+  of its window (*edited during implementation:* also the findings of checks across series
+  that are filed under the series, and those of plugin checks added to the run). Two metrics per series and run: `idle_fraction` and `maintenance_fraction`
   (share of the frame's samples), under the id `tby.operating_modes`.
 - The catalogue entry of each mode-aware check says so (`mode_aware: true`), so that the
   web can name them.
 
 ### API
 
-- `GET /api/series/{id}/modes?from_ns=&to_ns=` (`read`): the modes of the window, computed
+- `GET /api/series/{id}/modes?from=&to=` (`read`): the modes of the window, computed
   by the core over the cached raw layer like the chart:
-  `{"defined": bool, "shares": {"running", "idle", "maintenance"}, "windows": [{"mode",
-  "from", "to"}], "truncated": bool}`; at most 500 windows, the newest first. The window
-  parameters and their errors are those of the chart route. `defined: false` with empty
-  lists when the series has no modes.
+  `{"defined": bool, "window": {"from", "to"} | null, "shares": {"running", "idle",
+  "maintenance"}, "windows": [{"mode", "from", "to"}], "truncated": bool}`; at most 500
+  windows, the newest first. The window parameters and their errors are those of the chart
+  route. `defined: false` with empty lists when the series has no modes.
+
+  *Edited during implementation:* the parameters are `from` and `to`, not `from_ns` and
+  `to_ns`: the spec asked for the chart route's window parameters, and those are their
+  names (RFC 3339 or epoch ns, both or neither, default the chart's default window). The
+  answer names the `window` it is for, because the default is the server's choice; instants
+  are ns as strings, as in the chart's answer. Idle is decided on the samples of the window
+  that is asked for (behaviour 1), so a stop cut by the window's edge may be shorter than
+  the minimum duration there. Windows are cut to the window; a window the cache holds
+  nothing of still lists the maintenance in it.
 - `GET /api/series/{id}/baseline` (as it is) returns the profile with `by_mode`.
 - A change of `metadata.operating_modes` makes the series' stored baseline due for
   recomputation in the way a change of the series' other metadata does (spec 028); until
   then behaviour 4 applies.
+
+  *Edited during implementation:* spec 028 has no such way: no change of a series' metadata
+  makes its baseline due, the scheduler alone decides by `series.baseline_checked_at` (once
+  a day). So this spec adds the smallest one: a `PATCH` that changes the definition (in the
+  core's form: another threshold, duration or window; not another note) clears
+  `baseline_checked_at`, and the scheduler's next hourly tick claims the series first. The
+  baseline job profiles with the series' definition and stores nothing when the definition
+  changed while it computed. "Until then" is made exact by `Profile.modes`: see behaviour 4.
 - Open to API tokens like the chart route (viewer).
 
 ### Web
@@ -117,6 +148,9 @@ for metadata errors. Unknown keys inside `operating_modes` are refused.
    sample breaks a run of consecutive samples.
 3. `affected_fraction` and shares stay relative to the whole window, as before.
 4. A baseline without `running` → the running profile of the frame itself.
+   *Edited during implementation:* the same holds for a baseline whose `running` profile
+   was computed with another definition than the series has now (`Profile.modes` differs):
+   a stale running profile would judge the new running samples against the old ones.
 5. A series whose every sample is idle or in maintenance raises no finding of a
    mode-aware check.
 6. Re-scoring and the single-series run read the modes from the series as it is now, like
@@ -127,24 +161,24 @@ for metadata errors. Unknown keys inside `operating_modes` are refused.
 
 ## Acceptance criteria
 
-- [ ] A synthetic pump series with nightly stops raises operational-range, flatline and
+- [x] A synthetic pump series with nightly stops raises operational-range, flatline and
       change-point findings without modes and none of them with `idle` defined, while an
       excursion injected into a running stretch is still found.
-- [ ] Idle hours do not widen the operational band: the band in the evidence is the
+- [x] Idle hours do not widen the operational band: the band in the evidence is the
       running profile's.
-- [ ] A dip shorter than `min_duration` stays running and is judged.
-- [ ] A maintenance window removes the findings of the mode-aware checks inside it; a
+- [x] A dip shorter than `min_duration` stays running and is judged.
+- [x] A maintenance window removes the findings of the mode-aware checks inside it; a
       physical-range violation inside it is still found.
-- [ ] `Profile::compute` fills `by_mode.running` and `by_mode.idle`; a profile stored
+- [x] `Profile::compute` fills `by_mode.running` and `by_mode.idle`; a profile stored
       before this spec deserialises.
-- [ ] Every finding of a series with modes carries `evidence.mode`; a series without
+- [x] Every finding of a series with modes carries `evidence.mode`; a series without
       modes is byte-for-byte as before (a test compares the outputs).
-- [ ] `PATCH /api/series/{id}` validates `metadata.operating_modes` and answers every
+- [x] `PATCH /api/series/{id}` validates `metadata.operating_modes` and answers every
       error named above with 422.
-- [ ] `GET /api/series/{id}/modes` returns shares and windows; viewer tokens may read it.
-- [ ] A dataset run and a re-scoring of it honour the modes.
-- [ ] The web edits the modes, lists the windows and shows a finding's mode.
-- [ ] `make lint` and `make test` pass.
+- [x] `GET /api/series/{id}/modes` returns shares and windows; viewer tokens may read it.
+- [x] A dataset run and a re-scoring of it honour the modes.
+- [x] The web edits the modes, lists the windows and shows a finding's mode.
+- [x] `make lint` and `make test` pass.
 
 ## Test cases
 

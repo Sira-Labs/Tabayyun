@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Operating-mode segmentation (spec 090, ADR-0037):** a series says in
+  `metadata.operating_modes` when its asset is idle (a threshold on its own value, held for
+  a minimum duration) and when it was in maintenance (listed windows); everything else is
+  running. On such a series the twelve checks that judge values against what is usual
+  (`mode_aware` in the catalogue: flatline, operational range, spikes, rate of change, drift
+  and the like) see the running samples only and compare them with the baseline's running
+  profile, every finding carries `evidence.mode`, a profile holds `by_mode.running` and
+  `by_mode.idle`, and a run reports `idle_fraction` and `maintenance_fraction`.
+  `GET /api/series/{id}/modes` returns the shares and the windows; the series page edits
+  the definition and lists them. A change of the definition makes the baseline due. A
+  series without `operating_modes` is checked exactly as before.
 - **Fleet baselines by asset type (spec 089, ADR-0036):** a workspace defines asset types
   ("Centrifugal pump, discharge pressure") that carry thresholds for single-series checks
   (`/api/asset-types`, "Asset types" page, migration 0043), and a series is of at most one

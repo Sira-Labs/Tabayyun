@@ -31,6 +31,26 @@ own). Check 40 is a well group's choke against its flow (spec 077; the roles `ch
 `flow`, no kind of their own), and check 22 gains the pair preset `pressure_temperature`
 (spec 077).
 
+**Operating modes** (spec 090,
+[ADR-0037](../adr/0037-operating-modes-mask-the-value-checks.md)). A series whose metadata
+defines `operating_modes` (idle by a threshold on its own value, maintenance by listed
+windows) is segmented once per run into running, idle and maintenance. Twelve checks are
+**mode-aware**: 8 `tby.flatline`, 10 `tby.operational_range`, 12 `tby.scale_shift`,
+13 `tby.spikes`, 14 `tby.rate_of_change`, 15 `tby.noise_level`, 16 `tby.resolution_loss`,
+17 `tby.interpolation_artifacts`, 18 `tby.level_drift`, 19 `tby.distribution_drift`,
+20 `tby.changepoint` and 21 `tby.seasonality_break`. They judge the running samples only
+(every other sample is NaN to them, so it is never reported and breaks a run of consecutive
+samples) against the baseline's running profile (`by_mode.running`); a baseline that has
+none, or one of another definition, is replaced by the running profile of the window
+(`"baseline": "self"`). Every other check sees the series as it is: timing and completeness
+do not depend on the mode, and physical limits, the sign and the quality flags hold in
+every mode. The domain packs (`energy.*`) and the checks across series are not mode-aware.
+With modes every finding of the series carries `evidence.mode` (`running`, `idle` or
+`maintenance`: the mode at the start of its window), and the run reports the metrics
+`idle_fraction` and `maintenance_fraction` (share of the window's samples) under the id
+`tby.operating_modes`, which is no check. The catalogue's `mode_aware` field
+(`GET /api/checks/catalogue`) names the twelve. Without `operating_modes` nothing changes.
+
 | # | id | Title | Dim | Needs | Sev | Status |
 |---|---|---|---|---|---|---|
 | 1 | `tby.completeness` | Gaps and missing samples | completeness | expected_interval (auto) | high | ✅ |

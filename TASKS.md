@@ -1228,8 +1228,27 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 - [ ] Owner: S19-1, per-organisation OIDC/SAML: needs an Entra (or other) test tenant and
       admin access to staging's Keycloak. Blocks S19-1 and S19-4. Default: skipped; S19-2
       is taken next.
-- [~] **Spec 090, operating-mode segmentation** (S20-2). In progress on
-      `claude/spec-090-operating-modes`.
+- [x] **Spec 090, operating-mode segmentation** (S20-2): ADR-0037, no migration. Done
+      28 Dec 2026.
+  - The modes live in the series' `metadata.operating_modes`, not in a table: they travel
+    with every path that already builds the core's metadata.
+  - No check was changed: the registry hands the twelve mode-aware checks a copy of the
+    frame with every non-running sample as NaN, and the baseline's running profile.
+  - A mode's profile is the profile of that masked frame, so a stored `by_mode.running`
+    equals what a check computes itself when the baseline has none.
+  - A profile records the definition it was computed with (`Profile.modes`); a baseline of
+    another definition is not used for the running profile, the checks profile the masked
+    frame themselves until the refresh.
+  - A PATCH that changes the definition clears `baseline_checked_at`, so the next tick
+    refreshes the baseline; spec 028 had no such trigger.
+  - Repairs ignore the modes (`corrections.series_meta` strips them).
+  - The route takes `from`/`to` like the chart route; the 8 KiB metadata limit holds about
+    120 maintenance windows, fewer than the 200 the core accepts.
+  - Not verified: the web in a browser; plugin findings' `evidence.mode` through the api;
+    the baseline job's retry when the definition changes while it computes.
+  - Follow-ups: modes from a status series (run-state tag); default modes on an asset
+    type; checks on the idle samples themselves; mode shading in the chart; mode-aware
+    `energy.*` and cross-series checks.
 - [x] **Spec 089, fleet baselines: thresholds by asset type with inheritance** (S20-1):
       migration 0043, ADR-0036. Done 27 Dec 2026.
       - Asset types belong to a workspace and a series is of at most one; per parameter the
