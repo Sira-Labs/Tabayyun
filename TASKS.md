@@ -1228,8 +1228,31 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 - [ ] Owner: S19-1, per-organisation OIDC/SAML: needs an Entra (or other) test tenant and
       admin access to staging's Keycloak. Blocks S19-1 and S19-4. Default: skipped; S19-2
       is taken next.
-- [~] **Spec 091, multi-node workers, queue partitions, Arrow Flight option** (S20-3, the
-      last story of sprint 20). In progress on `claude/spec-091-multi-node-flight`.
+- [x] **Spec 091, multi-node workers, queue partitions, Arrow Flight option** (S20-3, the
+      sprint's last story: `[minor]`, 0.8.0): ADR-0038, no migration. Done 29 Dec 2026.
+  - Procrastinate stores no worker name, so a requeued job is logged with the dead
+    worker's id; every job line carries `worker_id` and `node`, which leads to the node.
+  - A lock orders the jobs on one object; it cannot stop a requeued job from running beside
+    a first execution that is still alive (it is the same job). The stalled time is the
+    guard: keep `TABAYYUN_WORKER_STALLED_AFTER_S` well above a node's longest pause.
+  - A run left `running` restarts from the beginning (a run stores its results in the one
+    transaction that completes it). `apply_repair` and `run_repair_flow` fail with "worker
+    lost" instead: a recompute would write a layer twice or redo approved steps.
+  - Every job of the run queue is partitioned, not only runs: left on `runs`, repairs and
+    publications would never run where all workers name partitions.
+  - `runs` in `TABAYYUN_WORKER_QUEUES` always covers all sixteen partitions, so a change of
+    the partition count strands no job at a generic worker.
+  - Flight is a process of its own with one event loop in a thread for the database code;
+    the token is checked once per call, so a token revoked mid-stream ends with that stream.
+  - The cache has no row-limited read: Flight slices by coverage and a dense burst can
+    exceed `TABAYYUN_FLIGHT_SLICE_ROWS` (logged as `flight.slice_larger`).
+  - Not verified: a worker process really killed (tested with a backdated heartbeat); the
+    `flight` container and h2c behind a proxy; S3 or a shared volume across hosts; a
+    client that disconnects mid-stream; the new Mermaid diagrams' rendering.
+  - Follow-ups: Helm chart and `deploy/caprover.md` for the flight role and partitions;
+    `rescore_corrected` stores one more identical score row when run twice; fetch rows a
+    dataset run creates inline stay `running` if the worker dies; a view of nodes and
+    queues; pinning a workspace to a partition.
 - [x] **Spec 090, operating-mode segmentation** (S20-2): ADR-0037, no migration. Done
       28 Dec 2026.
   - The modes live in the series' `metadata.operating_modes`, not in a table: they travel

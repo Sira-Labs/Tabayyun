@@ -6,7 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
 ### Added
+- **Workers on several nodes, queue partitions and an Arrow Flight option (spec 091,
+  ADR-0038):** worker nodes share the queues, each named by `TABAYYUN_NODE_NAME`; the jobs
+  of a worker that stops sending heartbeats go back to the queue after
+  `TABAYYUN_WORKER_STALLED_AFTER_S` (`tabayyun.requeue_stalled_jobs`, every minute), and
+  every task now stands being run a second time. `TABAYYUN_RUN_PARTITIONS` (1 to 16)
+  splits the run queue by workspace into `runs.<k>`, which `TABAYYUN_WORKER_QUEUES` can
+  name; a worker that serves `runs` serves every partition. `TABAYYUN_ROLE=flight` starts
+  an optional Arrow Flight service (compose profile `flight`, port 8815) that streams a
+  series' raw or corrected samples as record batches to a caller with an API token.
+  Nodes must share the Parquet cache (S3 or a common volume). With one node and one
+  partition nothing changes.
 - **Operating-mode segmentation (spec 090, ADR-0037):** a series says in
   `metadata.operating_modes` when its asset is idle (a threshold on its own value, held for
   a minimum duration) and when it was in maintenance (listed windows); everything else is
@@ -874,7 +887,8 @@ Sprint 8: sign-in, tenants and the first security baseline pass.
 - A dataset window lying wholly outside 1677–2262, fixed or resolved at a run's `now`, is a
   422 instead of a run that fails in the worker.
 
-[Unreleased]: https://github.com/Sira-Labs/Tabayyun/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/Sira-Labs/Tabayyun/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Sira-Labs/Tabayyun/compare/v0.4.0...v0.5.0

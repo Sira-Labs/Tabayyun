@@ -18,9 +18,12 @@ flowchart TB
         sources["Sources: PI Web API · OPC UA · Parquet / CSV<br/>SQL / ODBC · MQTT / Sparkplug · Modbus / SunSpec<br/>Kafka · IEC 60870-5-104 · cloud historians"]
     end
 
+    analyst["Analyst's tools<br/>pandas · Polars · DuckDB · Spark"]
+
     subgraph apiapp["tabayyun-api (Python 3.12, FastAPI, SQLAlchemy 2 async, Pydantic v2)"]
         rest["REST / OpenAPI · SSE · admin · share links<br/>auth (OIDC BFF) · authorize()"]
-        worker["Procrastinate worker(s)<br/>upload and dataset runs · connectors · scheduler<br/>plugin host on the plugins queue<br/>(sandboxed child process per plugin)"]
+        worker["Procrastinate worker(s), on one or more nodes<br/>upload and dataset runs · connectors · scheduler<br/>plugin host on the plugins queue<br/>(sandboxed child process per plugin)"]
+        flight["Arrow Flight service (optional, own process)<br/>do_get of one series · API token on every call"]
         core["tabayyun_core (Rust, PyO3 wheel, Arrow at the boundary)<br/>check kernels and cross-series checks (ADR-0015)<br/>profiling · scoring · M4 · Parquet cache"]
     end
 
@@ -40,7 +43,15 @@ flowchart TB
     sources -- "connectors, Arrow batches" --> worker
     worker --> core
     core <-- "read / write" --> cache
+    analyst -- "gRPC (TLS), Bearer API token" --> flight
+    flight -- "token, series, coverage" --> pg
+    flight -- "read, slice by slice" --> core
 ```
+
+The api image runs as one of three roles (`TABAYYUN_ROLE`): `api`, `worker` and `flight`.
+Workers on several nodes share the queues in Postgres and one Parquet cache; the Flight
+service is off unless its process is started (spec 091, "Workers on several nodes, queue
+partitions and Flight" below).
 
 
 ## Components
@@ -91,7 +102,8 @@ The table names areas of the API. The code is in `routers/` (HTTP routes), `serv
 | `repairs` | Repair flows, corrections, approval, corrected-layer versions, publish targets and write-back jobs. |
 | `audit` | Append-only audit events. |
 | `plugins` | Plugin checks (spec 046, ADR-0025): manifest loading from `TABAYYUN_PLUGIN_DIR` (the api and the worker read `plugin.yaml`; neither imports plugin code), the plugin host that runs each plugin in a child process of the worker over a framed pipe protocol (samples in as Arrow IPC, findings back as JSON, every answer validated), and the sandbox the child puts on itself before it loads the plugin (resource limits, Landlock, seccomp). Runs with a plugin check go to the `plugins` queue, served by a worker of its own (`plugin-worker` in the compose bundle); their findings are scored by the core with its own. Author guide: `docs/plugins.md`. |
-| `jobs` | Procrastinate tasks: `fetch_window`, `profile_series`, `run_suite`, `compute_scores`, `deliver_alert`, `expire_shares` (every 15 minutes, across orgs through a `SECURITY DEFINER` function: ends the shares that have expired and those whose series or report is gone, and clears their hashes; specs 040 and 049), `publish_correction` (after an approval) and `publish_series` (a publication by hand; spec 038), `suggest_thresholds` (once a day, org by org; spec 039), `run_due_reports` (every minute, across orgs through a `SECURITY DEFINER` function), `generate_report` and `send_report_email` (spec 048). |
+| `flight` | The Arrow Flight service (spec 091, ADR-0038), a process of its own (`python -m tabayyun.flight`) and the only code that imports `pyarrow.flight`: `tickets` (the ticket, the stream's schema, the slices of time; pure), `service` (the token through `auth/api_tokens.py` and `authorize()`, the series, the rows of a slice; async), `bridge` (one event loop in a thread for the server's threads), `server` (the `pyarrow.flight` server). |
+| `jobs` | Workers on several nodes (spec 091): `partitions` (the run queue of a workspace), `recovery` (`requeue_stalled_jobs`, every minute: the jobs of a dead worker go back to the queue, a queue nobody serves is logged) and `attempt` (a task learns that its job ran before). Procrastinate tasks: `fetch_window`, `profile_series`, `run_suite`, `compute_scores`, `deliver_alert`, `expire_shares` (every 15 minutes, across orgs through a `SECURITY DEFINER` function: ends the shares that have expired and those whose series or report is gone, and clears their hashes; specs 040 and 049), `publish_correction` (after an approval) and `publish_series` (a publication by hand; spec 038), `suggest_thresholds` (once a day, org by org; spec 039), `run_due_reports` (every minute, across orgs through a `SECURITY DEFINER` function), `generate_report` and `send_report_email` (spec 048). |
 
 ### 3. Frontend (TypeScript)
 
@@ -234,6 +246,114 @@ target's suffix or tag map names. The tag a series is read from is never written
    holds. It reads no samples and changes no suite; the series page shows the open
    suggestions and an editor dismisses one (audit-logged).
 
+## Workers on several nodes, queue partitions and Flight
+
+Spec 091. The queue is in Postgres, so a worker on another node needs the database and the
+cache and nothing else. Postgres hands a job to one worker (`FOR UPDATE SKIP LOCKED`), and
+the jobs on one object carry its Procrastinate lock, so they run one after the other.
+
+```mermaid
+flowchart LR
+    api["api<br/>defers a run of workspace W to<br/>runs, or runs.k with k = crc32(W) mod N"]
+
+    subgraph queues["Queues in PostgreSQL (Procrastinate)"]
+        direction TB
+        q0["runs.0"]
+        q1["runs.1"]
+        q2["runs.2 … runs.N-1"]
+        qm["maintenance · mail · fetch"]
+        qp["plugins"]
+    end
+
+    subgraph nodea["Node A (TABAYYUN_NODE_NAME=node-a)"]
+        wa["worker<br/>queues: runs.0, runs.1,<br/>maintenance, mail, fetch"]
+    end
+    subgraph nodeb["Node B (node-b)"]
+        wb["worker<br/>queues: runs<br/>(the run queue and every partition)"]
+    end
+    subgraph nodec["Node C (node-c)"]
+        wc["plugin worker<br/>queues: plugins"]
+    end
+
+    cache[("One Parquet cache for all nodes<br/>S3, or a volume every node mounts")]
+
+    api --> queues
+    q0 --> wa
+    q1 --> wa
+    qm --> wa
+    q0 --> wb
+    q1 --> wb
+    q2 --> wb
+    qp --> wc
+    wa <--> cache
+    wb <--> cache
+    wc <--> cache
+```
+
+**Partitions.** `TABAYYUN_RUN_PARTITIONS` (1 to 16, the same on the api and the workers)
+splits the run queue by workspace: `jobs.partitions.run_queue` gives `runs` for 1 and
+`runs.<crc32(workspace id as 16 bytes) mod N>` otherwise, for every job the services
+defer to the run queue (runs, corrections, re-scorings, publications, repair flows). In
+`TABAYYUN_WORKER_QUEUES` the name `runs` stands for the unpartitioned queue and all
+sixteen partitions, whatever N is; a worker that names partitions serves those only.
+
+**Recovery.** A worker is named by `TABAYYUN_NODE_NAME` and sends Procrastinate's
+heartbeat every ten seconds. `tabayyun.requeue_stalled_jobs` runs every minute on the
+`maintenance` queue:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Worker on node A
+    participant PG as PostgreSQL (queue)
+    participant B as Worker on node B
+
+    A->>PG: fetch job J (doing, worker_id = A), lock run:R held
+    A->>PG: heartbeat every 10 s
+    Note over A: node A dies
+    loop every minute, on the maintenance queue
+        B->>PG: requeue_stalled_jobs: jobs in doing whose worker<br/>sent no heartbeat for TABAYYUN_WORKER_STALLED_AFTER_S
+    end
+    B->>PG: J back to todo (attempts + 1), worker row A deleted
+    Note over B,PG: log jobs.requeued with task, queue, job_id, worker_id
+    PG-->>B: job J, second execution
+    B->>PG: run R was left running: start it from the beginning
+```
+
+A job that is put back runs a second time. A task that is not retried otherwise sees its
+job's attempts above zero only then (`jobs.attempt.again()`), and acts on it: a finished
+object is left alone; a run and a fetch that were under way start again; a correction and
+a repair-flow run that were under way end as failed with "worker lost", because a second
+computation would write a layer twice or lay corrections over those already approved. The
+table of every task is in the spec. The same pass logs `queue.unserved` for a queue whose
+oldest job that could run has waited longer than `TABAYYUN_QUEUE_UNSERVED_AFTER_S`.
+
+**Flight.** `python -m tabayyun.flight` (ADR-0038) serves `do_get` and `get_flight_info`
+for one series per call. Its gRPC threads are synchronous; they run the async database
+code on one event loop in a thread of its own:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor C as Client (pyarrow.flight)
+    participant F as Flight server (gRPC thread)
+    participant L as Event loop thread
+    participant PG as PostgreSQL
+    participant K as Parquet cache
+
+    C->>F: do_get(ticket) with authorization: Bearer token
+    F->>L: authenticate (every call)
+    L->>PG: tabayyun_api_token(hash): revoked, expired, disabled?
+    F->>L: open: authorize(read), series in the token's workspace, coverage
+    L->>PG: series, coverage, highest approved version
+    loop slices of time of at most TABAYYUN_FLIGHT_SLICE_ROWS rows by the coverage
+        F->>L: read_slice
+        L->>K: read (in the loop's executor)
+        F-->>C: record batches of at most 65 536 rows (ts, value, quality)
+    end
+    Note over F: log flight.get with token_id, series_id, window, rows, duration_ms
+```
+
 ## Storage layout
 
 - **Postgres:** `orgs`, `workspaces`, `users`, `memberships`, `teams`, `sources`, `series`,
@@ -250,7 +370,7 @@ target's suffix or tag map names. The tag a series is read from is never written
 
 | Shape | Contents | Use |
 |---|---|---|
-| `docker compose` bundle | api, worker(s), frontend (static in Caddy), Postgres+Timescale, Keycloak, optional S3-compatible store (any; the bundle uses RustFS since MinIO community builds ended in 2025) | default, air-gapped tarball |
+| `docker compose` bundle | api, worker(s), frontend (static in Caddy), Postgres+Timescale, Keycloak, optional S3-compatible store (any; the bundle uses RustFS since MinIO community builds ended in 2025), optional plugin worker (profile `plugins`) and Arrow Flight service (profile `flight`). Workers on further hosts run the same `worker` service against the same database and cache (spec 091) | default, air-gapped tarball |
 | Helm chart | same, with HPA for workers | Kubernetes customers |
 | `tabayyun-core` CLI | Rust binary | offline profiling, CI checks, benchmarks (`tabayyun bench run`, `docs/performance.md`), edge pre-checks |
 
@@ -258,8 +378,9 @@ target's suffix or tag map names. The tag a series is read from is never written
 
 - **Observability:** OpenTelemetry traces/metrics in both languages; Prometheus endpoint;
   structured JSON logs without PII; per-run metrics (series/sec, cache hit ratio). Built so
-  far (spec 055): the logs. The api and the worker write one JSON object per line to stdout
-  (`TABAYYUN_LOG_FORMAT`, `json` in prod), with a UTC stamp, the service and the id of the
+  far (spec 055): the logs. The api, the worker and the Flight service write one JSON object
+  per line to stdout (`TABAYYUN_LOG_FORMAT`, `json` in prod), with a UTC stamp, the service,
+  in a worker and in the Flight service the node (`TABAYYUN_NODE_NAME`, spec 091), and the id of the
   request, which the api takes from `X-Request-ID` or makes, returns on every answer and
   hands to the jobs the request queues; shipping the lines is the container runtime's.
   Sign-ins, sign-outs, ended sessions and refused access are audit events. Traces, metrics

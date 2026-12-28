@@ -6,7 +6,10 @@
   inventories, the api's STRIDE rows and the residual risks; the parts that embedded charts
   touch (spec 088, ADR-0035) on 25 December 2026: the data flow, the assets, the
   cryptography and logging inventories, the STRIDE rows of the browser, the edge and the
-  new embed frame, and the residual risks. The rest was not read again.
+  new embed frame, and the residual risks; the parts that the Arrow Flight service and
+  workers on several nodes touch (spec 091, ADR-0038) on 28 December 2026: the data flow,
+  the sign-in pathways, the logging inventory and the new STRIDE rows of the Flight
+  service and of the worker. The rest was not read again.
 - **Review rule:** at each minor release, and with any change that adds a component, a trust
   boundary or a way in (a new connector type, API tokens, embeds). The head names the
   release it was last reviewed for; a release whose head is older has not been reviewed.
@@ -31,6 +34,7 @@ flowchart LR
         user["Signed-in user<br/>browser with the SPA"]
         reader["Link reader<br/>no account"]
         program["Program with an API token<br/>no browser"]
+        flightclient["Flight client with an API token<br/>an analyst's tool"]
         portal["Customer's page and its server<br/>holds an embed key's secret"]
         viewer["Viewer of that page<br/>no account"]
     end
@@ -46,7 +50,8 @@ flowchart LR
         end
         subgraph appzone["Application network"]
             api["api<br/>sessions, authorize, share doors"]
-            worker["worker<br/>runs, connectors, mail, publishing"]
+            worker["worker, on one or more nodes<br/>runs, connectors, mail, publishing"]
+            flight["flight (optional, own process and port)<br/>streams one series per call"]
             subgraph sandbox["Plugin sandbox"]
                 plugin["plugin child process<br/>rlimits, Landlock, seccomp"]
             end
@@ -72,6 +77,9 @@ flowchart LR
     user -- "HTTPS, session cookie, CSRF header" --> proxy
     reader -- "HTTPS, token in the URL, optional password header" --> proxy
     program -- "HTTPS, API token in the Authorization header, CSRF header" --> proxy
+    flightclient -- "gRPC with TLS (in the service or at a proxy), API token in the authorization header" --> flight
+    flight -- "SQL as the app login" --> pg
+    flight -- "read" --> cache
     portal -- "page with an iframe, signed token in its URL" --> viewer
     viewer -- "HTTPS, GET /api/embed/frame, signed token in the query" --> proxy
     proxy -- "HTTP, X-Real-IP set by the edge" --> api
@@ -101,6 +109,7 @@ What crosses a boundary, and what is checked there:
 | Edge to api | Request body size (`body_limit.py`); CSRF header and `Origin` on unsafe methods (`auth/csrf.py`); rate limits keyed on the address the edge reports (`limits.py`); the session cookie (`auth/deps.py`) |
 | Link reader to api | The token's shape, then its keyed hash; one 404 for every refusal; the password with scrypt; rate limits per address and per share (`authz/shares.py`, `routers/share_view.py`) |
 | Program with an API token to api | The token's keyed hash, looked up before anything else of the route runs; one 401 for every unusable token; failures limited per address; the route must be authorised through `require()` and open to tokens, else 403; the workspace is the token's; the CSRF header on unsafe methods as for every client (`auth/api_tokens.py`, `auth/deps.py::current_token`, `authz/deps.py::token_gate`) |
+| Flight client to the Flight service (spec 091) | Not the edge: its own port. TLS in the service, or at a proxy the operator names with `TABAYYUN_FLIGHT_ALLOW_PLAINTEXT`; prod refuses plaintext otherwise. On every call, before any handler: the token's keyed hash by the REST API's lookup, then `authorize()` for reading in the token's workspace; one `Unauthenticated` for every refusal. The ticket is parsed strictly; a series is looked up in the token's workspace only; at most `TABAYYUN_FLIGHT_MAX_STREAMS` streams (`flight/server.py`, `flight/service.py`, `tests/db/test_flight.py`) |
 | Viewer of a customer's page to api (the embed frame, spec 088) | The token's length and shape; `alg` against the literal `HS256`; the key by its id; the signature in constant time, with a stand-in when there is no key; every claim and parameter, unknown ones refused; the series inside the key's org (row-level security) and workspace; one 404 page for every refused token; limits per address, per key and for refused tokens, answered with that page and 429 (`services/embeds.py`, `routers/embeds.py`). Which page may frame the answer is the browser's check of the key's `frame-ancestors` |
 | api and worker to Postgres | A login that is no owner and cannot bypass row-level security; the org set per transaction (`db/roles.py`, `api/tests/db/test_rls.py`) |
 | Worker to plugin child | Empty environment, closed descriptors, resource limits, Landlock, seccomp; every answer validated and capped (`plugins/host.py`, `plugins/sandbox.py`, ADR-0025) |
@@ -131,6 +140,7 @@ What crosses a boundary, and what is checked there:
 | `TABAYYUN_AUTH_MODE=dev` | None: every request is the bootstrap user | Development and tests; prod refuses to start with it |
 | Share link | Not a sign-in: the token (and the optional password) opens the link's read-only routes and nothing else | `/api/share/{token}` |
 | API token (spec 087, ADR-0034) | Not a sign-in: `Authorization: Bearer` with a token of a service account, issued by a workspace admin with a fresh passkey. The cookie is not read on such a request | The routes authorised through `require()` for reading and writing one workspace's data, as a viewer or an editor; never `/api/admin`, `/api/auth`, the share doors, or anything a workspace admin manages. In every auth mode |
+| API token over Arrow Flight (spec 091, ADR-0038) | Not a sign-in: the same token as above, as `authorization: Bearer` on a gRPC call to the optional Flight service. Checked on every call by the same lookup | Reading the samples of one series of the token's workspace per call (`do_get`, `get_flight_info`), raw or corrected. Nothing is written and nothing else is offered. Any token that may read; sessions and share links do not work there |
 
 There is no password sign-in. A service account (a user row of kind `service`) cannot sign
 in at all: it has no email and no identity, and the database refuses it a session.
@@ -189,6 +199,7 @@ the browser (the CSP allows `'self'` only).
 | What | Where it goes | Holds |
 |---|---|---|
 | Application log of the api and the worker (spec 055: one JSON object per line in prod, with a UTC `timestamp`, `level`, `event`, `logger`, `service`, the build's `commit` and the `request_id` or `job_id` the line belongs to; the lines of uvicorn, Procrastinate, Alembic and `warnings` in the same form) | The container's standard output; the host or CapRover keeps it, and the operator's log driver ships it (`deploy/README.md`, "Logs") | Ids of users, orgs, runs and sources; addresses on rate-limit lines; reasons of refused sign-ins; never tokens, passwords, cookies, headers, query strings or credentials |
+| Application log of the Flight service (spec 091), in the same format with `service: flight` and `node` | Standard output of the flight container | `flight.get` per stream: the token's id, the series, the layer, the window, the rows sent, the duration and the outcome. `flight.rejected` for a refused token: the reason and the token's id when one was found, never the token. No address of the client |
 | Access line of the api (`http.request`, written by the api; uvicorn's own access log is off) | The same | Method, path (a share link's token replaced, no query string, so never the token of an embed frame), status, duration, the request id, the user id of a signed-in request; for a request with an API token the service account's user id and the token's id (`token_id`), never the token |
 | Access log of the edge | The edge container; CapRover's nginx on CapRover | Paths as requested: **a share link's token is in it** (R6), and where the proxy logs query strings, **the token of an embed frame** (R12) |
 | `audit_events` | Postgres, append-only for the app login | Who (user, address, agent) changed which membership, role, team, workspace, invitation, source, credential, suite, alert rule, report, share or publish target, every view of a share link, and since spec 055 who signed in and out, whose session was ended and why, which sign-ins failed and which requests of a signed-in user were refused |
@@ -363,6 +374,26 @@ hold either.
 | S: a page that is not listed frames the chart | `frame-ancestors` with the key's origins, enforced by the viewer's browser; no `X-Frame-Options` to contradict it | A client that is no browser ignores it: with a valid token it reads the page from anywhere, which is what a token is | Inherent |
 | D: frames as a flood, or guessing | 120 frames a minute per address, 600 per key, 30 refused tokens per address (`tests/db/test_embeds.py::test_frames_are_limited_per_address_and_per_key`, `::test_refused_tokens_are_limited_per_address`); a window is refused above `TABAYYUN_CHART_MAX_ROWS` | Many addresses with valid tokens of many keys; each frame reads the cache | G6 |
 | I: the token leaks | `no-store`, `no-referrer`, `noindex`; the api logs the path without its query; no row holds a token (`tests/db/test_embeds.py::test_no_log_line_holds_a_token_or_a_secret`, `::test_the_database_holds_no_secret_and_no_token`) | The token is in a URL: the viewer's history, and a proxy's access log that keeps queries | R12 |
+
+### Flight service (`python -m tabayyun.flight`, spec 091, ADR-0038)
+
+Optional: a process of its own on its own port, off unless it is started.
+
+| Threat | What counters it | Residual risk | Follow-up |
+|---|---|---|---|
+| S: a token is guessed, or a caller comes without one | Every call is authenticated by a server middleware before its handler runs, with the REST API's own lookup and `authorize()`; every refusal is the same `Unauthenticated`; the methods the service does not offer answer `Unauthenticated` without a token and `Unimplemented` with one (`tests/db/test_flight.py::test_a_missing_revoked_expired_or_foreign_token_is_unauthenticated`, `::test_what_the_service_does_not_offer_is_unimplemented`) | Failed tokens are **not** limited per address here, as they are in the REST API: behind a proxy every client has the proxy's address. A token has 256 random bits; the port should be reachable from the clients' networks only | ADR-0038; R11 |
+| I: the token is read on the wire | Prod refuses to start the service without TLS unless `TABAYYUN_FLIGHT_ALLOW_PLAINTEXT` says a proxy terminates it (`tests/test_flight_tickets.py::test_production_refuses_plaintext_flight`, `tests/db/test_flight.py::test_tls_in_the_service`) | The service cannot see whether that proxy exists: the setting on a port open to a network is plaintext tokens | Operator; `deploy/README.md`, "Arrow Flight" |
+| I: another workspace's or org's series | The series is selected in the token's workspace, inside the org's row-level security; anything else is `NotFound` (`::test_a_series_of_another_workspace_or_an_unknown_one_is_not_found`) | A token revoked while its stream runs still gets the rest of that stream: the check is per call | |
+| I: an error tells more than its status | Refusals carry fixed texts; the store's own error goes to the log only. pyarrow sends `NotFound` and `InvalidArgument` with the traceback of the server's `raise` as detail, which is raised where it names one line of `flight/server.py` | An error nobody foresaw reaches the client with its traceback (file names and the exception's text) | ADR-0038 |
+| D: streams exhaust the service | At most `TABAYYUN_FLIGHT_MAX_STREAMS` at a time, one more gets `Unavailable`; a stream holds one slice of about `TABAYYUN_FLIGHT_SLICE_ROWS` rows; the process is separate from the api, so its load is not the api's | The slice is sized from coverage and can be larger over a dense burst; a client that opens a stream and reads slowly holds its slot | |
+| R: who read what | `flight.get` per stream with the token's id, the series, the window and the rows | A log line, not an audit event; reads are not audited in the REST API either | |
+
+Workers on several nodes (spec 091) add no way in: a node needs the database login and the
+cache, as the one worker did. New in the worker's rows: a worker that is cut off from the
+database for longer than `TABAYYUN_WORKER_STALLED_AFTER_S` has its jobs given to another
+node while it may still run them, so work can be done twice (results are stored once;
+emails are at-least-once), and whoever can write `procrastinate_workers` or
+`procrastinate_jobs` as the app login can cause that for any job.
 
 ## Residual risks
 
