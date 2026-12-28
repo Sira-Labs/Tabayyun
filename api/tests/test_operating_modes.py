@@ -184,3 +184,28 @@ def test_a_baseline_is_profiled_with_the_modes():
     }
     stored.expected_interval_ns = MINUTE_NS
     assert baselines.profile_meta(stored, modes)["expected_interval_ns"] == MINUTE_NS
+
+
+def test_baseline_exclusions_stay_in_place_as_nan() -> None:
+    """A removed row would open a gap that ends an idle stretch; a NaN does not."""
+    import math
+
+    import pyarrow as pa
+
+    from tabayyun.services import baselines, series_chart
+
+    bad = series_chart.QUALITY_CODES["bad"]
+    good = series_chart.QUALITY_CODES["good"]
+    batch = pa.RecordBatch.from_pydict(
+        {
+            "ts": pa.array([0, 10, 20, 30, 40], pa.timestamp("ns", tz="UTC")),
+            "value": pa.array([1.0, 2.0, 3.0, 4.0, 5.0], pa.float64()),
+            "quality": pa.array([good, bad, good, good, good], pa.uint8()),
+        }
+    )
+    out = baselines.excluded_as_nan(batch, [(30, 40)])
+    values = out.column("value").to_pylist()
+    assert out.num_rows == 5
+    assert out.column("ts") == batch.column("ts")
+    assert values[0] == 1.0 and values[2] == 3.0 and values[4] == 5.0
+    assert math.isnan(values[1]) and math.isnan(values[3])

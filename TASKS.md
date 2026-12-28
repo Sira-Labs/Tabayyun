@@ -1246,7 +1246,11 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
     120 maintenance windows, fewer than the 200 the core accepts.
   - Not verified: the web in a browser; plugin findings' `evidence.mode` through the api;
     the baseline job's retry when the definition changes while it computes.
-  - Follow-ups: modes from a status series (run-state tag); default modes on an asset
+  - The baseline's `by_mode` is profiled on the whole window with the excluded samples as
+    NaN, not on the kept rows: a removed row would open a gap that splits a stop.
+  - Follow-ups: a metadata PATCH replaces the whole object, so two editors of different
+    keys can overwrite each other (per-key merge or a revision check; older than this
+    spec); modes from a status series (run-state tag); default modes on an asset
     type; checks on the idle samples themselves; mode shading in the chart; mode-aware
     `energy.*` and cross-series checks.
 - [x] **Spec 089, fleet baselines: thresholds by asset type with inheritance** (S20-1):

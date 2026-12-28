@@ -97,9 +97,12 @@ the check context, and each of the three checks asks it sample by sample.
   its value statistics are the mode's. `constant_fraction` and `linear_fraction` keep the
   whole frame as their denominator.
 - The baseline job profiles what it keeps of the trailing 28 days (without bad-quality
-  samples and open critical findings' windows) with the series' definition. Samples it
-  leaves out are gaps to the segmentation: a stop that is cut by such a gap of more than
-  three intervals is two stretches, each judged against the minimum duration on its own.
+  samples and open critical findings' windows) for the top level, as for any series. The
+  modes are segmented on every row of the window, with the samples it leaves out as NaN:
+  removing them would open gaps that cut a stop in two, a NaN neither ends nor extends an
+  idle stretch. `by_mode` comes from that second profile.
+- The declared interval decides where a gap ends an idle stretch, so a change of it on a
+  series with modes makes the baseline due like a change of the definition.
 - A change of the definition does not rewrite stored baselines. Until the recomputation the
   mode-aware checks use the running profile of the window they check, which for a short
   window is a weaker reference than a 28-day baseline.

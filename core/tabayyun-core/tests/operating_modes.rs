@@ -84,12 +84,12 @@ fn judge(
 /// the static head is that night (0.20 to 0.33 bar), so the stops share no floor value.
 fn pump() -> SeriesFrame {
     let mut f = plant(28, 50.0, 42);
-    for i in 14 * DAY..28 * DAY {
+    for (i, value) in f.values.iter_mut().enumerate().take(28 * DAY).skip(14 * DAY) {
         let minute = i % DAY;
         if !(420..1080).contains(&minute) {
             // The night belongs to the day its evening is on.
             let night = if minute < 420 { i / DAY - 1 } else { i / DAY };
-            f.values[i] = 0.20 + 0.01 * (night as f64 - 13.0);
+            *value = 0.20 + 0.01 * (night as f64 - 13.0);
         }
     }
     f

@@ -109,9 +109,10 @@ export function modesOfForm(form: ModesForm): { modes: OperatingModes | null } |
   if (form.windows.length > MAX_WINDOWS) return { error: `A series can have at most ${MAX_WINDOWS} maintenance windows.` };
   const maintenance: MaintenanceWindow[] = [];
   for (const [i, w] of form.windows.entries()) {
-    const untouched = w.stored && localOf(w.stored.from) === w.from && localOf(w.stored.to) === w.to;
-    const from = untouched ? w.stored!.from : instantOf(w.from);
-    const to = untouched ? w.stored!.to : instantOf(w.to);
+    // Each bound on its own: the form shows minutes, so an untouched bound keeps its stored
+    // seconds when only the other one was edited.
+    const from = w.stored && localOf(w.stored.from) === w.from ? w.stored.from : instantOf(w.from);
+    const to = w.stored && localOf(w.stored.to) === w.to ? w.stored.to : instantOf(w.to);
     if (!from || !to) return { error: `Maintenance window ${i + 1}: give both From and To.` };
     if (new Date(to).getTime() <= new Date(from).getTime()) return { error: `Maintenance window ${i + 1}: To must be later than From.` };
     const note = w.note.trim();

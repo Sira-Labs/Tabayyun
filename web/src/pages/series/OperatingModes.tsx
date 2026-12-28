@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { buttonClass } from "../../components/Brand";
 import { formatDuration, formatLocalTime } from "../../format";
@@ -214,8 +214,8 @@ export function ModesPanel({ seriesId, range }: { seriesId: string; range: { fro
   const modes = useQuery({
     queryKey: ["series", seriesId, "modes", range?.from, range?.to],
     queryFn: () => modesApi.get(seriesId, range),
+    // No previous range's answer as a placeholder: its shares would stand under this range.
     enabled: range !== null,
-    placeholderData: keepPreviousData,
   });
   const found = modes.data;
   return (

@@ -827,8 +827,12 @@ async def patch_series(
         validate_operating_modes(changes["metadata"])
     limits = {f: v for f, v in changes.items() if f != ASSET_TYPE_FIELD}
     validate_limits({**_values(series), **limits}, changed=list(limits))
-    if "metadata" in changes and operating_modes_of(changes["metadata"]) != operating_modes_of(
-        series.metadata_
+    modes_before = operating_modes_of(series.metadata_)
+    modes_after = operating_modes_of(changes["metadata"]) if "metadata" in changes else modes_before
+    interval_after = changes.get("expected_interval_ns", series.expected_interval_ns)
+    # The interval decides where a gap ends an idle stretch, so it is part of the modes.
+    if modes_after != modes_before or (
+        modes_after is not None and interval_after != series.expected_interval_ns
     ):
         series.baseline_checked_at = None
     for field, value in changes.items():

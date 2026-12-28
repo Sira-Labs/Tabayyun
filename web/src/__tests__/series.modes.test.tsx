@@ -397,10 +397,11 @@ describe("series.modes: the model", () => {
     expect(modesOfForm(form)).toEqual({ modes: MODES });
     expect(formOfModes(null)).toEqual({ side: "none", threshold: "", minDuration: "10m", windows: [] });
     expect(modesOfForm(formOfModes(null))).toEqual({ modes: null });
-    // An edited bound is the local time as an instant; a note of spaces is no note.
+    // An edited bound is the local time as an instant, the untouched one keeps its stored
+    // seconds; a note of spaces is no note.
     const edited = { ...form, windows: [{ ...form.windows[0]!, to: "2026-01-02T22:00", note: "  " }] };
     expect(modesOfForm(edited)).toEqual({
-      modes: { idle: MODES.idle, maintenance: [{ from: "2026-01-02T06:00:00Z", to: "2026-01-02T19:00:00Z" }] },
+      modes: { idle: MODES.idle, maintenance: [{ from: "2026-01-02T06:00:30Z", to: "2026-01-02T19:00:00Z" }] },
     });
     expect(modesOfForm({ ...form, minDuration: "31d" })).toEqual({ error: "Give the minimum duration as 30s to 30d, such as 10m." });
     expect(modesOfForm({ ...form, threshold: "low" })).toEqual({ error: "Give the idle threshold as a number." });

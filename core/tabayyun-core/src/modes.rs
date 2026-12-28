@@ -89,13 +89,13 @@ impl ModeSpec {
         self.idle.is_none() && self.maintenance.is_empty()
     }
 
-    /// Whether `other` is the same definition. Thresholds are compared to a relative 1e-9: a
-    /// definition stored in a profile comes back through JSON text, which may move a float
-    /// by its last digit.
+    /// Whether `other` is the same definition. Thresholds are compared to a relative 1e-12,
+    /// with no absolute allowance near zero: a definition stored in a profile comes back
+    /// through JSON text, which may move a float by its last digit and no further.
     pub fn same_as(&self, other: &ModeSpec) -> bool {
         let close = |a: Option<f64>, b: Option<f64>| match (a, b) {
             (None, None) => true,
-            (Some(a), Some(b)) => (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0),
+            (Some(a), Some(b)) => (a - b).abs() <= 1e-12 * a.abs().max(b.abs()),
             _ => false,
         };
         let idle = match (&self.idle, &other.idle) {
@@ -236,10 +236,11 @@ impl Modes {
     }
 }
 
-/// Whether `ts` lies in one of the sorted, disjoint `windows`.
+/// Whether `ts` lies in one of the sorted, disjoint `windows`. A window that ends at the
+/// last instant an `i64` holds includes it: its exclusive end could not be written.
 fn contains(windows: &[(i64, i64)], ts: i64) -> bool {
     let k = windows.partition_point(|&(s, _)| s <= ts);
-    k > 0 && ts < windows[k - 1].1
+    k > 0 && (ts < windows[k - 1].1 || windows[k - 1].1 == i64::MAX)
 }
 
 /// Sort windows and merge those that overlap or touch.
@@ -344,6 +345,21 @@ mod tests {
         };
         let ts = (0..values.len() as i64).map(|i| i * MIN).collect();
         SeriesFrame::with_default_quality(meta, ts, values.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn same_as_allows_a_round_trip_and_nothing_near_zero() {
+        let a = below(0.0, 10);
+        assert!(a.same_as(&below(0.0, 10)));
+        assert!(!a.same_as(&below(5e-10, 10)));
+        assert!(below(0.1 + 0.2, 10).same_as(&below(0.30000000000000004, 10)));
+        assert!(!below(0.5, 10).same_as(&below(0.5, 11)));
+    }
+
+    #[test]
+    fn a_window_that_ends_at_the_last_instant_includes_it() {
+        assert!(contains(&[(i64::MAX - 2, i64::MAX)], i64::MAX));
+        assert!(!contains(&[(0, 10)], 10));
     }
 
     /// 10 running, 20 idle, 10 running.

@@ -71,6 +71,8 @@ class _Inputs:
     seen_version: int
     # The series' operating modes when the inputs were read (spec 090); None: no modes.
     modes: core.OperatingModesIn | None
+    # The declared interval the modes are segmented with, when the inputs were read.
+    interval_ns: int | None
 
 
 def fit_window(ext: series_chart.Extent, max_rows: int) -> tuple[int, int] | None:
@@ -102,6 +104,18 @@ def usable(batch: pa.RecordBatch, windows: Sequence[tuple[int, int]]) -> tuple[p
         keep = pc.and_(keep, pc.invert(inside))
     kept = good.filter(keep)
     return kept, n_bad, good.num_rows - kept.num_rows
+
+
+def excluded_as_nan(batch: pa.RecordBatch, windows: Sequence[tuple[int, int]]) -> pa.RecordBatch:
+    """The batch with every row `usable` would remove kept in place, its value NaN: what the
+    core segments into operating modes (spec 090). Removing the rows would open gaps that
+    end an idle stretch; a NaN neither ends nor extends one, like the bad sample it was."""
+    drop = pc.equal(batch.column("quality"), series_chart.QUALITY_CODES["bad"])
+    ts = batch.column("ts").cast(pa.int64())
+    for start, end in windows:
+        drop = pc.or_(drop, pc.and_(pc.greater_equal(ts, start), pc.less(ts, end)))
+    values = pc.if_else(pc.fill_null(drop, False), float("nan"), batch.column("value"))
+    return batch.set_column(batch.schema.get_field_index("value"), "value", values)
 
 
 async def _open_critical_windows(
@@ -147,6 +161,7 @@ async def _inputs(session: AsyncSession, series_id: uuid.UUID, max_rows: int) ->
         windows=windows,
         seen_version=0 if current is None else current.version,
         modes=series_service.operating_modes_of(series.metadata_),
+        interval_ns=series.expected_interval_ns,
     )
 
 
@@ -218,8 +233,19 @@ async def _attempt(
     if kept.num_rows < MIN_SAMPLES:
         return Outcome("too_few")
     profile: dict[str, Any] = await asyncio.to_thread(
-        tabayyun_core.profile, kept, profile_meta(inputs.series, inputs.modes), quality_col="quality"
+        tabayyun_core.profile, kept, {"id": str(series_id)}, quality_col="quality"
     )
+    if inputs.modes is not None:
+        # The modes are segmented on every row of the window, the excluded ones as NaN, so
+        # that an exclusion inside a stop does not split it; the top level stays the profile
+        # of the kept rows, as for a series without modes.
+        moded: dict[str, Any] = await asyncio.to_thread(
+            tabayyun_core.profile,
+            excluded_as_nan(batch, inputs.windows),
+            profile_meta(inputs.series, inputs.modes),
+            quality_col="quality",
+        )
+        profile["by_mode"], profile["modes"] = moded["by_mode"], moded["modes"]
     excluded = {"bad": n_bad, "findings": n_findings, "windows": [list(w) for w in inputs.windows]}
     window_start, window_end = ns_to_datetime(inputs.start_ns), ns_to_datetime_ceil(inputs.end_ns)
     async with factory() as session, session.begin():
@@ -230,8 +256,12 @@ async def _attempt(
         current = await latest(session, series_id)
         if (0 if current is None else current.version) != inputs.seen_version:
             return None
-        # The modes were redefined while the profile was computed: it is of the old ones.
-        if series_service.operating_modes_of(series.metadata_) != inputs.modes:
+        # The modes, or the interval they are segmented with, changed while the profile was
+        # computed: it is of the old ones.
+        modes_now = series_service.operating_modes_of(series.metadata_)
+        if modes_now != inputs.modes:
+            return None
+        if modes_now is not None and series.expected_interval_ns != inputs.interval_ns:
             return None
         if (
             current is not None
