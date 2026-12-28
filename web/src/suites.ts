@@ -18,6 +18,8 @@ export type CatalogueCheck = {
   defaults: Record<string, unknown>;
   auto: Record<string, { source: "metadata" | "baseline"; note: string }>;
   origin: CheckOrigin;
+  /** Whether the check judges the running samples only on a series with operating modes (spec 090). */
+  mode_aware?: boolean;
   dimension?: string;
   summary?: string;
   plugin?: { id: string; name: string; version: string };

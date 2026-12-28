@@ -4,12 +4,13 @@ import { Suspense, lazy, useEffect, useRef, useState, type FormEvent, type React
 import { ApiError, api } from "../api";
 import { compareSearchOfFinding } from "../compare/findings";
 import { MAX_SERIES, searchOfState } from "../compare/url";
-import { SeverityBadge } from "../components/Badges";
+import { FindingMode, SeverityBadge } from "../components/Badges";
 import { emptyForm, formOfCorrection, rescorePolling, scoreIncludes, windowOf, withWindow, type Awaited, type Correction, type CorrectionForm } from "../corrections";
 import { atLeast, useWorkspaceRole } from "../hooks/useWorkspaceRole";
 import { buttonClass } from "../components/Brand";
 import { RUG_CLASS } from "../components/chart/rug";
 import { formatDuration, formatLocalTime, formatNumber } from "../format";
+import { modesOf } from "../operatingModes";
 import {
   CORRECTED,
   PRESETS,
@@ -41,6 +42,7 @@ import { BaselinePanel } from "./series/BaselinePanel";
 import { Corrections, useCorrections } from "./series/Corrections";
 import { EstimatedSharePanel } from "./series/EstimatedSharePanel";
 import { LayerSwitch } from "./series/LayerSwitch";
+import { ModesPanel, OperatingModesField } from "./series/OperatingModes";
 import { Suggestions } from "./series/Suggestions";
 
 // uPlot loads with the series page, not with the app; the page starts the download as it
@@ -311,9 +313,13 @@ export function SeriesDetail() {
         </div>
         <aside className="space-y-4">
           {s && <MetadataPanel series={s} canWrite={canWrite} />}
+          {/* The modes of the range on screen, for a series that defines some (spec 090). */}
+          {s && modesOf(s.metadata) && <ModesPanel seriesId={seriesId} range={shownFor === seriesId ? range : null} />}
           <ProfilePanel profile={profile.data} error={profile.error} />
-          <BaselinePanel key={seriesId} seriesId={seriesId} />
-          <EstimatedSharePanel key={seriesId} seriesId={seriesId} layer={layer} />
+          {/* Each panel starts afresh with another series. Siblings need keys of their own:
+              with one key for both, React loses track of one when a panel above them appears. */}
+          <BaselinePanel key={`baseline ${seriesId}`} seriesId={seriesId} />
+          <EstimatedSharePanel key={`share ${seriesId}`} seriesId={seriesId} layer={layer} />
         </aside>
       </div>
     </section>
@@ -593,6 +599,7 @@ function FindingsList({ findings, selected, loading, onPick, onCorrect }: Findin
                     {formatLocalTime(f.window.start)} · {formatDuration(f.window.end - f.window.start)}
                     {f.status !== "open" ? ` · ${f.status}` : ""}
                   </span>
+                  <FindingMode finding={f} />
                 </span>
                 <span>{f.summary}</span>
               </button>
@@ -649,6 +656,9 @@ function MetadataPanel({ series: s, canWrite }: { series: Series; canWrite: bool
         <Row label="Asset path">{s.asset_path ?? "—"}</Row>
         <Row label="Asset type">
           <AssetTypeField series={s} canWrite={canWrite} />
+        </Row>
+        <Row label="Operating modes">
+          <OperatingModesField key={s.id} series={s} canWrite={canWrite} />
         </Row>
         {extra.map(([k, v]) => (
           <Row key={k} label={k}>
