@@ -14,7 +14,7 @@ from tabayyun.services import fetches
 
 
 def run_job(monkeypatch, outcome, attempts: int) -> None:
-    async def execute(factory, deps, fetch_id):
+    async def execute(factory, deps, fetch_id, *, resume=False):
         return outcome
 
     monkeypatch.setattr(fetches, "execute_fetch", execute)

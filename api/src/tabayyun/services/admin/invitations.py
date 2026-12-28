@@ -278,9 +278,15 @@ async def revoke_invitation(session: AsyncSession, actor: audit.Actor, invitatio
 
 
 async def _mail_of(
-    factory: async_sessionmaker[AsyncSession], invitation_id: uuid.UUID, login_url: str | None
+    factory: async_sessionmaker[AsyncSession],
+    invitation_id: uuid.UUID,
+    login_url: str | None,
+    *,
+    only_queued: bool = False,
 ) -> InvitationMail | None:
-    """The message to send, or None when the invitation is no longer pending."""
+    """The message to send, or None when the invitation is no longer pending. With
+    `only_queued`, also None when its email is not `queued` any more: it was sent, or failed
+    for good, by an earlier execution of the job."""
     async with factory() as session, session.begin():
         row = (
             await session.execute(
@@ -295,6 +301,8 @@ async def _mail_of(
         return None
     invitation, org, inviter, workspace = row
     if status_of(invitation, _now()) is not Status.PENDING:
+        return None
+    if only_queued and invitation.email_status != "queued":
         return None
     role = invitation.workspace_role or invitation.org_role
     return InvitationMail(
@@ -331,16 +339,20 @@ async def deliver(
     *,
     public_url: str | None,
     final_attempt: bool,
+    again: bool = False,
 ) -> None:
     """Send one invitation's email. `factory` must be in the invitation's org (`for_org`).
 
     A failure before the last attempt raises MailError so the queue retries; the last one is
-    recorded as `failed` with the server's reply and not raised.
+    recorded as `failed` with the server's reply and not raised. With `again` (the job was
+    attempted before: a retry, or its worker died and it was queued again, spec 091) an
+    invitation whose email is no longer `queued` is left alone, so a job that runs again
+    after it sent the email sends nothing. A retry finds it `queued` and sends.
     """
     login_url = f"{public_url.rstrip('/')}/login" if public_url else None
-    mail = await _mail_of(factory, invitation_id, login_url)
+    mail = await _mail_of(factory, invitation_id, login_url, only_queued=again)
     if mail is None:
-        log.info("mail.skipped", invitation_id=str(invitation_id), reason="not pending")
+        log.info("mail.skipped", invitation_id=str(invitation_id), reason="not pending or already sent")
         return
     try:
         await send(config, invitation_message(mail, config.sender))

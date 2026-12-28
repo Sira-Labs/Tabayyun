@@ -322,8 +322,8 @@ async def _decide(
     if action != "approved":
         return out
     if not request.app.state.settings.inline_jobs:
-        await rescoring.enqueue(session, series.id, scope.org_id)
-        await publishing.enqueue_correction(session, correction.id, scope.org_id)
+        await rescoring.enqueue(session, series.id, scope.org_id, scope.workspace_id)
+        await publishing.enqueue_correction(session, correction.id, scope.org_id, scope.workspace_id)
         return out
     # The re-scoring and the publication run in their own transactions and must see the approval.
     series_id, approved_id = series.id, correction.id

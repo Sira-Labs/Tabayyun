@@ -1,11 +1,13 @@
-"""Structured logs (spec 055): one line per event, on stdout, for the api and the worker.
+"""Structured logs (spec 055): one line per event, on stdout, for the api, the worker and the
+Flight service.
 
 `configure()` routes structlog's events and the standard `logging` records of libraries
 (uvicorn, Procrastinate, Alembic, `warnings`, asyncio) through one renderer, so that every line
 has the same keys: `timestamp` (UTC, milliseconds, `Z`), `level`, `event`, `logger`, `service`,
-`commit` when the build has one, `request_id` or `job_id` when there is one, then the event's
-own fields. In the `json` format a line is one JSON object and an exception is its `exception`
-field; `console` shows the same fields for a person.
+`commit` when the build has one, `node` in a worker and in the Flight service (spec 091),
+`request_id` or `job_id` when there is one, then the event's own fields. In the `json` format
+a line is one JSON object and an exception is its `exception` field; `console` shows the same
+fields for a person.
 
 The id of a request is bound to the context of its task (`request_log.RequestLogMiddleware`);
 a job deferred while it is bound carries it (`job_trace`, read back by `bind_job` in the
@@ -31,12 +33,12 @@ if TYPE_CHECKING:
     from procrastinate import JobContext
     from procrastinate.worker import Worker
 
-Service = Literal["api", "worker"]
+Service = Literal["api", "worker", "flight"]
 Format = Literal["json", "console"]
 
 LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING, "error": logging.ERROR}
 # The keys every line starts with, in this order; the event's own fields follow.
-HEAD_KEYS = ("timestamp", "level", "event", "logger", "service", "commit", "request_id", "job_id")
+HEAD_KEYS = ("timestamp", "level", "event", "logger", "service", "commit", "node", "request_id", "job_id")
 # Our own loggers (structlog names a logger after the module that logs; the worker's entry
 # point is `__main__`) and the libraries whose informational lines belong in the output.
 OWN_LOGGERS = ("tabayyun", "__main__")
@@ -100,10 +102,14 @@ def request_id_of_job(queueing_lock: object) -> str | None:
 
 async def bind_job(call_next: Callable[[], Awaitable[Any]], context: JobContext, worker: Worker) -> Any:
     """Procrastinate worker middleware: the job's id, its task and the id of the request that
-    deferred it are on every line the job writes. A job runs in a task of its own, so the
-    binding ends with it."""
+    deferred it are on every line the job writes, and so is Procrastinate's id of the worker
+    that runs it (spec 091: `jobs.requeued` names a dead worker by that id, and these lines
+    say which node it was). A job runs in a task of its own, so the binding ends with it."""
     job = context.job
     fields: dict[str, Any] = {"job_id": job.id, "task": job.task_name}
+    worker_id = getattr(worker, "worker_id", None)
+    if worker_id is not None:
+        fields["worker_id"] = worker_id
     request_id = request_id_of_job(job.queueing_lock)
     if request_id is not None:
         fields["request_id"] = request_id
@@ -139,6 +145,9 @@ def _library_fields(_: WrappedLogger, __: str, event_dict: EventDict) -> EventDi
         request_id = request_id_of_job(job.get("queueing_lock"))
         if request_id is not None:
             event_dict.setdefault("request_id", request_id)
+    worker = getattr(record, "worker", None)
+    if isinstance(worker, dict) and worker.get("worker_id") is not None:
+        event_dict.setdefault("worker_id", worker["worker_id"])
     duration = getattr(record, "duration", None)
     if isinstance(duration, int | float):
         event_dict.setdefault("duration_ms", round(duration * 1000))
@@ -146,13 +155,15 @@ def _library_fields(_: WrappedLogger, __: str, event_dict: EventDict) -> EventDi
 
 
 class _Static:
-    """Adds what is the same on every line of a process: the service, and the commit of the
-    build when it has one."""
+    """Adds what is the same on every line of a process: the service, the commit of the
+    build when it has one, and the node's name when the process has one (spec 091)."""
 
-    def __init__(self, service: Service, commit: str | None) -> None:
+    def __init__(self, service: Service, commit: str | None, node: str | None = None) -> None:
         self.fields: dict[str, str] = {"service": service}
         if commit and commit != NO_COMMIT:
             self.fields["commit"] = commit
+        if node:
+            self.fields["node"] = node
 
     def __call__(self, _: WrappedLogger, __: str, event_dict: EventDict) -> EventDict:
         event_dict.update(self.fields)
@@ -222,8 +233,16 @@ def level_of(name: str) -> int:
         raise ValueError(f"log level must be one of {', '.join(LEVELS)}, not {name!r}") from exc
 
 
-def configure(*, service: Service, fmt: Format, level: str = "info", commit: str | None = None) -> None:
+def configure(
+    *,
+    service: Service,
+    fmt: Format,
+    level: str = "info",
+    commit: str | None = None,
+    node: str | None = None,
+) -> None:
     """Set up logging for this process; safe to call again (the api's tests build many apps).
+    `node` (`TABAYYUN_NODE_NAME`) is on every line of a worker and of the Flight service.
 
     Our own events are written from `level` up. Libraries are written from `warning` up,
     except the server, the job library and the migrations, whose `info` lines say what the
@@ -237,7 +256,7 @@ def configure(*, service: Service, fmt: Format, level: str = "info", commit: str
         structlog.stdlib.add_log_level,
         structlog.stdlib.add_logger_name,
     ]
-    render: list[Processor] = [_library_fields, _timestamp, _Static(service, commit)]
+    render: list[Processor] = [_library_fields, _timestamp, _Static(service, commit, node)]
     if fmt == "json":
         render += [structlog.processors.format_exc_info]
     render += [structlog.stdlib.ProcessorFormatter.remove_processors_meta, _ordered]

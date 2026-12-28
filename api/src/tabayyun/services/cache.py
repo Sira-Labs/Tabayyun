@@ -27,6 +27,13 @@ def corrected_layer(version: int) -> str:
     return f"corrected/v{version}"
 
 
+def cache_scheme(cache_url: str) -> str:
+    """The scheme of the cache's root, for a process's start line (spec 091): `s3`, or `file`
+    for a path. The rest of the URL (a bucket, a folder) stays out of the log."""
+    scheme, found, _ = cache_url.partition("://")
+    return scheme.lower() if found and scheme else "file"
+
+
 def store_config(settings: Settings) -> dict[str, Any]:
     """The core's `StoreConfig` from settings; the secret leaves `SecretStr` only here."""
     secret = settings.s3_secret_access_key

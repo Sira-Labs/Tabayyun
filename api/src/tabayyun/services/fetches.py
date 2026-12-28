@@ -198,16 +198,20 @@ async def execute_fetch(
     fetch_id: uuid.UUID,
     *,
     deadline: float | None = None,
+    resume: bool = False,
 ) -> FetchOutcome | None:
     """Execute a queued (or partial, on a retry) fetch; None when it is not one to run.
 
-    `deadline` (on `deps.monotonic`) stops before a call that would start after it.
+    `deadline` (on `deps.monotonic`) stops before a call that would start after it. With
+    `resume` (the job was queued again after its worker died, spec 091) a fetch left
+    `running` is taken too: its gaps are planned again from the coverage, so it goes on where
+    the dead worker's last recorded write ended.
     """
     fetch_log = log.bind(fetch_id=str(fetch_id))
     started = deps.monotonic()
     outcome = FetchOutcome(status="running")
     try:
-        plan = await prepare(factory, deps, fetch_id)
+        plan = await prepare(factory, deps, fetch_id, resume=resume)
     except StopError as stop:
         return await finish(factory, deps, fetch_id, FetchOutcome("failed", error=str(stop)), fetch_log)
     if plan is None:
@@ -250,15 +254,16 @@ async def execute_fetch(
 
 
 async def execute_task(
-    factory: async_sessionmaker[AsyncSession], deps: FetchDeps, fetch_id: uuid.UUID
+    factory: async_sessionmaker[AsyncSession], deps: FetchDeps, fetch_id: uuid.UUID, *, resume: bool = False
 ) -> FetchOutcome | None:
     """Run a check, point search or metadata import of a source (specs 021, 022).
 
     The outcome lands on the row (`result` for searches and imports) and in the source's health.
+    With `resume`, one left `running` by a dead worker is done again from the beginning.
     """
     fetch_log = log.bind(fetch_id=str(fetch_id))
     try:
-        plan = await prepare(factory, deps, fetch_id, with_calls=False)
+        plan = await prepare(factory, deps, fetch_id, with_calls=False, resume=resume)
     except StopError as stop:
         return await finish(factory, deps, fetch_id, FetchOutcome("failed", error=str(stop)), fetch_log)
     if plan is None:
@@ -366,11 +371,16 @@ async def prepare(
     fetch_id: uuid.UUID,
     *,
     with_calls: bool = True,
+    resume: bool = False,
 ) -> JobPlan | None:
-    """Claim the fetch and plan its calls; None when it is not queued (or partial)."""
+    """Claim the fetch and plan its calls; None when it is not queued (or partial). With
+    `resume`, a fetch that is `running` is claimed too: the caller's job was queued again
+    after the worker that had it died (spec 091), and the job's lock on the source keeps a
+    second job of the source from running beside it."""
+    claimable = ("queued", "partial", "running") if resume else ("queued", "partial")
     async with factory() as session, session.begin():
         fetch = await session.get(SourceFetch, fetch_id, with_for_update=True)
-        if fetch is None or fetch.status not in ("queued", "partial"):
+        if fetch is None or fetch.status not in claimable:
             return None
         source = await session.get(Source, fetch.source_id)
         if source is None:

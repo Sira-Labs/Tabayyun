@@ -30,11 +30,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import CORRECTION_STATUSES, CorrectedRange, Correction, Finding, Series, User
-from tabayyun.jobs.names import APPLY_REPAIR_TASK, RUNS_QUEUE
+from tabayyun.jobs.names import APPLY_REPAIR_TASK
+from tabayyun.jobs.partitions import run_queue
 from tabayyun.services import estimation, series_chart, turbine_wind
 from tabayyun.services import series as series_service
 from tabayyun.services.cache import LAYER_COLUMNS, RAW_LAYER, CacheError, RunCache, corrected_layer
-from tabayyun.services.runs import DEFER_JOB_SQL
+from tabayyun.services.runs import DEFER_JOB_SQL, job_lock
 from tabayyun.services.timeconv import CORE_NS_MAX, CORE_NS_MIN, to_core_ns
 
 log = structlog.get_logger()
@@ -62,6 +63,9 @@ MAX_METHOD = 64
 MAX_RANGES = 1000
 WINDOW_TOO_LARGE = "window too large"
 BASE_CHANGED = "the corrected layer changed while this was computed; propose it again"
+# A job put back after its worker died (spec 091) cannot tell whether that worker had written
+# rows to the version's layer, and a second write would not take them away.
+WORKER_LOST = "the worker was lost while this was computed; propose it again"
 _INT = re.compile(r"^-?\d+$")
 
 
@@ -655,7 +659,13 @@ async def propose(
     if defer:
         args = {"correction_id": str(correction.id), "org_id": str(series.org_id)}
         await session.execute(
-            DEFER_JOB_SQL, {"queue": RUNS_QUEUE, "task": APPLY_REPAIR_TASK, "args": json.dumps(args)}
+            DEFER_JOB_SQL,
+            {
+                "queue": run_queue(series.workspace_id),
+                "task": APPLY_REPAIR_TASK,
+                "lock": job_lock("correction", correction.id),
+                "args": json.dumps(args),
+            },
         )
     return correction
 
@@ -974,18 +984,29 @@ async def _store(
 
 
 async def compute(
-    factory: async_sessionmaker[AsyncSession], correction_id: uuid.UUID, cache: RunCache, max_rows: int
+    factory: async_sessionmaker[AsyncSession],
+    correction_id: uuid.UUID,
+    cache: RunCache,
+    max_rows: int,
+    *,
+    again: bool = False,
 ) -> None:
     """Compute a proposed correction on top of the series' corrected layer and store it as
     `computed`, or as `failed` with one line. `factory` is the org's.
 
     A correction that is not `proposed` is left alone. When another correction of the series
     is approved while this one is computed, it fails: its rows were built on the older base,
-    and a second write to its layer would not take the first one's rows away.
+    and a second write to its layer would not take the first one's rows away. For the same
+    reason a correction still `proposed` when its job runs `again` (the worker that had it
+    died, spec 091) fails with `WORKER_LOST` instead of being computed a second time: the
+    first execution may have written its layer, from inputs that may have changed since.
     """
     async with factory() as session, session.begin():
         inputs = await _inputs(session, correction_id, max_rows)
     if inputs is None:
+        return
+    if again:
+        await _fail(factory, correction_id, WORKER_LOST)
         return
     if isinstance(inputs, str):
         await _fail(factory, correction_id, inputs)

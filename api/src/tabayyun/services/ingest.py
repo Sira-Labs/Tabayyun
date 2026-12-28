@@ -86,12 +86,14 @@ def _us(ns: int) -> int:
 
 
 async def execute_ingest(
-    factory: async_sessionmaker[AsyncSession], deps: FetchDeps, fetch_id: uuid.UUID
+    factory: async_sessionmaker[AsyncSession], deps: FetchDeps, fetch_id: uuid.UUID, *, resume: bool = False
 ) -> FetchOutcome | None:
-    """Scan a `csv_dir` source's folder; None when the job is not one to run (spec 026)."""
+    """Scan a `csv_dir` source's folder; None when the job is not one to run (spec 026). With
+    `resume`, a scan left `running` by a dead worker is done again (spec 091): the files it
+    had ingested are known by their digest and skipped."""
     scan_log = log.bind(fetch_id=str(fetch_id))
     try:
-        plan = await prepare(factory, deps, fetch_id, with_calls=False)
+        plan = await prepare(factory, deps, fetch_id, with_calls=False, resume=resume)
     except StopError as stop:
         return await finish(factory, deps, fetch_id, FetchOutcome("failed", error=str(stop)), scan_log)
     if plan is None:

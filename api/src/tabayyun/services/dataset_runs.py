@@ -471,19 +471,25 @@ async def execute_dataset_run(
     cache: RunCache | None,
     run_fetch: RunFetch | None = None,
     plugins: plugin_host.Deps | None = None,
+    *,
+    restart: bool = False,
 ) -> None:
     """Execute one queued dataset run to a terminal state. Never raises; failures land on the run.
     `plugins` holds the plugins of this process and how to run them; without it the run's
-    plugin checks are skipped as not installed."""
+    plugin checks are skipped as not installed. With `restart`, a run left `running` by a
+    dead worker is executed from the beginning (`runs.claimable`, spec 091): what its first
+    execution fetched is in the cache, and its results are stored only on completion."""
     run_log = log.bind(run_id=str(run_id))
     plan: Plan | None = None
     metadata_error: str | None = None
     try:
         async with factory() as session, session.begin():
             run = await session.get(Run, run_id)
-            if run is None or run.status != "queued":
+            if run is None or not runs_service.claimable(run.status, restart=restart):
                 run_log.warning("run.skipped", status=None if run is None else run.status)
                 return
+            if run.status == "running":
+                run_log.warning("run.restarted", reason="worker lost")
             run.status = "running"
             run.started_at = runs_service.utc_now()
             try:

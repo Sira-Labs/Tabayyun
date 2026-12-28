@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import structlog
-from sqlalchemy import delete, func, select, text, tuple_, update
+from sqlalchemy import Text, bindparam, delete, func, select, text, tuple_, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
@@ -29,6 +29,7 @@ from tabayyun import core, events, plugins
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import Run, Score, Upload
 from tabayyun.jobs.names import PLUGINS_QUEUE, RUN_CHECKS_TASK, RUNS_QUEUE
+from tabayyun.jobs.partitions import run_queue
 from tabayyun.logs import JOB_TRACE
 from tabayyun.services import coverage as coverage_service
 from tabayyun.services import findings as findings_service
@@ -48,13 +49,21 @@ STALE_AFTER = timedelta(minutes=30)
 WORKER_LOST = "worker lost"
 
 # Procrastinate's defer function, called on the run's own connection so that the job and the
-# run row commit or roll back together (ADR-0004). Priority 0, no lock, run immediately. The
+# run row commit or roll back together (ADR-0004). Priority 0, run immediately. The
 # queueing lock names the request that defers the job, when there is one (spec 055,
-# `logs.job_trace`): the worker binds it to the job's log lines.
+# `logs.job_trace`): the worker binds it to the job's log lines. `lock` is optional: a job
+# that works on one object carries that object's lock (`job_lock`, spec 091), so that no two
+# jobs on it run side by side.
 DEFER_JOB_SQL = text(
-    "SELECT procrastinate_defer_jobs_v1(ARRAY[ROW(:queue, :task, 0, NULL, :trace, CAST(:args AS jsonb), NULL)"
-    "::procrastinate_job_to_defer_v1])"
-).bindparams(JOB_TRACE)
+    "SELECT procrastinate_defer_jobs_v1(ARRAY[ROW("
+    ":queue, :task, 0, :lock, :trace, CAST(:args AS jsonb), NULL)::procrastinate_job_to_defer_v1])"
+).bindparams(JOB_TRACE, bindparam("lock", value=None, type_=Text))
+
+
+def job_lock(kind: str, object_id: uuid.UUID) -> str:
+    """The Procrastinate lock of the jobs on one object: `<kind>:<id>` (`run:<id>`,
+    `correction:<id>`, `publication:<id>`, `flow_run:<id>`, `rescore:<series id>`)."""
+    return f"{kind}:{object_id}"
 
 
 REAP_SQL = text("SELECT tabayyun_reap_stale_runs(:older_than)")
@@ -195,10 +204,14 @@ async def create_run(
     return run
 
 
-def queue_for(checks: list[dict[str, Any]] | None) -> str:
+def queue_for(checks: list[dict[str, Any]] | None, workspace_id: uuid.UUID | None = None) -> str:
     """The queue of a run with these stored checks: `plugins` when one of them is an enabled
-    plugin check, so that a worker that has the plugins takes it (spec 046); else `runs`."""
-    return PLUGINS_QUEUE if plugins.enabled_plugin_checks(checks) else RUNS_QUEUE
+    plugin check, so that a worker that has the plugins takes it (spec 046); else the run
+    queue of the workspace, which is `runs` or, with `TABAYYUN_RUN_PARTITIONS` above 1, the
+    workspace's partition `runs.<k>` (spec 091). Without a workspace: `runs`."""
+    if plugins.enabled_plugin_checks(checks):
+        return PLUGINS_QUEUE
+    return RUNS_QUEUE if workspace_id is None else run_queue(workspace_id)
 
 
 async def enqueue_run(
@@ -207,10 +220,14 @@ async def enqueue_run(
     """Defer the job on the session's connection: same transaction as the run row.
 
     The job carries the run's org: the worker needs it to see the run at all (spec 007).
-    `queue` is `queue_for(run.checks)` for a run that carries checks.
+    `queue` is `queue_for(run.checks, run.workspace_id)`. The job holds the lock `run:<id>`
+    (spec 091).
     """
     args = {"run_id": str(run_id), "org_id": str(org_id)}
-    await session.execute(DEFER_JOB_SQL, {"queue": queue, "task": RUN_CHECKS_TASK, "args": json.dumps(args)})
+    await session.execute(
+        DEFER_JOB_SQL,
+        {"queue": queue, "task": RUN_CHECKS_TASK, "lock": job_lock("run", run_id), "args": json.dumps(args)},
+    )
 
 
 # Reads
@@ -308,19 +325,35 @@ async def mark_failed(factory: async_sessionmaker[AsyncSession], run_id: uuid.UU
     log.error("run.failed", run_id=str(run_id), error=message)
 
 
+def claimable(status: str, *, restart: bool) -> bool:
+    """Whether an execution may take a run in `status`: a `queued` one always, and with
+    `restart` (the job was put back after its worker died, spec 091) a `running` one too,
+    which then starts from the beginning. A finished run is never taken."""
+    return status == "queued" or (restart and status == "running")
+
+
 async def execute_run(
-    factory: async_sessionmaker[AsyncSession], run_id: uuid.UUID, cache: RunCache | None = None
+    factory: async_sessionmaker[AsyncSession],
+    run_id: uuid.UUID,
+    cache: RunCache | None = None,
+    *,
+    restart: bool = False,
 ) -> None:
     """Execute one queued run to a terminal state. Never raises; failures land on the run.
 
     With a `cache`, a succeeded upload run is also written to the Parquet cache (spec 006).
+    With `restart`, a run left `running` by a dead worker is executed from the beginning
+    (`claimable`); nothing of the first execution was stored, since a run stores its results
+    in the one transaction that completes it.
     """
     run_log = log.bind(run_id=str(run_id))
     async with factory() as session, session.begin():
         run = await session.get(Run, run_id)
-        if run is None or run.status != "queued":
+        if run is None or not claimable(run.status, restart=restart):
             run_log.warning("run.skipped", status=None if run is None else run.status)
             return
+        if run.status == "running":
+            run_log.warning("run.restarted", reason="worker lost")
         run.status = "running"
         run.started_at = utc_now()
         scope = Scope(org_id=run.org_id, workspace_id=run.workspace_id)

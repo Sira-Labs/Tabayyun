@@ -23,6 +23,7 @@ from structlog.testing import capture_logs
 from logs_support import STAMP, configured, json_lines
 from tabayyun import jobs, logs
 from tabayyun.alerts.evaluate import DEFER_AT_SQL
+from tabayyun.jobs import attempt
 from tabayyun.services.fetches import DEFER_LOCKED_SQL
 from tabayyun.services.runs import DEFER_JOB_SQL
 from tabayyun.settings import Settings
@@ -350,7 +351,8 @@ def test_every_defer_statement_carries_the_request(statement):
 
 
 def test_every_worker_of_the_job_app_binds_its_jobs():
-    assert jobs.app.worker_defaults.get("worker_middleware") == [logs.bind_job]
+    # `note_attempt` (spec 091) follows it: the task learns whether its job ran before.
+    assert jobs.app.worker_defaults.get("worker_middleware") == [logs.bind_job, attempt.note_attempt]
     assert jobs.make_app(Settings(env="test")).worker_defaults == jobs.app.worker_defaults
 
 

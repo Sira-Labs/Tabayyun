@@ -1,5 +1,10 @@
 """Queue and task names shared by the API (which enqueues) and the worker (which runs)."""
 
+# The partitions of the run queue (spec 091) are named where the settings validate them.
+from tabayyun.settings import MAX_RUN_PARTITIONS, PARTITION_QUEUES, partition_queue
+
+__all__ = ["MAX_RUN_PARTITIONS", "PARTITION_QUEUES", "partition_queue"]
+
 RUNS_QUEUE = "runs"
 MAINTENANCE_QUEUE = "maintenance"
 MAIL_QUEUE = "mail"
@@ -33,6 +38,7 @@ GENERATE_REPORT_TASK = "tabayyun.generate_report"
 SEND_REPORT_TASK = "tabayyun.send_report_email"
 RUN_DUE_REPAIR_FLOWS_TASK = "tabayyun.run_due_repair_flows"
 RUN_REPAIR_FLOW_TASK = "tabayyun.run_repair_flow"
+REQUEUE_STALLED_JOBS_TASK = "tabayyun.requeue_stalled_jobs"
 # Postgres application_name prefix of the worker's connections; the suffix after "/" is the
 # commit it runs, which /api/version lists (see `worker_application_name`).
 WORKER_APPLICATION_NAME = "tabayyun-worker"

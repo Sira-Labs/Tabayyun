@@ -6,6 +6,7 @@ import base64
 import binascii
 import ipaddress
 import re
+import socket
 from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -20,7 +21,30 @@ SIGN_IN_METHODS = ("google", "github", "passkey")
 # The job queues, as `tabayyun.jobs.names.QUEUES` (a test pins the two together): that package
 # reads the settings when it is imported, so the names cannot come from there.
 PLUGINS_QUEUE = "plugins"
-QUEUES = ("runs", "maintenance", "mail", "fetch", PLUGINS_QUEUE)
+RUNS_QUEUE = "runs"
+QUEUES = (RUNS_QUEUE, "maintenance", "mail", "fetch", PLUGINS_QUEUE)
+# The most partitions the run queue can be split into (spec 091), and their queues: `runs.0`
+# to `runs.15`. A worker that serves `runs` serves all of them whatever
+# `TABAYYUN_RUN_PARTITIONS` is, so no job is left behind when the number changes.
+MAX_RUN_PARTITIONS = 16
+
+
+def partition_queue(index: int) -> str:
+    """The queue of one partition of the run queue: `runs.<index>`."""
+    return f"{RUNS_QUEUE}.{index}"
+
+
+PARTITION_QUEUES = tuple(partition_queue(k) for k in range(MAX_RUN_PARTITIONS))
+# What a worker's node name may be (spec 091): it is a field of every log line and the
+# worker's name in Procrastinate.
+_NODE_NAME = re.compile(r"[A-Za-z0-9._-]{1,63}")
+
+
+def default_node_name() -> str:
+    """The host name as a node name: characters a node name may not hold become `-`, and it
+    is cut to 63; `node` when the host has no name."""
+    name = re.sub(r"[^A-Za-z0-9._-]", "-", socket.gethostname())[:63]
+    return name or "node"
 
 
 # The longest `TABAYYUN_SHARE_LINK_MAX_TTL` (spec 040).
@@ -254,8 +278,60 @@ class Settings(BaseSettings):
     plugin_cpu_s: int = Field(default=300, ge=1, le=86_400, description="CPU seconds of one plugin child.")
     worker_queues: str | None = Field(
         default=None,
-        description="Comma-separated queues this worker serves (runs, maintenance, mail, fetch, plugins); "
-        "unset: every queue, and `plugins` only when `plugin_dir` is set.",
+        description="Comma-separated queues this worker serves (runs, maintenance, mail, fetch, plugins, "
+        "and the partitions runs.0 to runs.15); unset: every queue, and `plugins` only when "
+        "`plugin_dir` is set. `runs` is the unpartitioned queue and every partition (spec 091).",
+    )
+
+    # Workers on several nodes and queue partitions (spec 091).
+    node_name: str = Field(
+        default_factory=default_node_name,
+        description="Names this node: the worker's name in Procrastinate and the field `node` of its "
+        "log lines. At most 63 characters of letters, digits, `.`, `_` and `-`; unset: the host name.",
+    )
+    worker_stalled_after_s: int = Field(
+        default=120,
+        ge=30,
+        le=3600,
+        description="Seconds without a heartbeat after which a worker counts as dead and its running "
+        "jobs are queued again.",
+    )
+    run_partitions: int = Field(
+        default=1,
+        ge=1,
+        le=MAX_RUN_PARTITIONS,
+        description="Partitions of the run queue. 1: every run job is on `runs`. N: the jobs of a "
+        "workspace are on `runs.<crc32 of its id mod N>`. Set it alike on the api and the workers.",
+    )
+    queue_unserved_after_s: int = Field(
+        default=900,
+        ge=60,
+        le=86_400,
+        description="Seconds the oldest due job of a queue may wait before `queue.unserved` is logged.",
+    )
+
+    # Arrow Flight service (spec 091, ADR-0038): a process of its own, `python -m tabayyun.flight`.
+    flight_host: str = Field(default="0.0.0.0", description="Address the Flight service listens on.")  # noqa: S104
+    flight_port: int = Field(default=8815, ge=1, le=65535, description="Port of the Flight service.")
+    flight_tls_cert: str | None = Field(
+        default=None, description="Path of the PEM certificate chain the Flight service serves TLS with."
+    )
+    flight_tls_key: str | None = Field(
+        default=None, description="Path of the PEM private key of `flight_tls_cert`."
+    )
+    flight_allow_plaintext: bool = Field(
+        default=False,
+        description="Lets the Flight service start without TLS in prod: a proxy in front terminates it.",
+    )
+    flight_slice_rows: int = Field(
+        default=1_000_000,
+        ge=1000,
+        le=50_000_000,
+        description="Rows (by the series' coverage) of one slice of time the Flight service reads and "
+        "holds while it streams a window.",
+    )
+    flight_max_streams: int = Field(
+        default=8, ge=1, le=1024, description="Flight streams served at a time; one more gets Unavailable."
     )
 
     @field_validator(
@@ -307,7 +383,7 @@ class Settings(BaseSettings):
         name = value.strip().lower() or "info"
         return LOG_LEVEL_ALIASES.get(name, name)
 
-    @field_validator("plugin_dir", "worker_queues", mode="before")
+    @field_validator("plugin_dir", "worker_queues", "flight_tls_cert", "flight_tls_key", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         """Trimmed; an empty value (a variable a deployment form leaves blank) is unset."""
@@ -326,14 +402,46 @@ class Settings(BaseSettings):
     @field_validator("worker_queues")
     @classmethod
     def _worker_queues(cls, value: str | None) -> str | None:
-        """Known queue names, each once; normalised and comma-joined."""
+        """Known queue names (the partitions `runs.0` to `runs.15` among them), each once;
+        normalised and comma-joined."""
         if value is None:
             return None
         names = list(dict.fromkeys(q.strip() for q in value.split(",") if q.strip()))
-        unknown = sorted(set(names) - set(QUEUES))
+        unknown = sorted(set(names) - set(QUEUES) - set(PARTITION_QUEUES))
         if unknown or not names:
-            raise ValueError(f"worker_queues must name some of {', '.join(QUEUES)}; got {value!r}")
+            raise ValueError(
+                f"worker_queues must name some of {', '.join(QUEUES)} or the partitions "
+                f"{PARTITION_QUEUES[0]} to {PARTITION_QUEUES[-1]}; got {value!r}"
+            )
         return ",".join(names)
+
+    @field_validator("node_name", mode="before")
+    @classmethod
+    def _node_name(cls, value: object) -> object:
+        """Trimmed; an empty value is the host name; anything else must be a node name."""
+        if not isinstance(value, str):
+            return value
+        name = value.strip()
+        if not name:
+            return default_node_name()
+        if not _NODE_NAME.fullmatch(name):
+            raise ValueError("node_name must be 1 to 63 characters of letters, digits, '.', '_' and '-'")
+        return name
+
+    @field_validator("flight_host", mode="before")
+    @classmethod
+    def _flight_host(cls, value: object) -> object:
+        """Trimmed; an empty value is every address."""
+        if not isinstance(value, str):
+            return value
+        return value.strip() or "0.0.0.0"  # noqa: S104
+
+    @model_validator(mode="after")
+    def _flight_tls_pair(self) -> Self:
+        """The Flight certificate and its key come together or not at all."""
+        if (self.flight_tls_cert is None) != (self.flight_tls_key is None):
+            raise ValueError("set both TABAYYUN_FLIGHT_TLS_CERT and TABAYYUN_FLIGHT_TLS_KEY, or neither")
+        return self
 
     @model_validator(mode="after")
     def _plugin_sandbox_in_prod(self) -> Self:
@@ -347,10 +455,47 @@ class Settings(BaseSettings):
     def served_queues(self) -> tuple[str, ...]:
         """The queues a worker with these settings serves: `worker_queues` when set, else every
         queue, with `plugins` only when this worker has a plugin directory (a worker without
-        one would take the run and skip every plugin check as not installed)."""
+        one would take the run and skip every plugin check as not installed).
+
+        `runs` stands for the unpartitioned queue and every partition (`runs.0` to `runs.15`),
+        whatever `run_partitions` is (spec 091): a worker that serves `runs` leaves no job
+        behind when the number of partitions changes. A worker that names partitions and not
+        `runs` serves those only."""
         if self.worker_queues is not None:
-            return tuple(self.worker_queues.split(","))
-        return tuple(q for q in QUEUES if q != PLUGINS_QUEUE or self.plugin_dir is not None)
+            named = self.worker_queues.split(",")
+        else:
+            named = [q for q in QUEUES if q != PLUGINS_QUEUE or self.plugin_dir is not None]
+        served: list[str] = []
+        for name in named:
+            served += [name, *PARTITION_QUEUES] if name == RUNS_QUEUE else [name]
+        return tuple(dict.fromkeys(served))
+
+    @property
+    def flight_tls(self) -> bool:
+        """Whether the Flight service serves TLS itself (a certificate and its key are set)."""
+        return self.flight_tls_cert is not None and self.flight_tls_key is not None
+
+    def require_flight_in_prod(self) -> None:
+        """What the Flight service refuses to start without in prod (spec 091): the session
+        secret its tokens are hashed under, a database URL that is no placeholder, and TLS,
+        unless `flight_allow_plaintext` says a proxy in front terminates it. Called by
+        `python -m tabayyun.flight` only: the api and the worker do not serve Flight."""
+        if self.env != "prod":
+            return
+        problems: list[str] = []
+        if not self.session_secret or _is_placeholder(self.session_secret.get_secret_value()):
+            problems.append("TABAYYUN_SESSION_SECRET")
+        if "tabayyun:tabayyun@" in self.database_url or _is_placeholder(self.database_url):
+            problems.append("TABAYYUN_DATABASE_URL")
+        if not self.flight_tls and not self.flight_allow_plaintext:
+            problems.append(
+                "TABAYYUN_FLIGHT_TLS_CERT/TABAYYUN_FLIGHT_TLS_KEY (or TABAYYUN_FLIGHT_ALLOW_PLAINTEXT=true "
+                "behind a proxy that terminates TLS)"
+            )
+        if problems:
+            raise RuntimeError(
+                f"refusing to start flight in prod: missing or placeholder settings {problems}"
+            )
 
     @field_validator("cache_url", "s3_endpoint", "s3_region", "s3_access_key_id", mode="before")
     @classmethod

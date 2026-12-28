@@ -27,17 +27,21 @@ async def execute(
     run_fetch: dataset_runs.RunFetch | None = None,
     alerts: delivery.Dispatch | None = None,
     plugins: plugin_host.Deps | None = None,
+    *,
+    restart: bool = False,
 ) -> None:
     """Run the executor matching the run's trigger. Never raises; failures land on the run.
+    With `restart` (the job was queued again after its worker died, spec 091) a run that is
+    `running` starts from the beginning; a finished one is left alone either way.
     `plugins` is what this process has to run a dataset run's plugin checks (spec 046).
     With `alerts`, a run that succeeded has the alert rules evaluated, once: the evaluation
     claims the run, so a job delivered twice or two calls that raced evaluate it one time."""
     async with factory() as session:
         trigger = await session.scalar(select(Run.trigger).where(Run.id == run_id))
     if trigger in dataset_runs.DATASET_TRIGGERS:
-        await dataset_runs.execute_dataset_run(factory, run_id, cache, run_fetch, plugins)
+        await dataset_runs.execute_dataset_run(factory, run_id, cache, run_fetch, plugins, restart=restart)
     else:
-        await runs.execute_run(factory, run_id, cache)
+        await runs.execute_run(factory, run_id, cache, restart=restart)
     if alerts is None:
         return
     async with factory() as session:

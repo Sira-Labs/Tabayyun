@@ -45,13 +45,14 @@ from tabayyun.db.models import (
     Run,
     Series,
 )
-from tabayyun.jobs.names import RUN_REPAIR_FLOW_TASK, RUNS_QUEUE
+from tabayyun.jobs.names import RUN_REPAIR_FLOW_TASK
+from tabayyun.jobs.partitions import run_queue
 from tabayyun.services import corrections, publishing, rescoring, suites
 from tabayyun.services import datasets as datasets_service
 from tabayyun.services import runs as runs_service
 from tabayyun.services.cache import RunCache
 from tabayyun.services.pagination import decode_keyset, encode_keyset
-from tabayyun.services.runs import DEFER_JOB_SQL
+from tabayyun.services.runs import DEFER_JOB_SQL, job_lock
 from tabayyun.services.timeconv import datetime_to_ns
 
 log = structlog.get_logger()
@@ -537,8 +538,15 @@ async def start_run(
     await session.flush()
     if defer:
         args = {"run_id": str(run.id), "org_id": str(flow.org_id)}
+        # The run queue of the flow's workspace, as the suite run it may follow (spec 091).
         await session.execute(
-            DEFER_JOB_SQL, {"queue": RUNS_QUEUE, "task": RUN_REPAIR_FLOW_TASK, "args": json.dumps(args)}
+            DEFER_JOB_SQL,
+            {
+                "queue": run_queue(flow.workspace_id),
+                "task": RUN_REPAIR_FLOW_TASK,
+                "lock": job_lock("flow_run", run.id),
+                "args": json.dumps(args),
+            },
         )
     return run
 
@@ -871,7 +879,7 @@ async def _run_series(
         pubs: list[uuid.UUID] = []
         async with factory() as session, session.begin():
             if not inline:
-                await rescoring.enqueue(session, series_id, plan.org_id)
+                await rescoring.enqueue(session, series_id, plan.org_id, plan.workspace_id)
             series = await session.get(Series, series_id)
             if series is not None and plan.has_publish and entry["error"] is None:
                 for target_id in plan.targets:
@@ -936,6 +944,7 @@ async def execute_run(
     *,
     now: datetime | None = None,
     inline: bool = False,
+    again: bool = False,
 ) -> str:
     """The `run_repair_flow` job: run one flow from its run's row to a terminal status.
     `factory` must be in the flow's org. Returns the run's status.
@@ -944,8 +953,23 @@ async def execute_run(
     Safe to call twice: a run that is not `running` is left alone. With `inline` (the inline
     jobs mode of the API, no worker) the re-scoring and the publications this run approves
     are done here instead of being queued.
+
+    With `again` (the job was queued again after its worker died, spec 091) a run that is
+    still `running` ends as `failed` with `worker lost` and is not run a second time: the
+    first execution may have approved corrections, and the steps run again would lay new
+    ones over them. What it approved stays; the flow's next firing makes the next run.
     """
     started = now or runs_service.utc_now()
+    if again:
+        async with factory() as session, session.begin():
+            lost = await session.get(RepairFlowRun, run_id, with_for_update=True)
+            if lost is None:
+                return "missing"
+            if lost.status != "running":
+                return lost.status
+            await _finish(session, lost, "failed", started, error=runs_service.WORKER_LOST)
+        log.warning("repair_flow.worker_lost", run_id=str(run_id))
+        return "failed"
     plan = await _plan_run(factory, run_id, started)
     if not isinstance(plan, _Plan):
         return plan
