@@ -53,7 +53,9 @@ services:
 
   worker:
     # Same image and environment as the api; TABAYYUN_ROLE=worker runs the job worker
-    # instead of the server. Scale with `docker compose up -d --scale worker=2`.
+    # instead of the server. Scale with `docker compose up -d --scale worker=2`. Workers on
+    # other hosts run the same service against this database and must see the same cache
+    # (spec 091; README, "Workers on several nodes").
     image: ${TABAYYUN_API_IMAGE:-ghcr.io/sira-labs/tabayyun-api:${TABAYYUN_TAG:?set TABAYYUN_TAG (a version or sha-<short>)}}
     restart: unless-stopped
     env_file: .env
@@ -67,7 +69,8 @@ services:
       # Parquet publish targets (spec 038) write under this folder, mounted below.
       TABAYYUN_PUBLISH_ROOT: /data/published
       # Every queue but `plugins`: runs with a plugin check wait for the plugin-worker below.
-      TABAYYUN_WORKER_QUEUES: runs,maintenance,mail,fetch
+      # `runs` is the run queue and all of its partitions (TABAYYUN_RUN_PARTITIONS).
+      TABAYYUN_WORKER_QUEUES: ${TABAYYUN_WORKER_QUEUES:-runs,maintenance,mail,fetch}
     volumes:
       - cache:/data/cache
       # The host folder files are dropped into; Tabayyun only reads it.
@@ -103,6 +106,34 @@ services:
     volumes:
       - cache:/data/cache
       - ${TABAYYUN_PLUGINS_DIR:-./plugins}:/plugins:ro
+    depends_on:
+      api:
+        condition: service_healthy
+
+  flight:
+    # Arrow Flight (spec 091, ADR-0038): streams a series' samples as Arrow record batches
+    # to clients with an API token. Off unless the profile is enabled:
+    # `docker compose --profile flight up -d` (or COMPOSE_PROFILES=flight in .env). gRPC is
+    # published on its own port and does not pass the Caddy of the `web` service.
+    # Production refuses to start it without TLS: mount a certificate and its key and set
+    # TABAYYUN_FLIGHT_TLS_CERT and TABAYYUN_FLIGHT_TLS_KEY to their paths in the container
+    # (TABAYYUN_FLIGHT_CERT_DIR is the host folder that holds them), or put a proxy that
+    # terminates TLS in front and set TABAYYUN_FLIGHT_ALLOW_PLAINTEXT=true.
+    profiles: ["flight"]
+    image: ${TABAYYUN_API_IMAGE:-ghcr.io/sira-labs/tabayyun-api:${TABAYYUN_TAG:?set TABAYYUN_TAG (a version or sha-<short>)}}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TABAYYUN_ENV: prod
+      TABAYYUN_ROLE: flight
+      TABAYYUN_DATABASE_URL: postgresql+psycopg://tabayyun_app:${TABAYYUN_APP_DB_PASSWORD:?set TABAYYUN_APP_DB_PASSWORD in .env}@postgres:5432/tabayyun
+      TABAYYUN_FLIGHT_PORT: "8815"
+    ports:
+      - "${TABAYYUN_FLIGHT_PUBLISH:-8815}:8815"
+    volumes:
+      # The service reads the cache and writes nothing to it.
+      - cache:/data/cache
+      - ${TABAYYUN_FLIGHT_CERT_DIR:-./flight-certs}:/certs:ro
     depends_on:
       api:
         condition: service_healthy

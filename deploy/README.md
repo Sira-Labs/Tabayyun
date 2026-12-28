@@ -193,6 +193,9 @@ Successful upload runs are written to the Parquet cache (spec 006), configured b
 endpoint, `TABAYYUN_S3_ALLOW_HTTP=true`. The cache holds only copies of source data and can
 be rebuilt; CapRover setup with RustFS is in `caprover.md` section 3a.
 
+With workers on more than one host, the cache must be one that every node sees: S3, or a
+path on a volume all of them mount ("Workers on several nodes" below).
+
 ## Publish targets and downloads
 
 A workspace's admins name publish targets (Admin → Publish targets, spec 038). Every approved
@@ -535,6 +538,167 @@ exits with code 3 and restarts until then) and processes the queues `runs`, `mai
 `TABAYYUN_WORKER_QUEUES` (comma-separated) names the queues a worker serves. Unset, a worker
 serves every queue, and the `plugins` queue only when it has a plugin directory
 (`TABAYYUN_PLUGIN_DIR`). The bundle sets it on both workers.
+
+### Workers on several nodes
+
+Workers on any number of hosts share the queues of one database (spec 091). A second host
+runs the `worker` service of the bundle (or the image with `TABAYYUN_ROLE=worker`) with
+the same `.env`, a `TABAYYUN_DATABASE_URL` that reaches the Postgres of the first, and
+the same cache. Nothing else joins them: the queue is in Postgres.
+
+- **No job runs twice.** Postgres hands a job to one worker. Jobs that work on one object
+  also carry that object's lock (`run:<id>`, `correction:<id>`, `publication:<id>`,
+  `flow_run:<id>`, `rescore:<series id>`, and as before `source:<id>` for fetches), so two
+  jobs on one object run one after the other.
+- **`TABAYYUN_NODE_NAME`** names the node: at most 63 characters of letters, digits, `.`,
+  `_` and `-`; unset, the host name (in a container: the container's id, so set it). It is
+  the worker's name in Procrastinate and the field `node` of every line the worker logs.
+- **A dead node's jobs are taken up by the others.** Every worker sends a heartbeat every
+  ten seconds. Once a minute the task `tabayyun.requeue_stalled_jobs` (on the
+  `maintenance` queue, so at least one worker must serve it) puts back every running job
+  whose worker sent none for `TABAYYUN_WORKER_STALLED_AFTER_S` seconds (default 120, 30 to
+  3600) and deletes that worker's row. A job is therefore back in the queue at most that
+  long plus one minute after its node died. The log line is `jobs.requeued` with `task`,
+  `queue`, `job_id` and `worker_id`. Procrastinate keeps no name of a worker, only an id:
+  search the logs for `worker_id` to find the `node` that had it (every line a job writes
+  carries both).
+- **A job that is put back runs a second time**, and each task is written for that: a run
+  that had finished is left alone and one that was under way starts again; a fetch goes on
+  from what is in the cache; a correction or a repair-flow run that was under way ends as
+  failed with "worker lost" and is proposed or fired again; an email whose worker died
+  between the send and the record of it is sent twice. The whole table is in
+  `docs/specs/091-multi-node-workers-and-flight.md`.
+- **Do not set the limit below the longest pause of a healthy worker.** A worker whose
+  heartbeat stops while it is alive (the database unreachable from that node for longer
+  than the limit) loses its jobs to another node while it may still be working on them.
+  The results are stored once, by whichever finishes first, but the work is done twice.
+
+**Every node must see the same Parquet cache.** `TABAYYUN_CACHE_URL` is either
+`s3://bucket[/prefix]` or a path on a volume that all nodes mount (NFS, CephFS, a cluster
+file system). A worker cannot tell a shared folder from a private one: with a private
+folder per node, a fetch on one node writes samples that the run on another node does not
+find, and runs fail with "no cached data in window" or check half the data. Each worker
+logs `worker.start` with `node` and `cache_scheme` (`s3` or `file`); with `file`, check
+that the path is the shared mount on every node. The api and, when you run it, the Flight
+service read the same cache. The same holds for `TABAYYUN_PUBLISH_ROOT` when Parquet
+publish targets are used, and for `TABAYYUN_FILE_SOURCES_ROOT`.
+
+### Queue partitions
+
+By default every run job is on the queue `runs`, and one workspace with a long backlog
+holds back all others. `TABAYYUN_RUN_PARTITIONS=N` (1 to 16; set it **alike on the api and
+every worker**) splits the run queue: the jobs of a workspace (its runs, and the
+re-scorings, corrections, publications and repair flows that belong to them) go to
+`runs.<k>` with `k = crc32(workspace id) mod N`, always the same one for a workspace. Runs
+with a plugin check still go to `plugins`.
+
+`TABAYYUN_WORKER_QUEUES` then gives nodes to partitions:
+
+```sh
+# node A and node B: two partitions each, and the other queues on node A
+TABAYYUN_WORKER_QUEUES=runs.0,runs.1,maintenance,mail,fetch   # node A
+TABAYYUN_WORKER_QUEUES=runs.2,runs.3                          # node B
+```
+
+- `runs` means the unpartitioned queue **and every partition** (`runs.0` to `runs.15`),
+  whatever N is. A worker that serves `runs` (the bundle's default) leaves no job behind
+  when you change N. A worker that names partitions serves those and not `runs`.
+- A partition nobody serves keeps its jobs queued. Before you raise N from 1, make sure
+  every partition `runs.0` to `runs.<N-1>` is named on some node, or keep one worker on
+  `runs`; jobs already on `runs` need a worker that serves `runs` until they are done.
+- Which workspace is on which partition is not shown in the web. It is
+  `crc32(uuid bytes) mod N`; in Python: `zlib.crc32(uuid.UUID(workspace_id).bytes) % N`.
+- The recovery task also watches the queues: a queue whose oldest waiting job has waited
+  longer than `TABAYYUN_QUEUE_UNSERVED_AFTER_S` (default 900) is logged as
+  `queue.unserved` with `queue` and `oldest_s`. Procrastinate does not record which queues
+  a worker serves, so this goes by age alone: a queue that is served but overloaded for
+  that long is named too.
+
+## Arrow Flight
+
+For clients that read much data (a year of a series into pandas, Polars, DuckDB or Spark)
+there is an optional Arrow Flight service (spec 091, ADR-0038). It is a process of its own
+from the api image (`TABAYYUN_ROLE=flight`, `python -m tabayyun.flight`) and is off unless
+you start it:
+
+```sh
+docker compose --profile flight up -d      # or COMPOSE_PROFILES=flight in .env
+```
+
+It listens on `TABAYYUN_FLIGHT_HOST` (default `0.0.0.0`) and `TABAYYUN_FLIGHT_PORT`
+(default 8815), which the bundle publishes on the host port `TABAYYUN_FLIGHT_PUBLISH`.
+gRPC does not pass the bundle's Caddy. The service needs the database, the cache and
+`TABAYYUN_SESSION_SECRET` (the key the tokens are hashed with), which it takes from the
+same `.env` as the api; it refuses to start on a schema that is not at head (exit code 3,
+it restarts until the api has migrated).
+
+**TLS.** Tokens travel in a header, so production refuses plaintext. Two ways:
+
+- *TLS in the service.* Put the certificate chain and its key (PEM) in a host folder, name
+  the folder in `TABAYYUN_FLIGHT_CERT_DIR` (mounted at `/certs`, read-only) and set
+  `TABAYYUN_FLIGHT_TLS_CERT=/certs/tls.crt` and `TABAYYUN_FLIGHT_TLS_KEY=/certs/tls.key`.
+  The files must be readable by uid 10001. The service reads them at start: restart it
+  after a renewal. Clients connect to `grpc+tls://host:8815`.
+- *h2c behind a proxy.* A proxy that terminates TLS forwards HTTP/2 cleartext to the
+  service; set `TABAYYUN_FLIGHT_ALLOW_PLAINTEXT=true` and do not publish the port beyond
+  the proxy. With Caddy on another host name:
+
+  ```caddyfile
+  flight.tabayyun.example.com {
+      reverse_proxy h2c://flight:8815
+  }
+  ```
+
+  With nginx: `grpc_pass grpc://flight:8815;` in a `server` with `http2 on`. Clients
+  connect to `grpc+tls://flight.tabayyun.example.com:443`.
+
+**Authentication** is an API token ("API tokens" above) of a service account of the
+workspace, as `authorization: Bearer <token>` on every call. Any token that may read may
+use Flight; it reaches the series of its own workspace only. The token is checked on every
+call (a `do_get` is one call: a token revoked while a stream runs still gets the rest of
+that stream, and no other).
+Sessions and share links do not work here. Unlike the REST API, the service does not limit
+failed attempts per address; limit the port to the networks your clients are on.
+
+```python
+import json
+import pyarrow.flight as fl
+
+client = fl.connect("grpc+tls://tabayyun.example.com:8815")
+options = fl.FlightCallOptions(headers=[(b"authorization", b"Bearer " + token.encode())])
+ticket = fl.Ticket(json.dumps({
+    "series_id": "5b0c…",              # the series' id
+    "from": 1767225600000000000,       # optional, ns since the epoch, inclusive
+    "to": 1798761600000000000,         # optional, exclusive
+    "layer": "raw",                    # or "corrected": the current corrected layer
+}).encode())
+table = client.do_get(ticket, options).read_all()    # ts, value, quality
+```
+
+The stream has the columns `ts` (`timestamp[ns, UTC]`), `value` (`float64`) and `quality`
+(`uint8`: 0 good, 1 uncertain, 2 bad, 3 estimated), in time order, in record batches of at
+most 65 536 rows. Without `from` or `to` that end is the end of what the cache holds of the
+series. `get_flight_info` with a path descriptor of one element, the series id, returns the
+schema and the ticket of the whole extent. Nothing else is offered (`list_flights`,
+`do_put`, `do_exchange` and `do_action` answer `Unimplemented`).
+
+| Status | When |
+|---|---|
+| `Unauthenticated` | no token, or one that is revoked, expired, unknown, or of a disabled account or one without a role |
+| `NotFound` | a series that does not exist or is of another workspace |
+| `InvalidArgument` | a ticket that is not this JSON, or `from >= to` |
+| `Unavailable` | more than `TABAYYUN_FLIGHT_MAX_STREAMS` (default 8) streams at a time, or the cache or the database cannot be read: try again |
+
+**Memory.** The service reads a window in slices of time of `TABAYYUN_FLIGHT_SLICE_ROWS`
+rows (default 1 000 000) by the series' coverage records and holds one slice per stream, so
+its memory is about streams × slice × 17 bytes plus the reader's overhead. Coverage spreads
+the rows of a write evenly over its time range; a slice over a dense burst can hold more
+rows than the setting, which the service logs as `flight.slice_larger`.
+
+**Logs.** As the api and the worker (`service: flight`, with `node`). Each stream writes
+`flight.get` with `token_id`, `series_id`, `layer`, `window`, `rows`, `duration_ms` and
+`outcome`; a refused token writes `flight.rejected` with the reason and the token's id,
+never the token.
 
 ## Logs
 
