@@ -12,6 +12,11 @@ by age as before, except a run whose job (the Procrastinate job with the lock `r
   `quiet_after`: that worker is dead or cut off, and the recovery
   (`tabayyun.requeue_stalled_jobs`) puts the job back once the stall limit has passed.
 
+- is `doing` again after it was put back (it counts an attempt) and was taken less than
+  `older_than` ago: between a live worker taking the job and its claim of the run, the run
+  still shows the dead worker's start. The restart resets that start, so from then on the
+  run is young anyway; an execution that hangs is reaped once the job's start is that old.
+
 `quiet_after` is not the stall limit (`TABAYYUN_WORKER_STALLED_AFTER_S`) but three
 heartbeats, which is also the shortest stall limit: between a worker's death and the stall
 limit its heartbeat is old but not yet stalled, and a reaper that counted such a worker as
@@ -63,7 +68,12 @@ BEGIN
                 WHERE job.lock = 'run:' || r.id::text
                   AND (job.status = 'todo'
                        OR (job.status = 'doing'
-                           AND (worker.id IS NULL OR worker.last_heartbeat < now() - quiet_after))))
+                           AND (worker.id IS NULL OR worker.last_heartbeat < now() - quiet_after))
+                       OR (job.status = 'doing' AND job.attempts > 0
+                           AND EXISTS (
+                               SELECT 1 FROM procrastinate_events started
+                                WHERE started.job_id = job.id AND started.type = 'started'
+                                  AND started.at > now() - older_than))))
         RETURNING r.id, r.org_id, r.workspace_id),
     told AS (
         SELECT pg_notify('tabayyun_events', json_build_object(

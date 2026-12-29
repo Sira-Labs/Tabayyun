@@ -696,12 +696,27 @@ async def test_the_reaper_never_fails_a_run_whose_job_waits_for_recovery_or_rest
     # ... a reaper tick in between still leaves the run, whose job is `todo` now ...
     assert await runs_service.reap_stale_runs(plain) == 0
     assert stored(lab, lost)[0][0] == "running"
+    # ... a live worker takes the job: until it claims the run, the run still shows the dead
+    # worker's start, and a tick in that moment leaves it too ...
+    lab.env.sql(
+        "UPDATE procrastinate_jobs SET status = 'doing', worker_id = "
+        "(SELECT id FROM procrastinate_workers ORDER BY last_heartbeat DESC LIMIT 1) WHERE id = :id",
+        id=job,
+    )
+    lab.env.sql("UPDATE procrastinate_workers SET last_heartbeat = now()")
+    assert await runs_service.reap_stale_runs(plain) == 0
+    assert stored(lab, lost)[0][0] == "running"
     # ... and the second execution restarts the run, which succeeds.
     await execution.execute(lab.factory, uuid.UUID(lost), cache, restart=True)
     assert stored(lab, lost)[0][0] == "succeeded"
     # A worker that was only quiet and sends its heartbeat again holds a run that is reaped
     # by age at the next tick, as any live worker's.
-    under_worker(lab, gone, started_min=50, heartbeat_s=2)
+    # (Its job was put back above and counts an attempt; it holds the job since the run's
+    # start, not since a moment ago, which would be the restart the reaper waits for.)
+    held = under_worker(lab, gone, started_min=50, heartbeat_s=2)
+    lab.env.sql(
+        "UPDATE procrastinate_events SET at = now() - interval '50 minutes' WHERE job_id = :id", id=held
+    )
     assert await runs_service.reap_stale_runs(plain) == 1
     assert stored(lab, gone)[0][0] == "failed"
     # A young run is nobody's business.
