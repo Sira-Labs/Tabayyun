@@ -561,7 +561,12 @@ async def read_composed(
         CacheError: the store cannot be opened or read.
     """
     raw = await read_raw(cache, series, start_ns, end_ns)
-    return overlay(raw, await read_overlays(cache, series, layers, start_ns, end_ns))
+    parts = await read_overlays(cache, series, layers, start_ns, end_ns)
+    if not parts:
+        return overlay(raw, parts)  # nothing to lay over: a selection of columns
+    # The composition filters and concatenates whole tables: off the event loop, which the
+    # api's requests and all streams of the Flight service share (spec 091).
+    return await asyncio.to_thread(overlay, raw, parts)
 
 
 async def read_layer(

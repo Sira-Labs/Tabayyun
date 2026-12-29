@@ -18,7 +18,8 @@ All notable changes to this project are documented here. The format follows
   name; a worker that serves `runs` serves every partition. `TABAYYUN_ROLE=flight` starts
   an optional Arrow Flight service (compose profile `flight`, port 8815) that streams a
   series' raw or corrected samples as record batches to a caller with an API token.
-  Nodes must share the Parquet cache (S3 or a common volume). With one node and one
+  Migration 0044 makes the reaper of stale runs leave a run whose job waits for that
+  recovery. Nodes must share the Parquet cache (S3 or a common volume). With one node and one
   partition nothing changes.
 - **Operating-mode segmentation (spec 090, ADR-0037):** a series says in
   `metadata.operating_modes` when its asset is idle (a threshold on its own value, held for

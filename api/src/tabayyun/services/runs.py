@@ -46,24 +46,6 @@ MAX_FILENAME_CHARS = 255
 MAX_CONTENT_TYPE_CHARS = 255
 DEFAULT_FILENAME = "upload.csv"
 STALE_AFTER = timedelta(minutes=30)
-# The reaper's own interval (`jobs.tasks.reap_stale_runs`, every 10 minutes) and a margin for
-# the minute between two passes of the recovery and the time a worker needs to take the job.
-REAP_INTERVAL = timedelta(minutes=10)
-REAP_MARGIN = timedelta(minutes=5)
-
-
-def stale_after(stalled_after_s: float) -> timedelta:
-    """How long a run may be `running` before the reaper fails it as `worker lost`: 30
-    minutes, or longer when the recovery of a dead worker's jobs needs longer (spec 091).
-
-    A run whose worker died is restarted when its job is put back, which happens
-    `stalled_after_s` after the worker's last heartbeat. The reaper must not fail the run
-    before that, or the restart would find it `failed` and skip it: so it waits for the stall
-    limit, one interval of its own and a margin, counted from the run's start (the restart
-    gives the run a new start)."""
-    return max(STALE_AFTER, timedelta(seconds=stalled_after_s) + REAP_INTERVAL + REAP_MARGIN)
-
-
 WORKER_LOST = "worker lost"
 
 # Procrastinate's defer function, called on the run's own connection so that the job and the
@@ -84,7 +66,11 @@ def job_lock(kind: str, object_id: uuid.UUID) -> str:
     return f"{kind}:{object_id}"
 
 
-REAP_SQL = text("SELECT tabayyun_reap_stale_runs(:older_than)")
+# A worker sends a heartbeat every 10 seconds (`jobs.__main__.HEARTBEAT_INTERVAL_S`). One
+# that missed three is dead or cut off as far as the reaper can tell, long before the stall
+# limit says so (this is also the shortest stall limit): its runs are the recovery's.
+WORKER_QUIET_AFTER = timedelta(seconds=30)
+REAP_SQL = text("SELECT tabayyun_reap_stale_runs(:older_than, :quiet_after)")
 
 
 class UploadError(Exception):
@@ -350,6 +336,29 @@ def claimable(status: str, *, restart: bool) -> bool:
     return status == "queued" or (restart and status == "running")
 
 
+async def claim(session: AsyncSession, run: Run, *, restart: bool) -> bool:
+    """Take the run for an execution: one conditional statement sets it `running` with a new
+    start, and only from a state an execution may take it from (`claimable`), whatever
+    `run` said when it was read. False, and nothing changed, when the run is in no such
+    state any more: an execution that was stalled between its read and this statement, while
+    another one restarted and finished the run, must not set `succeeded` back to `running`
+    and store its results a second time. Logs `run.restarted` when it took a running run."""
+    states = ("queued", "running") if restart else ("queued",)
+    before = run.status
+    taken = await session.execute(
+        update(Run)
+        .where(Run.id == run.id, Run.status.in_(states))
+        .values(status="running", started_at=utc_now())
+        .returning(Run.id)
+    )
+    if taken.first() is None:
+        return False
+    await session.refresh(run)
+    if before == "running":
+        log.warning("run.restarted", run_id=str(run.id), reason="worker lost")
+    return True
+
+
 async def execute_run(
     factory: async_sessionmaker[AsyncSession],
     run_id: uuid.UUID,
@@ -370,10 +379,9 @@ async def execute_run(
         if run is None or not claimable(run.status, restart=restart):
             run_log.warning("run.skipped", status=None if run is None else run.status)
             return
-        if run.status == "running":
-            run_log.warning("run.restarted", reason="worker lost")
-        run.status = "running"
-        run.started_at = utc_now()
+        if not await claim(session, run, restart=restart):
+            run_log.warning("run.skipped", status="changed since it was read")
+            return
         scope = Scope(org_id=run.org_id, workspace_id=run.workspace_id)
         upload = await session.get(Upload, run_id)
         payload = None if upload is None else (upload.data, RunParams.from_json(upload.params))
@@ -590,15 +598,23 @@ async def _cache_upload(
 
 
 async def reap_stale_runs(
-    factory: async_sessionmaker[AsyncSession], *, stale_after: timedelta = STALE_AFTER
+    factory: async_sessionmaker[AsyncSession],
+    *,
+    stale_after: timedelta = STALE_AFTER,
+    quiet_after: timedelta = WORKER_QUIET_AFTER,
 ) -> int:
-    """Mark runs `running` for longer than `stale_after` as failed with `worker lost`.
+    """Mark runs `running` for longer than `stale_after` as failed with `worker lost`, except
+    those whose job waits for recovery or for its restart (spec 091, migration 0044): a run
+    whose job (lock `run:<id>`) is `todo`, or `doing` under a worker that is gone or has sent
+    no heartbeat for `quiet_after`, is left to `requeue_stalled_jobs` and the restart that
+    follows it. A run whose job a worker with a fresh heartbeat holds is failed by age as
+    before, and so is a run without such a job.
 
     The one job that spans orgs: the owner's `tabayyun_reap_stale_runs` function does the work
     (migration 0004), so the app login needs no tenant context and no way around RLS.
     """
     async with factory() as session, session.begin():
-        reaped = await session.scalar(REAP_SQL, {"older_than": stale_after})
+        reaped = await session.scalar(REAP_SQL, {"older_than": stale_after, "quiet_after": quiet_after})
     return int(reaped or 0)
 
 

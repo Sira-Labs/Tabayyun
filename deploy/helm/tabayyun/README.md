@@ -69,6 +69,22 @@ default, because the chart passes the database passwords as `TABAYYUN_DATABASE_P
   `TABAYYUN_MASTER_KEY_PREVIOUS`). Every deployment setting has one source: the Secret (as in
   `deploy/.env.example`); the ConfigMap holds only `TABAYYUN_ENV` and
   `TABAYYUN_TRUSTED_PROXIES`.
+- Workers on several nodes and queue partitions (spec 091; `deploy/README.md`, "Workers on
+  several nodes"): `worker.replicas` above 1 gives workers that share the queues, provided
+  the cache is one all pods see (`cache.existingClaim` with ReadWriteMany, or
+  `TABAYYUN_CACHE_URL=s3://…`). The settings come from the Secret like every other one, with
+  the defaults of the application when a key is absent: `TABAYYUN_WORKER_STALLED_AFTER_S`
+  (120), `TABAYYUN_RUN_PARTITIONS` (1), `TABAYYUN_QUEUE_UNSERVED_AFTER_S` (900) and
+  `TABAYYUN_NODE_NAME`. Leave `TABAYYUN_NODE_NAME` out of the Secret: a key there would name
+  every pod alike, and without it a worker is named by its host name, which in Kubernetes is
+  the pod's name. `TABAYYUN_RUN_PARTITIONS` reaches the api (through `envFrom`) and the
+  workers (by name) from the same key, so both always route by the same number. The chart
+  has one worker Deployment with one `worker.queues`: giving partitions to separate groups
+  of workers needs a second release of the worker or a chart change, and is not rendered.
+- The Arrow Flight service (spec 091, `TABAYYUN_ROLE=flight`) is **not rendered** by this
+  chart. Its settings (`TABAYYUN_FLIGHT_*`) are read by that role alone and are not imported
+  into the workers. Run it from the compose bundle (profile `flight`) or add a Deployment
+  and a Service for port 8815 of your own.
 - The web Service publishes ports 80 and 443. With `ingress.enabled` leave `web.domain` empty
   (the Ingress ends TLS and routes to port 80), and leave `config.TABAYYUN_TRUSTED_PROXIES`
   empty if the ingress controller is in a private range (Caddy then trusts the private

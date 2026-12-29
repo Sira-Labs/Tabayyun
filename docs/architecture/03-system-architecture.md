@@ -325,7 +325,9 @@ job's attempts above zero only then (`jobs.attempt.again()`), and acts on it: a 
 object is left alone; a run and a fetch that were under way start again; a correction and
 a repair-flow run that were under way end as failed with "worker lost", because a second
 computation would write a layer twice or lay corrections over those already approved. The
-table of every task is in the spec. The same pass logs `queue.unserved` for a queue whose
+table of every task is in the spec. The stale-run reaper (migration 0044) leaves a run alone
+while its job waits for this: `todo`, or `doing` under a worker that is gone or has missed
+three heartbeats. The same pass logs `queue.unserved` for a queue whose
 oldest job that could run has waited longer than `TABAYYUN_QUEUE_UNSERVED_AFTER_S`.
 
 **Flight.** `python -m tabayyun.flight` (ADR-0038) serves `do_get` and `get_flight_info`

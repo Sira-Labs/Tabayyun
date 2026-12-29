@@ -488,10 +488,9 @@ async def execute_dataset_run(
             if run is None or not runs_service.claimable(run.status, restart=restart):
                 run_log.warning("run.skipped", status=None if run is None else run.status)
                 return
-            if run.status == "running":
-                run_log.warning("run.restarted", reason="worker lost")
-            run.status = "running"
-            run.started_at = runs_service.utc_now()
+            if not await runs_service.claim(session, run, restart=restart):
+                run_log.warning("run.skipped", status="changed since it was read")
+                return
             try:
                 plan = await _plan(session, run)
             except series_service.MetadataError as exc:

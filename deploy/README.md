@@ -576,7 +576,7 @@ In the second host's `.env` add `TABAYYUN_DB_HOST`, `TABAYYUN_NODE_NAME` and
 path of the mount; the first host's api and worker must then use that same mount for
 `/data/cache`, through an override of their `cache` volume). `--no-deps worker` starts the
 worker alone: no web, api or postgres on this host. `!reset` and `!override` need Docker
-Compose 2.24 or newer. The same holds for the publish folder and the drop folder when
+Compose 2.24.4 or newer. The same holds for the publish folder and the drop folder when
 Parquet targets or file sources are used: a job runs on whichever node takes it.
 
 **What the first host must expose.** Its Postgres port, to the second host only. The

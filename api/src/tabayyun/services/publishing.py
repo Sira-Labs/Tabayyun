@@ -1025,10 +1025,11 @@ async def publish_correction(
     of its workspace that takes it (`_takes`), each written in turn; one failing does not stop
     the others. `factory` is the org's. The ids of the publications made, in the targets' order.
 
-    With `again` (the job was queued again after its worker died, spec 091) a target that
-    already has a publication of this correction gets no second one: those the dead worker
-    left `queued` are done now, those that ended are left as they ended, and only a target
-    without one gets a new publication. The ids are then those done in this call."""
+    A target that already has a publication of this correction gets no second one, in any
+    execution (spec 091): two executions of the job never make two sets, whichever commits
+    first. With `again` (the job was queued again after its worker died) those the dead
+    worker left `queued` are done now; those that ended are left as they ended. The ids are
+    those done in this call."""
     async with factory() as session, session.begin():
         # The correction's row is locked while its publications are made, by a first
         # execution and by one that runs again alike: a job put back while the first
@@ -1041,22 +1042,31 @@ async def publish_correction(
         if series is None:
             return []
         scope = Scope(org_id=series.org_id, workspace_id=series.workspace_id)
+        # Read by every execution, under the lock: an execution that was stalled before this
+        # point finds what a later one of the same job has made meanwhile and makes no second
+        # set; a first execution finds nothing, or a publication of this correction made by
+        # hand, which stands for its target.
         before: dict[uuid.UUID, list[Publication]] = {}
-        if again:
-            earlier = await session.execute(
-                select(Publication)
-                .where(Publication.correction_id == correction.id)
-                .order_by(Publication.created_at, Publication.id)
-            )
-            for publication in earlier.scalars():
-                before.setdefault(publication.target_id, []).append(publication)
+        earlier = await session.execute(
+            select(Publication)
+            .where(Publication.correction_id == correction.id)
+            .order_by(Publication.created_at, Publication.id)
+        )
+        for publication in earlier.scalars():
+            before.setdefault(publication.target_id, []).append(publication)
         made = [
             _queued(series, target, correction_id=correction.id, user_id=correction.decided_by)
             for target in await list_targets(session, scope)
             if target.enabled and _takes(target, series) and target.id not in before
         ]
         session.add_all(made)
-        left = [p.id for earlier_ones in before.values() for p in earlier_ones if p.status == "queued"]
+        # Only an execution that runs again finishes what was left `queued`: on a first
+        # execution a queued publication of this correction belongs to another job.
+        left = (
+            [p.id for earlier_ones in before.values() for p in earlier_ones if p.status == "queued"]
+            if again
+            else []
+        )
         ids = left + [p.id for p in made]
     for publication_id in ids:
         try:

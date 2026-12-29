@@ -1229,7 +1229,7 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       admin access to staging's Keycloak. Blocks S19-1 and S19-4. Default: skipped; S19-2
       is taken next.
 - [x] **Spec 091, multi-node workers, queue partitions, Arrow Flight option** (S20-3, the
-      sprint's last story: `[minor]`, 0.8.0): ADR-0038, no migration. Done 29 Dec 2026.
+      sprint's last story: `[minor]`, 0.8.0): ADR-0038, migration 0044. Done 29 Dec 2026.
   - Procrastinate stores no worker name, so a requeued job is logged with the dead
     worker's id; every job line carries `worker_id` and `node`, which leads to the node.
   - A lock orders the jobs on one object; it cannot stop a requeued job from running beside
@@ -1249,12 +1249,19 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
   - The requeue is one conditional statement on the execution that was read (job, `doing`,
     worker, attempts), following Procrastinate 3.12's retry: `retry_job` on a snapshot
     could put a healthy execution back when two passes overlap. Re-read on an upgrade.
-  - The reaper of stale runs waits the larger of 30 minutes and the stall limit plus 15
-    minutes, so that it never fails a run the recovery is about to restart.
+  - The reaper of stale runs (migration 0044) leaves a run whose job is `todo`, or `doing`
+    under a worker that is gone or quiet for three heartbeats: an age from the run's start
+    cannot wait for the recovery of a worker that died late in the run.
+  - A run is claimed by one conditional update, and publications of a correction are read
+    and created under the correction's lock in every execution: a frozen first execution
+    that goes on late changes nothing.
+  - Helm: the four multi-node settings reach the workers through the Secret like every
+    other setting; the node name defaults to the pod name. The chart does not deploy Flight.
   - Not verified: a worker process really killed (tested with a backdated heartbeat); the
     `flight` container and h2c behind a proxy; S3 or a shared volume across hosts; a
-    client that disconnects mid-stream; the new Mermaid diagrams' rendering.
-  - Follow-ups: Helm chart and `deploy/caprover.md` for the flight role and partitions;
+    client that disconnects mid-stream; the new Mermaid diagrams' rendering; the Helm
+    chart's templates (no helm here; CI renders them).
+  - Follow-ups: a Flight deployment in the Helm chart, and `deploy/caprover.md`;
     `rescore_corrected` stores one more identical score row when run twice; fetch rows a
     dataset run creates inline stay `running` if the worker dies; a view of nodes and
     queues; pinning a workspace to a partition.

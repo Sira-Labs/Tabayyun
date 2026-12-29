@@ -129,11 +129,10 @@ async def requeue_stalled_jobs(timestamp: int) -> None:
 @app.periodic(cron="*/10 * * * *")
 @app.task(queue=MAINTENANCE_QUEUE, name=REAP_STALE_RUNS_TASK, retry=False)
 async def reap_stale_runs(timestamp: int) -> None:
-    """Every 10 minutes: runs `running` for longer than the stale limit become `failed`. The
-    limit leaves the recovery of a dead worker's jobs the time it needs to restart the run
-    first (`runs.stale_after`, spec 091)."""
-    limit = runs_service.stale_after(get_settings().worker_stalled_after_s)
-    reaped = await runs_service.reap_stale_runs(runtime.session_factory(), stale_after=limit)
+    """Every 10 minutes: runs `running` for longer than the stale limit become `failed`,
+    except those whose job waits for the recovery of a dead worker or for its restart
+    (spec 091, `runs.reap_stale_runs`)."""
+    reaped = await runs_service.reap_stale_runs(runtime.session_factory())
     if reaped:
         log.warning("runs.reaped", count=reaped, tick=timestamp)
 

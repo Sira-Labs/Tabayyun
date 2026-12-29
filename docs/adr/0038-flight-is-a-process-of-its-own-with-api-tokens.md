@@ -51,9 +51,10 @@ a worker serves.
   generator, on a thread of its pool. Such a thread hands a coroutine to the loop with
   `asyncio.run_coroutine_threadsafe` and blocks on the result. The async engine is created
   for that loop and used on it only, because an engine's connections belong to the loop
-  that opened them. The blocking reads of the Parquet cache leave the loop for its
-  executor (`asyncio.to_thread`, as everywhere else in the api), so a slow read of one
-  stream does not delay the token check of another. A `SystemExit` raised on the loop (the
+  that opened them. The blocking reads of the Parquet cache and the composition of the
+  corrected layer over the raw rows leave the loop for its executor (`asyncio.to_thread`,
+  as everywhere else in the api), so a slow read or a large slice of one stream does not
+  delay the token check of another. A `SystemExit` raised on the loop (the
   schema guard's exit code 3) is carried back to the calling thread, since an exit inside
   a task would end the loop's thread and leave the caller waiting. The main thread does not
   call pyarrow's blocking `serve()`: the server listens from the moment it is constructed,
@@ -89,9 +90,12 @@ a worker serves.
   Procrastinate's `retry_job`, which asks for the job's id and its status: two passes that
   overlap would put back an execution a live worker took in between. One conditional
   statement names the execution that was read (job, `doing`, worker, attempts) and writes
-  what `procrastinate_retry_job_v2` (3.12.0) writes. The stale-run reaper waits for the
-  stall limit plus its own interval before it fails a `running` run, so that it does not
-  get ahead of the restart. Jobs on one object carry that object's Procrastinate lock. A task
+  what `procrastinate_retry_job_v2` (3.12.0) writes. The stale-run reaper (migration 0044)
+  never fails a run whose job waits for recovery or for its restart: a job that is `todo`,
+  or `doing` under a worker that is gone or has missed three heartbeats. An age counted
+  from the run's start could not give that: a worker that dies late in a run leaves a run
+  that is already old. A run is claimed by one conditional statement, so an execution that
+  was stalled after it read the run cannot take a run another execution has finished. Jobs on one object carry that object's Procrastinate lock. A task
   that is not retried learns from its job's attempts that it runs a second time
   (`jobs.attempt`). Where a second computation could store something twice it does not
   compute: a correction still `proposed` and a repair-flow run still `running` end as
@@ -154,8 +158,9 @@ a worker serves.
   them. The lock does not prevent this: the job that is put back is the same job. Results
   are stored once where a claim decides it: a run completes only from `running`, a
   publication is written under its row's lock and only while `queued`, and
-  `publish_correction` makes its publications under the correction's row lock, so a second
-  execution waits for the first one's commit and makes none again. Not everything is
+  `publish_correction` reads and makes its publications under the correction's row lock in
+  every execution, so whichever execution comes second, in either order, finds the other's
+  rows and makes none again. Not everything is
   single: two executions of one fetch both write the samples they read (the cache keeps the
   later write of a timestamp, and the values are the source's), a re-scoring stores one
   more score row, and an email can go out twice. The work is done twice in every case.

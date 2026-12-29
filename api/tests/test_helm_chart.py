@@ -234,8 +234,10 @@ def test_worker_imports_every_setting_it_may_read() -> None:
     from tabayyun.settings import Settings
 
     # Fields the chart sets itself, that belong to the api alone (the owner's migration URL,
-    # the live event streams, the passkey freshness), or that only tests and the image build
-    # use. Every other field must reach the worker.
+    # the live event streams, the passkey freshness), that only tests and the image build
+    # use, or that only the Flight service reads (spec 091: `python -m tabayyun.flight`, a
+    # role the chart does not deploy; nothing in the worker's module tree reads `flight_*`).
+    # Every other field must reach the worker.
     api_only = {
         "env",
         "commit",
@@ -253,7 +255,16 @@ def test_worker_imports_every_setting_it_may_read() -> None:
         "publish_root",
         "plugin_dir",
         "worker_queues",
+        "flight_host",
+        "flight_port",
+        "flight_tls_cert",
+        "flight_tls_key",
+        "flight_allow_plaintext",
+        "flight_slice_rows",
+        "flight_max_streams",
     }
+    # The list of the Flight service's settings is all of them: one added later is noticed.
+    assert {name for name in Settings.model_fields if name.startswith("flight_")} <= api_only
     worker = env_of(docs(render()), "-worker")
     missing = sorted(
         f"TABAYYUN_{name.upper()}"

@@ -222,6 +222,20 @@ async def test_a_scan_that_goes_on_after_a_dead_worker_keeps_that_workers_failur
         row.status, row.error, row.result, row.finished_at = "running", None, None, None
     # A second execution that is no resumption leaves it alone.
     assert await ingest.execute_ingest(factory, deps, fetch_id) is None
+    # A file the first execution had read was taken away meanwhile: this execution never
+    # meets it, so it cannot have counted it as known.
+    drop(env.folder, "c.csv", LONG.replace("p1", "p5").replace("p2", "p6"), mtime=OLD + 7)
+    with_c = await env.scan(sid)
+    assert with_c["status"] == "succeeded" and with_c["result"]["known"] == 2
+    extra = uuid.UUID(with_c["id"])
+    async with factory() as session, session.begin():
+        row = await session.get(SourceFetch, extra)
+        row.status, row.error, row.result, row.finished_at = "running", None, None, None
+    (env.folder / "c.csv").unlink()
+    gone = await ingest.execute_ingest(factory, deps, extra, resume=True)
+    assert gone is not None and gone.status == "succeeded"
+    # `c.csv` is listed with what was recorded; the two files in the folder are known.
+    assert [f["path"] for f in gone.result["files"]] == ["c.csv"] and gone.result["known"] == 2
     # A file dropped meanwhile is read by the resumed scan.
     drop(env.folder, "later.csv", LONG.replace("p1", "p3").replace("p2", "p4"), mtime=OLD + 5)
     resumed = await ingest.execute_ingest(factory, deps, fetch_id, resume=True)

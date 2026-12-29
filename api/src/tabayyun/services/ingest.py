@@ -77,6 +77,8 @@ class _Scan:
     # The scan goes on from one a dead worker left (spec 091): what that worker recorded for
     # this fetch counts towards the outcome.
     resumed: bool = False
+    # The paths this execution met as known files and counted as such.
+    unchanged: set[str] = field(default_factory=set)
 
     @property
     def config(self) -> CsvDirConfig:
@@ -141,6 +143,7 @@ async def _scan(
         row = known.get(found.path)
         if row is not None and row.size == found.size and row.mtime_us == _us(found.mtime_ns):
             unchanged += 1
+            scan.unchanged.add(found.path)
             continue
         if len(todo) >= scan.config.max_files_per_scan:
             # Past the cap only the cheap check runs: files known by size and time still count
@@ -154,6 +157,7 @@ async def _scan(
         if row is not None and row.sha256 == digest:
             await _touch(factory, scan.plan.source_id, found)
             unchanged += 1
+            scan.unchanged.add(found.path)
             continue
         todo.append((found, digest))
     for found, digest in todo:
@@ -168,8 +172,10 @@ async def _scan(
         outside_root=len(listing.outside_root),
     )
     if scan.resumed:
-        # Those files were met as known files by this execution; they are listed, not counted.
-        unchanged = max(0, unchanged - await _earlier(factory, scan))
+        # Listed with what the earlier execution recorded, so not counted as known as well:
+        # those of them that this execution did count (one that is gone from the folder, or
+        # waits behind the cap, was never counted).
+        unchanged -= len(await _earlier(factory, scan) & scan.unchanged)
     result = _result(scan, listing, known=unchanged, more=more or listing.truncated)
     failed = [r for r in scan.results if r["status"] == "failed"]
     if failed:
@@ -178,10 +184,10 @@ async def _scan(
     return FetchOutcome("succeeded", rows=scan.rows, result=result)
 
 
-async def _earlier(factory: async_sessionmaker[AsyncSession], scan: _Scan) -> int:
+async def _earlier(factory: async_sessionmaker[AsyncSession], scan: _Scan) -> set[str]:
     """Add to the scan what an earlier execution of the same fetch recorded: the files whose
     rows name this fetch and that this execution did not read itself, with their rows.
-    Returns how many were added; this execution met each of them as a known file."""
+    Returns the paths that were added."""
     read = {r["path"] for r in scan.results}
     async with factory() as session:
         rows = await session.execute(
@@ -209,7 +215,7 @@ async def _earlier(factory: async_sessionmaker[AsyncSession], scan: _Scan) -> in
                 "error": r.error,
             }
         )
-    return len(earlier)
+    return {r.path for r in earlier}
 
 
 def _result(

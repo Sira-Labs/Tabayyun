@@ -32,6 +32,11 @@ web:
   resources: {}
 
 worker:
+  # More than one replica shares the queues (spec 091); the cache must then be one that every
+  # pod sees (cache.existingClaim, or TABAYYUN_CACHE_URL=s3://... in the Secret). The
+  # multi-node settings come from the Secret: TABAYYUN_WORKER_STALLED_AFTER_S,
+  # TABAYYUN_RUN_PARTITIONS (the api reads the same key), TABAYYUN_QUEUE_UNSERVED_AFTER_S.
+  # A worker's node name is its pod's name unless TABAYYUN_NODE_NAME is set.
   replicas: 1
   # Every queue but `plugins`: runs with a plugin check wait for the plugin worker.
   queues: runs,maintenance,mail,fetch
