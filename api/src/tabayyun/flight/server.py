@@ -89,10 +89,14 @@ class _Stream:
 
     It holds the batches of one slice at most. The stream's slot is given back and
     `flight.get` is logged exactly once: at the end, at an error, or when the client went
-    away and gRPC dropped the stream (`__del__`)."""
+    away: seen before the next slice is read (`context.is_cancelled()`), or at the latest
+    when gRPC drops the stream (`__del__`)."""
 
-    def __init__(self, server: SeriesFlightServer, caller: Caller, opened: Opened, layer: str) -> None:
+    def __init__(
+        self, server: SeriesFlightServer, caller: Caller, opened: Opened, layer: str, context: Any
+    ) -> None:
         self._server = server
+        self._context = context
         self._caller = caller
         self._opened = opened
         self._layer = layer
@@ -110,6 +114,11 @@ class _Stream:
     def __next__(self) -> pa.RecordBatch:
         try:
             while not self._pending:
+                # Before each read: sparse data can make one call scan many empty slices,
+                # and a client that is gone would hold its slot for all of them.
+                if self._context.is_cancelled():
+                    self.close("cancelled")
+                    raise StopIteration
                 found = next(self._slices, None)
                 if found is None:
                     self.close("ok")
@@ -245,4 +254,4 @@ class SeriesFlightServer(fl.FlightServerBase):  # type: ignore[misc]  # as above
                 self.release()
         if refused is not None or opened is None:
             raise _status(refused or RefusedError("unavailable", UNAVAILABLE))
-        return fl.GeneratorStream(tickets.SCHEMA, _Stream(self, caller, opened, wanted.layer))
+        return fl.GeneratorStream(tickets.SCHEMA, _Stream(self, caller, opened, wanted.layer, context))

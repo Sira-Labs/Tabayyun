@@ -65,8 +65,10 @@ a worker serves.
   when the client has taken the batches of the one before (the generator is pulled by
   gRPC's flow control), and sends it in record batches of at most 65 536 rows. A slice is
   read exactly as the chart route reads a window (`series_chart.read_window`; for the
-  corrected layer `corrections.read_composed` on the version that was the highest approved
-  one when the stream opened).
+  corrected layer `corrections.read_composed` with the approved corrections of the version
+  that was the highest when the stream opened, read once at the opening). Before each
+  slice the stream asks whether the call was cancelled, so a client that is gone does not
+  hold its slot while empty slices are scanned.
 
 - **The run queue is partitioned by a hash of the workspace's id:**
   `runs.<crc32(id as 16 bytes) mod N>`, N from 1 to 16 (`TABAYYUN_RUN_PARTITIONS`). With
@@ -80,10 +82,16 @@ a worker serves.
 
 - **A dead worker's jobs are put back by a periodic task, and each task says what its
   second execution does.** `tabayyun.requeue_stalled_jobs` runs every minute on the
-  `maintenance` queue and uses Procrastinate's own functions with
-  `TABAYYUN_WORKER_STALLED_AFTER_S`; the worker passes the same number as its
-  `stalled_worker_timeout`, so that a worker that starts does not prune by Procrastinate's
-  default of 30 seconds. Jobs on one object carry that object's Procrastinate lock. A task
+  `maintenance` queue. It reads the stalled jobs and prunes the workers with
+  Procrastinate's own functions and `TABAYYUN_WORKER_STALLED_AFTER_S`; the worker passes
+  the same number as its `stalled_worker_timeout`, so that a worker that starts does not
+  prune by Procrastinate's default of 30 seconds. It does not put a job back with
+  Procrastinate's `retry_job`, which asks for the job's id and its status: two passes that
+  overlap would put back an execution a live worker took in between. One conditional
+  statement names the execution that was read (job, `doing`, worker, attempts) and writes
+  what `procrastinate_retry_job_v2` (3.12.0) writes. The stale-run reaper waits for the
+  stall limit plus its own interval before it fails a `running` run, so that it does not
+  get ahead of the restart. Jobs on one object carry that object's Procrastinate lock. A task
   that is not retried learns from its job's attempts that it runs a second time
   (`jobs.attempt`). Where a second computation could store something twice it does not
   compute: a correction still `proposed` and a repair-flow run still `running` end as
@@ -144,8 +152,13 @@ a worker serves.
 - A worker whose heartbeat stops while it lives (its node cut off from the database for
   longer than the limit) has its jobs given to another node while it may still work on
   them. The lock does not prevent this: the job that is put back is the same job. Results
-  are stored once (a run completes only from `running`, a fetch claims its row, a
-  publication takes a row lock), but the work is done twice.
+  are stored once where a claim decides it: a run completes only from `running`, a
+  publication is written under its row's lock and only while `queued`, and
+  `publish_correction` makes its publications under the correction's row lock, so a second
+  execution waits for the first one's commit and makes none again. Not everything is
+  single: two executions of one fetch both write the samples they read (the cache keeps the
+  later write of a timestamp, and the values are the source's), a re-scoring stores one
+  more score row, and an email can go out twice. The work is done twice in every case.
 - `jobs.requeued` names the dead worker by Procrastinate's id, not by a name: the worker
   table has none. Every line a job writes carries `worker_id` and `node`, which is how the
   id leads to a node.

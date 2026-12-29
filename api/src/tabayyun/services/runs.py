@@ -46,6 +46,24 @@ MAX_FILENAME_CHARS = 255
 MAX_CONTENT_TYPE_CHARS = 255
 DEFAULT_FILENAME = "upload.csv"
 STALE_AFTER = timedelta(minutes=30)
+# The reaper's own interval (`jobs.tasks.reap_stale_runs`, every 10 minutes) and a margin for
+# the minute between two passes of the recovery and the time a worker needs to take the job.
+REAP_INTERVAL = timedelta(minutes=10)
+REAP_MARGIN = timedelta(minutes=5)
+
+
+def stale_after(stalled_after_s: float) -> timedelta:
+    """How long a run may be `running` before the reaper fails it as `worker lost`: 30
+    minutes, or longer when the recovery of a dead worker's jobs needs longer (spec 091).
+
+    A run whose worker died is restarted when its job is put back, which happens
+    `stalled_after_s` after the worker's last heartbeat. The reaper must not fail the run
+    before that, or the restart would find it `failed` and skip it: so it waits for the stall
+    limit, one interval of its own and a margin, counted from the run's start (the restart
+    gives the run a new start)."""
+    return max(STALE_AFTER, timedelta(seconds=stalled_after_s) + REAP_INTERVAL + REAP_MARGIN)
+
+
 WORKER_LOST = "worker lost"
 
 # Procrastinate's defer function, called on the run's own connection so that the job and the

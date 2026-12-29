@@ -18,6 +18,7 @@ from structlog.testing import capture_logs
 from tabayyun.flight import service, tickets
 from tabayyun.flight.bridge import LoopThread
 from tabayyun.services import series_chart
+from tabayyun.services.timeconv import CORE_NS_MAX
 from tabayyun.settings import Settings
 
 SERIES = uuid.UUID("00000000-0000-0000-0000-00000000a001")
@@ -71,6 +72,78 @@ def test_a_ticket_names_a_series_a_window_and_a_layer():
 def test_a_ticket_that_is_not_this_json_is_refused(raw):
     with pytest.raises(tickets.TicketError):
         tickets.parse_ticket(raw)
+
+
+def test_the_end_of_time_is_the_one_instant_equal_ends_keep():
+    """The core's end of time is included as a range end (a sample at `i64::MAX` belongs to
+    the window), so `from == to == CORE_NS_MAX` is that instant; equal ends below it are empty."""
+    last = CORE_NS_MAX
+    assert not tickets.is_empty(last, last) and tickets.is_empty(last - 1, last - 1)
+    assert tickets.is_empty(5, 5) and tickets.is_empty(6, 5) and not tickets.is_empty(5, 6)
+    kept = tickets.parse_ticket(ticket(**{"from": last, "to": last}))
+    assert (kept.start_ns, kept.end_ns) == (last, last)
+    with pytest.raises(tickets.TicketError):
+        tickets.parse_ticket(ticket(**{"from": last - 1, "to": last - 1}))
+    assert list(tickets.slices([Range(0, DAY, 100)], last, last, 1000)) == [(last, last)]
+    assert list(tickets.slices([], last - 1, last - 1, 1000)) == []
+    assert list(tickets.slices([], last - 1, last, 1000)) == [(last - 1, last)]
+    opened = service.Opened(series=None, start_ns=last, end_ns=last, version=None, ranges=())  # type: ignore[arg-type]
+    assert not opened.empty
+    assert service.Opened(series=None, start_ns=7, end_ns=7, version=None, ranges=()).empty  # type: ignore[arg-type]
+
+
+def test_a_stream_whose_client_is_gone_reads_no_further_slice():
+    """Before each slice is read the stream asks whether the call was cancelled: it then
+    ends, gives its slot back and reads nothing more."""
+    from tabayyun.flight import server as flight_server
+
+    read: list[tuple[int, int]] = []
+
+    class Reader:
+        async def read_slice(self, caller, opened, start_ns, end_ns):
+            read.append((start_ns, end_ns))
+            return None  # sparse data: no rows in any slice
+
+    class Server:
+        reader = Reader()
+        slice_rows = 10
+        released = 0
+
+        def run(self, coro):
+            return asyncio.run(coro)
+
+        def release(self) -> None:
+            self.released += 1
+
+    class Context:
+        calls = 0
+        gone_after = 3
+
+        def is_cancelled(self) -> bool:
+            self.calls += 1
+            return self.calls > self.gone_after
+
+    series = type("Series", (), {"id": SERIES})()
+    opened = service.Opened(
+        series=series,
+        start_ns=0,
+        end_ns=DAY,
+        version=None,
+        ranges=(Range(0, DAY, 1000),),  # type: ignore[arg-type]
+    )
+    caller = service.Caller(SERIES, SERIES, SERIES, SERIES, "viewer")
+    fake, context = Server(), Context()
+    stream = flight_server._Stream(fake, caller, opened, "raw", context)  # type: ignore[arg-type]  # noqa: SLF001
+    with capture_logs() as logged, pytest.raises(StopIteration):
+        next(stream)
+    # Three slices were read while the client was there, none of the ninety-seven after.
+    assert len(read) == 3 and fake.released == 1
+    [line] = [e for e in logged if e["event"] == "flight.get"]
+    assert (line["outcome"], line["rows"]) == ("cancelled", 0)
+    with pytest.raises(StopIteration):
+        next(stream)
+    stream.close("ok")
+    assert fake.released == 1 and len(read) == 3
 
 
 def test_a_descriptor_is_a_path_of_one_series_id():

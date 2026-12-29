@@ -31,6 +31,16 @@ _FIELDS = frozenset({"series_id", "from", "to", "layer"})
 Layer = Literal["raw", "corrected"]
 
 
+def is_empty(start_ns: int, end_ns: int) -> bool:
+    """Whether the window `[start_ns, end_ns)` holds no instant. The core's end of time is the
+    one end that is included (`timeconv.CORE_NS_MAX`: as a range end it has no end, so a
+    sample at `i64::MAX` belongs to the window): `from == to == CORE_NS_MAX` is that one
+    instant, while equal ends anywhere else are empty."""
+    if start_ns == end_ns == CORE_NS_MAX:
+        return False
+    return start_ns >= end_ns
+
+
 class TicketError(ValueError):
     """A ticket or descriptor that is refused; the message is the client's `InvalidArgument`."""
 
@@ -91,7 +101,7 @@ def parse_ticket(raw: bytes) -> Ticket:
     if layer not in LAYERS:
         raise TicketError("layer must be raw or corrected")
     start_ns, end_ns = _ns(found, "from"), _ns(found, "to")
-    if start_ns is not None and end_ns is not None and start_ns >= end_ns:
+    if start_ns is not None and end_ns is not None and is_empty(start_ns, end_ns):
         raise TicketError("to must be later than from")
     return Ticket(series_id=_series_id(found["series_id"]), start_ns=start_ns, end_ns=end_ns, layer=layer)
 
@@ -141,14 +151,18 @@ def slices(
     `slice_rows` rows by the coverage: every range's rows are taken as evenly spread over
     it, and overlapping ranges add up (as `series_chart.estimate_rows` counts them, which
     errs high). The slices are in time order, touch, and together are the window exactly.
-    Nothing for an empty window. Lazy: a long window is not planned before it is read.
+    Nothing for an empty window (`is_empty`: the window that is only the core's end of time
+    is one slice). Lazy: a long window is not planned before it is read.
 
     Raises:
         ValueError: `slice_rows` is less than 1.
     """
     if slice_rows < 1:
         raise ValueError("slice_rows must be at least 1")
-    if start_ns >= end_ns:
+    if is_empty(start_ns, end_ns):
+        return
+    if start_ns == end_ns:
+        yield start_ns, end_ns
         return
     spans = [r for r in ranges if r.end_ns > r.start_ns and r.rows > 0]
     inside = {p for r in spans for p in (r.start_ns, r.end_ns) if start_ns < p < end_ns}

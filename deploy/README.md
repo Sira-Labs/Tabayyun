@@ -542,9 +542,59 @@ serves every queue, and the `plugins` queue only when it has a plugin directory
 ### Workers on several nodes
 
 Workers on any number of hosts share the queues of one database (spec 091). A second host
-runs the `worker` service of the bundle (or the image with `TABAYYUN_ROLE=worker`) with
-the same `.env`, a `TABAYYUN_DATABASE_URL` that reaches the Postgres of the first, and
-the same cache. Nothing else joins them: the queue is in Postgres.
+runs only a worker (the image with `TABAYYUN_ROLE=worker`), against the Postgres of the
+first host and the same cache. Nothing else joins them: the queue is in Postgres.
+
+**The second host.** The bundle's `worker` service cannot be used there as it is: it sets
+`TABAYYUN_DATABASE_URL` to the bundle's own `postgres` in its `environment`, which wins
+over `.env`, and it waits for a local `api`. Copy `compose.yaml` and the first host's
+`.env` to the second host and put this file beside them as `compose.worker.yaml`:
+
+```yaml
+# Second host: a worker only. Start it with
+#   docker compose -f compose.yaml -f compose.worker.yaml up -d --no-deps worker
+services:
+  worker:
+    # No api on this host to wait for. The worker itself refuses to start until the schema
+    # is at head (exit code 3) and is restarted until the first host's api has migrated.
+    depends_on: !reset {}
+    environment:
+      # The Postgres of the first host, as the app login.
+      TABAYYUN_DATABASE_URL: postgresql+psycopg://tabayyun_app:${TABAYYUN_APP_DB_PASSWORD}@${TABAYYUN_DB_HOST:?the first host's address}:${TABAYYUN_DB_PORT:-5432}/tabayyun
+      TABAYYUN_NODE_NAME: ${TABAYYUN_NODE_NAME:?a name for this node}
+      # The cache every node sees: S3 (with the TABAYYUN_S3_* settings of .env) ...
+      TABAYYUN_CACHE_URL: ${TABAYYUN_CACHE_URL:?s3://bucket/prefix, or /data/cache on a shared mount}
+    volumes: !override
+      # ... or a folder that every node mounts (NFS and the like), at the same place.
+      - ${TABAYYUN_SHARED_CACHE_DIR:-cache}:/data/cache
+      - ${TABAYYUN_DROP_DIR:-./drop}:/data/files:ro
+      - ${TABAYYUN_PUBLISH_DIR:-published}:/data/published
+```
+
+In the second host's `.env` add `TABAYYUN_DB_HOST`, `TABAYYUN_NODE_NAME` and
+`TABAYYUN_CACHE_URL` (and, for a shared folder, `TABAYYUN_SHARED_CACHE_DIR` with the host
+path of the mount; the first host's api and worker must then use that same mount for
+`/data/cache`, through an override of their `cache` volume). `--no-deps worker` starts the
+worker alone: no web, api or postgres on this host. `!reset` and `!override` need Docker
+Compose 2.24 or newer. The same holds for the publish folder and the drop folder when
+Parquet targets or file sources are used: a job runs on whichever node takes it.
+
+**What the first host must expose.** Its Postgres port, to the second host only. The
+bundle does not publish Postgres and should not: add the port on the first host in an
+override of your own, bound to the address of the private network between the hosts, and
+let the host firewall admit the second host alone:
+
+```yaml
+# First host, compose.override.yaml
+services:
+  postgres:
+    ports:
+      - "10.0.0.5:5432:5432"   # the first host's address on the private network, never 0.0.0.0
+```
+
+The connection is not encrypted by the bundle's Postgres: use a private network or a
+tunnel (WireGuard, a VPN) between the hosts, not the internet. The second host needs no
+other port of the first, and the first needs none of the second.
 
 - **No job runs twice.** Postgres hands a job to one worker. Jobs that work on one object
   also carry that object's lock (`run:<id>`, `correction:<id>`, `publication:<id>`,

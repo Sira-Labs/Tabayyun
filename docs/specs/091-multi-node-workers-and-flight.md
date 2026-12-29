@@ -60,6 +60,12 @@ own tools without paging through JSON.
   number as its `stalled_worker_timeout`, because a starting worker prunes stalled workers
   itself and Procrastinate's default for that is 30 seconds; a job whose worker row is
   already gone is put back whatever the limit. Heartbeats go out every 10 seconds.
+  A job is not put back with `retry_job`, which asks for the job's id and its status only:
+  when two passes overlap, the second would put back an execution that a live worker has
+  taken in between. One conditional statement puts back the execution that was read (the
+  same job, still `doing`, the same worker, the same attempts) and writes what
+  `procrastinate_retry_job_v2` of Procrastinate 3.12.0 writes; when it matches no row the
+  job is left alone and `jobs.requeue_skipped` is logged.
 
   **What a second execution of each task does** (*added during implementation*). A job
   runs a second time when the recovery put it back; a task learns that from its job's
@@ -68,14 +74,14 @@ own tools without paging through JSON.
 
   | Task | Its object is finished | Its object was under way | |
   |---|---|---|---|
-  | `run_checks` | nothing (`run.skipped`) | the run, left `running`, is executed from the beginning (`run.restarted`); a run stores its results only in the transaction that completes it, so nothing is stored twice | changed: it was skipped and failed by the reaper after 30 minutes |
+  | `run_checks` | nothing (`run.skipped`) | the run, left `running`, is executed from the beginning (`run.restarted`); a run stores its results only in the transaction that completes it, so nothing is stored twice. The reaper (`reap_stale_runs`) fails a `running` run only after the larger of 30 minutes and the stall limit plus its own 10 minutes plus 5 (`runs.stale_after`), so that with a long `TABAYYUN_WORKER_STALLED_AFTER_S` it does not fail the run before its job comes back | changed: it was skipped and failed by the reaper after 30 minutes |
   | `fetch_window` | nothing (`fetch.skipped`) | the fetch, left `running`, is planned again from the coverage and goes on where the last recorded write ended | changed: it stayed `running` for ever |
   | `check_source` | nothing | the check, search or metadata import, left `running`, is done again from the beginning | changed: as above |
-  | `ingest_source` | nothing | the scan, left `running`, is done again; files already ingested are known by their digest and skipped | changed: as above |
+  | `ingest_source` | nothing | the scan, left `running`, is done again; files the dead worker read are known and skipped, and what it recorded for them under this fetch (ingested, or failed and why) is part of the result and the outcome, so a file that failed before the worker died still makes the scan `partial` | changed: as above; and without the dead worker's outcomes a resumed scan could end `succeeded` over a failed file |
   | `profile_series` | the baseline is computed again and stored only if it differs from the current version | the same | |
   | `apply_repair` | nothing (the correction is not `proposed`) | the correction, still `proposed`, ends as `failed` with "the worker was lost while this was computed; propose it again". Not a restart: the first execution may have written rows to the version's layer, and the cache keeps rows that a second write does not replace | changed: it would have been computed a second time over the first write |
   | `rescore_corrected` | the series is scored again and one more `scores` row with the same numbers is stored (the job has no row of its own that says it is done); nothing when an approval came in between | the same, from the beginning; nothing had been stored | |
-  | `publish_correction` | nothing: every target has its publication of this correction | the publications the dead worker left `queued` are done now, and a target without one gets one | changed: every target got a second publication, and the queued ones stayed queued |
+  | `publish_correction` | nothing: every target has its publication of this correction | the publications the dead worker left `queued` are done now, and a target without one gets one. The correction's row is locked while publications are made, by every execution: one that runs while the first one's transaction is still open waits for its commit and then reads its rows | changed: every target got a second publication, and the queued ones stayed queued |
   | `publish_series` | nothing (the publication is not `queued`) | the publication, still `queued`, is done from the beginning: the file is replaced, the table's rows are replaced in one transaction, a historian's values are written again | |
   | `run_repair_flow` | nothing (the run is not `running`) | the run, still `running`, ends as `failed` with `worker lost`. Not a restart: the first execution may have approved corrections, and the steps run again would lay new ones over them. What it approved stays; the next firing makes the next run | changed: it would have run every step again |
   | `generate_report` | nothing (one issue per window) | the issue is made; the first execution stored none | |
@@ -159,7 +165,15 @@ own tools without paging through JSON.
     the cache holds nothing of. The extent is the raw layer's coverage for both layers, as
     for charts.
   - `corrected` reads the highest version approved when the stream opens, for the whole
-    stream. For a series without an approved correction it is the raw rows.
+    stream: the approved corrections that touch the window are read once, at the opening,
+    and every slice is built from that list, so an approval that comes while the stream
+    runs is in none of its slices. For a series without an approved correction it is the
+    raw rows.
+  - `from == to` is refused as `from >= to`, except at the core's end of time
+    (`from == to == 9223372036854775807`), which as a range end is included: that window is
+    the one instant, and a sample there is streamed.
+  - A stream whose client has gone away ends before its next slice is read (the call's
+    cancellation is asked before each read) and gives its slot back.
   - A valid token whose service account has no role in the workspace any more is
     `Unauthenticated`, like every other token that may not read.
   - The token is checked once per call; a `do_get` is one call, so a token revoked while

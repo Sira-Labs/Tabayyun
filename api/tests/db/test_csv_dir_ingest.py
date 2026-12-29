@@ -23,7 +23,7 @@ from tabayyun.connectors.csv_dir import NOT_ENABLED
 from tabayyun.db import for_org
 from tabayyun.db.models import DEFAULT_ORG_ID, Coverage, SourceFetch
 from tabayyun.main import create_app
-from tabayyun.services import fetches
+from tabayyun.services import fetches, ingest
 from tenancy import app_settings
 
 S = 1_000_000_000
@@ -199,6 +199,43 @@ async def test_a_bad_file_does_not_stop_the_others(env):
     assert again["status"] == "succeeded" and again["result"]["known"] == 2
     health = (await env.client.get(f"/api/sources/{sid}")).json()["health"]
     assert health["status"] == "ok" and health["consecutive_failures"] == 0
+
+
+async def test_a_scan_that_goes_on_after_a_dead_worker_keeps_that_workers_failures(env):
+    """Spec 091: a scan left `running` is done again when its job is put back. The files the
+    dead worker read are known and skipped, and what it recorded for them, a failure among
+    them, still decides the outcome: `partial`, not `succeeded`."""
+    drop(env.folder, "a.csv", LONG)
+    drop(env.folder, "bad.csv", "ts,series\n2026-01-01T00:00:00Z,x\n", mtime=OLD - 10)
+    sid = await env.source()
+    first = await env.scan(sid)
+    assert first["status"] == "partial"
+    fetch_id = uuid.UUID(first["id"])
+    state = env.app.state
+    factory = for_org(state.session_factory, DEFAULT_ORG_ID)
+    deps = fetches.FetchDeps(
+        cache=state.run_cache, net=state.net_policy, keyring=state.keyring, files_root=state.files_root
+    )
+    # The worker died after it had read both files and before it stored the outcome.
+    async with factory() as session, session.begin():
+        row = await session.get(SourceFetch, fetch_id)
+        row.status, row.error, row.result, row.finished_at = "running", None, None, None
+    # A second execution that is no resumption leaves it alone.
+    assert await ingest.execute_ingest(factory, deps, fetch_id) is None
+    # A file dropped meanwhile is read by the resumed scan.
+    drop(env.folder, "later.csv", LONG.replace("p1", "p3").replace("p2", "p4"), mtime=OLD + 5)
+    resumed = await ingest.execute_ingest(factory, deps, fetch_id, resume=True)
+    assert resumed is not None and resumed.status == "partial"
+    assert resumed.error == "1 file(s) failed: bad.csv: column 'value' is missing"
+    files = {f["path"]: f["status"] for f in resumed.result["files"]}
+    assert files == {"a.csv": "ingested", "bad.csv": "failed", "later.csv": "ingested"}
+    # The files of the first execution are listed with what it recorded, not counted as known.
+    assert resumed.result["known"] == 0 and resumed.rows == first["rows"] * 2
+    stored = (await env.client.get(f"/api/sources/{sid}/fetches/{fetch_id}")).json()
+    assert (stored["status"], stored["error"]) == ("partial", resumed.error)
+    # The next scan of its own finds everything known and succeeds, as before.
+    after = await env.scan(sid)
+    assert after["status"] == "succeeded" and after["result"]["known"] == 3
 
 
 async def test_the_file_and_series_caps(env):

@@ -257,6 +257,34 @@ def _opened_ranges(service: Service) -> tuple[series_chart.CoverageRange, ...]:
     )
 
 
+async def test_a_correction_approved_while_a_stream_runs_changes_none_of_its_slices(service):
+    """The approved corrections are read once, when the stream opens. One approved between
+    two slices is in no later slice: the stream is one state of the layer, not two."""
+    lab = service.lab
+    async with lab.client() as c:
+        made = await lab.propose(c, "impute.linear", 8, 16, max_gap_ns=str(6 * HOUR))
+        assert (await c.post(f"/api/corrections/{made['id']}/approve")).status_code == 200
+    filled = sorted(RAW + [(h, float(h), ESTIMATED) for h in MISSING])
+    caller = service.bridge.run(service.reader.authenticate(f"Bearer {service.token}"))
+    wanted = tickets.Ticket(series_id=uuid.UUID(lab.sid), layer="corrected")
+    opened = service.bridge.run(service.reader.open(caller, wanted))
+    assert opened.version == 1 and [(layer.version) for layer in opened.layers] == [1]
+    half = H0 + 24 * HOUR
+    early = service.bridge.run(service.reader.read_slice(caller, opened, opened.start_ns, half))
+    # While the stream is between two slices, a second correction is approved: hours 30 to 34
+    # of the later slice get an offset.
+    async with lab.client() as c:
+        more = await lab.propose(c, "transform.affine", 30, 34, scale=1, offset=100)
+        assert (await c.post(f"/api/corrections/{more['id']}/approve")).status_code == 200
+    late = service.bridge.run(service.reader.read_slice(caller, opened, half, opened.end_ns))
+    stream = rows_of(pa.Table.from_batches([*tickets.batches_of(early), *tickets.batches_of(late)]))
+    assert stream == filled
+    # A stream opened now reads the new state, in every slice.
+    after = rows_of(service.get(layer="corrected"))
+    assert [r for r in after if 30 <= r[0] < 34] == [(h, h + 100.0, 0) for h in range(30, 34)]
+    assert [r for r in after if not 30 <= r[0] < 34] == [r for r in filled if not 30 <= r[0] < 34]
+
+
 async def test_more_rows_than_one_slice(service, monkeypatch):
     """The window is read in slices of time of at most `slice_rows` rows by the coverage,
     and the stream is the same rows in the same order. The coverage spreads the series' 45

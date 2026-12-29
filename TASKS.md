@@ -1246,6 +1246,11 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
     the token is checked once per call, so a token revoked mid-stream ends with that stream.
   - The cache has no row-limited read: Flight slices by coverage and a dense burst can
     exceed `TABAYYUN_FLIGHT_SLICE_ROWS` (logged as `flight.slice_larger`).
+  - The requeue is one conditional statement on the execution that was read (job, `doing`,
+    worker, attempts), following Procrastinate 3.12's retry: `retry_job` on a snapshot
+    could put a healthy execution back when two passes overlap. Re-read on an upgrade.
+  - The reaper of stale runs waits the larger of 30 minutes and the stall limit plus 15
+    minutes, so that it never fails a run the recovery is about to restart.
   - Not verified: a worker process really killed (tested with a backdated heartbeat); the
     `flight` container and h2c behind a proxy; S3 or a shared volume across hosts; a
     client that disconnects mid-stream; the new Mermaid diagrams' rendering.

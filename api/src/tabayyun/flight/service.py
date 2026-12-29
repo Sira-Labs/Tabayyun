@@ -32,7 +32,7 @@ from tabayyun.authz.roles import Action
 from tabayyun.authz.scope import Principal, TokenGrant
 from tabayyun.db import for_org
 from tabayyun.db.models import Series
-from tabayyun.flight.tickets import CORRECTED, Ticket
+from tabayyun.flight.tickets import CORRECTED, Ticket, is_empty
 from tabayyun.services import corrections, layers, series_chart
 from tabayyun.services.cache import CacheError, RunCache
 from tabayyun.services.timeconv import to_core_ns
@@ -88,18 +88,20 @@ class Caller:
 class Opened:
     """A stream that may start: the series, the window `[start_ns, end_ns)` (empty when the
     cache holds nothing of the series), the version of the corrected layer to read (None:
-    the raw rows) and the series' coverage, from which the slices are cut."""
+    the raw rows), the approved corrections of that version that touch the window, as they
+    were when the stream opened, and the series' coverage, from which the slices are cut."""
 
     series: Series
     start_ns: int
     end_ns: int
     version: int | None
     ranges: tuple[series_chart.CoverageRange, ...]
+    layers: tuple[corrections.Layered, ...] = ()
 
     @property
     def empty(self) -> bool:
-        """Whether the window holds no instant."""
-        return self.start_ns >= self.end_ns
+        """Whether the window holds no instant (`tickets.is_empty`)."""
+        return is_empty(self.start_ns, self.end_ns)
 
 
 class Reader:
@@ -175,24 +177,33 @@ class Reader:
             RefusedError: as `find`.
         """
         version: int | None = None
+        overlays: list[corrections.Layered] = []
+        start_ns = end_ns = 0
         with _database():
             async with for_org(self._factory, caller.org_id)() as session, session.begin():
                 series = await self._series(session, caller, ticket.series_id)
                 extent = await series_chart.extent(session, series.id)
+                if extent is not None:
+                    start_ns = to_core_ns(extent.start_ns if ticket.start_ns is None else ticket.start_ns)
+                    end_ns = to_core_ns(extent.end_ns if ticket.end_ns is None else ticket.end_ns)
                 if ticket.layer == CORRECTED:
                     version, _mark = await layers.resolve(
                         session, series.id, layers.parse_layer(layers.LATEST_NAME)
                     )
-        if extent is None:
-            return Opened(series=series, start_ns=0, end_ns=0, version=version, ranges=())
-        start_ns = extent.start_ns if ticket.start_ns is None else ticket.start_ns
-        end_ns = extent.end_ns if ticket.end_ns is None else ticket.end_ns
+                if version is not None and extent is not None:
+                    # Once, in the transaction that found the version: every slice is built
+                    # from this list, so an approval that comes while the stream runs changes
+                    # none of its slices.
+                    overlays = await corrections.approved_layers(
+                        session, series.id, version, start_ns, end_ns
+                    )
         return Opened(
             series=series,
-            start_ns=to_core_ns(start_ns),
-            end_ns=to_core_ns(end_ns),
+            start_ns=start_ns,
+            end_ns=end_ns,
             version=version,
-            ranges=extent.ranges,
+            ranges=() if extent is None else extent.ranges,
+            layers=tuple(overlays),
         )
 
     async def read_slice(
@@ -207,13 +218,11 @@ class Reader:
         try:
             if opened.version is None:
                 return await series_chart.read_window(self._cache, series, start_ns, end_ns)
-            # The approvals up to the version the stream opened on: one that comes while it
-            # runs belongs to a higher version and is not laid into the later slices.
-            with _database():
-                async with for_org(self._factory, caller.org_id)() as session, session.begin():
-                    overlays = await corrections.approved_layers(
-                        session, series.id, opened.version, start_ns, end_ns
-                    )
+            # The corrections the stream opened with, those that touch this slice (the
+            # condition of `corrections.approved_layers`): no query per slice.
+            overlays = [
+                layer for layer in opened.layers if layer.start_ns < end_ns and layer.end_ns > start_ns
+            ]
             return await corrections.read_composed(self._cache, series, overlays, start_ns, end_ns)
         except CacheError as exc:
             # The store's own message goes to the log only: it names hosts and buckets.

@@ -29,6 +29,7 @@ from tabayyun.db import for_org
 from tabayyun.db.models import (
     DEFAULT_ORG_ID,
     DEFAULT_WORKSPACE_ID,
+    Correction,
     PublishTarget,
     Series,
     Source,
@@ -205,6 +206,78 @@ async def test_a_stalled_job_is_put_back_and_its_worker_pruned(queue, executions
     rows = executions(f"SELECT n, worker, attempts FROM {EXECUTIONS} ORDER BY n")
     assert [(r.n, r.worker, r.attempts) for r in rows] == [(1, "node-b", 1), (3, "node-c", 0)]
     assert job_row(executions, kept).status == "doing"
+
+
+async def test_a_job_taken_again_by_a_live_worker_is_not_put_back_a_second_time(queue, executions):
+    """Two passes overlap: both read the job under its dead worker, the first puts it back, a
+    live worker takes it, and then the second pass acts on what it read. It must leave the
+    healthy execution alone: the requeue names the worker and the attempts it read."""
+    dead, lost = await taken(queue, 1, executions, heartbeat_s=600)
+    [snapshot] = await queue.job_manager.get_stalled_jobs(seconds_since_heartbeat=120)
+    assert (snapshot.id, snapshot.worker_id, snapshot.attempts) == (lost, dead, 0)
+    first = await recovery.requeue_stalled(queue, stalled_after_s=120, unserved_after_s=900)
+    assert [r.job_id for r in first.requeued] == [lost]
+    # A live worker takes the job that was put back.
+    alive = await queue.job_manager.register_worker()
+    again = await queue.job_manager.fetch_job(queues=["runs"], worker_id=alive)
+    assert again is not None and (again.id, again.attempts) == (lost, 1)
+    events = "SELECT type::text AS type FROM procrastinate_events WHERE job_id = :id ORDER BY id"
+    before = [e.type for e in executions(events, id=lost)]
+    # (`scheduled` is written by a trigger of its own when the job is put back as due now.)
+    assert [e for e in before if e != "scheduled"] == ["deferred", "started", "deferred_for_retry", "started"]
+
+    # The second pass still holds the first read.
+    async def stale_read(**_: Any) -> list[Any]:
+        return [snapshot]
+
+    original = queue.job_manager.get_stalled_jobs
+    queue.job_manager.get_stalled_jobs = stale_read  # type: ignore[method-assign]
+    try:
+        with capture_logs() as logged:
+            second = await recovery.requeue_stalled(queue, stalled_after_s=120, unserved_after_s=900)
+    finally:
+        queue.job_manager.get_stalled_jobs = original  # type: ignore[method-assign]
+    assert second.requeued == []
+    assert [(e["job_id"], e["worker_id"]) for e in logged if e["event"] == "jobs.requeue_skipped"] == [
+        (lost, dead)
+    ]
+    row = job_row(executions, lost)
+    assert (row.status, row.attempts, row.worker_id) == ("doing", 1, alive)
+    assert [e.type for e in executions(events, id=lost)] == before
+    # Procrastinate's own retry, which asks for the id and the status only, would have put
+    # the healthy execution back: the reason the recovery does not use it.
+    await queue.job_manager.retry_job(snapshot)
+    assert job_row(executions, lost).status == "todo"
+
+
+async def test_the_requeue_counts_and_records_as_procrastinates_retry(queue, executions):
+    """What the conditional requeue writes is what `procrastinate_retry_job_v2` writes: one
+    more attempt, due now, the `deferred_for_retry` event; a job whose abort was requested is
+    closed as `failed` with its attempts unchanged."""
+    _, ours = await taken(queue, 1, executions, heartbeat_s=600, lock="run:a")
+    _, theirs = await taken(queue, 2, executions, heartbeat_s=600, lock="run:b")
+    _, aborting = await taken(queue, 3, executions, heartbeat_s=600)
+    executions("UPDATE procrastinate_jobs SET abort_requested = true WHERE id = :id", id=aborting)
+    stalled = {j.id: j for j in await queue.job_manager.get_stalled_jobs(seconds_since_heartbeat=120)}
+    await queue.job_manager.retry_job(stalled[theirs])
+    done = await recovery.requeue_stalled(queue, stalled_after_s=120, unserved_after_s=900)
+    assert sorted(r.job_id for r in done.requeued) == [ours, aborting]
+    state = (
+        "SELECT status::text AS status, attempts, priority, queue_name, lock, abort_requested, "
+        "scheduled_at IS NOT NULL AND scheduled_at <= now() AS due FROM procrastinate_jobs WHERE id = :id"
+    )
+    [mine], [procrastinates] = executions(state, id=ours), executions(state, id=theirs)
+    assert tuple(mine)[:4] == tuple(procrastinates)[:4] == ("todo", 1, 0, "runs")
+    assert (mine.lock, procrastinates.lock, mine.due, procrastinates.due) == ("run:a", "run:b", True, True)
+    events = "SELECT type::text AS type FROM procrastinate_events WHERE job_id = :id ORDER BY id"
+
+    def kinds(job_id: int) -> list[str]:
+        # `scheduled` is written by a trigger of its own, in the same statement.
+        return sorted(e.type for e in executions(events, id=job_id))
+
+    assert kinds(ours) == kinds(theirs) and "deferred_for_retry" in kinds(ours)
+    [closed] = executions(state, id=aborting)
+    assert (closed.status, closed.attempts) == ("failed", 0) and "failed" in kinds(aborting)
 
 
 async def test_a_job_whose_worker_row_is_gone_is_put_back(queue, executions):
@@ -547,3 +620,85 @@ async def test_an_invitation_email_is_not_sent_again_by_a_job_that_runs_again(ad
     # Put back once more after that, it sends nothing.
     await deliver()
     assert len(smtp.messages) == 1
+
+
+async def test_the_reaper_leaves_a_dead_workers_run_to_the_recovery(lab):
+    """With a stall limit of an hour the job of a dead worker comes back after an hour. The
+    reaper, which fails a `running` run after 30 minutes by default, must not fail it first:
+    its limit follows the stall limit, and the run is restarted when its job is put back."""
+    cache = lab.app.state.run_cache
+    plain = lab.app.state.session_factory
+    async with lab.client(inline_jobs=False) as c:
+        lost = await queued_upload(c, "slow-recovery")
+    lab.env.sql(
+        "UPDATE runs SET status = 'running', started_at = now() - interval '45 minutes' WHERE id = :id",
+        id=uuid.UUID(lost),
+    )
+    limit = runs_service.stale_after(3600)
+    assert await runs_service.reap_stale_runs(plain, stale_after=limit) == 0
+    assert stored(lab, lost)[0][0] == "running"
+    # The job comes back and the run starts again, with a start of its own for the reaper.
+    await execution.execute(lab.factory, uuid.UUID(lost), cache, restart=True)
+    assert stored(lab, lost)[0][0] == "succeeded"
+
+    # A run that nobody restarts is still failed, after the longer limit.
+    gone = await _running(lab, "gone", minutes=80)
+    kept = await _running(lab, "kept", minutes=70)
+    assert await runs_service.reap_stale_runs(plain, stale_after=limit) == 1
+    assert (stored(lab, gone)[0][0], stored(lab, gone)[0][4]) == ("failed", runs_service.WORKER_LOST)
+    assert stored(lab, kept)[0][0] == "running"
+    # With the default stall limit the reaper's limit is the 30 minutes it always was.
+    assert await runs_service.reap_stale_runs(plain, stale_after=runs_service.stale_after(120)) == 1
+    assert stored(lab, kept)[0][0] == "failed"
+    # The reaped run's job, put back later, changes nothing.
+    await execution.execute(lab.factory, uuid.UUID(kept), cache, restart=True)
+    assert stored(lab, kept)[0][0] == "failed"
+
+
+async def _running(lab: FlowLab, name: str, *, minutes: int) -> str:
+    async with lab.client(inline_jobs=False) as c:
+        run_id = await queued_upload(c, name)
+    lab.env.sql(
+        "UPDATE runs SET status = 'running', started_at = now() - make_interval(mins => :m) WHERE id = :id",
+        m=minutes,
+        id=uuid.UUID(run_id),
+    )
+    return run_id
+
+
+async def test_a_requeued_publish_correction_waits_for_the_first_executions_commit(lab):
+    """The first execution has made its publications and not committed yet (its worker only
+    seemed dead) when the job is put back. The second execution waits for the correction's
+    row and then finds the first one's publication: the target gets no second one."""
+    async with lab.client() as c:
+        target_id = await lab.target(c, "one", "one")
+        made = await lab.propose(c, "impute.linear", 8, 16, max_gap_ns=str(6 * HOUR))
+    correction_id = uuid.UUID(made["id"])
+    async with lab.client(inline_jobs=False) as queued:
+        assert (await queued.post(f"/api/corrections/{made['id']}/approve")).status_code == 200
+    deps = deps_of(lab.app.state)
+    first = lab.factory()
+    await first.begin()
+    try:
+        # The first execution's creating transaction, as `publish_correction` opens it.
+        correction = await first.get(Correction, correction_id, with_for_update=True)
+        assert correction is not None
+        series = await first.get(Series, uuid.UUID(lab.sid))
+        target = await first.get(PublishTarget, uuid.UUID(target_id))
+        mine = await publishing.request(
+            first, series, target, user_id=None, defer=False, correction_id=correction_id
+        )
+        second = asyncio.ensure_future(
+            publishing.publish_correction(lab.factory, correction_id, deps, again=True)
+        )
+        # It cannot pass the row lock while the first transaction is open.
+        waited, _ = await asyncio.wait([second], timeout=1.0)
+        assert not waited
+        assert lab.env.scalar("SELECT count(*) FROM publications") == 0
+        await first.commit()
+    finally:
+        await first.close()
+    done = await asyncio.wait_for(second, timeout=60)
+    assert done == [mine.id]
+    rows = lab.env.sql("SELECT id, target_id, status FROM publications")
+    assert [(r.id, str(r.target_id), r.status) for r in rows] == [(mine.id, target_id, "published")]

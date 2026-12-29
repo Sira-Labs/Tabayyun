@@ -10,6 +10,7 @@ import subprocess
 import sys
 import uuid
 import zlib
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -168,6 +169,19 @@ def test_claimable_runs():
     assert not runs_service.claimable("running", restart=False)
     for done in ("succeeded", "failed"):
         assert not runs_service.claimable(done, restart=True)
+
+
+def test_the_reaper_waits_for_the_recovery_of_a_dead_workers_run():
+    """A run left `running` by a dead worker is restarted when its job is put back, after the
+    stall limit. The reaper fails a run only after that could have happened: 30 minutes, or
+    the stall limit, its own interval of 10 minutes and a margin, whichever is longer."""
+    assert runs_service.stale_after(120) == runs_service.STALE_AFTER == timedelta(minutes=30)
+    assert runs_service.stale_after(30) == timedelta(minutes=30)
+    assert runs_service.stale_after(900) == timedelta(minutes=30)
+    assert runs_service.stale_after(901) > timedelta(minutes=30)
+    longest = runs_service.stale_after(3600)
+    assert longest == timedelta(minutes=75)
+    assert longest >= timedelta(seconds=3600) + runs_service.REAP_INTERVAL + timedelta(minutes=1)
 
 
 def test_what_a_worker_is_started_with():

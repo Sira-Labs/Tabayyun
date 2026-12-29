@@ -1030,7 +1030,11 @@ async def publish_correction(
     left `queued` are done now, those that ended are left as they ended, and only a target
     without one gets a new publication. The ids are then those done in this call."""
     async with factory() as session, session.begin():
-        correction = await session.get(Correction, correction_id)
+        # The correction's row is locked while its publications are made, by a first
+        # execution and by one that runs again alike: a job put back while the first
+        # execution's transaction is still open (its worker only seemed dead) waits here for
+        # that commit and then reads the rows it made, instead of making a second set.
+        correction = await session.get(Correction, correction_id, with_for_update=True)
         if correction is None or correction.status != "approved":
             return []
         series = await session.get(Series, correction.series_id)
