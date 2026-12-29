@@ -737,7 +737,7 @@ async def fire_suite(
             log.warning("suite.not_started", suite_id=str(suite.id), reason=type(exc).__name__)
             return None
         await runs_service.enqueue_run(
-            session, run.id, suite.org_id, queue=runs_service.queue_for(run.checks)
+            session, run.id, suite.org_id, queue=runs_service.queue_for(run.checks, run.workspace_id)
         )
         log.info("suite.fired", suite_id=str(suite.id), run_id=str(run.id))
         return run.id

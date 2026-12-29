@@ -343,7 +343,7 @@ Goal: a pilot site can install and trust it.
 |---|---|---|---|
 | S20-1 | Fleet baselines: template-level thresholds by asset type, override inheritance | M | a template change propagates to all series of the type unless overridden; "why this threshold" shows the source — ✅ spec 089: asset types per workspace, per-parameter order rule > suite > asset type > core, snapshot on the run |
 | S20-2 | Operating-mode segmentation (running, idle, maintenance) feeding all adaptive checks | M | profiles and findings are computed per mode; idle periods raise no operational-range findings — ✅ spec 090: modes in the series metadata, twelve mode-aware checks see running samples only, profile per mode |
-| S20-3 | Multi-node workers, queue partitioning, Arrow Flight service option | S | two worker nodes share a queue without duplicate runs; Flight endpoint streams a series |
+| S20-3 | Multi-node workers, queue partitioning, Arrow Flight service option | S | two worker nodes share a queue without duplicate runs; Flight endpoint streams a series — ✅ spec 091: heartbeat recovery of a dead node's jobs, run queue partitioned by workspace, Flight as a process of its own with API tokens |
 
 ## Sprint 21 — connectors and mobile
 

@@ -2,7 +2,14 @@
 (spec 014), connector fetches, checks, polling and their pruning (spec 021), scans of
 file-drop sources (spec 026), and corrections with their re-scoring and publication (specs
 035, 036, 038), threshold suggestions (spec 039), the end of expired shares (spec 040), and
-quality reports: the tick, making an issue and its email (spec 048)."""
+quality reports: the tick, making an issue and its email (spec 048), and the recovery of the
+jobs of a dead worker (spec 091).
+
+A job may run a second time: `requeue_stalled_jobs` puts the jobs of a worker that died back
+in the queue. What each task does then is listed in `docs/specs/091-multi-node-workers-and-flight.md`;
+the tasks that must know it ask `attempt.again()`. The `queue` of the tasks on the run queue
+is where a job goes by default: the services defer them to the workspace's partition
+(`jobs.partitions.run_queue`)."""
 
 from __future__ import annotations
 
@@ -16,7 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from tabayyun.alerts import delivery as alert_delivery
 from tabayyun.db import for_org
 from tabayyun.db.models import DEFAULT_ORG_ID
-from tabayyun.jobs import app, runtime
+from tabayyun.jobs import app, attempt, recovery, runtime
 from tabayyun.jobs.names import (
     APPLY_REPAIR_TASK,
     CHECK_SOURCE_TASK,
@@ -37,6 +44,7 @@ from tabayyun.jobs.names import (
     REAP_STALE_RUNS_TASK,
     REFRESH_BASELINES_TASK,
     REOPEN_EXPIRED_MUTES_TASK,
+    REQUEUE_STALLED_JOBS_TASK,
     REQUEUE_STUCK_ALERTS_TASK,
     RESCORE_CORRECTED_TASK,
     RUN_CHECKS_TASK,
@@ -81,6 +89,9 @@ async def run_checks_job(run_id: str, org_id: str | None = None) -> None:
     org and belongs to the default org, which held all data then. A run with an enabled plugin
     check is deferred to the `plugins` queue instead of this task's own (spec 046), so that a
     worker which has the plugins takes it.
+
+    Run again after its worker died (spec 091): a run that finished is left alone, one left
+    `running` starts from the beginning.
     """
     org = DEFAULT_ORG_ID if org_id is None else uuid.UUID(org_id)
     factory = for_org(runtime.session_factory(), org)
@@ -92,13 +103,35 @@ async def run_checks_job(run_id: str, org_id: str | None = None) -> None:
         runtime.run_fetch(),
         alert_delivery.Dispatch(),
         runtime.plugin_deps(),
+        restart=attempt.again(),
     )
+
+
+@app.periodic(cron="* * * * *")
+@app.task(queue=MAINTENANCE_QUEUE, name=REQUEUE_STALLED_JOBS_TASK, retry=False)
+async def requeue_stalled_jobs(timestamp: int) -> None:
+    """Every minute: the jobs of workers that sent no heartbeat for
+    `TABAYYUN_WORKER_STALLED_AFTER_S` go back to the queue and those workers are pruned;
+    a queue whose oldest job waits longer than `TABAYYUN_QUEUE_UNSERVED_AFTER_S` is logged
+    (spec 091, `jobs.recovery`)."""
+    settings = get_settings()
+    done = await recovery.requeue_stalled(
+        app,
+        stalled_after_s=float(settings.worker_stalled_after_s),
+        unserved_after_s=float(settings.queue_unserved_after_s),
+    )
+    if done.requeued or done.pruned_workers:
+        log.info(
+            "jobs.recovery", requeued=len(done.requeued), pruned=len(done.pruned_workers), tick=timestamp
+        )
 
 
 @app.periodic(cron="*/10 * * * *")
 @app.task(queue=MAINTENANCE_QUEUE, name=REAP_STALE_RUNS_TASK, retry=False)
 async def reap_stale_runs(timestamp: int) -> None:
-    """Every 10 minutes: runs `running` for longer than the stale limit become `failed`."""
+    """Every 10 minutes: runs `running` for longer than the stale limit become `failed`,
+    except those whose job waits for the recovery of a dead worker or for its restart
+    (spec 091, `runs.reap_stale_runs`)."""
     reaped = await runs_service.reap_stale_runs(runtime.session_factory())
     if reaped:
         log.warning("runs.reaped", count=reaped, tick=timestamp)
@@ -123,7 +156,9 @@ MAIL_ATTEMPTS = 3
     retry=RetryStrategy(max_attempts=MAIL_ATTEMPTS, exponential_wait=30, retry_exceptions=[MailError]),
 )
 async def send_invitation_email(context: JobContext, invitation_id: str, org_id: str) -> None:
-    """Send an invitation's email; three attempts with exponential backoff, the last one recorded."""
+    """Send an invitation's email; three attempts with exponential backoff, the last one
+    recorded. A job that runs again after the email went out (its worker died after the
+    send was recorded, spec 091) sends nothing."""
     settings = get_settings()
     config = SmtpConfig.from_settings(settings)
     if config is None:
@@ -139,6 +174,7 @@ async def send_invitation_email(context: JobContext, invitation_id: str, org_id:
         uuid.UUID(invitation_id),
         public_url=settings.public_url,
         final_attempt=context.job.attempts + 1 >= MAIL_ATTEMPTS,
+        again=context.job.attempts > 0,
     )
 
 
@@ -156,10 +192,14 @@ FETCH_ATTEMPTS = 5
 async def fetch_window(context: JobContext, fetch_id: str, org_id: str) -> None:
     """Fill a source's coverage gaps (spec 021); retryable errors are retried with backoff.
 
-    Deferred with the lock `source:<id>`, so one fetch per source runs at a time.
+    Deferred with the lock `source:<id>`, so one fetch per source runs at a time. A fetch
+    that is `running` when its job runs again was left by a dead worker (an ordinary retry
+    finds it `partial`) and goes on from the coverage (spec 091).
     """
     factory = for_org(runtime.session_factory(), uuid.UUID(org_id))
-    outcome = await fetches.execute_fetch(factory, runtime.fetch_deps(), uuid.UUID(fetch_id))
+    outcome = await fetches.execute_fetch(
+        factory, runtime.fetch_deps(), uuid.UUID(fetch_id), resume=context.job.attempts > 0
+    )
     final = context.job.attempts + 1 >= FETCH_ATTEMPTS
     if outcome is not None and outcome.retryable and not final:
         raise fetches.RetryableFetchError(outcome.error or "retryable")
@@ -167,19 +207,21 @@ async def fetch_window(context: JobContext, fetch_id: str, org_id: str) -> None:
 
 @app.task(queue=FETCH_QUEUE, name=CHECK_SOURCE_TASK, retry=False)
 async def check_source(fetch_id: str, org_id: str) -> None:
-    """A check, point search or metadata import of a source (specs 021, 022); not retried."""
+    """A check, point search or metadata import of a source (specs 021, 022); not retried.
+    Run again after its worker died, one left `running` is done from the beginning."""
     factory = for_org(runtime.session_factory(), uuid.UUID(org_id))
-    await fetches.execute_task(factory, runtime.fetch_deps(), uuid.UUID(fetch_id))
+    await fetches.execute_task(factory, runtime.fetch_deps(), uuid.UUID(fetch_id), resume=attempt.again())
 
 
 @app.task(queue=FETCH_QUEUE, name=INGEST_SOURCE_TASK, retry=False)
 async def ingest_source(fetch_id: str, org_id: str) -> None:
     """Scan a file-drop source's folder (spec 026); not retried, the next poll scans again.
 
-    Deferred with the lock `source:<id>`, so one job per source runs at a time.
+    Deferred with the lock `source:<id>`, so one job per source runs at a time. Run again
+    after its worker died, a scan left `running` is done again; ingested files are skipped.
     """
     factory = for_org(runtime.session_factory(), uuid.UUID(org_id))
-    await ingest.execute_ingest(factory, runtime.fetch_deps(), uuid.UUID(fetch_id))
+    await ingest.execute_ingest(factory, runtime.fetch_deps(), uuid.UUID(fetch_id), resume=attempt.again())
 
 
 @app.periodic(cron="* * * * *")
@@ -288,12 +330,14 @@ async def requeue_stuck_alerts(timestamp: int) -> None:
 
 @app.task(queue=RUNS_QUEUE, name=APPLY_REPAIR_TASK, retry=False)
 async def apply_repair(correction_id: str, org_id: str) -> None:
-    """Compute one proposed correction (spec 035); a failure is recorded on it, never retried."""
+    """Compute one proposed correction (spec 035); a failure is recorded on it, never retried.
+    Run again after its worker died, a correction still `proposed` fails (`WORKER_LOST`)."""
     await corrections.compute(
         for_org(runtime.session_factory(), uuid.UUID(org_id)),
         uuid.UUID(correction_id),
         runtime.run_cache(),
         get_settings().correction_max_rows,
+        again=attempt.again(),
     )
 
 
@@ -312,11 +356,14 @@ async def rescore_corrected(series_id: str, org_id: str) -> None:
 @app.task(queue=RUNS_QUEUE, name=PUBLISH_CORRECTION_TASK, retry=False)
 async def publish_correction(correction_id: str, org_id: str) -> None:
     """After an approval, write the series' corrected layer to every enabled publish target
-    of its workspace (spec 038); a failure is recorded on its publication, never retried."""
+    of its workspace (spec 038); a failure is recorded on its publication, never retried.
+    Run again after its worker died, it finishes the publications that worker left queued
+    and makes none twice."""
     await publishing.publish_correction(
         for_org(runtime.session_factory(), uuid.UUID(org_id)),
         uuid.UUID(correction_id),
         runtime.publish_deps(),
+        again=attempt.again(),
     )
 
 
@@ -391,13 +438,15 @@ async def run_due_repair_flows(timestamp: int) -> None:
 @app.task(queue=RUNS_QUEUE, name=RUN_REPAIR_FLOW_TASK, retry=False)
 async def run_repair_flow(run_id: str, org_id: str) -> None:
     """Run one flow from its run row to a terminal status (spec 059). Not retried: a run
-    that fails is recorded as `failed` and the next firing makes the next run."""
+    that fails is recorded as `failed` and the next firing makes the next run. Run again
+    after its worker died, a run still `running` is recorded as `failed` (`worker lost`)."""
     await repair_flows.execute_run(
         for_org(runtime.session_factory(), uuid.UUID(org_id)),
         uuid.UUID(run_id),
         runtime.run_cache(),
         runtime.publish_deps(),
         get_settings().correction_max_rows,
+        again=attempt.again(),
     )
 
 

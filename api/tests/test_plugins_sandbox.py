@@ -648,17 +648,24 @@ def test_plugin_and_queue_settings(monkeypatch):
     plain = Settings()
     assert (plain.plugin_dir, plain.plugin_sandbox, plain.worker_queues) == (None, "required", None)
     assert (plain.plugin_timeout_s, plain.plugin_memory_mb, plain.plugin_cpu_s) == (30, 2048, 300)
-    # Unset: every queue, and `plugins` only with a plugin directory.
-    assert plain.served_queues == ("runs", "maintenance", "mail", "fetch")
+    # Unset: every queue, and `plugins` only with a plugin directory. Since spec 091 `runs`
+    # stands for the unpartitioned queue and its sixteen partitions, which follow it.
+    partitions = tuple(f"runs.{k}" for k in range(16))
+    assert plain.served_queues == ("runs", *partitions, "maintenance", "mail", "fetch")
     assert Settings(plugin_dir="/plugins").served_queues == (
         "runs",
+        *partitions,
         "maintenance",
         "mail",
         "fetch",
         "plugins",
     )
     assert Settings(worker_queues=" plugins ").served_queues == ("plugins",)
-    assert Settings(worker_queues="runs, mail,runs", plugin_dir="/plugins").served_queues == ("runs", "mail")
+    assert Settings(worker_queues="runs, mail,runs", plugin_dir="/plugins").served_queues == (
+        "runs",
+        *partitions,
+        "mail",
+    )
     assert Settings(plugin_dir="  ", worker_queues="").served_queues == plain.served_queues
     config = host.HostConfig.from_settings(Settings(plugin_timeout_s=5, plugin_memory_mb=512, plugin_cpu_s=9))
     assert config == host.HostConfig(mode="required", timeout_s=5.0, memory_mb=512, cpu_s=9)

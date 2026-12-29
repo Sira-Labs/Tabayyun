@@ -74,6 +74,11 @@ class _Scan:
     clock: Callable[[], datetime]
     results: list[dict[str, Any]] = field(default_factory=list)
     rows: int = 0
+    # The scan goes on from one a dead worker left (spec 091): what that worker recorded for
+    # this fetch counts towards the outcome.
+    resumed: bool = False
+    # The paths this execution met as known files and counted as such.
+    unchanged: set[str] = field(default_factory=set)
 
     @property
     def config(self) -> CsvDirConfig:
@@ -86,12 +91,16 @@ def _us(ns: int) -> int:
 
 
 async def execute_ingest(
-    factory: async_sessionmaker[AsyncSession], deps: FetchDeps, fetch_id: uuid.UUID
+    factory: async_sessionmaker[AsyncSession], deps: FetchDeps, fetch_id: uuid.UUID, *, resume: bool = False
 ) -> FetchOutcome | None:
-    """Scan a `csv_dir` source's folder; None when the job is not one to run (spec 026)."""
+    """Scan a `csv_dir` source's folder; None when the job is not one to run (spec 026). With
+    `resume`, a scan left `running` by a dead worker is done again (spec 091): the files it
+    had read are known by their size, time and digest and skipped, and what it recorded for
+    them (ingested, or failed and why) is part of this scan's result and outcome, so a file
+    that failed before the worker died still makes the scan `partial`."""
     scan_log = log.bind(fetch_id=str(fetch_id))
     try:
-        plan = await prepare(factory, deps, fetch_id, with_calls=False)
+        plan = await prepare(factory, deps, fetch_id, with_calls=False, resume=resume)
     except StopError as stop:
         return await finish(factory, deps, fetch_id, FetchOutcome("failed", error=str(stop)), scan_log)
     if plan is None:
@@ -102,7 +111,7 @@ async def execute_ingest(
         outcome = FetchOutcome("failed", error="this source does not ingest files")
         return await finish(factory, deps, fetch_id, outcome, scan_log)
     assert plan.workspace_id is not None  # `prepare` sets it
-    scan = _Scan(plan, plan.connector, fetch_id, deps.clock)
+    scan = _Scan(plan, plan.connector, fetch_id, deps.clock, resumed=resume)
     try:
         outcome = await _scan(factory, deps, scan, scan_log)
     except StopError as stop:
@@ -134,6 +143,7 @@ async def _scan(
         row = known.get(found.path)
         if row is not None and row.size == found.size and row.mtime_us == _us(found.mtime_ns):
             unchanged += 1
+            scan.unchanged.add(found.path)
             continue
         if len(todo) >= scan.config.max_files_per_scan:
             # Past the cap only the cheap check runs: files known by size and time still count
@@ -147,6 +157,7 @@ async def _scan(
         if row is not None and row.sha256 == digest:
             await _touch(factory, scan.plan.source_id, found)
             unchanged += 1
+            scan.unchanged.add(found.path)
             continue
         todo.append((found, digest))
     for found, digest in todo:
@@ -160,12 +171,51 @@ async def _scan(
         too_large=len(listing.too_large),
         outside_root=len(listing.outside_root),
     )
+    if scan.resumed:
+        # Listed with what the earlier execution recorded, so not counted as known as well:
+        # those of them that this execution did count (one that is gone from the folder, or
+        # waits behind the cap, was never counted).
+        unchanged -= len(await _earlier(factory, scan) & scan.unchanged)
     result = _result(scan, listing, known=unchanged, more=more or listing.truncated)
     failed = [r for r in scan.results if r["status"] == "failed"]
     if failed:
         error = f"{len(failed)} file(s) failed: {failed[0]['path']}: {failed[0]['error']}"
         return FetchOutcome("partial", rows=scan.rows, error=error[:1000], result=result)
     return FetchOutcome("succeeded", rows=scan.rows, result=result)
+
+
+async def _earlier(factory: async_sessionmaker[AsyncSession], scan: _Scan) -> set[str]:
+    """Add to the scan what an earlier execution of the same fetch recorded: the files whose
+    rows name this fetch and that this execution did not read itself, with their rows.
+    Returns the paths that were added."""
+    read = {r["path"] for r in scan.results}
+    async with factory() as session:
+        rows = await session.execute(
+            select(
+                SourceFile.path,
+                SourceFile.status,
+                SourceFile.rows,
+                SourceFile.n_series,
+                SourceFile.n_new_series,
+                SourceFile.error,
+            )
+            .where(SourceFile.source_id == scan.plan.source_id, SourceFile.fetch_id == scan.fetch_id)
+            .order_by(SourceFile.path)
+        )
+        earlier = [r for r in rows if r.path not in read]
+    for r in earlier:
+        scan.rows += int(r.rows)
+        scan.results.append(
+            {
+                "path": r.path,
+                "status": r.status,
+                "rows": int(r.rows),
+                "series": int(r.n_series),
+                "new_series": int(r.n_new_series),
+                "error": r.error,
+            }
+        )
+    return {r.path for r in earlier}
 
 
 def _result(

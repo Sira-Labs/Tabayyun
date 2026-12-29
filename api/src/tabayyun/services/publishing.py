@@ -51,11 +51,12 @@ from tabayyun.db.models import (
     SourceCredentials,
     User,
 )
-from tabayyun.jobs.names import PUBLISH_CORRECTION_TASK, PUBLISH_SERIES_TASK, RUNS_QUEUE
+from tabayyun.jobs.names import PUBLISH_CORRECTION_TASK, PUBLISH_SERIES_TASK
+from tabayyun.jobs.partitions import run_queue
 from tabayyun.services import corrections, publish_files, publish_tags, series_chart
 from tabayyun.services import series as series_service
 from tabayyun.services.cache import CacheError, RunCache
-from tabayyun.services.runs import DEFER_JOB_SQL
+from tabayyun.services.runs import DEFER_JOB_SQL, job_lock
 
 log = structlog.get_logger()
 
@@ -463,7 +464,13 @@ async def request(
     if defer:
         args = {"publication_id": str(publication.id), "org_id": str(series.org_id)}
         await session.execute(
-            DEFER_JOB_SQL, {"queue": RUNS_QUEUE, "task": PUBLISH_SERIES_TASK, "args": json.dumps(args)}
+            DEFER_JOB_SQL,
+            {
+                "queue": run_queue(series.workspace_id),
+                "task": PUBLISH_SERIES_TASK,
+                "lock": job_lock("publication", publication.id),
+                "args": json.dumps(args),
+            },
         )
     return publication
 
@@ -483,12 +490,22 @@ def _queued(
     )
 
 
-async def enqueue_correction(session: AsyncSession, correction_id: uuid.UUID, org_id: uuid.UUID) -> None:
+async def enqueue_correction(
+    session: AsyncSession, correction_id: uuid.UUID, org_id: uuid.UUID, workspace_id: uuid.UUID
+) -> None:
     """Queue the publication of an approved correction's series in the caller's transaction,
-    so the job exists exactly when the approval does."""
+    so the job exists exactly when the approval does. It goes to the run queue of the
+    correction's workspace under the lock `correction:<id>` (spec 091), which its
+    `apply_repair` job held before it."""
     args = {"correction_id": str(correction_id), "org_id": str(org_id)}
     await session.execute(
-        DEFER_JOB_SQL, {"queue": RUNS_QUEUE, "task": PUBLISH_CORRECTION_TASK, "args": json.dumps(args)}
+        DEFER_JOB_SQL,
+        {
+            "queue": run_queue(workspace_id),
+            "task": PUBLISH_CORRECTION_TASK,
+            "lock": job_lock("correction", correction_id),
+            "args": json.dumps(args),
+        },
     )
 
 
@@ -1002,26 +1019,55 @@ def _takes(target: PublishTarget, series: Series) -> bool:
 
 
 async def publish_correction(
-    factory: async_sessionmaker[AsyncSession], correction_id: uuid.UUID, deps: Deps
+    factory: async_sessionmaker[AsyncSession], correction_id: uuid.UUID, deps: Deps, *, again: bool = False
 ) -> list[uuid.UUID]:
     """After an approval: one publication of the correction's series for every enabled target
     of its workspace that takes it (`_takes`), each written in turn; one failing does not stop
-    the others. `factory` is the org's. The ids of the publications made, in the targets' order."""
+    the others. `factory` is the org's. The ids of the publications made, in the targets' order.
+
+    A target that already has a publication of this correction gets no second one, in any
+    execution (spec 091): two executions of the job never make two sets, whichever commits
+    first. With `again` (the job was queued again after its worker died) those the dead
+    worker left `queued` are done now; those that ended are left as they ended. The ids are
+    those done in this call."""
     async with factory() as session, session.begin():
-        correction = await session.get(Correction, correction_id)
+        # The correction's row is locked while its publications are made, by a first
+        # execution and by one that runs again alike: a job put back while the first
+        # execution's transaction is still open (its worker only seemed dead) waits here for
+        # that commit and then reads the rows it made, instead of making a second set.
+        correction = await session.get(Correction, correction_id, with_for_update=True)
         if correction is None or correction.status != "approved":
             return []
         series = await session.get(Series, correction.series_id)
         if series is None:
             return []
         scope = Scope(org_id=series.org_id, workspace_id=series.workspace_id)
+        # Read by every execution, under the lock: an execution that was stalled before this
+        # point finds what a later one of the same job has made meanwhile and makes no second
+        # set; a first execution finds nothing, or a publication of this correction made by
+        # hand, which stands for its target.
+        before: dict[uuid.UUID, list[Publication]] = {}
+        earlier = await session.execute(
+            select(Publication)
+            .where(Publication.correction_id == correction.id)
+            .order_by(Publication.created_at, Publication.id)
+        )
+        for publication in earlier.scalars():
+            before.setdefault(publication.target_id, []).append(publication)
         made = [
             _queued(series, target, correction_id=correction.id, user_id=correction.decided_by)
             for target in await list_targets(session, scope)
-            if target.enabled and _takes(target, series)
+            if target.enabled and _takes(target, series) and target.id not in before
         ]
         session.add_all(made)
-        ids = [p.id for p in made]
+        # Only an execution that runs again finishes what was left `queued`: on a first
+        # execution a queued publication of this correction belongs to another job.
+        left = (
+            [p.id for earlier_ones in before.values() for p in earlier_ones if p.status == "queued"]
+            if again
+            else []
+        )
+        ids = left + [p.id for p in made]
     for publication_id in ids:
         try:
             await publish(factory, publication_id, deps)

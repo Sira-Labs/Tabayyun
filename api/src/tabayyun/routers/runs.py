@@ -140,7 +140,7 @@ async def dispatch_dataset_run(
     else:
         # A run with an enabled plugin check waits for a worker that has the plugins (spec 046).
         await runs_service.enqueue_run(
-            session, run.id, scope.org_id, queue=runs_service.queue_for(run.checks)
+            session, run.id, scope.org_id, queue=runs_service.queue_for(run.checks, scope.workspace_id)
         )
     return RunCreated(id=str(run.id), status=run.status, created_at=run.created_at)
 
@@ -229,7 +229,9 @@ async def create_run(
             inline_alerts(request),
         )
     else:
-        await runs_service.enqueue_run(session, run.id, scope.org_id)
+        await runs_service.enqueue_run(
+            session, run.id, scope.org_id, queue=runs_service.queue_for(None, scope.workspace_id)
+        )
     return RunCreated(id=str(run.id), status=run.status, created_at=run.created_at)
 
 

@@ -24,7 +24,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tabayyun import core, plugins
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import Run, Score, Series
-from tabayyun.jobs.names import RESCORE_CORRECTED_TASK, RUNS_QUEUE
+from tabayyun.jobs.names import RESCORE_CORRECTED_TASK
+from tabayyun.jobs.partitions import run_queue
 from tabayyun.services import asset_types as asset_types_service
 from tabayyun.services import baselines as baselines_service
 from tabayyun.services import corrections, dataset_runs, series_chart, suite_rules
@@ -32,7 +33,7 @@ from tabayyun.services import layers as layer_names
 from tabayyun.services import overview as overview_service
 from tabayyun.services import series as series_service
 from tabayyun.services.cache import CacheError, RunCache
-from tabayyun.services.runs import DEFER_JOB_SQL
+from tabayyun.services.runs import DEFER_JOB_SQL, job_lock
 from tabayyun.services.timeconv import datetime_to_ns, to_core_ns
 
 log = structlog.get_logger()
@@ -83,12 +84,21 @@ class _Inputs:
     profile: dict[str, Any] | None
 
 
-async def enqueue(session: AsyncSession, series_id: uuid.UUID, org_id: uuid.UUID) -> None:
+async def enqueue(
+    session: AsyncSession, series_id: uuid.UUID, org_id: uuid.UUID, workspace_id: uuid.UUID
+) -> None:
     """Queue the re-scoring of a series in the caller's transaction, so the job exists exactly
-    when the approval that asks for it does."""
+    when the approval that asks for it does. It goes to the run queue of the series'
+    workspace, as the run it follows did, under the lock `rescore:<series id>` (spec 091)."""
     args = {"series_id": str(series_id), "org_id": str(org_id)}
     await session.execute(
-        DEFER_JOB_SQL, {"queue": RUNS_QUEUE, "task": RESCORE_CORRECTED_TASK, "args": json.dumps(args)}
+        DEFER_JOB_SQL,
+        {
+            "queue": run_queue(workspace_id),
+            "task": RESCORE_CORRECTED_TASK,
+            "lock": job_lock("rescore", series_id),
+            "args": json.dumps(args),
+        },
     )
 
 

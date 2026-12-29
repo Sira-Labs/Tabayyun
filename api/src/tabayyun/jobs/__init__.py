@@ -12,6 +12,7 @@ from __future__ import annotations
 from procrastinate import App, PsycopgConnector
 from sqlalchemy.engine import make_url
 
+from tabayyun.jobs.attempt import note_attempt
 from tabayyun.jobs.names import (
     MAINTENANCE_QUEUE,
     REAP_STALE_RUNS_TASK,
@@ -57,8 +58,9 @@ def make_app(settings: Settings) -> App:
             kwargs={"application_name": worker_application_name(settings.commit)},
         ),
         # Every worker of this app binds the job's id, its task and the id of the request that
-        # deferred it to the job's log lines (spec 055).
-        worker_defaults={"worker_middleware": [bind_job]},
+        # deferred it to the job's log lines (spec 055), and tells the task whether its job
+        # was attempted before (spec 091, `jobs.attempt`).
+        worker_defaults={"worker_middleware": [bind_job, note_attempt]},
     )
 
 

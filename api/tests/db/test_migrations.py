@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 
 from tabayyun.db import migrate
 from tabayyun.db.models import BOOTSTRAP_USER_ID, DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID
+from tenancy import app_url
 
 EXPECTED_TABLES = {
     "orgs",
@@ -555,16 +556,18 @@ def test_0016_replaces_the_reaper_and_downgrades(db_url, fresh_schema):
     engine = create_engine(db_url)
     source = text("SELECT prosrc FROM pg_proc WHERE proname = 'tabayyun_reap_stale_runs'")
     signature = "tabayyun_reap_stale_runs(interval)"
+    # At head the function takes a second argument (0044, spec 091): another signature.
+    at_head = "tabayyun_reap_stale_runs(interval, interval)"
     may_call = text("SELECT has_function_privilege(:role, :f, 'EXECUTE')")
 
-    def check_grants(conn) -> None:
+    def check_grants(conn, signature: str = signature) -> None:
         assert conn.execute(may_call, {"role": "tabayyun_app", "f": signature}).scalar_one() is True
         assert conn.execute(may_call, {"role": "public", "f": signature}).scalar_one() is False
 
     try:
         with engine.connect() as conn:
             assert "pg_notify('tabayyun_events'" in conn.execute(source).scalar_one()
-            check_grants(conn)
+            check_grants(conn, at_head)
         migrate.downgrade(db_url, "0015")
         assert _current_revision(db_url) == "0015"
         with engine.connect() as conn:
@@ -573,7 +576,7 @@ def test_0016_replaces_the_reaper_and_downgrades(db_url, fresh_schema):
         migrate.upgrade(db_url, "head", timescale="auto")
         with engine.connect() as conn:
             assert "pg_notify('tabayyun_events'" in conn.execute(source).scalar_one()
-            check_grants(conn)
+            check_grants(conn, at_head)
     finally:
         engine.dispose()
         fresh_schema("auto")
@@ -3359,6 +3362,60 @@ def test_0043_adds_asset_types_and_downgrades(db_url, fresh_schema):
             for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
                 assert conn.execute(may, {"p": privilege}).scalar_one() is True
         migrate.check(db_url)
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
+def test_0044_replaces_the_reaper_by_one_that_reads_the_queue_and_downgrades(db_url, fresh_schema):
+    """0044 gives the reaper a second argument and lets it leave a run whose job waits for
+    recovery (spec 091). It is one function, the app role's alone to call, also with one
+    argument as a worker of the release before calls it; the downgrade puts the function of
+    0016 back, with its grants."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    functions = text(
+        "SELECT pg_get_function_identity_arguments(oid) AS args, prosecdef, prosrc FROM pg_proc "
+        "WHERE proname = 'tabayyun_reap_stale_runs'"
+    )
+    may_call = text("SELECT has_function_privilege(:role, :f, 'EXECUTE')")
+
+    def grants(conn, signature: str) -> tuple[bool, bool]:
+        return (
+            conn.execute(may_call, {"role": "tabayyun_app", "f": signature}).scalar_one(),
+            conn.execute(may_call, {"role": "public", "f": signature}).scalar_one(),
+        )
+
+    try:
+        with engine.connect() as conn:
+            [function] = conn.execute(functions).all()
+            assert function.args == "older_than interval, quiet_after interval" and function.prosecdef
+            assert (
+                "procrastinate_jobs" in function.prosrc and "pg_notify('tabayyun_events'" in function.prosrc
+            )
+            assert grants(conn, "tabayyun_reap_stale_runs(interval, interval)") == (True, False)
+        # The app login calls it with two arguments and with one; it cannot read the queue's
+        # worker table through anything but its own grants, and needs none for this call.
+        app = create_engine(app_url(db_url))
+        try:
+            with app.begin() as conn:
+                assert (
+                    conn.execute(text("SELECT tabayyun_reap_stale_runs(interval '30 minutes')")).scalar() == 0
+                )
+                two = text("SELECT tabayyun_reap_stale_runs(interval '30 minutes', interval '30 seconds')")
+                assert conn.execute(two).scalar() == 0
+        finally:
+            app.dispose()
+        migrate.downgrade(db_url, "0043")
+        assert _current_revision(db_url) == "0043"
+        with engine.connect() as conn:
+            [function] = conn.execute(functions).all()
+            assert function.args == "older_than interval" and function.prosecdef
+            assert "procrastinate_jobs" not in function.prosrc and "pg_notify" in function.prosrc
+            assert grants(conn, "tabayyun_reap_stale_runs(interval)") == (True, False)
+        migrate.upgrade(db_url, "head", timescale="auto", app_database_url=app_url(db_url))
+        with engine.connect() as conn:
+            assert [f.args for f in conn.execute(functions)] == ["older_than interval, quiet_after interval"]
     finally:
         engine.dispose()
         fresh_schema("auto")
