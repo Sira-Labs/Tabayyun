@@ -424,7 +424,7 @@ async def _findings(reader: Reader, cursor: str | None, limit_: int) -> FindingL
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     context = await findings_service.context_of(reader.session, rows)
     items = [
-        FindingOut(**(findings_service.finding_to_dict(row, context) | NOT_SHARED_OF_A_FINDING))
+        FindingOut.model_validate(findings_service.finding_to_dict(row, context) | NOT_SHARED_OF_A_FINDING)
         for row in rows
     ]
     return FindingList(items=items, next_cursor=next_cursor)

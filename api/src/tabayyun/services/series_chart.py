@@ -214,7 +214,10 @@ async def window_profile(batch: pa.RecordBatch | None, series_id: str) -> dict[s
     usable = batch.filter(pc.not_equal(batch.column("quality"), QUALITY_CODES["bad"]))
     if usable.num_rows == 0:
         return None
-    return await asyncio.to_thread(tabayyun_core.profile, usable, {"id": series_id}, quality_col="quality")
+    profile: dict[str, Any] = await asyncio.to_thread(
+        tabayyun_core.profile, usable, {"id": series_id}, quality_col="quality"
+    )
+    return profile
 
 
 def band(series: Series, profile: dict[str, Any] | None) -> dict[str, Any] | None:
