@@ -6,8 +6,10 @@ import { buttonClass } from "../../components/Brand";
 import { formatLocalTime } from "../../format";
 import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
 import {
+  SEARCH_NOTE,
   TYPE_LABEL,
   formatBytes,
+  importsMetadata,
   isActive,
   readsWindows,
   scanSummary,
@@ -21,7 +23,7 @@ import { ErrorLine, dialogs, inputClass, linkButtonClass, panelClass, selectClas
 import { ConfigFields, CredentialsForm, FieldErrorList, configOf, valuesOf, type FieldValues } from "./forms";
 import { HealthBadge, JobBadge, JobLine, useJob } from "./parts";
 
-const CREDENTIAL_TYPES = new Set(["pi_web_api", "opc_ua"]);
+const CREDENTIAL_TYPES = new Set(["pi_web_api", "opc_ua", "clickhouse", "cognite", "sitewise"]);
 
 /** `/sources/$sourceId`: a connector source with health, actions, settings and history (spec 024);
  * a file drop scans its folder and lists its files instead of fetching (spec 026). */
@@ -189,8 +191,8 @@ function Actions({ source }: { source: Source }) {
       {windows ? (
         <>
           <FetchAction sourceId={source.id} disabled={!source.enabled} />
-          <SearchAction sourceId={source.id} />
-          <MetadataAction sourceId={source.id} />
+          <SearchAction sourceId={source.id} type={source.type} />
+          {importsMetadata(source.type) && <MetadataAction sourceId={source.id} />}
         </>
       ) : (
         <ScanAction sourceId={source.id} disabled={!source.enabled} />
@@ -324,7 +326,8 @@ function FetchAction({ sourceId, disabled }: { sourceId: string; disabled: boole
   );
 }
 
-function SearchAction({ sourceId }: { sourceId: string }) {
+function SearchAction({ sourceId, type }: { sourceId: string; type: string }) {
+  const note = SEARCH_NOTE[type];
   const client = useQueryClient();
   const [query, setQuery] = useState("");
   const [jobId, setJobId] = useState<string | null>(null);
@@ -365,12 +368,13 @@ function SearchAction({ sourceId }: { sourceId: string }) {
       <form onSubmit={submit} aria-label="Point search" className="flex flex-wrap items-end gap-3">
         <label className="flex flex-col gap-1 text-sm">
           Find points
-          <input required className={inputClass} placeholder="FIC1 or *.PV" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input required className={inputClass} placeholder={note?.placeholder ?? "FIC1 or *.PV"} value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>
         <button type="submit" className={buttonClass} disabled={start.isPending}>
           Search
         </button>
       </form>
+      {note && <p className="text-sm text-slate-600 dark:text-slate-400">{note.hint}</p>}
       <ErrorLine error={start.error} prefix="Could not start the search" />
       {jobId && <JobLine job={job.data} />}
       {job.data && !isActive(job.data.status) && job.data.status === "succeeded" && (

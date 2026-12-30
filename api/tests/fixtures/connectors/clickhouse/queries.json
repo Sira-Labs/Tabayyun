@@ -1,0 +1,18 @@
+{
+  "with_quality": {
+    "ping": "SELECT 1, version() FORMAT ArrowStream",
+    "columns": "SELECT name, type FROM system.columns WHERE database = {database:String} AND table = {table:String} FORMAT ArrowStream",
+    "exists": "SELECT DISTINCT toString(`point`) FROM `plant`.`observations` WHERE `point` IN {points:Array(String)} FORMAT ArrowStream",
+    "search": "SELECT DISTINCT toString(`point`) FROM `plant`.`observations` WHERE positionCaseInsensitiveUTF8(`point`, {query:String}) > 0 ORDER BY toString(`point`) LIMIT {limit:UInt32} FORMAT ArrowStream",
+    "page_first": "SELECT toString(`point`), toUnixTimestamp64Nano(toDateTime64(`ts`, 9)), toFloat64(`value`), toString(`quality`) FROM `plant`.`observations` WHERE `point` IN {points:Array(String)} AND `ts` >= fromUnixTimestamp64Nano({start_ns:Int64}) AND `ts` < fromUnixTimestamp64Nano({end_ns:Int64}) ORDER BY `point`, `ts` LIMIT {limit:UInt32} FORMAT ArrowStream",
+    "page_next": "SELECT toString(`point`), toUnixTimestamp64Nano(toDateTime64(`ts`, 9)), toFloat64(`value`), toString(`quality`) FROM `plant`.`observations` WHERE `point` IN {points:Array(String)} AND `ts` >= fromUnixTimestamp64Nano({start_ns:Int64}) AND `ts` < fromUnixTimestamp64Nano({end_ns:Int64}) AND (`point` > {after_point:String} OR (`point` = {after_point:String} AND `ts` > fromUnixTimestamp64Nano({after_ns:Int64}))) ORDER BY `point`, `ts` LIMIT {limit:UInt32} FORMAT ArrowStream"
+  },
+  "without_quality": {
+    "ping": "SELECT 1, version() FORMAT ArrowStream",
+    "columns": "SELECT name, type FROM system.columns WHERE database = {database:String} AND table = {table:String} FORMAT ArrowStream",
+    "exists": "SELECT DISTINCT toString(`point`) FROM `plant`.`observations` WHERE `point` IN {points:Array(String)} FORMAT ArrowStream",
+    "search": "SELECT DISTINCT toString(`point`) FROM `plant`.`observations` WHERE positionCaseInsensitiveUTF8(`point`, {query:String}) > 0 ORDER BY toString(`point`) LIMIT {limit:UInt32} FORMAT ArrowStream",
+    "page_first": "SELECT toString(`point`), toUnixTimestamp64Nano(toDateTime64(`ts`, 9)), toFloat64(`value`) FROM `plant`.`observations` WHERE `point` IN {points:Array(String)} AND `ts` >= fromUnixTimestamp64Nano({start_ns:Int64}) AND `ts` < fromUnixTimestamp64Nano({end_ns:Int64}) ORDER BY `point`, `ts` LIMIT {limit:UInt32} FORMAT ArrowStream",
+    "page_next": "SELECT toString(`point`), toUnixTimestamp64Nano(toDateTime64(`ts`, 9)), toFloat64(`value`) FROM `plant`.`observations` WHERE `point` IN {points:Array(String)} AND `ts` >= fromUnixTimestamp64Nano({start_ns:Int64}) AND `ts` < fromUnixTimestamp64Nano({end_ns:Int64}) AND (`point` > {after_point:String} OR (`point` = {after_point:String} AND `ts` > fromUnixTimestamp64Nano({after_ns:Int64}))) ORDER BY `point`, `ts` LIMIT {limit:UInt32} FORMAT ArrowStream"
+  }
+}

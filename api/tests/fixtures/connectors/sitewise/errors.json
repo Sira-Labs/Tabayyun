@@ -1,0 +1,38 @@
+{
+  "resource_not_found": {
+    "status": 404, "type": "ResourceNotFoundException",
+    "body": {"message": "Property alias not found."}
+  },
+  "throttling": {
+    "status": 429, "type": "ThrottlingException",
+    "body": {"message": "Rate exceeded"}
+  },
+  "access_denied": {
+    "status": 403, "type": "AccessDeniedException",
+    "body": {"message": "User: arn:aws:iam::123456789012:user/tabayyun is not authorized to perform: iotsitewise:GetAssetPropertyValueHistory"}
+  },
+  "invalid_signature": {
+    "status": 403, "type": "InvalidSignatureException",
+    "body": {"message": "The request signature we calculated does not match the signature you provided. Check your AWS Secret Access Key and signing method."}
+  },
+  "unrecognized_client": {
+    "status": 403, "type": "UnrecognizedClientException",
+    "body": {"message": "The security token included in the request is invalid."}
+  },
+  "expired_token": {
+    "status": 403, "type": "ExpiredTokenException",
+    "body": {"message": "The security token included in the request is expired"}
+  },
+  "invalid_request": {
+    "status": 400, "type": "InvalidRequestException",
+    "body": {"message": "1 validation error detected: Value '20001' at 'maxResults' failed to satisfy constraint: Member must have value less than or equal to 20000"}
+  },
+  "internal_failure": {
+    "status": 500, "type": "InternalFailureException",
+    "body": {"message": "Internal failure"}
+  },
+  "service_unavailable": {
+    "status": 503, "type": "ServiceUnavailableException",
+    "body": {"message": "Service unavailable"}
+  }
+}

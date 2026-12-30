@@ -1,0 +1,55 @@
+[
+  {
+    "alias": "/plant/pump1/pressure",
+    "assetId": "a1b2c3d4-5678-90ab-cdef-11111111aaaa",
+    "propertyId": "a1b2c3d4-5678-90ab-cdef-22222222aaaa",
+    "dataType": "DOUBLE",
+    "timeSeriesId": "a1b2c3d4-5678-90ab-cdef-33333333aaaa",
+    "timeSeriesArn": "arn:aws:iotsitewise:eu-central-1:123456789012:time-series/a1b2c3d4-5678-90ab-cdef-33333333aaaa",
+    "timeSeriesCreationDate": 1756684800,
+    "timeSeriesLastUpdateDate": 1756684800
+  },
+  {
+    "alias": "/plant/pump1/running",
+    "assetId": "a1b2c3d4-5678-90ab-cdef-11111111aaaa",
+    "propertyId": "a1b2c3d4-5678-90ab-cdef-22222222bbbb",
+    "dataType": "BOOLEAN",
+    "timeSeriesId": "a1b2c3d4-5678-90ab-cdef-33333333bbbb",
+    "timeSeriesArn": "arn:aws:iotsitewise:eu-central-1:123456789012:time-series/a1b2c3d4-5678-90ab-cdef-33333333bbbb",
+    "timeSeriesCreationDate": 1756684800,
+    "timeSeriesLastUpdateDate": 1756684800
+  },
+  {
+    "alias": "/plant/pump1/starts",
+    "dataType": "INTEGER",
+    "timeSeriesId": "a1b2c3d4-5678-90ab-cdef-33333333cccc",
+    "timeSeriesArn": "arn:aws:iotsitewise:eu-central-1:123456789012:time-series/a1b2c3d4-5678-90ab-cdef-33333333cccc",
+    "timeSeriesCreationDate": 1756684800,
+    "timeSeriesLastUpdateDate": 1756684800
+  },
+  {
+    "alias": "/plant/pump1/state",
+    "dataType": "STRING",
+    "timeSeriesId": "a1b2c3d4-5678-90ab-cdef-33333333dddd",
+    "timeSeriesArn": "arn:aws:iotsitewise:eu-central-1:123456789012:time-series/a1b2c3d4-5678-90ab-cdef-33333333dddd",
+    "timeSeriesCreationDate": 1756684800,
+    "timeSeriesLastUpdateDate": 1756684800
+  },
+  {
+    "assetId": "a1b2c3d4-5678-90ab-cdef-11111111aaaa",
+    "propertyId": "a1b2c3d4-5678-90ab-cdef-22222222eeee",
+    "dataType": "DOUBLE",
+    "timeSeriesId": "a1b2c3d4-5678-90ab-cdef-33333333eeee",
+    "timeSeriesArn": "arn:aws:iotsitewise:eu-central-1:123456789012:time-series/a1b2c3d4-5678-90ab-cdef-33333333eeee",
+    "timeSeriesCreationDate": 1756684800,
+    "timeSeriesLastUpdateDate": 1756684800
+  },
+  {
+    "alias": "/site b/tank 2/level %",
+    "dataType": "DOUBLE",
+    "timeSeriesId": "a1b2c3d4-5678-90ab-cdef-33333333ffff",
+    "timeSeriesArn": "arn:aws:iotsitewise:eu-central-1:123456789012:time-series/a1b2c3d4-5678-90ab-cdef-33333333ffff",
+    "timeSeriesCreationDate": 1756684800,
+    "timeSeriesLastUpdateDate": 1756684800
+  }
+]

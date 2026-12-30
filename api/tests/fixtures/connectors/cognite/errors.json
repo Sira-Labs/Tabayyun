@@ -1,0 +1,25 @@
+{
+  "unauthorized": {"status": 401, "body": {"error": {"code": 401, "message": "Unauthorized"}}},
+  "forbidden": {
+    "status": 403,
+    "body": {"error": {"code": 403, "message": "Resource not found. This may also be due to insufficient access rights."}}
+  },
+  "bad_request": {
+    "status": 400,
+    "body": {"error": {"code": 400, "message": "Sum of limits across all queries must not exceed 100000 for raw datapoints."}}
+  },
+  "missing_ids": {
+    "status": 400,
+    "body": {"error": {"code": 400, "message": "Time series ids not found", "missing": [{"externalId": "nope"}]}}
+  },
+  "too_many_requests": {"status": 429, "body": {"error": {"code": 429, "message": "Too many requests"}}},
+  "service_unavailable": {"status": 503, "body": {"error": {"code": 503, "message": "Service Unavailable"}}},
+  "invalid_client": {
+    "status": 401,
+    "body": {
+      "error": "invalid_client",
+      "error_description": "AADSTS7000215: Invalid client secret provided.",
+      "error_codes": [7000215]
+    }
+  }
+}

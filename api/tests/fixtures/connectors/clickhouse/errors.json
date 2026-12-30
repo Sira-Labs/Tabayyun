@@ -1,0 +1,34 @@
+{
+  "authentication_failed": {
+    "status": 403, "code": 516,
+    "body": "Code: 516. DB::Exception: svc_tabayyun: Authentication failed: password is incorrect, or there is no user with such name. (AUTHENTICATION_FAILED) (version 25.3.2.39 (official build))\n"
+  },
+  "access_denied": {
+    "status": 403, "code": 497,
+    "body": "Code: 497. DB::Exception: svc_tabayyun: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(point, ts, value, quality) ON plant.observations. (ACCESS_DENIED) (version 25.3.2.39 (official build))\n"
+  },
+  "readonly": {
+    "status": 500, "code": 164,
+    "body": "Code: 164. DB::Exception: Cannot modify 'max_execution_time' setting in readonly mode. (READONLY) (version 25.3.2.39 (official build))\n"
+  },
+  "unknown_table": {
+    "status": 404, "code": 60,
+    "body": "Code: 60. DB::Exception: Unknown table expression identifier 'plant.observations' in scope SELECT DISTINCT toString(point) FROM plant.observations. (UNKNOWN_TABLE) (version 25.3.2.39 (official build))\n"
+  },
+  "syntax_error": {
+    "status": 400, "code": 62,
+    "body": "Code: 62. DB::Exception: Syntax error: failed at position 1 ('SELEC'): SELEC 1. Expected one of: Query, SELECT. (SYNTAX_ERROR) (version 25.3.2.39 (official build))\n"
+  },
+  "too_many_queries": {
+    "status": 503, "code": 202,
+    "body": "Code: 202. DB::Exception: Too many simultaneous queries. Maximum: 100. (TOO_MANY_SIMULTANEOUS_QUERIES) (version 25.3.2.39 (official build))\n"
+  },
+  "timeout_exceeded": {
+    "status": 500, "code": 159,
+    "body": "Code: 159. DB::Exception: Timeout exceeded: elapsed 60.01 seconds, maximum: 60. (TIMEOUT_EXCEEDED) (version 25.3.2.39 (official build))\n"
+  },
+  "bad_gateway": {
+    "status": 502, "code": null,
+    "body": "<html><body><h1>502 Bad Gateway</h1></body></html>"
+  }
+}

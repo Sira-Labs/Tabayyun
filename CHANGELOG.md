@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **ClickHouse, Cognite Data Fusion and AWS IoT SiteWise connectors (spec 092, ADR-0039):**
+  three new source types, `clickhouse` (HTTP interface, read-only, Arrow answers; table and
+  column names are validated, every value is a query parameter), `cognite` (REST v1 with
+  OAuth client credentials, search and metadata import) and `sitewise` (REST with
+  Signature Version 4, property alias or `<assetId>/<propertyId>`). They speak HTTP through
+  the network policy and need no vendor SDK. A contract test suite
+  (`api/tests/connector_contract.py`) states what every connector must do; the synthetic
+  connector and the three new ones pass it. The fixtures are written from the vendors' API
+  references: none of the three has run against a live system yet. Migration 0045 widens
+  the source type check. Plain `http://` to ClickHouse is accepted only inside
+  `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS`.
+
 ## [0.8.0] - 2026-12-29
 
 ### Added

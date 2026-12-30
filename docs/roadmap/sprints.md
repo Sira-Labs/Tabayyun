@@ -349,7 +349,7 @@ Goal: a pilot site can install and trust it.
 
 | ID | Story | Prio | Done when |
 |---|---|---|---|
-| S21-1 | ClickHouse, Cognite Data Fusion and AWS SiteWise connectors | M | each connector passes the framework contract tests against a recorded fixture |
+| S21-1 | ClickHouse, Cognite Data Fusion and AWS SiteWise connectors | M | each connector passes the framework contract tests against a recorded fixture — ✅ spec 092: one contract suite for every connector, HTTP with `httpx` and no vendor SDK (ADR-0039), fixtures written from the vendors' API references, not captured from live systems |
 | S21-2 | Capacitor mobile wrapper with push notifications for alerts | S | Android and iOS builds receive a push for a critical finding |
 | S21-3 | Explorer: DataFusion SQL over the cache, read-only with timeouts | C | a write statement is rejected; a 10 s query is cancelled |
 

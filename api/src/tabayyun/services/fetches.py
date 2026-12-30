@@ -609,7 +609,7 @@ async def claim_due_sources(
     factory: async_sessionmaker[AsyncSession], now: datetime
 ) -> list[tuple[uuid.UUID, uuid.UUID, uuid.UUID]]:
     """Sources whose poll interval has passed, marked polled: (source, org, workspace)."""
-    types = sorted(t for t in ("synthetic", "csv_dir", "pi_web_api", "opc_ua") if connectors.is_connector(t))
+    types = connectors.types()
     async with factory() as session, session.begin():
         rows = await session.execute(CLAIM_DUE_SQL, {"now": now, "types": types})
         return [(r.source_id, r.org_id, r.workspace_id) for r in rows]

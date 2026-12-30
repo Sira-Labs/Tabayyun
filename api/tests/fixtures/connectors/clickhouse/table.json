@@ -1,0 +1,31 @@
+{
+  "database": "plant",
+  "table": "observations",
+  "version": "25.3.2.39",
+  "columns": [
+    {"name": "point", "type": "LowCardinality(String)"},
+    {"name": "ts", "type": "DateTime64(3, 'UTC')"},
+    {"name": "value", "type": "Nullable(Float64)"},
+    {"name": "quality", "type": "UInt8"},
+    {"name": "note", "type": "String"}
+  ],
+  "default_quality": 192,
+  "points": {
+    "FIC101.PV": {
+      "start": "2026-09-01T00:00:00Z", "step_s": 60, "count": 1440, "base": 50.0, "amplitude": 10.0,
+      "special": {
+        "100": {"value": null},
+        "200": {"quality": 64},
+        "300": {"quality": 0},
+        "400": {"quality": 216},
+        "500": {"quality": 7}
+      }
+    },
+    "LIC201.PV": {
+      "start": "2026-09-01T00:00:00Z", "step_s": 300, "count": 288, "base": 5.0, "amplitude": 1.0
+    },
+    "TIC301.PV": {
+      "start": "2026-09-01T00:00:30Z", "step_s": 600, "count": 144, "base": 80.0, "amplitude": 5.0
+    }
+  }
+}

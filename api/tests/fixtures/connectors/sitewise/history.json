@@ -1,0 +1,24 @@
+{
+  "/plant/pump1/pressure": {
+    "start": "2026-09-01T00:00:00Z", "step_s": 60, "count": 1440, "base": 50.0, "amplitude": 10.0,
+    "special": {
+      "100": {"quality": "UNCERTAIN"},
+      "200": {"quality": "BAD"}
+    }
+  },
+  "/plant/pump1/running": {
+    "start": "2026-09-01T00:00:00Z", "step_s": 600, "count": 144, "base": 0.0, "amplitude": 1.0, "variant": "booleanValue"
+  },
+  "/plant/pump1/starts": {
+    "start": "2026-09-01T00:00:00Z", "step_s": 900, "count": 96, "base": 100.0, "amplitude": 40.0, "variant": "integerValue"
+  },
+  "/plant/pump1/state": {
+    "start": "2026-09-01T00:00:00Z", "step_s": 3600, "count": 24, "base": 0.0, "amplitude": 0.0, "variant": "stringValue"
+  },
+  "a1b2c3d4-5678-90ab-cdef-11111111aaaa/a1b2c3d4-5678-90ab-cdef-22222222eeee": {
+    "start": "2026-09-01T00:00:00Z", "step_s": 300, "count": 288, "base": 5.0, "amplitude": 1.0, "offset_ns": 250000000
+  },
+  "/site b/tank 2/level %": {
+    "start": "2026-09-01T00:00:00Z", "step_s": 1800, "count": 48, "base": 60.0, "amplitude": 20.0
+  }
+}

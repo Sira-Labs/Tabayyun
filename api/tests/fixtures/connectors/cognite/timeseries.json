@@ -1,0 +1,61 @@
+[
+  {
+    "id": 4503599627370501,
+    "externalId": "plant:FIC101.PV",
+    "name": "FIC101 inlet flow",
+    "isString": false,
+    "isStep": false,
+    "unit": "m3/h",
+    "description": "Inlet flow of unit 1",
+    "assetId": 6191827428964450,
+    "metadata": {"site": "Plant A", "source": "historian"},
+    "securityCategories": [],
+    "createdTime": 1756684800000,
+    "lastUpdatedTime": 1756684800000
+  },
+  {
+    "id": 4503599627370502,
+    "externalId": "plant:LIC201.PV",
+    "name": "LIC201 tank level",
+    "isString": false,
+    "isStep": false,
+    "unit": "m",
+    "description": "Level of tank 2",
+    "securityCategories": [],
+    "createdTime": 1756684800000,
+    "lastUpdatedTime": 1756684800000
+  },
+  {
+    "id": 4503599627370503,
+    "externalId": "plant:PMP301.RUN",
+    "name": "PMP301 running",
+    "isString": false,
+    "isStep": true,
+    "assetId": 6191827428964451,
+    "metadata": {},
+    "securityCategories": [],
+    "createdTime": 1756684800000,
+    "lastUpdatedTime": 1756684800000
+  },
+  {
+    "id": 4503599627370504,
+    "externalId": "plant:PMP301.STATE",
+    "name": "PMP301 state text",
+    "isString": true,
+    "isStep": true,
+    "description": "Operating state as text",
+    "securityCategories": [],
+    "createdTime": 1756684800000,
+    "lastUpdatedTime": 1756684800000
+  },
+  {
+    "id": 4503599627370505,
+    "name": "PMP301 current, no external id",
+    "isString": false,
+    "isStep": false,
+    "unit": "A",
+    "securityCategories": [],
+    "createdTime": 1756684800000,
+    "lastUpdatedTime": 1756684800000
+  }
+]

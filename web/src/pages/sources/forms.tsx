@@ -6,7 +6,8 @@ import { buttonClass } from "../../components/Brand";
 import type { ConnectorType, FieldError } from "../../sources";
 import { inputClass, selectClass } from "../admin/ui";
 
-type FieldKind = "text" | "textarea" | "number" | "select" | "checkbox";
+// `list`: words separated by whitespace, sent as an array (an OAuth scope may hold a comma). `json`: a JSON object in a box.
+type FieldKind = "text" | "textarea" | "number" | "select" | "checkbox" | "list" | "json";
 type FieldSpec = {
   key: string;
   label: string;
@@ -49,6 +50,31 @@ export const CONFIG_FIELDS: Record<Exclude<ConnectorType, "synthetic">, FieldSpe
     { key: "browse_root", label: "Browse root (optional)", kind: "text", hint: "i=85" },
     POLL,
   ],
+  clickhouse: [
+    { key: "url", label: "URL of the HTTP interface", kind: "text", required: true, hint: "https://host:8443" },
+    { key: "database", label: "Database", kind: "text", required: true, hint: "plant" },
+    { key: "table", label: "Table (one row per point and instant)", kind: "text", required: true, hint: "observations" },
+    { key: "point_column", label: "Point column", kind: "text", required: true, hint: "point" },
+    { key: "ts_column", label: "Timestamp column", kind: "text", required: true, hint: "ts" },
+    { key: "value_column", label: "Value column", kind: "text", required: true, hint: "value" },
+    { key: "quality_column", label: "Quality column (optional)", kind: "text" },
+    { key: "quality_map", label: "Quality values (JSON: value to good, uncertain, bad or estimated; optional)", kind: "json", hint: '{"192": "good", "0": "bad"}' },
+    { key: "query_timeout_s", label: "Query timeout (seconds)", kind: "number", hint: "60" },
+    POLL,
+  ],
+  cognite: [
+    { key: "base_url", label: "Cluster URL", kind: "text", required: true, hint: "https://api.cognitedata.com" },
+    { key: "project", label: "Project", kind: "text", required: true },
+    { key: "token_url", label: "Token URL of the identity provider", kind: "text", required: true, hint: "https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token" },
+    { key: "scopes", label: "Scopes (optional, separated by spaces)", kind: "list", hint: "https://api.cognitedata.com/.default" },
+    POLL,
+  ],
+  sitewise: [
+    { key: "region", label: "AWS region", kind: "text", required: true, hint: "eu-central-1" },
+    { key: "api_endpoint_url", label: "Control plane endpoint (optional, a VPC endpoint)", kind: "text" },
+    { key: "data_endpoint_url", label: "Data plane endpoint (optional, a VPC endpoint)", kind: "text" },
+    POLL,
+  ],
   csv_dir: [
     { key: "path", label: "Folder (under the server's file sources folder)", kind: "text", required: true, hint: "plant-a/exports" },
     { key: "pattern", label: "File name pattern (optional)", kind: "text", hint: "*.csv" },
@@ -73,6 +99,8 @@ export function valuesOf(type: string, config: Record<string, unknown>): FieldVa
   for (const field of CONFIG_FIELDS[type as keyof typeof CONFIG_FIELDS]) {
     const value = config[field.key];
     if (field.kind === "checkbox") out[field.key] = value === true;
+    else if (field.kind === "list") out[field.key] = Array.isArray(value) ? value.join(" ") : "";
+    else if (field.kind === "json") out[field.key] = value !== undefined && value !== null ? JSON.stringify(value) : "";
     else if (value !== undefined && value !== null) out[field.key] = String(value);
     else if (field.kind === "select") out[field.key] = field.options?.[0] ?? "";
     else out[field.key] = "";
@@ -81,7 +109,7 @@ export function valuesOf(type: string, config: Record<string, unknown>): FieldVa
 }
 
 /** A config from form values; keys the form does not show are kept from `previous`.
- * Throws a SyntaxError for invalid synthetic JSON. */
+ * Throws a SyntaxError for invalid JSON (a synthetic config, or a `json` field). */
 export function configOf(type: string, values: FieldValues, previous: Record<string, unknown> = {}): Record<string, unknown> {
   if (type === "synthetic" || !(type in CONFIG_FIELDS)) return JSON.parse(String(values.json ?? "{}")) as Record<string, unknown>;
   const out: Record<string, unknown> = { ...previous };
@@ -90,6 +118,11 @@ export function configOf(type: string, values: FieldValues, previous: Record<str
     delete out[field.key];
     if (field.kind === "checkbox") {
       if (value === true) out[field.key] = true;
+    } else if (field.kind === "list") {
+      const items = String(value ?? "").split(/\s+/).filter((item) => item !== "");
+      if (items.length > 0) out[field.key] = items;
+    } else if (field.kind === "json") {
+      if (String(value ?? "").trim() !== "") out[field.key] = JSON.parse(String(value)) as unknown;
     } else if (typeof value === "string" && value.trim() !== "") {
       out[field.key] = field.kind === "number" ? Number(value) : field.kind === "textarea" ? value : value.trim();
     }
@@ -156,6 +189,19 @@ export function ConfigFields({
             </Field>
           );
         }
+        if (field.kind === "json") {
+          return (
+            <label key={field.key} className="flex flex-col gap-1 text-sm sm:col-span-2">
+              {field.label}
+              <textarea
+                className={`${inputClass} min-h-16 font-mono text-xs`}
+                placeholder={field.hint}
+                value={String(value ?? "")}
+                onChange={(e) => set(field.key, e.target.value)}
+              />
+            </label>
+          );
+        }
         if (field.kind === "textarea") {
           return (
             <label key={field.key} className="flex flex-col gap-1 text-sm sm:col-span-2">
@@ -199,10 +245,71 @@ export function FieldErrorList({ error }: { error: unknown }) {
 }
 
 type Credentials = Record<string, unknown>;
+type SecretField = { key: string; label: string; secret: boolean; optional?: boolean };
 
-/** The credentials of a PI Web API or OPC UA source as a write-only form; `onSubmit` gets the
- * payload and resolves when it is stored. */
-export function CredentialsForm({
+/** The credentials of the types that take a fixed set of fields, without a kind (spec 092). */
+export const SECRET_FIELDS: Record<string, SecretField[]> = {
+  clickhouse: [
+    { key: "username", label: "User", secret: false },
+    { key: "password", label: "Password", secret: true },
+  ],
+  cognite: [
+    { key: "client_id", label: "Client ID", secret: false },
+    { key: "client_secret", label: "Client secret", secret: true },
+  ],
+  sitewise: [
+    { key: "access_key_id", label: "Access key ID", secret: false },
+    { key: "secret_access_key", label: "Secret access key", secret: true },
+    { key: "session_token", label: "Session token (optional, for temporary credentials)", secret: true, optional: true },
+  ],
+};
+
+/** A write-only form of the fields in `SECRET_FIELDS`; it is emptied after every submit. */
+function SecretFieldsForm({ fields, onSubmit, pending }: { fields: SecretField[]; onSubmit: (payload: Credentials) => void; pending: boolean }) {
+  const [values, setValues] = useState<Record<string, string>>({});
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const payload: Credentials = {};
+    for (const field of fields) {
+      const value = values[field.key] ?? "";
+      if (value !== "" || !field.optional) payload[field.key] = value;
+    }
+    onSubmit(payload);
+    setValues({});
+  };
+  return (
+    <form onSubmit={submit} className="space-y-3" aria-label="Credentials">
+      <div className="grid gap-3 sm:grid-cols-2">
+        {fields.map((field) => (
+          <label key={field.key} className="flex flex-col gap-1 text-sm">
+            {field.label}
+            <input
+              required={!field.optional}
+              type={field.secret ? "password" : "text"}
+              className={inputClass}
+              autoComplete={field.secret ? "new-password" : "off"}
+              value={values[field.key] ?? ""}
+              onChange={(e) => setValues({ ...values, [field.key]: e.target.value })}
+            />
+          </label>
+        ))}
+      </div>
+      <button type="submit" className={buttonClass} disabled={pending}>
+        Save credentials
+      </button>
+    </form>
+  );
+}
+
+/** The credentials of a source as a write-only form; `onSubmit` gets the payload and resolves
+ * when it is stored. PI Web API and OPC UA choose a kind; the others have fixed fields. */
+export function CredentialsForm(props: { type: string; onSubmit: (payload: Credentials) => void; pending: boolean }) {
+  const fields = SECRET_FIELDS[props.type];
+  if (fields) return <SecretFieldsForm fields={fields} onSubmit={props.onSubmit} pending={props.pending} />;
+  return <KindCredentialsForm {...props} />;
+}
+
+function KindCredentialsForm({
   type,
   onSubmit,
   pending,
