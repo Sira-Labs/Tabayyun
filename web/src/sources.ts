@@ -7,11 +7,14 @@ export type JobStatus = "queued" | "running" | "succeeded" | "partial" | "failed
 export type JobTrigger = "manual" | "poll" | "run" | "check" | "search" | "metadata" | "ingest";
 
 /** Connector types the pages know forms for; others are shown read-only. */
-export const CONNECTOR_TYPES = ["pi_web_api", "opc_ua", "csv_dir", "synthetic"] as const;
+export const CONNECTOR_TYPES = ["pi_web_api", "opc_ua", "clickhouse", "cognite", "sitewise", "csv_dir", "synthetic"] as const;
 export type ConnectorType = (typeof CONNECTOR_TYPES)[number];
 export const TYPE_LABEL: Record<string, string> = {
   pi_web_api: "PI Web API",
   opc_ua: "OPC UA",
+  clickhouse: "ClickHouse",
+  cognite: "Cognite Data Fusion",
+  sitewise: "AWS IoT SiteWise",
   synthetic: "Synthetic",
   upload: "Uploads",
   csv_dir: "File drop (CSV, Parquet)",
@@ -21,6 +24,19 @@ export const TYPE_LABEL: Record<string, string> = {
 export function readsWindows(type: string): boolean {
   return type !== "csv_dir";
 }
+
+/** Whether a source type imports metadata of its points; ClickHouse and SiteWise have none to
+ * import (spec 092). */
+export function importsMetadata(type: string): boolean {
+  return type !== "clickhouse" && type !== "sitewise";
+}
+
+/** How a source type's point search matches, where it is not "anywhere in the name" (spec 092). */
+export const SEARCH_NOTE: Record<string, { hint: string; placeholder: string }> = {
+  clickhouse: { hint: "Finds values of the point column that contain the text.", placeholder: "FIC1" },
+  cognite: { hint: "Finds numeric time series by name and description; only those with an external id can be registered.", placeholder: "inlet flow" },
+  sitewise: { hint: "SiteWise finds property aliases by their beginning only: enter the start of the alias.", placeholder: "/plant/pump1/" },
+};
 
 export type SourceSummary = {
   id: string;

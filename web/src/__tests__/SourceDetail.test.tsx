@@ -248,3 +248,100 @@ describe("SourceDetail", () => {
     await waitFor(() => expect(screen.getByTestId("server-certificate").textContent).toBe(`Server certificate: ${SHA}`));
   });
 });
+
+describe("SourceDetail of a ClickHouse, Cognite or SiteWise source (spec 092)", () => {
+  const CH_ID = "aaaaaaaa-0000-0000-0000-000000000004";
+  const clickhouse = () =>
+    detail({
+      id: CH_ID,
+      type: "clickhouse",
+      name: "Lake",
+      config: { url: "https://ch.example.com:8443", database: "plant", table: "observations", point_column: "point", ts_column: "ts", value_column: "value", quality_map: { "192": "good" }, settle_s: 600 },
+      credentials: { set: false, updated_at: null },
+    });
+
+  it("takes a ClickHouse user and password without a kind, and empties the form", async () => {
+    const { route, sent } = backend(clickhouse());
+    stubFetch(route);
+    const user = userEvent.setup();
+    renderApp(`/sources/${CH_ID}`);
+    expect(await screen.findByText("ClickHouse · 2 series")).toBeTruthy();
+    const form = await screen.findByRole("form", { name: "Credentials" });
+    expect(within(form).queryByLabelText("Kind")).toBeNull();
+    await user.type(within(form).getByLabelText("User"), "svc_tabayyun");
+    await user.type(within(form).getByLabelText("Password"), "s3cret");
+    expect((within(form).getByLabelText("Password") as HTMLInputElement).type).toBe("password");
+    await user.click(within(form).getByRole("button", { name: "Save credentials" }));
+    expect(await screen.findByText("Credentials saved.")).toBeTruthy();
+    expect((within(form).getByLabelText("Password") as HTMLInputElement).value).toBe("");
+    expect(sent.filter((s) => s.url.endsWith("/credentials")).map((s) => [s.method, s.body])).toEqual([["PUT", { username: "svc_tabayyun", password: "s3cret" }]]);
+  });
+
+  it("offers ClickHouse no metadata import, and keeps the quality map and hidden keys on an edit", async () => {
+    const { route, sent } = backend(clickhouse());
+    stubFetch(route);
+    const user = userEvent.setup();
+    renderApp(`/sources/${CH_ID}`);
+    expect(await screen.findByRole("form", { name: "Point search" })).toBeTruthy();
+    expect(screen.getByText("Finds values of the point column that contain the text.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /metadata/i })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const map = screen.getByLabelText("Quality values (JSON: value to good, uncertain, bad or estimated; optional)") as HTMLTextAreaElement;
+    expect(map.value).toBe('{"192":"good"}');
+    await user.type(screen.getByLabelText("Quality column (optional)"), "q");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect((sent[0]?.body as { config: unknown }).config).toEqual({
+      url: "https://ch.example.com:8443",
+      database: "plant",
+      table: "observations",
+      point_column: "point",
+      ts_column: "ts",
+      value_column: "value",
+      quality_column: "q",
+      quality_map: { "192": "good" },
+      settle_s: 600,
+    });
+  });
+
+  it("says that SiteWise searches by the beginning of an alias, and sends a session token only when given", async () => {
+    const SW_ID = "aaaaaaaa-0000-0000-0000-000000000005";
+    const { route, sent } = backend(detail({ id: SW_ID, type: "sitewise", name: "SiteWise", config: { region: "eu-central-1" } }));
+    stubFetch(route);
+    const user = userEvent.setup();
+    renderApp(`/sources/${SW_ID}`);
+    expect(await screen.findByText("SiteWise finds property aliases by their beginning only: enter the start of the alias.")).toBeTruthy();
+    expect((screen.getByLabelText("Find points") as HTMLInputElement).placeholder).toBe("/plant/pump1/");
+    expect(screen.queryByRole("button", { name: /metadata/i })).toBeNull();
+    const form = screen.getByRole("form", { name: "Credentials" });
+    await user.type(within(form).getByLabelText("Access key ID"), "AKIAIOSFODNN7EXAMPLE");
+    await user.type(within(form).getByLabelText("Secret access key"), "not-a-real-secret");
+    await user.click(within(form).getByRole("button", { name: "Save credentials" }));
+    await user.type(within(form).getByLabelText("Access key ID"), "AKIAIOSFODNN7EXAMPLE");
+    await user.type(within(form).getByLabelText("Secret access key"), "not-a-real-secret");
+    await user.type(within(form).getByLabelText("Session token (optional, for temporary credentials)"), "not-a-real-token");
+    await user.click(within(form).getByRole("button", { name: "Save credentials" }));
+    await waitFor(() => expect(sent.filter((s) => s.url.endsWith("/credentials"))).toHaveLength(2));
+    expect(sent.filter((s) => s.url.endsWith("/credentials")).map((s) => s.body)).toEqual([
+      { access_key_id: "AKIAIOSFODNN7EXAMPLE", secret_access_key: "not-a-real-secret" },
+      { access_key_id: "AKIAIOSFODNN7EXAMPLE", secret_access_key: "not-a-real-secret", session_token: "not-a-real-token" },
+    ]);
+  });
+
+  it("takes a Cognite client and offers the metadata import", async () => {
+    const CDF_ID = "aaaaaaaa-0000-0000-0000-000000000006";
+    const { route, sent } = backend(detail({ id: CDF_ID, type: "cognite", name: "CDF", config: { base_url: "https://api.cognitedata.com", project: "plant-a", token_url: "https://login.example.com/token", scopes: ["a", "b"] } }));
+    stubFetch(route);
+    const user = userEvent.setup();
+    renderApp(`/sources/${CDF_ID}`);
+    const form = await screen.findByRole("form", { name: "Credentials" });
+    await user.type(within(form).getByLabelText("Client ID"), "client");
+    await user.type(within(form).getByLabelText("Client secret"), "not-a-real-secret");
+    await user.click(within(form).getByRole("button", { name: "Save credentials" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.body).toEqual({ client_id: "client", client_secret: "not-a-real-secret" });
+    expect(screen.getByRole("button", { name: /metadata/i })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    expect((screen.getByLabelText("Scopes (optional, separated by spaces)") as HTMLInputElement).value).toBe("a b");
+  });
+});
