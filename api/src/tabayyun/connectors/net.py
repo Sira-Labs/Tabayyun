@@ -14,8 +14,10 @@ a second DNS answer or a 30x cannot send it elsewhere. A connector may pass an `
 that trusts a private certificate authority (spec 022); verification is never turned off.
 A connector that accepts a plain `http://` URL (ClickHouse, spec 092) asks for a client with
 `listed_only`: the address must then lie inside `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` and
-must not be globally routable, also when an allowed network contains it, so credentials
-never cross a public network unencrypted.
+must not be globally routable, also when an allowed network contains it. The check is on
+the address alone, not on the route to it: a private address behind a tunnel or a route over
+a public network still carries the credentials unencrypted, so `https://` stays the advice
+wherever a hop is not trusted.
 Connectors over plain TCP (OPC UA, spec 023) get the checked address from `tcp_target` and
 connect to it themselves.
 """

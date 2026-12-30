@@ -705,8 +705,10 @@ point at one instant count as one observation.
 1. **Network.** A ClickHouse on a private network needs its CIDR in
    `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` on the api and the worker. An `http://` URL is
    accepted only for a private address inside those networks: a public address is refused
-   for `http://` even when one of the allowed networks contains it, so the user and password
-   never cross a public network unencrypted. Everywhere else use `https://`.
+   for `http://` even when one of the allowed networks contains it. The check looks at the
+   address only, not at the route to it: over `http://` the user and password travel
+   unencrypted on every hop, also through a tunnel or a route that crosses a public
+   network. Use `https://` unless every hop between Tabayyun and ClickHouse is trusted.
 2. **Create the source** as a workspace admin (in the web app: Sources, New source, type
    ClickHouse):
 
