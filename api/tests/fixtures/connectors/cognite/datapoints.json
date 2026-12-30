@@ -1,0 +1,22 @@
+{
+  "plant:FIC101.PV": {
+    "start": "2026-09-01T00:00:00Z", "step_s": 60, "count": 1440, "base": 50.0, "amplitude": 10.0,
+    "special": {
+      "100": {"status": {"code": 1073741824, "symbol": "Uncertain"}},
+      "200": {"status": {"code": 2147483648, "symbol": "Bad"}},
+      "300": {"value": null, "status": {"code": 2156724224, "symbol": "BadSensorFailure"}},
+      "400": {"status": {"code": 3145728, "symbol": "GoodClamped"}},
+      "500": {"status": {"symbol": "UncertainLastUsableValue"}}
+    }
+  },
+  "plant:LIC201.PV": {
+    "start": "2026-09-01T00:00:00Z", "step_s": 300, "count": 288, "base": 5.0, "amplitude": 1.0
+  },
+  "plant:PMP301.RUN": {
+    "start": "2026-09-01T00:00:30Z", "step_s": 600, "count": 144, "base": 0.5, "amplitude": 0.5
+  },
+  "plant:PMP301.STATE": {
+    "start": "2026-09-01T00:00:00Z", "step_s": 3600, "count": 24, "base": 0.0, "amplitude": 0.0,
+    "strings": ["RUNNING", "STOPPED"]
+  }
+}
