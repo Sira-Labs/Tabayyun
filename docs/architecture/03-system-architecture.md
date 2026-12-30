@@ -15,7 +15,7 @@ flowchart TB
 
     subgraph external["External systems"]
         idp["Identity: Keycloak (or Zitadel)<br/>Google · Entra · SAML · passkeys"]
-        sources["Sources: PI Web API · OPC UA · Parquet / CSV<br/>SQL / ODBC · MQTT / Sparkplug · Modbus / SunSpec<br/>Kafka · IEC 60870-5-104 · cloud historians"]
+        sources["Sources: PI Web API · OPC UA · Parquet / CSV<br/>ClickHouse · Cognite Data Fusion · AWS IoT SiteWise<br/>SQL / ODBC · MQTT / Sparkplug · Modbus / SunSpec<br/>Kafka · IEC 60870-5-104"]
     end
 
     analyst["Analyst's tools<br/>pandas · Polars · DuckDB · Spark"]
@@ -92,7 +92,7 @@ The table names areas of the API. The code is in `routers/` (HTTP routes), `serv
 | `authz` | `authorize(principal, action, resource)`, `visible_ids(principal, resource_type)`, role hierarchy, RLS context (`SET LOCAL app.org_id`). Share resolution (`authz/shares.py`: who reads through a link or a grant, and in which locked scope) stands beside `authorize()`, not inside it (ADR-0020). A principal that came with an API token carries a grant (one workspace, viewer or editor), which `authorize()` holds it to; `token_gate`, a dependency of the whole app, refuses a token on every route that is not authorised through a `require()` open to tokens (ADR-0034). |
 | `orgs`, `workspaces`, `members`, `teams`, `invitations` | Tenant model and admin panel APIs. |
 | `sources`, `series`, `datasets` | Connector configuration, series catalogue, metadata import (PI AF, OPC UA address space, CSV). |
-| `connectors` | Plugin-style connector framework; each connector yields Arrow batches; runs in the job worker, never in the request path. Built in: `synthetic` (spec 021), `pi_web_api` (spec 022) and `opc_ua` (spec 023, asyncua per ADR-0018), with point search and metadata import as worker jobs. |
+| `connectors` | Plugin-style connector framework; each connector yields Arrow batches; runs in the job worker, never in the request path. Built in: `synthetic` (spec 021), `pi_web_api` (spec 022), `opc_ua` (spec 023, asyncua per ADR-0018), `csv_dir` (spec 026), and `clickhouse`, `cognite` and `sitewise` (spec 092), with point search and metadata import as worker jobs. The connectors to systems with an HTTP API use `httpx` through the network policy and no vendor SDK (ADR-0039, "Connectors to HTTP systems" below). Every connector has to pass one contract (`api/tests/connector_contract.py`): the batch schema, the window's bounds, time order, point failures, which errors are retryable, pages, the network policy and credentials that stay out of messages. |
 | `checks`, `suites`, `runs`, `findings`, `scores` | Check registry (built-in from core + plugin manifests), suite scheduling, run execution, results persistence. A suite's check can carry rules per series, and the suite has a YAML form that parameterises checks without defining any (spec 047, tier 1 of ADR-0009; `docs/suites-yaml.md`). Asset types (spec 089, ADR-0036) carry thresholds for the series of one kind across suites: `services/suite_rules.py` resolves each parameter of a check on a series from the matching rule, the suite's check, the series' asset type and the core, in that order, without I/O; a run stores the asset types' values it was created with in `runs.checks[].templates`, and a re-scoring resolves from there. `GET /api/suites/{id}/thresholds?series_id=` names the source of every value. |
 | `alerts` | Rules, channels (email, webhook, Slack/Teams), throttling. |
 | `reports` | Quality reports (spec 048): the overview of the last full days, made on request or on a schedule and stored as an issue that does not change; the issue as a page, as PDF (drawn with ReportLab from the stored content, ADR-0026) and as CSV; the email with both files. Operator guide: `docs/reports.md`. |
@@ -245,6 +245,55 @@ target's suffix or tag map names. The tag a series is read from is never written
    row with the counts, keeps the counts current, and deletes the row when it no longer
    holds. It reads no samples and changes no suite; the series page shows the open
    suggestions and an editor dismisses one (audit-logged).
+
+## Connectors to HTTP systems
+
+Spec 092, ADR-0039. `pi_web_api`, `clickhouse`, `cognite` and `sitewise` reach their system
+over HTTPS with `httpx`; none imports a vendor's SDK or driver. What they share is small:
+the pinned client of the network policy (`connectors/net.py`), a paced sender that maps
+transport failures and waits out a short `Retry-After` (`connectors/http.py`, used by the
+three connectors of spec 092), and a collector that keeps a series' rows inside the window,
+in time order and one per instant (`connectors/rows.py`).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant E as Fetch engine (worker)
+    participant C as Connector
+    participant N as NetPolicy
+    participant T as Token endpoint (Cognite only)
+    participant X as External system
+
+    E->>C: fetch(points, start, end)
+    C->>N: http_client(base URL)
+    N->>N: resolve once, check every address, pin the client to it
+    opt cognite, when there is no token or it is about to expire
+        C->>N: http_client(token URL), checked the same way
+        C->>T: POST client credentials
+        T-->>C: access token and its lifetime
+    end
+    loop pages, paced to requests_per_second
+        C->>X: request with the credentials (headers, a bearer token, or a SigV4 signature)
+        alt 429 or 5xx with a short Retry-After
+            X-->>C: come back later
+            C->>C: wait, at most twice, then send again
+        else an answer
+            X-->>C: one page and where the next one starts
+        end
+        C-->>E: FetchedBatch per series, or PointFailure
+    end
+    Note over C,E: errors reach the engine as ConnectorError (retryable or not), without credentials
+```
+
+| Connector | Request | Authentication | Page | A point the system does not know |
+|---|---|---|---|---|
+| `clickhouse` | `POST /` with a `SELECT … FORMAT ArrowStream`; identifiers validated and in backticks, every value a `param_*` query parameter; `readonly=1`, `max_execution_time` | `X-ClickHouse-User`, `X-ClickHouse-Key` | 100 000 rows, keyset on point and time | not in the answer of one `IN` query per call |
+| `cognite` | `POST /api/v1/projects/{project}/timeseries/data/list` with status codes | OAuth 2 client credentials; the bearer token is renewed a minute before it expires and once after a 401 | 100 000 datapoints a request over at most 100 items, `nextCursor` per item | left out of the answer (`ignoreUnknownIds`) |
+| `sitewise` | `GET /properties/history` on the data plane, `GET /timeseries/` on the control plane | Signature Version 4 by `connectors/aws_sigv4.py`, made for each request as it is sent | 20 000 values, `nextToken` | `ResourceNotFoundException` |
+
+A plain `http://` URL is accepted by the ClickHouse connector only, and only for an address
+inside `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS`. No connector of spec 092 writes (spec 085 is
+PI and OPC UA only), and only `cognite` imports metadata.
 
 ## Workers on several nodes, queue partitions and Flight
 

@@ -657,6 +657,186 @@ OPC UA status codes become qualities: `Good_LocalOverride` and `Good_Clamped` co
 `uncertain`, `Uncertain_SubstituteValue` as `estimated`, and any Bad value as `bad`, with no
 value.
 
+## Adding a ClickHouse source
+
+A `clickhouse` source (spec 092) reads a table of observations over ClickHouse's HTTP
+interface: one row per point and instant, with a point column, a timestamp column, a value
+column and optionally a quality column. It needs `TABAYYUN_MASTER_KEY` on the api and the
+worker, because it takes credentials. Tabayyun uses no ClickHouse driver and only ever sends
+`SELECT` statements (ADR-0039).
+
+**On the ClickHouse side** (the database administrator):
+
+- Create a user for Tabayyun that can read the one table and nothing else:
+
+  ```sql
+  CREATE USER svc_tabayyun IDENTIFIED BY '…';
+  GRANT SELECT ON plant.observations TO svc_tabayyun;
+  GRANT SELECT ON system.columns TO svc_tabayyun;
+  ```
+
+  The connection check reads the table's column types from `system.columns`. By default
+  every user may read the system tables, and the second grant is only needed where the
+  server sets `select_from_system_db_requires_grant`.
+- Every query is sent with `readonly=1` and `max_execution_time` (the source's
+  `query_timeout_s`, default 60). A user whose own settings profile is read-only
+  (`readonly = 1`) cannot be given settings: ClickHouse refuses them with exception 164.
+  Tabayyun then sends its queries without them; the profile already keeps the session
+  read-only, and the profile's own `max_execution_time` applies.
+- The HTTP interface must be reachable from the worker: port 8443 with TLS, or 8123 without.
+- The table should be ordered by the point and the timestamp (`ORDER BY (point, ts)`): every
+  query filters by both and reads in that order.
+
+**The columns:**
+
+| Column | Types | Notes |
+|---|---|---|
+| point | `String`, also `LowCardinality` | its values are the series' external ids |
+| timestamp | `DateTime`, `DateTime64(p)`, with or without a time zone | read as an instant in nanoseconds; the time zone of a column changes how it is shown, not the instant |
+| value | integers, floats, `Decimal`, `Bool`, also `Nullable` | a row without a value is a null with quality `bad` |
+| quality (optional) | any | its value as text is looked up in `quality_map`; a value the map does not have is `uncertain`. Without a quality column every row is `good` |
+
+Database, table and column names must be plain identifiers (letters, digits and `_`, not
+starting with a digit); anything else is refused when the source is saved. Two rows of one
+point at one instant count as one observation.
+
+**On the Tabayyun side:**
+
+1. **Network.** A ClickHouse on a private network needs its CIDR in
+   `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` on the api and the worker. An `http://` URL is
+   accepted only for an address inside those networks, so the user and password never cross
+   a public network unencrypted; everywhere else use `https://`.
+2. **Create the source** as a workspace admin (in the web app: Sources, New source, type
+   ClickHouse):
+
+   ```bash
+   curl -X POST "$URL/api/sources" -H 'Content-Type: application/json' -H 'X-Tabayyun-Request: 1' \
+     -d '{"type": "clickhouse", "name": "Lake", "config": {
+           "url": "https://clickhouse.plant.example:8443",
+           "database": "plant", "table": "observations",
+           "point_column": "point", "ts_column": "ts", "value_column": "value",
+           "quality_column": "quality",
+           "quality_map": {"192": "good", "64": "uncertain", "0": "bad"},
+           "poll_interval_s": 300}}'
+   ```
+
+3. **Set credentials:** `PUT /api/sources/{id}/credentials` with
+   `{"username": "svc_tabayyun", "password": "…"}`. They are write-only.
+4. **Check:** `POST /api/sources/{id}/check`. The job's result names the server version and
+   the columns' types; a missing table or column, or a type that cannot be read, is named in
+   the error.
+5. **Find points** (`POST /api/sources/{id}/search`): the values of the point column that
+   contain the text. **Register** the chosen ones; fetches, polls and dataset runs then read
+   their rows.
+
+Limits: one call reads at most `max_points` points (default 100) over `max_span_s` (default
+7 days) in pages of 100,000 rows. There is no metadata import and no write-back.
+
+## Adding a Cognite Data Fusion source
+
+A `cognite` source (spec 092) reads numeric time series of a Cognite Data Fusion (CDF)
+project through CDF's REST API, with an OAuth 2 client (client credentials). It needs
+`TABAYYUN_MASTER_KEY` on the api and the worker. Tabayyun uses no Cognite SDK (ADR-0039).
+
+**On the CDF side** (the project's administrator):
+
+- Register an application (a client) in the identity provider of the project, for example an
+  app registration in Microsoft Entra ID with a client secret.
+- Put it into a CDF group whose capabilities are read-only: `timeSeriesAcl:READ` on the
+  data sets or time series Tabayyun should see. Nothing else is needed.
+- Note the cluster's URL (`https://api.cognitedata.com`, or `https://<cluster>.cognitedata.com`),
+  the project's name and the identity provider's token URL
+  (for Entra ID `https://login.microsoftonline.com/<tenant id>/oauth2/v2.0/token`).
+
+**On the Tabayyun side:**
+
+1. **Network.** Both the cluster and the token endpoint are called through the network
+   policy; with `TABAYYUN_CONNECTOR_ALLOW_PUBLIC=false` neither is reachable.
+2. **Create the source** (in the web app: type Cognite Data Fusion):
+
+   ```bash
+   curl -X POST "$URL/api/sources" -H 'Content-Type: application/json' -H 'X-Tabayyun-Request: 1' \
+     -d '{"type": "cognite", "name": "CDF", "config": {
+           "base_url": "https://api.cognitedata.com",
+           "project": "plant-a",
+           "token_url": "https://login.microsoftonline.com/<tenant id>/oauth2/v2.0/token",
+           "poll_interval_s": 300}}'
+   ```
+
+   `scopes` defaults to `["<base_url>/.default"]`, which is what Entra ID expects.
+3. **Set credentials:** `PUT /api/sources/{id}/credentials` with
+   `{"client_id": "…", "client_secret": "…"}`. The secret is sent to the token endpoint
+   only; CDF gets the token.
+4. **Check**, then **find points:** the search matches the names and descriptions of time
+   series. String time series and time series without an external id are not listed: a
+   series' external id is the time series' `externalId`.
+5. **Import metadata** (`POST /api/sources/{id}/metadata`): fills each series' empty unit and
+   description and stores the asset's id and the time series' metadata under
+   `metadata.cognite`.
+
+Datapoints are read with their status codes: good, uncertain and bad datapoints become the
+qualities of the same names, and a bad datapoint without a value is a null. Limits: at most
+100 time series a request, and 100,000 datapoints a request over all of them. A `429` or a
+`5xx` with a short `Retry-After` is waited out (up to 30 seconds, twice); anything longer
+ends the fetch `partial`, and the retry continues where it stopped. There is no write-back.
+
+## Adding an AWS IoT SiteWise source
+
+A `sitewise` source (spec 092) reads the value history of asset properties from AWS IoT
+SiteWise with an IAM access key. It needs `TABAYYUN_MASTER_KEY` on the api and the worker.
+Tabayyun uses no AWS SDK: it signs its requests itself (Signature Version 4, ADR-0039).
+
+**On the AWS side:**
+
+- Create an IAM user (or a role's temporary credentials) for Tabayyun with this policy and
+  nothing else:
+
+  ```json
+  {
+    "Version": "2012-10-17",
+    "Statement": [{
+      "Effect": "Allow",
+      "Action": ["iotsitewise:ListTimeSeries", "iotsitewise:GetAssetPropertyValueHistory"],
+      "Resource": "*"
+    }]
+  }
+  ```
+
+  These are the two operations the connector calls. Narrow `Resource` to the assets and time
+  series Tabayyun should read where your account's policy model allows it.
+- Tabayyun does not assume roles. Temporary credentials work with their session token, and
+  stop working when they expire: an IAM user's access key suits a source that polls.
+
+**On the Tabayyun side:**
+
+1. **Create the source** (in the web app: type AWS IoT SiteWise):
+
+   ```bash
+   curl -X POST "$URL/api/sources" -H 'Content-Type: application/json' -H 'X-Tabayyun-Request: 1' \
+     -d '{"type": "sitewise", "name": "SiteWise", "config": {"region": "eu-central-1", "poll_interval_s": 300}}'
+   ```
+
+   The connector calls `api.iotsitewise.<region>.amazonaws.com` (the list of time series)
+   and `data.iotsitewise.<region>.amazonaws.com` (the values). With VPC interface endpoints,
+   set `api_endpoint_url` and `data_endpoint_url` to their `https://` URLs, and add the VPC's
+   CIDR to `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS`.
+2. **Set credentials:** `PUT /api/sources/{id}/credentials` with
+   `{"access_key_id": "…", "secret_access_key": "…"}`, and `"session_token"` for temporary
+   credentials. The secret key never leaves Tabayyun: it signs the requests.
+3. **Check**, then **find points.** SiteWise can only list time series by the **beginning of
+   their alias**: search for `/plant/pump1/`, not for `pump1`. An empty search lists
+   everything, also properties without an alias.
+4. **Register** the chosen points. A series' external id is the property's alias
+   (`/plant/pump1/pressure`) or, for a property without one, `<assetId>/<propertyId>`.
+
+Double and integer values are read as numbers and booleans as 0 and 1; a string property
+cannot be checked and fails with "a string property". `GOOD`, `UNCERTAIN` and `BAD` become
+the qualities of the same names. Limits: one request per property and page, 20,000 values a
+page, `requests_per_second` 10 by default. SiteWise throttles per account: lower the rate if
+fetches end `partial` with `ThrottlingException`. The worker's clock must be right, since AWS
+refuses a signature that is more than a few minutes off. There is no metadata import and no
+write-back.
+
 ## Adding a file-drop source
 
 A `csv_dir` source (spec 026) reads CSV and Parquet files dropped into a folder on the server,
@@ -763,6 +943,17 @@ again.
 | An OPC UA check fails with `… BadUserAccessDenied` or `BadIdentityTokenRejected` | wrong username or password, or the server refuses anonymous logins | Fix the credentials |
 | An OPC UA check fails with `server offers no Basic256Sha256 SignAndEncrypt endpoint` | the server's security configuration | Choose a `security_policy` and `security_mode` the server offers |
 | An OPC UA fetch ends `partial` with `…: no history read access` or `…: BadNodeIdUnknown` | the variable is not historized, or its node id changed (for example, after the server's namespaces were reordered) | Enable history on the server, or search again and register the new node id |
+| A ClickHouse check fails with `ClickHouse refused the credentials` | wrong user or password, or the user may not connect from the worker's address | Fix the credentials or the user's `HOST` restriction (section "Adding a ClickHouse source"); the error is not retried |
+| A ClickHouse check fails with `ClickHouse denies this user the query … (ACCESS_DENIED)` | the user has no `SELECT` on the table, or none on `system.columns` | Grant them |
+| A ClickHouse check fails with `column ts is String, expected DateTime or DateTime64` (or another column and type) | the column has a type the connector cannot read | Name a column of a readable type, or add a materialized column of one |
+| A ClickHouse source is refused with `plain http is allowed only inside the allowed networks` | an `http://` URL whose host is not inside `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` | Use `https://`, or add the network |
+| A Cognite check fails with `the identity provider refused the client credentials (invalid_client)` | wrong client id or secret, or an expired secret | Set the credentials again; the error is not retried |
+| A Cognite check fails with `Cognite Data Fusion refused the token` | the token is for another cluster or audience: wrong `base_url` or `scopes` | Fix the config |
+| A Cognite check fails with `Cognite Data Fusion denies this client …` | the client's group lacks `timeSeriesAcl:READ`, or the project name is wrong | Fix the group or the project |
+| A SiteWise check fails with `AWS IoT SiteWise refused the credentials (InvalidSignatureException)` | a wrong secret access key, or the worker's clock is off by minutes | Set the credentials again, or fix the clock |
+| A SiteWise check fails with `… (UnrecognizedClientException)` or `(ExpiredTokenException)` | a wrong access key id, a missing session token, or temporary credentials that expired | Set current credentials |
+| A SiteWise check fails with `… (AccessDeniedException)` | the IAM policy lacks `iotsitewise:ListTimeSeries` or `iotsitewise:GetAssetPropertyValueHistory` | Fix the policy (section "Adding an AWS IoT SiteWise source") |
+| A SiteWise search finds nothing | the search matches the beginning of an alias only | Search for the start of the alias, for example `/plant/` |
 | A source's health reads `failing`; fetches keep failing | three or more fetches in a row failed; `health.last_error` says why | Fix the cause, then `POST /api/sources/{id}/check` |
 | Keycloak shows `Invalid parameter: redirect_uri` | the realm was rendered for another address than `TABAYYUN_PUBLIC_URL` | Clients → `tabayyun-api` → Settings: valid redirect URI `<public>/api/auth/callback`, or re-render and re-import |
 | After Google or GitHub: "Sign-in failed (invalid_token)" | the provider's email is unverified, or the realm lacks the `identity provider` mapper | Verify the email at the provider; re-import the realm |

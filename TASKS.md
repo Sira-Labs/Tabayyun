@@ -1229,8 +1229,33 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 - [ ] Owner: S19-1, per-organisation OIDC/SAML: needs an Entra (or other) test tenant and
       admin access to staging's Keycloak. Blocks S19-1 and S19-4. Default: skipped; S19-2
       is taken next.
-- [~] **Spec 092, ClickHouse, Cognite Data Fusion and AWS SiteWise connectors** (S21-1).
-      In progress on `claude/spec-092-connectors`.
+- [x] **Spec 092, ClickHouse, Cognite Data Fusion and AWS SiteWise connectors** (S21-1):
+      ADR-0039, migration 0045. Done 30 Dec 2026.
+  - No vendor SDK: the three connectors speak HTTP with `httpx` through the network policy
+    (pinned address, no redirects), which an SDK's own transport would bypass. SigV4 is a
+    small module of its own, checked against AWS's published test vectors.
+  - The fixtures are written from the vendors' API references, not captured: no connector
+    has run against a live ClickHouse, CDF project or AWS account. What was taken on trust
+    is listed in `api/tests/fixtures/connectors/README.md`.
+  - ClickHouse SQL is built once from validated, backtick-quoted identifiers; point ids,
+    windows and search text travel only as `param_*` query parameters. The answer's columns
+    are read by position, because an alias would shadow a table column of the same name.
+  - A ClickHouse user with a read-only profile cannot be sent settings (exception 164):
+    the client then drops `readonly=1` and `max_execution_time` for that source. The
+    statements are fixed `SELECT`s either way.
+  - Plain `http://` to ClickHouse only where every resolved address lies inside
+    `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` (`NetPolicy.listed`); Cognite and SiteWise are
+    https only. The CDF token endpoint goes through the same policy on its own client.
+  - A short `Retry-After` (30 s at most, twice per request) is waited out in the connector;
+    anything longer goes to the fetch engine as a retryable error.
+  - A null value is NaN with quality `bad`, as the PI connector does; duplicate timestamps
+    keep the first row; rows out of time order are a non-retryable error.
+  - SiteWise: the window is asked one second wider at each end and trimmed, since the
+    bounds' inclusiveness is not verified; a string property is a point failure.
+  - The polling job takes its source types from the connector registry instead of a list.
+  - Follow-ups: verify each connector against a live system; write-back; wide ClickHouse
+    tables and aggregates; STS/assumed roles for SiteWise; bind the PI and OPC UA connectors
+    to the contract suite and move PI onto `connectors/http.py`.
 - [x] **Spec 091, multi-node workers, queue partitions, Arrow Flight option** (S20-3, the
       sprint's last story: `[minor]`, 0.8.0): ADR-0038, migration 0044. Done 29 Dec 2026.
   - Procrastinate stores no worker name, so a requeued job is logged with the dead

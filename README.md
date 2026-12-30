@@ -32,8 +32,8 @@ Status: **roadmap R1, sprint 13** (sprints and their dates: `docs/roadmap/sprint
 milestones: `docs/roadmap/roadmap.md`; the latest release is the version badge above). The
 Rust core runs the 30 catalogue checks — including the metering, PV and wind checks — and
 ships as a Python wheel. The API, workers and web app cover uploads, sources and
-connectors (PI Web API, OPC UA, file drop), runs, suites (YAML, rules per series, plugin
-checks in a sandbox), findings, scores, the overview, corrections with lineage, quality
+connectors (PI Web API, OPC UA, ClickHouse, Cognite Data Fusion, AWS IoT SiteWise, file
+drop), runs, suites (YAML, rules per series, plugin checks in a sandbox), findings, scores, the overview, corrections with lineage, quality
 reports with shares and PDF/CSV export. The release pipeline publishes images to GHCR
 (with SBOM and provenance) and deploys them to a staging CapRover instance. Work
 follows written specs in `docs/specs/` with the backlog in `TASKS.md`.

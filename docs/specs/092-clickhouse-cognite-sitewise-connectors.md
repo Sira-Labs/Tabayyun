@@ -50,6 +50,14 @@ contract:
 The synthetic connector is bound to the suite too (the points that apply). PI Web API and
 OPC UA are not rebound in this spec (follow-up).
 
+*Edited during implementation:* three things the list left open are now fixed by the suite.
+A null is a NaN in the `value` column, as spec 021 defines the batch (an Arrow null passes
+too); an infinite value never passes. A row without a value has the quality `bad`, as in
+spec 022. And a harness names its capabilities (`network`, `credentials`, `search`,
+`describe`, `pages`): a point of the contract that needs one the connector lacks is not run
+for it. `clickhouse` and `sitewise` have no `describe` (below), so point 9's second half
+runs for `cognite` and `synthetic` only; each module asserts which points it leaves out.
+
 ### Recorded fixtures
 
 `api/tests/fixtures/connectors/<type>/` holds the systems' answers as files (JSON; for
@@ -72,6 +80,15 @@ systems (see "Not verified").
   SQL text.
 - Credentials: `username`, `password` (sent as `X-ClickHouse-User` / `X-ClickHouse-Key`).
 - Every query runs with `readonly=1` and `max_execution_time`.
+
+  *Edited during implementation:* with one exception. A user whose own settings profile is
+  read-only cannot be sent settings at all: ClickHouse refuses the request with exception
+  164 (`READONLY`). Such a user is what many administrators will create for us, so the
+  connector, on that answer, sends its queries without the two settings from then on. The
+  answer is only given to a session that is read-only already, so no query runs writable;
+  the time limit is then the profile's, and the HTTP timeout (`query_timeout_s` plus ten
+  seconds) still bounds the wait. Queries also carry `wait_end_of_query=1`: without it a
+  query that fails while it streams is answered 200 with a stream cut off in the middle.
 - `check`: `SELECT 1`, then that the table and its columns exist with usable types (the
   timestamp a `DateTime`/`DateTime64`, the value numeric); the answer names the server
   version. `search`: distinct values of the point column matching the query. `fetch`: rows
@@ -81,6 +98,23 @@ systems (see "Not verified").
   the window is just empty. `describe` and `write`: not supported.
 - Timestamps: `DateTime64(p)` to ns exactly; a `DateTime` without time zone is the
   server's zone, which the query converts with `toUnixTimestamp64Nano`.
+
+*Edited during implementation:*
+
+- "`http` only where the network policy allows it" is now exact: an `http://` URL is used
+  only when every address the host resolves to lies inside
+  `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` (`NetPolicy.http_client(listed_only=True)`), since a
+  public address is allowed by the policy and would get the password unencrypted.
+- The point column must be a `String` (also `LowCardinality`, `Nullable`); `check` refuses
+  another type. The statements compare it with `String` parameters and order by it, and the
+  external id of a series is text.
+- The answer's columns are read by position and the statements have no aliases: in
+  ClickHouse an alias replaces a column of the same name in `WHERE` and `ORDER BY`, and a
+  table of observations may well call its columns `ts` and `value`.
+- A quality that is null is `uncertain` like any unmapped value; two rows of one point at
+  one instant are one observation (the first the server answers).
+- The database constraint `ck_sources_type` lists the source types, so there is a migration
+  (0045). Its downgrade puts the old check back `NOT VALID`, as 0008 does for `synthetic`.
 
 ### Cognite Data Fusion (`cognite`)
 
@@ -95,10 +129,29 @@ systems (see "Not verified").
   (`unit`, `description`, the asset's id and the `metadata` object as `extra`).
   `fetch`: `POST …/timeseries/data/list` with `includeStatus: true`,
   `ignoreUnknownIds: true`, limit 100 000 per item, following `nextCursor` per item.
+
+  *Edited during implementation:* the limit is 100 000 divided by the number of items of the
+  request, and a request has at most 100 items (`limits()` lowers `max_points` to 100).
+  CDF's `limit` counts per item, but its ceiling of 100 000 raw datapoints is, as its
+  reference reads, for all queries of one request; a limit of 100 000 with several items
+  would be refused. The request also sets `ignoreBadDataPoints: false` and
+  `treatUncertainAsBad: false`: both default to true, and with the defaults bad and
+  uncertain datapoints are not returned at all, whatever `includeStatus` says. A status is
+  mapped by the two severity bits of its code, else by the beginning of its symbol
+  (`GoodClamped` is good); anything else is `uncertain`. `search` leaves out string time
+  series and time series without an `externalId` (they could not be fetched), and an empty
+  query lists with `GET …/timeseries`.
   Milliseconds become ns. Status `Good`/`Uncertain`/`Bad` maps to the quality; a bad
   datapoint without a value is a null with quality `bad`. A string time series and an
   unknown id are `PointFailure`s. 429 and 5xx are retryable and honour `Retry-After`
   within the engine's pacing. `write`: not supported.
+
+  *Edited during implementation:* "honour `Retry-After`" is now exact, and the same for the
+  three connectors (`connectors/http.py`): a 429 or 5xx with a `Retry-After` of at most 30
+  seconds is waited out and the request sent again, at most twice per request; with a longer
+  one, none, or a third in a row, the connector raises its retryable error and the engine's
+  retry of the fetch does the waiting. The token endpoint's 429 and 5xx are retryable too;
+  any other refusal of it is an `AuthError` that names the OAuth error code only.
 
 ### AWS IoT SiteWise (`sitewise`)
 
@@ -106,7 +159,11 @@ systems (see "Not verified").
   by a small module of our own (`connectors/aws_sigv4.py`), tested against AWS's published
   signing examples. No `boto3`.
 - Config: `region` (pattern `[a-z]{2}(-[a-z]+)+-\d`), optional `endpoint_url` overrides
-  for the two planes (VPC endpoints). Credentials: `access_key_id`, `secret_access_key`,
+  for the two planes (VPC endpoints).
+
+  *Edited during implementation:* two planes need two keys: `api_endpoint_url` (control
+  plane, `ListTimeSeries`) and `data_endpoint_url` (data plane, the value history), both
+  `https://` only. `requests_per_second` defaults to 10 for this type. Credentials: `access_key_id`, `secret_access_key`,
   optional `session_token`.
 - A point's `external_id` is a property alias (`/plant/pump1/pressure`) or
   `<assetId>/<propertyId>` (two UUIDs).
@@ -119,6 +176,23 @@ systems (see "Not verified").
   `ThrottlingException` and 5xx are retryable; `AccessDeniedException` and an invalid
   signature are `AuthError`s. `describe`, `write`: not supported.
 
+  *Edited during implementation:*
+
+  - The history's range is not `[start, end)`: SiteWise's `startDate` is not part of the
+    range, its `endDate` is, and both are whole seconds. The connector asks from the second
+    before the window's start to the second its end falls in and keeps the values inside
+    the window, which is right under either reading of the bounds. Timestamps go out as ISO
+    8601, as AWS's own clients send them, and the request names all three `qualities`
+    rather than rely on a default.
+  - `search` also lists a property without an alias, as `<assetId>/<propertyId>`, and
+    leaves out string properties.
+  - Any error whose name says the key, its token or the signature was refused, and any other
+    401 or 403, is an `AuthError`; a 400 `InvalidRequestException` is a non-retryable
+    `ConnectorError`, not a point failure, since it says the request was wrong.
+  - The signer signs the path as it is sent, encoded once more (the rule for every service
+    but S3), and refuses a path with anything to encode: SiteWise has none, and the test
+    suite AWS publishes signs such paths by the other rule.
+
 ### API and web
 
 - The three types are source types wherever `pi_web_api` is one (creation, the config and
@@ -129,6 +203,14 @@ systems (see "Not verified").
 - `docs/connectors.md` (or the place the PI and OPC UA connectors are documented) gets a
   section per system: what to create there (a read-only user, a client with read scopes,
   an IAM policy with the three read actions), the config, the limits.
+
+  *Edited during implementation:* the place is `deploy/caprover.md` ("Adding a … source",
+  with rows in its troubleshooting table), where PI and OPC UA are. The IAM policy has two
+  actions, `iotsitewise:ListTimeSeries` and `iotsitewise:GetAssetPropertyValueHistory`: the
+  connector calls nothing else, and a policy should not allow what is not used. In the web
+  form the metadata import is offered for `cognite` only (the API answers 409
+  `not_supported` for the other two), and the search of a SiteWise source says that it
+  matches the beginning of an alias.
 
 ## Behaviour
 
@@ -142,18 +224,18 @@ systems (see "Not verified").
 
 ## Acceptance criteria
 
-- [ ] `connector_contract.py` exists and the synthetic connector passes it.
-- [ ] `clickhouse` passes the contract against its fixtures; identifiers are validated and
+- [x] `connector_contract.py` exists and the synthetic connector passes it.
+- [x] `clickhouse` passes the contract against its fixtures; identifiers are validated and
       values are parameters.
-- [ ] `cognite` passes the contract against its fixtures, including token renewal.
-- [ ] `sitewise` passes the contract against its fixtures; the SigV4 module reproduces
+- [x] `cognite` passes the contract against its fixtures, including token renewal.
+- [x] `sitewise` passes the contract against its fixtures; the SigV4 module reproduces
       AWS's published examples.
-- [ ] The three types can be created, checked and fetched through the API (database test
+- [x] The three types can be created, checked and fetched through the API (database test
       with the fake transports).
-- [ ] The web's source form offers the three types.
-- [ ] Documentation per system, ADR-0039 (HTTP with `httpx`, no vendor SDKs; a signer of
+- [x] The web's source form offers the three types.
+- [x] Documentation per system, ADR-0039 (HTTP with `httpx`, no vendor SDKs; a signer of
       our own), architecture document.
-- [ ] `make lint` and `make test` pass.
+- [x] `make lint` and `make test` pass.
 
 ## Test cases
 
@@ -178,3 +260,12 @@ systems (see "Not verified").
 The fixtures are written from the vendors' API references. No connector was run against a
 live ClickHouse, CDF project or AWS account here (the same limit as spec 085 for
 historians).
+
+*Edited during implementation:* what was taken on trust, system by system, is listed in
+`api/tests/fixtures/connectors/README.md`. The ClickHouse fake knows no SQL: it recognises
+the connector's statements by their exact text (`fixtures/connectors/clickhouse/queries.json`)
+and answers from the query parameters, so the tests show that no value reaches the SQL text
+and that pages, types and errors are handled, but not that ClickHouse accepts the
+statements. The SigV4 module reproduces the values AWS publishes for the IAM `ListUsers`
+example and for eight requests of its test suite; the SiteWise fake verifies every
+signature with that same module.
