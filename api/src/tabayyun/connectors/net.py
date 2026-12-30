@@ -12,6 +12,9 @@ HTTP connectors get a client pinned to the checked address (the original name st
 Host header and TLS SNI, so certificates are still verified against it), without redirects:
 a second DNS answer or a 30x cannot send it elsewhere. A connector may pass an `ssl.SSLContext`
 that trusts a private certificate authority (spec 022); verification is never turned off.
+A connector that accepts a plain `http://` URL (ClickHouse, spec 092) asks for a client with
+`listed_only`: the address must then lie inside `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS`, so
+credentials never cross a public network unencrypted.
 Connectors over plain TCP (OPC UA, spec 023) get the checked address from `tcp_target` and
 connect to it themselves.
 """
@@ -105,6 +108,14 @@ class NetPolicy:
             return True
         return addr.is_global and self.allow_public
 
+    def listed(self, address: str) -> bool:
+        """Whether `address` (an IP literal) lies inside an allowed network: an address the
+        install named, not merely a public one. Never true for an always-refused address."""
+        addr = _embedded(ipaddress.ip_address(address))
+        if always_refused(addr):
+            return False
+        return any(addr in net for net in self.allowed if net.version == addr.version)
+
     async def resolve(self, host: str, port: int) -> list[IPAddress]:
         """Every address `host` resolves to, all allowed; the first is the one to connect to.
 
@@ -136,11 +147,18 @@ class NetPolicy:
         return self._redirect.get(address, address)
 
     async def http_client(
-        self, base_url: str, *, verify: ssl.SSLContext | None = None, **kwargs: object
+        self,
+        base_url: str,
+        *,
+        verify: ssl.SSLContext | None = None,
+        listed_only: bool = False,
+        **kwargs: object,
     ) -> httpx.AsyncClient:
         """A client for `base_url` pinned to its checked address, without redirects.
 
         `verify` is the TLS context to verify the server with (default: the system's trust).
+        With `listed_only`, every address the host resolves to must lie inside an allowed
+        network (spec 092: a plain `http://` URL).
 
         Raises:
             TargetRefusedError: the URL is not http(s), or its host is refused.
@@ -149,7 +167,12 @@ class NetPolicy:
         if url.scheme not in ("http", "https") or not url.hostname:
             raise TargetRefusedError(f"not an http(s) URL: {base_url}")
         port = url.port or (443 if url.scheme == "https" else 80)
-        address = (await self.resolve(url.hostname, port))[0]
+        addresses = await self.resolve(url.hostname, port)
+        if listed_only and not all(self.listed(str(a)) for a in addresses):
+            raise TargetRefusedError(
+                f"plain http is allowed only inside the allowed networks: {url.hostname}"
+            )
+        address = addresses[0]
         inner = self._transport or httpx.AsyncHTTPTransport(verify=verify if verify is not None else True)
         transport = PinnedTransport(inner, url.hostname, str(address))
         return httpx.AsyncClient(
