@@ -103,8 +103,11 @@ systems (see "Not verified").
 
 - "`http` only where the network policy allows it" is now exact: an `http://` URL is used
   only when every address the host resolves to lies inside
-  `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` (`NetPolicy.http_client(listed_only=True)`), since a
-  public address is allowed by the policy and would get the password unencrypted.
+  `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` and is not globally routable
+  (`NetPolicy.http_client(listed_only=True)`): a public address is allowed by the policy,
+  and may even be inside a listed network, and would get the password unencrypted. A URL of
+  any connector whose port is not a number from 1 to 65535 is refused when the config is
+  validated.
 - The point column must be a `String` (also `LowCardinality`, `Nullable`); `check` refuses
   another type. The statements compare it with `String` parameters and order by it, and the
   external id of a series is text.
@@ -134,9 +137,12 @@ systems (see "Not verified").
   request, and a request has at most 100 items (`limits()` lowers `max_points` to 100).
   CDF's `limit` counts per item, but its ceiling of 100 000 raw datapoints is, as its
   reference reads, for all queries of one request; a limit of 100 000 with several items
-  would be refused. The request also sets `ignoreBadDataPoints: false` and
-  `treatUncertainAsBad: false`: both default to true, and with the defaults bad and
-  uncertain datapoints are not returned at all, whatever `includeStatus` says. A status is
+  would be refused. `includeStatus: true`, `ignoreBadDataPoints: false` and
+  `treatUncertainAsBad: false` are fields of every query item, on every page (CDF's
+  reference has them in the items; a top-level value is only the default of an item that
+  omits it), and only `ignoreUnknownIds` is top-level. The last two default to true, and
+  with the defaults bad and uncertain datapoints are not returned at all, whatever
+  `includeStatus` says. A status is
   mapped by the two severity bits of its code, else by the beginning of its symbol
   (`GoodClamped` is good); anything else is `uncertain`. `search` leaves out string time
   series and time series without an `externalId` (they could not be fetched), and an empty
@@ -150,7 +156,9 @@ systems (see "Not verified").
   three connectors (`connectors/http.py`): a 429 or 5xx with a `Retry-After` of at most 30
   seconds is waited out and the request sent again, at most twice per request; with a longer
   one, none, or a third in a row, the connector raises its retryable error and the engine's
-  retry of the fetch does the waiting. The token endpoint's 429 and 5xx are retryable too;
+  retry of the fetch does the waiting. The engine writes a call's batches when the call has
+  ended, so the retry reads the interrupted call's span again from its start; the calls that
+  had finished keep their data and coverage. The token endpoint's 429 and 5xx are retryable too;
   any other refusal of it is an `AuthError` that names the OAuth error code only.
 
 ### AWS IoT SiteWise (`sitewise`)
@@ -181,9 +189,12 @@ systems (see "Not verified").
   - The history's range is not `[start, end)`: SiteWise's `startDate` is not part of the
     range, its `endDate` is, and both are whole seconds. The connector asks from the second
     before the window's start to the second its end falls in and keeps the values inside
-    the window, which is right under either reading of the bounds. Timestamps go out as ISO
-    8601, as AWS's own clients send them, and the request names all three `qualities`
-    rather than rely on a default.
+    the window: the reference gives the bounds in seconds and does not say whether a value
+    is compared by its whole instant or by its second, and the wider request is right under
+    both. The dates go out as seconds of Unix epoch time, as the reference defines them. No
+    `qualities` filter is sent: the parameter takes exactly one item, so leaving it out is
+    the only way to read the values of all three qualities in one paging. An alias has at
+    most 1000 characters and no control character, as the reference says.
   - `search` also lists a property without an alias, as `<assetId>/<propertyId>`, and
     leaves out string properties.
   - Any error whose name says the key, its token or the signature was refused, and any other

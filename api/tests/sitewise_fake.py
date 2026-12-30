@@ -19,10 +19,12 @@ is answered with the error AWS answers and kept in `refused`.
 `list_page` of its own when that is set. The answer's key is `TimeSeriesSummaries`.
 
 **GetAssetPropertyValueHistory.** A property by `propertyAlias` or by `assetId` and
-`propertyId`; `startDate` (not part of the range) and `endDate` (part of it) as ISO 8601 or
-epoch seconds; `qualities` (repeated); `timeOrdering` (descending unless `ASCENDING` is
-asked for); `maxResults` (1 to 20 000) and `nextToken`; pages of `max_page` of its own when
-that is set.
+`propertyId`; `startDate` (exclusive) and `endDate` (inclusive) in seconds of Unix epoch
+time, anything else being a validation error; `qualities` with exactly one item (more are a
+validation error; without it the values of every quality are returned); `timeOrdering`
+(ascending unless `DESCENDING` is asked for); `maxResults` (1 to 20 000) and `nextToken`;
+pages of `max_page` of its own when that is set. A value is compared with the bounds by its
+whole instant, seconds and nanoseconds.
 
 `fail` makes every answer one of `errors.json`; `down` makes both endpoints unreachable;
 `malformed` answers 200 with something that is not JSON.
@@ -66,11 +68,9 @@ AUTHORIZATION = re.compile(
 MAX_SKEW = timedelta(minutes=5)
 
 
-def parse_date(text: str) -> int:
-    """A `startDate` or `endDate` in seconds since the epoch."""
-    if re.fullmatch(r"-?\d+", text):
-        return int(text)
-    return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
+def parse_date(text: str | None) -> int | None:
+    """A `startDate` or `endDate` in seconds of Unix epoch time; None for anything else."""
+    return int(text) if text is not None and re.fullmatch(r"-?\d+", text) else None
 
 
 class FakeSiteWise:
@@ -214,8 +214,18 @@ class FakeSiteWise:
             return self._error("invalid_request")
         if key not in self.history:
             return self._error("resource_not_found")
-        start, end = parse_date(params["startDate"]), parse_date(params["endDate"])
+        start, end = parse_date(params.get("startDate")), parse_date(params.get("endDate"))
+        if start is None or end is None:
+            self.problems.append("a history request whose dates are not epoch seconds")
+            return self._error("invalid_request", "startDate and endDate must be seconds in Unix epoch time")
         qualities = params.get_list("qualities")
+        if len(qualities) > 1 or any(q not in ("GOOD", "BAD", "UNCERTAIN") for q in qualities):
+            self.problems.append(f"a history request with qualities {qualities}")
+            return self._error(
+                "invalid_request",
+                "1 validation error detected: Value at 'qualities' failed to satisfy constraint: "
+                "Member must have length less than or equal to 1",
+            )
         values = []
         for v in self.history[key]:
             at = v["timestamp"]["timeInSeconds"] * SECOND_NS + v["timestamp"].get("offsetInNanos", 0)
@@ -223,7 +233,7 @@ class FakeSiteWise:
                 not qualities or v.get("quality", "GOOD") in qualities
             ):
                 values.append(v)
-        if params.get("timeOrdering") != "ASCENDING":
+        if params.get("timeOrdering") == "DESCENDING":
             values.reverse()
         first = 0
         if "nextToken" in params:

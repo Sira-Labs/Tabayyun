@@ -260,7 +260,10 @@ def test_plain_http_only_inside_the_allowed_networks():
     url = "http://ch.plant.example:8123"
     # A public address is allowed by the policy, but not for credentials in the clear.
     public = build(fake, policy_=resolving("93.184.215.14", []), url=url)
-    with pytest.raises(TargetRefusedError, match="plain http is allowed only inside the allowed networks"):
+    with pytest.raises(
+        TargetRefusedError,
+        match="plain http is allowed only for a private address inside the allowed networks",
+    ):
         asyncio.run(public.check())
     assert fake.requests == []
     inside = build(fake, policy_=resolving("10.20.0.5", ["10.20.0.0/16"]), url=url)

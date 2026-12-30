@@ -6,9 +6,11 @@ aliases by their beginning (`aliasPrefix`), since SiteWise has no other search. 
 `GetAssetPropertyValueHistory` on the data plane for one property at a time, ascending,
 `page_rows` values a request, following `nextToken`.
 
-The history's range is in whole seconds, with a start that is not part of it and an end that
-is. The connector asks from the second before the window's start to the second its end falls
-in, and keeps the values inside `[start_ns, end_ns)`.
+The history's range is `startDate` (exclusive) to `endDate` (inclusive), both in whole
+seconds of Unix epoch time, while a value's instant has nanoseconds. The connector asks from
+the second before the window's start to the second its end falls in, and keeps the values
+inside `[start_ns, end_ns)` (see `fetch`). It sends no `qualities` filter: the parameter takes
+exactly one quality, and only leaving it out gives the values of all three in one paging.
 
 `timeInSeconds` and `offsetInNanos` become nanoseconds. A `doubleValue` and an
 `integerValue` are the value, a `booleanValue` is 0 or 1; a property with a `stringValue` is a
@@ -35,7 +37,9 @@ MAX_LIST = 250
 SECOND_NS = 1_000_000_000
 UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 ID_PAIR = re.compile(rf"^({UUID})/({UUID})$")
-MAX_ALIAS = 2048
+# SiteWise's limits for `propertyAlias`: at most 1000 characters, none of them a control character.
+MAX_ALIAS = 1000
+ALIAS = re.compile(r"[^\u0000-\u001F\u007F]+")
 QUALITIES = {"GOOD": "good", "UNCERTAIN": "uncertain", "BAD": "bad"}
 
 
@@ -48,14 +52,9 @@ def property_query(external_id: str) -> list[tuple[str, str]] | None:
     pair = ID_PAIR.match(external_id)
     if pair is not None:
         return [("assetId", pair.group(1)), ("propertyId", pair.group(2))]
-    if 0 < len(external_id) <= MAX_ALIAS and external_id.isprintable():
+    if len(external_id) <= MAX_ALIAS and ALIAS.fullmatch(external_id):
         return [("propertyAlias", external_id)]
     return None
-
-
-def stamp(seconds: int) -> str:
-    """A timestamp of a query: ISO 8601 in UTC, as AWS's own clients send it."""
-    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def value_of(variant: Any) -> float | None:
@@ -168,14 +167,18 @@ class SiteWiseConnector(Connector):
         self, points: Sequence[PointRef], start_ns: int, end_ns: int
     ) -> AsyncIterator[FetchedBatch | PointFailure]:
         """The value history of each property in `[start_ns, end_ns)`, token by token."""
-        # The start is not part of SiteWise's range and the end is; both are whole seconds.
+        # `startDate` is exclusive and `endDate` inclusive, in whole epoch seconds. A value's
+        # instant has an offset in nanoseconds, and the reference does not say whether the
+        # bounds are compared with the whole instant or with its second. So the request is one
+        # second wider than either reading needs: it starts a second before the second the
+        # window starts in (a value at that very second, or in the fraction before the window,
+        # is then inside the range either way) and ends at the second the window's end falls
+        # in or on. `SeriesRows` drops what lies outside `[start_ns, end_ns)`: at most the
+        # values of one second at each end.
         window = [
-            ("startDate", stamp(start_ns // SECOND_NS - 1)),
-            ("endDate", stamp(-(-end_ns // SECOND_NS))),
+            ("startDate", str(start_ns // SECOND_NS - 1)),
+            ("endDate", str(-(-end_ns // SECOND_NS))),
             ("timeOrdering", "ASCENDING"),
-            ("qualities", "GOOD"),
-            ("qualities", "UNCERTAIN"),
-            ("qualities", "BAD"),
         ]
         async with self._open(self._config.data_endpoint) as data:
             for ref in points:

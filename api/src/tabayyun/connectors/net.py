@@ -13,8 +13,9 @@ Host header and TLS SNI, so certificates are still verified against it), without
 a second DNS answer or a 30x cannot send it elsewhere. A connector may pass an `ssl.SSLContext`
 that trusts a private certificate authority (spec 022); verification is never turned off.
 A connector that accepts a plain `http://` URL (ClickHouse, spec 092) asks for a client with
-`listed_only`: the address must then lie inside `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS`, so
-credentials never cross a public network unencrypted.
+`listed_only`: the address must then lie inside `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` and
+must not be globally routable, also when an allowed network contains it, so credentials
+never cross a public network unencrypted.
 Connectors over plain TCP (OPC UA, spec 023) get the checked address from `tcp_target` and
 connect to it themselves.
 """
@@ -158,7 +159,8 @@ class NetPolicy:
 
         `verify` is the TLS context to verify the server with (default: the system's trust).
         With `listed_only`, every address the host resolves to must lie inside an allowed
-        network (spec 092: a plain `http://` URL).
+        network and be a private one: a globally routable address is refused even when an
+        allowed network contains it (spec 092: a plain `http://` URL).
 
         Raises:
             TargetRefusedError: the URL is not http(s), or its host is refused.
@@ -168,9 +170,10 @@ class NetPolicy:
             raise TargetRefusedError(f"not an http(s) URL: {base_url}")
         port = url.port or (443 if url.scheme == "https" else 80)
         addresses = await self.resolve(url.hostname, port)
-        if listed_only and not all(self.listed(str(a)) for a in addresses):
+        if listed_only and not all(self.listed(str(a)) and not _embedded(a).is_global for a in addresses):
             raise TargetRefusedError(
-                f"plain http is allowed only inside the allowed networks: {url.hostname}"
+                "plain http is allowed only for a private address inside the allowed networks: "
+                f"{url.hostname}"
             )
         address = addresses[0]
         inner = self._transport or httpx.AsyncHTTPTransport(verify=verify if verify is not None else True)

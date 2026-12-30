@@ -49,7 +49,10 @@ decided before code.
   parameter.** Database, table and column names must match `[A-Za-z_][A-Za-z0-9_]*`, are
   checked when the config is validated and again where the statement is built, and are
   written in backticks. Points, the search text, the window and the page's position travel
-  as `param_*` beside `{name:Type}` placeholders. Every query carries `readonly=1`. The
+  as `param_*` beside `{name:Type}` placeholders. A query carries `readonly=1` and `max_execution_time`, with one exception: when ClickHouse
+  answers exception 164 (the user's own profile is read-only and takes no settings), the
+  connector sends its queries without the two settings from then on and relies on that
+  profile to keep the session read-only (see Consequences). The
   statements are built once per connector instance, before any point is known, and the
   tests' fake recognises them by exact text.
 
@@ -88,11 +91,14 @@ decided before code.
   and extra headers and is tested with them, but a service with other rules (S3) needs more
   than it has, by design.
 - A user whose ClickHouse profile is read-only cannot be sent `readonly=1` (exception 164).
-  The connector then sends no settings: that answer is only given to a session that is
-  read-only already. `max_execution_time` is then the profile's, and the HTTP timeout of
+  After that answer the connector's queries go without `readonly=1`: what keeps them
+  read-only is then the user's profile, not the request. We read exception 164 as given
+  only to a session that is read-only already; that reading is not confirmed against a
+  server, and the statements are `SELECT`s either way. `max_execution_time` is then the profile's, and the HTTP timeout of
   the connector (the config's `query_timeout_s` plus ten seconds) still bounds the wait.
 - `NetPolicy.http_client` gained `listed_only`, for the one connector that accepts
-  `http://`: such a URL is used only for an address inside
-  `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS`.
+  `http://`: such a URL is used only for a private address inside
+  `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS`; a globally routable address is refused for it even
+  when an allowed network contains it.
 - The PI Web API connector keeps its own client code (spec 022); it was not moved onto the
   shared sender of spec 092, and it and OPC UA are not bound to the contract suite yet.

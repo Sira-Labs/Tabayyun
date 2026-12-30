@@ -40,8 +40,22 @@ def test_excerpt_is_one_line_without_credentials_and_cut():
     text = "first line\n\tsecond   line with hunter22 and svc_user " + "x" * 500
     out = excerpt(text, ("hunter22", "svc_user", "abc"))
     assert out.startswith("first line second line with *** and *** x") and len(out) == MAX_MESSAGE
-    # A value too short to be told from ordinary text is not replaced.
-    assert excerpt("abc and abcd", ("abc",)) == "abc and abcd"
+    # Every credential is replaced, however short; an empty one is nothing to replace.
+    assert excerpt("abc and abcd", ("abc", "")) == "*** and ***d"
+    assert excerpt("user xy refused", ("xy",)) == "user *** refused"
+
+
+def test_excerpt_replaces_a_credential_before_whitespace_is_collapsed():
+    password = "pass  word\twith spaces"
+    # Echoed as it was sent: collapsing first would leave "pass word with spaces" in the message.
+    assert excerpt(f"bad key {password} for user", (password,)) == "bad key *** for user"
+    # Echoed by a system that normalised it itself.
+    assert excerpt("bad key pass word with spaces for user", (password,)) == "bad key *** for user"
+    # Across a line break of the system's own.
+    assert excerpt("bad key pass\n  word with\tspaces", (password,)) == "bad key ***"
+    # The longer credential goes first, so one inside another leaves no remainder.
+    assert excerpt("token abcdef", ("abc", "abcdef")) == "token ***"
+    assert excerpt("x", ("  ",)) == "x"
 
 
 def sender_against(handler, **kwargs):
@@ -189,6 +203,7 @@ def policy_for(address: str, allowed: list[str], seen: list[httpx.Request]) -> N
         ("10.20.0.5", ["10.20.0.0/16"], True),
         ("10.21.0.5", ["10.20.0.0/16"], False),
         ("93.184.215.14", [], False),
+        # Listed, and still public: `http_client(listed_only=True)` refuses it (below).
         ("93.184.215.14", ["93.184.215.0/24"], True),
         ("127.0.0.1", ["127.0.0.0/8"], False),
         ("169.254.169.254", ["169.254.0.0/16"], False),
@@ -206,7 +221,8 @@ def test_a_listed_only_client_refuses_a_public_address_and_an_ordinary_one_does_
     async def go() -> None:
         public = policy_for("93.184.215.14", [], seen)
         with pytest.raises(
-            TargetRefusedError, match="plain http is allowed only inside the allowed networks: ch"
+            TargetRefusedError,
+            match="plain http is allowed only for a private address inside the allowed networks: ch",
         ):
             await public.http_client("http://ch:8123", listed_only=True)
         async with await public.http_client("https://ch:8443") as client:
@@ -214,6 +230,16 @@ def test_a_listed_only_client_refuses_a_public_address_and_an_ordinary_one_does_
         inside = policy_for("10.20.0.5", ["10.20.0.0/16"], seen)
         async with await inside.http_client("http://ch:8123", listed_only=True) as client:
             await client.get("/")
+
+        # A public address stays refused when an allowed network contains it: the credentials
+        # would cross a public network unencrypted all the same. Over https it is fine.
+        listed_public = policy_for("93.184.215.14", ["93.184.215.0/24"], seen)
+        with pytest.raises(TargetRefusedError, match="only for a private address"):
+            await listed_public.http_client("http://ch:8123", listed_only=True)
+        with pytest.raises(TargetRefusedError, match="only for a private address"):
+            await policy_for("2606:4700::1111", ["2606:4700::/32"], seen).http_client(
+                "http://ch:8123", listed_only=True
+            )
 
         # A host with one address inside and one outside is refused whole.
         async def both(host: str, port: int) -> list[str]:
@@ -225,3 +251,70 @@ def test_a_listed_only_client_refuses_a_public_address_and_an_ordinary_one_does_
 
     asyncio.run(go())
     assert [(r.url.scheme, r.url.host) for r in seen] == [("https", "93.184.215.14"), ("http", "10.20.0.5")]
+
+
+# URL ports
+
+
+@pytest.mark.parametrize("port", ["invalid", "65536", "99999999", "0", "-1", "80a"])
+def test_a_url_with_an_invalid_port_is_a_validation_error_of_every_config(port):
+    from pydantic import ValidationError
+
+    from tabayyun.connectors.clickhouse.config import ClickHouseConfig
+    from tabayyun.connectors.cognite.config import CogniteConfig
+    from tabayyun.connectors.sitewise.config import SiteWiseConfig
+
+    clickhouse = {
+        "database": "d",
+        "table": "t",
+        "point_column": "p",
+        "ts_column": "ts",
+        "value_column": "v",
+    }
+    cognite = {
+        "base_url": "https://api.example.com",
+        "project": "p",
+        "token_url": "https://idp.example.com/token",
+    }
+    cases = [
+        (ClickHouseConfig, {**clickhouse, "url": f"https://ch:{port}"}, "url"),
+        (ClickHouseConfig, {**clickhouse, "url": f"http://ch:{port}"}, "url"),
+        (CogniteConfig, {**cognite, "base_url": f"https://api.example.com:{port}"}, "base_url"),
+        (CogniteConfig, {**cognite, "token_url": f"https://idp.example.com:{port}/token"}, "token_url"),
+        (
+            SiteWiseConfig,
+            {"region": "eu-central-1", "api_endpoint_url": f"https://vpce.example:{port}"},
+            "api_endpoint_url",
+        ),
+        (
+            SiteWiseConfig,
+            {"region": "eu-central-1", "data_endpoint_url": f"https://vpce.example:{port}"},
+            "data_endpoint_url",
+        ),
+    ]
+    for model, config, field in cases:
+        with pytest.raises(ValidationError) as raised:
+            model.model_validate(config)
+        assert [e["loc"] for e in raised.value.errors()] == [(field,)], config
+
+
+def test_a_url_without_a_port_or_with_a_valid_one_stays_valid():
+    from tabayyun.connectors.clickhouse.config import ClickHouseConfig
+    from tabayyun.connectors.cognite.config import CogniteConfig
+    from tabayyun.connectors.sitewise.config import SiteWiseConfig
+
+    clickhouse = {"database": "d", "table": "t", "point_column": "p", "ts_column": "ts", "value_column": "v"}
+    for url in ("https://ch", "https://ch:8443", "http://ch:65535", "https://[fd00::5]:8443"):
+        assert ClickHouseConfig.model_validate({**clickhouse, "url": url}).url == url
+    cdf = CogniteConfig.model_validate(
+        {
+            "base_url": "https://api.example.com:443",
+            "project": "p",
+            "token_url": "https://idp.example.com/token",
+        }
+    )
+    assert cdf.base_url == "https://api.example.com:443"
+    vpc = SiteWiseConfig.model_validate(
+        {"region": "eu-central-1", "data_endpoint_url": "https://vpce.example:8443"}
+    )
+    assert vpc.data_endpoint == "https://vpce.example:8443"

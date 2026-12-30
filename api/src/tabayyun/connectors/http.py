@@ -34,8 +34,6 @@ RETRYABLE = frozenset({408, 429, 500, 502, 503, 504})
 WAITABLE = frozenset({429, 500, 502, 503, 504})
 MAX_RETRY_AFTER_S = 30.0
 MAX_WAITS = 2
-# Shorter values than this are not replaced in messages: they would match by accident.
-MIN_SECRET = 4
 
 
 def tls_failure(exc: BaseException) -> bool:
@@ -67,11 +65,22 @@ def retry_after_s(response: httpx.Response, *, now: datetime | None = None) -> f
 
 
 def excerpt(text: object, secrets: Iterable[str] = ()) -> str:
-    """A system's error text for a message: one line, credentials replaced, cut."""
-    line = " ".join(str(text).split())
-    for secret in secrets:
-        if len(secret) >= MIN_SECRET:
-            line = line.replace(secret, "***")
+    """A system's error text for a message: credentials replaced, one line, cut.
+
+    Every non-empty credential is replaced, however short, and in the text as the system sent
+    it: collapsing whitespace first would hide a password with two spaces in it from the
+    replacement. A system may also echo a credential with its whitespace already collapsed,
+    so that form is replaced as well, after the text is made one line.
+    """
+    raw = str(text)
+    ordered = sorted({secret for secret in secrets if secret}, key=len, reverse=True)
+    for secret in ordered:
+        raw = raw.replace(secret, "***")
+    line = " ".join(raw.split())
+    for secret in ordered:
+        collapsed = " ".join(secret.split())
+        if collapsed:
+            line = line.replace(collapsed, "***")
     return line[:MAX_MESSAGE]
 
 

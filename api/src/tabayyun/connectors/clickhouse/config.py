@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from tabayyun.connectors.base import ConnectorConfig
+from tabayyun.connectors.cognite.config import valid_port
 
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 MAX_IDENTIFIER = 128
@@ -53,6 +54,7 @@ class ClickHouseConfig(ConnectorConfig):
             raise ValueError("must be an http(s) URL")
         if url.query or url.fragment or "@" in url.netloc:
             raise ValueError("must have no query, fragment or user info")
+        valid_port(url)
         return value.strip().rstrip("/")
 
     @field_validator("database", "table", "point_column", "ts_column", "value_column", "quality_column")

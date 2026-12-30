@@ -1,6 +1,7 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { configOf, valuesOf } from "../pages/sources/forms";
 import { json, renderApp, stubFetch } from "./helpers";
 import { OPC_ID, PI_ID, asRole, detail, history } from "./sourcesFake";
 
@@ -161,10 +162,16 @@ describe("SourceNew", () => {
     await user.click(screen.getByRole("button", { name: "Create source" }));
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]?.config).toEqual({ base_url: "https://api.cognitedata.com", project: "plant-a", token_url: "https://login.example.com/t/oauth2/v2.0/token" });
-    await user.type(screen.getByLabelText("Scopes (optional, separated by spaces)"), "api://cdf/.default, offline");
+    await user.type(screen.getByLabelText("Scopes (optional, separated by spaces)"), "api://cdf/.default  api://cdf/read,write");
     await user.click(screen.getByRole("button", { name: "Create source" }));
     await waitFor(() => expect(bodies).toHaveLength(2));
-    expect(bodies[1]?.config.scopes).toEqual(["api://cdf/.default", "offline"]);
+    // Scopes are separated by whitespace only: a comma is part of a scope.
+    expect(bodies[1]?.config.scopes).toEqual(["api://cdf/.default", "api://cdf/read,write"]);
+    // And back: what the server stores comes up in the form as it was, and leaves it unchanged.
+    const stored = { ...bodies[1]?.config };
+    const shown = valuesOf("cognite", stored);
+    expect(shown.scopes).toBe("api://cdf/.default api://cdf/read,write");
+    expect(configOf("cognite", shown, stored)).toEqual(stored);
   });
 
   it("creates an AWS IoT SiteWise source from a region", async () => {

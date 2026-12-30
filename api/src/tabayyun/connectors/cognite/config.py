@@ -7,7 +7,7 @@ endpoint; the credentials are an OAuth 2 client (client credentials grant).
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -18,6 +18,21 @@ PROJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 SCOPE = re.compile(r"^[\x21\x23-\x5b\x5d-\x7e]{1,500}$")
 # CDF reads at most 100 time series in one datapoints request.
 MAX_ITEMS = 100
+
+
+def valid_port(url: SplitResult) -> None:
+    """Nothing for a URL without a port or with one from 1 to 65535.
+
+    Raises:
+        ValueError: the port is not a number or out of range (a validation error of the
+            config, instead of a failure when the source is first used).
+    """
+    try:
+        port = url.port
+    except ValueError:
+        raise ValueError("must have a valid port") from None
+    if port == 0:
+        raise ValueError("must have a valid port")
 
 
 def https_url(value: str) -> str:
@@ -31,6 +46,7 @@ def https_url(value: str) -> str:
         raise ValueError("must be an https URL")
     if url.query or url.fragment or "@" in url.netloc:
         raise ValueError("must have no query, fragment or user info")
+    valid_port(url)
     return value.strip().rstrip("/")
 
 

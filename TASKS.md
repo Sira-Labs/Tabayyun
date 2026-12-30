@@ -1244,14 +1244,18 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
     the client then drops `readonly=1` and `max_execution_time` for that source. The
     statements are fixed `SELECT`s either way.
   - Plain `http://` to ClickHouse only where every resolved address lies inside
-    `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` (`NetPolicy.listed`); Cognite and SiteWise are
+    `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` and is not globally routable (`NetPolicy.listed`); Cognite and SiteWise are
     https only. The CDF token endpoint goes through the same policy on its own client.
   - A short `Retry-After` (30 s at most, twice per request) is waited out in the connector;
     anything longer goes to the fetch engine as a retryable error.
   - A null value is NaN with quality `bad`, as the PI connector does; duplicate timestamps
     keep the first row; rows out of time order are a non-retryable error.
-  - SiteWise: the window is asked one second wider at each end and trimmed, since the
-    bounds' inclusiveness is not verified; a string property is a point failure.
+  - SiteWise: dates go as epoch seconds and no `qualities` filter is sent (the API takes
+    exactly one value there). The window is asked one second wider at each end and trimmed:
+    the reference gives the bounds in whole seconds and does not say how a value's
+    nanosecond offset compares. A string property is a point failure.
+  - Cognite: the status options go in every item of every request; without them CDF drops
+    bad and uncertain datapoints.
   - The polling job takes its source types from the connector registry instead of a list.
   - Follow-ups: verify each connector against a live system; write-back; wide ClickHouse
     tables and aggregates; STS/assumed roles for SiteWise; bind the PI and OPC UA connectors

@@ -4,7 +4,7 @@ every request, aliases and id pairs, `nextToken`, value types and the errors by 
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -12,7 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 import connector_contract as contract
-from connector_fakes import DAY0, DAY0_NS, EMPTY_WINDOW, SECOND_NS, WINDOW, policy, refusing_policy
+from connector_fakes import DAY0_NS, EMPTY_WINDOW, SECOND_NS, WINDOW, policy, refusing_policy
 from sitewise_fake import (
     ACCESS_KEY_ID,
     API_HOST,
@@ -33,7 +33,7 @@ from sitewise_fake import (
 from tabayyun import connectors
 from tabayyun.connectors import AuthError, Connector, ConnectorError
 from tabayyun.connectors.sitewise.config import SiteWiseConfig
-from tabayyun.connectors.sitewise.connector import property_query, stamp
+from tabayyun.connectors.sitewise.connector import property_query
 
 QUALITY = {"GOOD": "good", "UNCERTAIN": "uncertain", "BAD": "bad"}
 
@@ -345,9 +345,10 @@ def test_an_alias_and_an_id_pair_name_a_property():
     assert property_query("a1b2c3d4-5678-90ab-cdef-11111111aaaa/temp") == [
         ("propertyAlias", "a1b2c3d4-5678-90ab-cdef-11111111aaaa/temp")
     ]
-    assert (
-        property_query("") is None and property_query("a\nb") is None and property_query("x" * 2049) is None
-    )
+    assert property_query("") is None and property_query("a\nb") is None and property_query("a\x7fb") is None
+    # SiteWise's limit for an alias is 1000 characters.
+    assert property_query("x" * 1000) == [("propertyAlias", "x" * 1000)]
+    assert property_query("x" * 1001) is None
     fake = FakeSiteWise()
     refs = contract.refs([PRESSURE, ID_PAIR, ""])
     tables, failures = contract.collect(build(fake), refs, WINDOW)
@@ -368,13 +369,37 @@ def test_the_history_request():
     contract.collect(build(fake), contract.refs([PRESSURE]), (start, end))
     [request] = history(fake)
     params = request.url.params
-    # The start is not part of SiteWise's range and the end is: one second before the second the
-    # window starts in, and the second its end falls in.
-    assert params["startDate"] == stamp(WINDOW[0] // SECOND_NS + 4) == "2026-09-01T00:00:04Z"
-    assert params["endDate"] == "2026-09-02T00:00:00Z"
+    # Seconds of Unix epoch time. The start is exclusive and the end inclusive: one second
+    # before the second the window starts in, and the second its end falls in.
+    assert params["startDate"] == str(WINDOW[0] // SECOND_NS + 4)
+    assert params["endDate"] == str(WINDOW[1] // SECOND_NS)
     assert params["timeOrdering"] == "ASCENDING" and params["maxResults"] == "20000"
-    assert params.get_list("qualities") == ["GOOD", "UNCERTAIN", "BAD"]
-    assert "nextToken" not in params
+    # `qualities` takes one item; only without it does SiteWise answer all three.
+    assert "qualities" not in params and "nextToken" not in params
+    assert fake.problems == []
+
+
+def test_the_fake_refuses_what_sitewise_refuses():
+    """More than one quality, and dates that are not epoch seconds, are validation errors; one
+    quality filters, and none returns every quality."""
+    fake = FakeSiteWise()
+    base = {"propertyAlias": PRESSURE, "startDate": str(DAY0_NS // SECOND_NS - 1), "endDate": "1788307200"}
+
+    def ask(extra: list[tuple[str, str]], **replace: str) -> httpx.Response:
+        return fake._history(httpx.QueryParams([*{**base, **replace}.items(), *extra]))  # noqa: SLF001
+
+    assert ask([("qualities", "GOOD"), ("qualities", "BAD")]).status_code == 400
+    assert ask([("qualities", "FINE")]).status_code == 400
+    assert ask([], startDate="2026-09-01T00:00:00Z").status_code == 400
+    assert ask([], endDate="soon").status_code == 400
+    count = lambda r: len(r.json()["assetPropertyValueHistory"])  # noqa: E731
+    assert count(ask([("maxResults", "20000")])) == 1440
+    assert count(ask([("maxResults", "20000"), ("qualities", "GOOD")])) == 1438
+    assert count(ask([("maxResults", "20000"), ("qualities", "BAD")])) == 1
+    # Exclusive start, inclusive end.
+    first = str(DAY0_NS // SECOND_NS)
+    assert count(ask([], startDate=first, endDate=str(int(first) + 60))) == 1
+    assert count(ask([], startDate=str(int(first) - 1), endDate=first)) == 1
 
 
 def test_a_window_that_starts_and_ends_on_a_value_includes_the_first_and_not_the_last():
@@ -499,10 +524,12 @@ def test_a_value_without_a_number_is_a_null_and_an_unknown_quality_is_uncertain(
     ]
 
 
-def test_stamp_is_iso_8601_in_utc():
-    assert stamp(int(DAY0.timestamp())) == "2026-09-01T00:00:00Z"
-    assert stamp(int((DAY0 - timedelta(seconds=1)).timestamp())) == "2026-08-31T23:59:59Z"
-    assert stamp(-1) == "1969-12-31T23:59:59Z"
+def test_a_window_before_1970_asks_for_negative_seconds():
+    fake = FakeSiteWise()
+    contract.collect(build(fake), contract.refs([PRESSURE]), (-5 * SECOND_NS + 1, 1))
+    [request] = history(fake)
+    assert (request.url.params["startDate"], request.url.params["endDate"]) == ("-6", "1")
+    assert fake.problems == []
 
 
 # Search

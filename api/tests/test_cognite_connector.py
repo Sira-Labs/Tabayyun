@@ -358,17 +358,64 @@ def test_the_datapoints_request():
     refs = contract.refs([FLOW, LEVEL])
     contract.collect(build(fake), refs, (WINDOW[0] + 1, WINDOW[1] - 1))
     [body] = data_bodies(fake)
+    options = {"includeStatus": True, "ignoreBadDataPoints": False, "treatUncertainAsBad": False}
     assert body == {
-        "items": [{"externalId": FLOW}, {"externalId": LEVEL}],
+        # The status options are fields of each item, not of the request.
+        "items": [{"externalId": FLOW, **options}, {"externalId": LEVEL, **options}],
         # Whole milliseconds that enclose the window; the rows outside it are dropped.
         "start": WINDOW[0] // MS_NS,
         "end": WINDOW[1] // MS_NS,
         "limit": 50_000,
-        "includeStatus": True,
-        "ignoreBadDataPoints": False,
-        "treatUncertainAsBad": False,
         "ignoreUnknownIds": True,
     }
+
+
+def test_the_fake_loses_bad_and_uncertain_datapoints_without_the_status_options():
+    """What CDF's defaults do, and why every item carries the three options: without them a
+    request gets neither a status nor the bad and uncertain datapoints."""
+    fake = FakeCognite()
+    window = {"start": WINDOW[0] // MS_NS, "end": WINDOW[1] // MS_NS, "limit": 100_000}
+
+    def ask(item: dict[str, Any], **top: Any) -> list[dict[str, Any]]:
+        answer = fake._data({"items": [{"externalId": FLOW, **item}], **window, **top})  # noqa: SLF001
+        [series] = answer.json()["items"]
+        return series["datapoints"]
+
+    plain = ask({})
+    # Of 1440: 200 and 300 are bad, 100 and 500 uncertain (counted as bad by default).
+    assert len(plain) == 1436 and not any("status" in p for p in plain)
+    assert len(ask({"ignoreBadDataPoints": False})) == 1440
+    kept = ask({"includeStatus": True, "ignoreBadDataPoints": False})
+    assert sorted(p["status"]["symbol"] for p in kept if "status" in p) == ["Bad"] * 3 + [
+        "BadSensorFailure",
+        "GoodClamped",
+    ]
+    full = ask({"includeStatus": True, "ignoreBadDataPoints": False, "treatUncertainAsBad": False})
+    assert sum(p.get("status", {}).get("symbol", "").startswith("Uncertain") for p in full) == 2
+    # A top-level value is the default of an item that has none; the item's own wins.
+    assert len(ask({}, ignoreBadDataPoints=False)) == 1440
+    assert len(ask({"ignoreBadDataPoints": True}, ignoreBadDataPoints=False)) == 1436
+
+
+def test_continuation_requests_carry_the_status_options_too():
+    fake = FakeCognite()
+    fake.max_page = 200
+    [ref] = contract.refs([FLOW])
+    tables, _ = contract.collect(build(fake), [ref], WINDOW)
+    bodies = data_bodies(fake)
+    assert len(bodies) == 8
+    for body in bodies:
+        assert not {"includeStatus", "ignoreBadDataPoints", "treatUncertainAsBad"} & set(body)
+        [item] = body["items"]
+        assert (item["includeStatus"], item["ignoreBadDataPoints"], item["treatUncertainAsBad"]) == (
+            True,
+            False,
+            False,
+        )
+    # Every page kept its bad and uncertain datapoints: 100 and 500 uncertain, 200 and 300 bad.
+    rows = contract.rows_of(tables[ref.series_id], WINDOW)
+    assert len(rows) == 1440
+    assert [q for _, _, q in rows].count("uncertain") == 2 and [q for _, _, q in rows].count("bad") == 2
 
 
 def test_one_item_gets_the_whole_limit_and_101_points_go_in_two_requests():

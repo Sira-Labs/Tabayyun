@@ -704,8 +704,9 @@ point at one instant count as one observation.
 
 1. **Network.** A ClickHouse on a private network needs its CIDR in
    `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` on the api and the worker. An `http://` URL is
-   accepted only for an address inside those networks, so the user and password never cross
-   a public network unencrypted; everywhere else use `https://`.
+   accepted only for a private address inside those networks: a public address is refused
+   for `http://` even when one of the allowed networks contains it, so the user and password
+   never cross a public network unencrypted. Everywhere else use `https://`.
 2. **Create the source** as a workspace admin (in the web app: Sources, New source, type
    ClickHouse):
 
@@ -777,8 +778,12 @@ project through CDF's REST API, with an OAuth 2 client (client credentials). It 
 Datapoints are read with their status codes: good, uncertain and bad datapoints become the
 qualities of the same names, and a bad datapoint without a value is a null. Limits: at most
 100 time series a request, and 100,000 datapoints a request over all of them. A `429` or a
-`5xx` with a short `Retry-After` is waited out (up to 30 seconds, twice); anything longer
-ends the fetch `partial`, and the retry continues where it stopped. There is no write-back.
+`5xx` with a short `Retry-After` is waited out (up to 30 seconds, twice per request).
+Anything longer ends the fetch `partial`. A fetch is made of calls (up to `max_points` time
+series over up to `max_span_s`), and a call's datapoints are written when the call has
+ended: the calls that had finished keep their data, the pages already read of the
+interrupted call are not kept, and the retry reads that call's span again from its start
+and goes on from there. There is no write-back.
 
 ## Adding an AWS IoT SiteWise source
 
@@ -946,7 +951,7 @@ again.
 | A ClickHouse check fails with `ClickHouse refused the credentials` | wrong user or password, or the user may not connect from the worker's address | Fix the credentials or the user's `HOST` restriction (section "Adding a ClickHouse source"); the error is not retried |
 | A ClickHouse check fails with `ClickHouse denies this user the query … (ACCESS_DENIED)` | the user has no `SELECT` on the table, or none on `system.columns` | Grant them |
 | A ClickHouse check fails with `column ts is String, expected DateTime or DateTime64` (or another column and type) | the column has a type the connector cannot read | Name a column of a readable type, or add a materialized column of one |
-| A ClickHouse source is refused with `plain http is allowed only inside the allowed networks` | an `http://` URL whose host is not inside `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` | Use `https://`, or add the network |
+| A ClickHouse check fails with `plain http is allowed only for a private address inside the allowed networks` | an `http://` URL whose host is not inside `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS`, or has a public address (refused for `http://` also when a network in the list contains it) | Use `https://`, or for a private address add its network |
 | A Cognite check fails with `the identity provider refused the client credentials (invalid_client)` | wrong client id or secret, or an expired secret | Set the credentials again; the error is not retried |
 | A Cognite check fails with `Cognite Data Fusion refused the token` | the token is for another cluster or audience: wrong `base_url` or `scopes` | Fix the config |
 | A Cognite check fails with `Cognite Data Fusion denies this client …` | the client's group lacks `timeSeriesAcl:READ`, or the project name is wrong | Fix the group or the project |

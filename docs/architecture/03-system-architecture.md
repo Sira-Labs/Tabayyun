@@ -287,12 +287,13 @@ sequenceDiagram
 
 | Connector | Request | Authentication | Page | A point the system does not know |
 |---|---|---|---|---|
-| `clickhouse` | `POST /` with a `SELECT … FORMAT ArrowStream`; identifiers validated and in backticks, every value a `param_*` query parameter; `readonly=1`, `max_execution_time` | `X-ClickHouse-User`, `X-ClickHouse-Key` | 100 000 rows, keyset on point and time | not in the answer of one `IN` query per call |
+| `clickhouse` | `POST /` with a `SELECT … FORMAT ArrowStream`; identifiers validated and in backticks, every value a `param_*` query parameter; `readonly=1` and `max_execution_time`, until ClickHouse refuses settings with exception 164 (a user with a read-only profile): from then on without them, relying on that profile | `X-ClickHouse-User`, `X-ClickHouse-Key` | 100 000 rows, keyset on point and time | not in the answer of one `IN` query per call |
 | `cognite` | `POST /api/v1/projects/{project}/timeseries/data/list` with status codes | OAuth 2 client credentials; the bearer token is renewed a minute before it expires and once after a 401 | 100 000 datapoints a request over at most 100 items, `nextCursor` per item | left out of the answer (`ignoreUnknownIds`) |
 | `sitewise` | `GET /properties/history` on the data plane, `GET /timeseries/` on the control plane | Signature Version 4 by `connectors/aws_sigv4.py`, made for each request as it is sent | 20 000 values, `nextToken` | `ResourceNotFoundException` |
 
-A plain `http://` URL is accepted by the ClickHouse connector only, and only for an address
-inside `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS`. No connector of spec 092 writes (spec 085 is
+A plain `http://` URL is accepted by the ClickHouse connector only, and only for a private
+address inside `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` (a public address is refused for it
+even when an allowed network contains it). No connector of spec 092 writes (spec 085 is
 PI and OPC UA only), and only `cognite` imports metadata.
 
 ## Workers on several nodes, queue partitions and Flight

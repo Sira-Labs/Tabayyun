@@ -6,7 +6,9 @@ item's `nextCursor` until it has none. The request's `limit` counts per item, an
 ceiling of raw datapoints counts for the whole request, so the limit of a request is
 `page_rows` divided by its number of items.
 
-Datapoints carry milliseconds, here nanoseconds. With `includeStatus` every datapoint that is
+Datapoints carry milliseconds, here nanoseconds. `includeStatus`, `ignoreBadDataPoints` and
+`treatUncertainAsBad` are set in every item of every request, also those that continue from a
+cursor. With `includeStatus` every datapoint that is
 not good carries its status: the two severity bits of its code (as in OPC UA), or else the
 start of its symbol, give `good`, `uncertain` or `bad`; a status that is neither is
 `uncertain`. Bad datapoints are asked for (`ignoreBadDataPoints: false`) and uncertain ones
@@ -38,6 +40,8 @@ from tabayyun.connectors.rows import SeriesRows
 # Raw datapoints one request may return, over all of its items.
 PAGE_ROWS = 100_000
 MS_NS = 1_000_000
+# CDF's defaults leave the status out, drop bad datapoints and count uncertain ones as bad.
+STATUS_OPTIONS = {"includeStatus": True, "ignoreBadDataPoints": False, "treatUncertainAsBad": False}
 MAX_EXTERNAL_ID = 255
 MAX_SEARCH = 1000
 MAX_BY_IDS = 1000
@@ -255,8 +259,10 @@ class CogniteConnector(Connector):
     async def _page(
         self, cdf: CogniteClient, asked: Mapping[str, str | None], window: Mapping[str, int]
     ) -> list[Mapping[str, Any]]:
+        # The status options are fields of a query item (a top-level value is only the
+        # default of items that omit it), so every item carries them, on every page.
         items = [
-            {"externalId": external_id, **({"cursor": cursor} if cursor else {})}
+            {"externalId": external_id, **STATUS_OPTIONS, **({"cursor": cursor} if cursor else {})}
             for external_id, cursor in asked.items()
         ]
         body = await cdf.post(
@@ -265,9 +271,6 @@ class CogniteConnector(Connector):
                 "items": items,
                 **window,
                 "limit": max(1, self.page_rows // len(items)),
-                "includeStatus": True,
-                "ignoreBadDataPoints": False,
-                "treatUncertainAsBad": False,
                 "ignoreUnknownIds": True,
             },
             what="datapoints",

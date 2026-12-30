@@ -155,8 +155,9 @@ def test_the_utf8_query_is_signed_the_same_encoded_or_not():
 
 
 def test_a_query_with_characters_that_need_encoding():
-    """What a SiteWise history request carries: an alias with `/`, a space and `%`, ISO dates
-    with `:`, a token with `+`, `/` and `=`, and one name twice."""
+    """An alias with `/`, a space and `%`, a date with `:`, a token with `+`, `/` and `=`, and
+    one name twice (the signer's rules; the connector itself sends dates as epoch seconds and
+    no name twice)."""
     query = (
         "propertyAlias=%2Fsite%20b%2Ftank%202%2Flevel%20%25&startDate=2026-08-31T23%3A59%3A59Z"
         "&qualities=GOOD&qualities=BAD&nextToken=ab%2Bc%2Fd%3D%3D&timeOrdering=ASCENDING"

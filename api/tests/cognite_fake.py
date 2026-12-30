@@ -15,8 +15,10 @@ lifetime it names. A wrong client is answered as Microsoft Entra ID answers one.
 `GET /api/v1/projects/{project}/timeseries`, `POST …/timeseries/search`,
 `POST …/timeseries/byids` and `POST …/timeseries/data/list`, and keeps what a request should
 not have done in `problems`. `data/list` honours `start` (inclusive) and `end` (exclusive) in
-ms, `limit`, the item's `cursor`, `ignoreUnknownIds`, `includeStatus`, `ignoreBadDataPoints`
-and `treatUncertainAsBad` as CDF's reference describes them, refuses more than 100 items and
+ms, `limit`, the item's `cursor` and `ignoreUnknownIds`. `includeStatus`,
+`ignoreBadDataPoints` and `treatUncertainAsBad` are read per item, else from the top level,
+else CDF's defaults apply (no status, bad datapoints left out, uncertain ones counted as bad),
+so a request without them loses its bad and uncertain datapoints. It refuses more than 100 items and
 a sum of limits over 100 000, and pages by `max_page` datapoints of its own when that is set.
 A good datapoint carries no status.
 
@@ -203,14 +205,10 @@ class FakeCognite:
         if not 1 <= len(items) <= MAX_ITEMS or limit < 1 or limit * len(items) > MAX_RAW:
             self.problems.append(f"a datapoints request over CDF's limits: {len(items)} items, limit {limit}")
             return self._error("bad_request")
-        if body.get("includeStatus") is not True:
-            self.problems.append("a datapoints request without includeStatus")
         missing = [i for i in items if i.get("externalId") not in self.series]
         if missing and not body.get("ignoreUnknownIds"):
             return self._error("missing_ids")
         start, end = int(body["start"]), int(body["end"])
-        ignore_bad = body.get("ignoreBadDataPoints", True)
-        uncertain_as_bad = body.get("treatUncertainAsBad", True)
         page = limit if self.max_page is None else min(limit, self.max_page)
         out = []
         for item in items:
@@ -218,6 +216,10 @@ class FakeCognite:
             if external_id not in self.series:
                 continue
             series = self.series[external_id]
+            # An item's own field, else the top-level one, else CDF's default.
+            include_status = item.get("includeStatus", body.get("includeStatus", False))
+            ignore_bad = item.get("ignoreBadDataPoints", body.get("ignoreBadDataPoints", True))
+            uncertain_as_bad = item.get("treatUncertainAsBad", body.get("treatUncertainAsBad", True))
             after = start
             if item.get("cursor"):
                 cursor = json.loads(base64.urlsafe_b64decode(item["cursor"]))
@@ -230,11 +232,14 @@ class FakeCognite:
                 if not after <= point["timestamp"] < end:
                     continue
                 level = severity(point.get("status"))
-                if ignore_bad and (level == BAD or (level == UNCERTAIN and uncertain_as_bad)):
+                counts_as_bad = level == BAD or (level == UNCERTAIN and uncertain_as_bad)
+                if ignore_bad and counts_as_bad:
                     continue
-                wanted.append(
-                    point if body.get("includeStatus") else {k: v for k, v in point.items() if k != "status"}
-                )
+                if not include_status:
+                    point = {k: v for k, v in point.items() if k != "status"}
+                elif level == UNCERTAIN and uncertain_as_bad:
+                    point = {**point, "status": {"code": 0x80000000, "symbol": "Bad"}}
+                wanted.append(point)
             answer: dict[str, Any] = {
                 "id": series["id"],
                 "externalId": external_id,

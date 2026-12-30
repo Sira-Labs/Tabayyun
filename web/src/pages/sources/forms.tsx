@@ -6,7 +6,7 @@ import { buttonClass } from "../../components/Brand";
 import type { ConnectorType, FieldError } from "../../sources";
 import { inputClass, selectClass } from "../admin/ui";
 
-// `list`: words separated by spaces or commas, sent as an array. `json`: a JSON object in a box.
+// `list`: words separated by whitespace, sent as an array (an OAuth scope may hold a comma). `json`: a JSON object in a box.
 type FieldKind = "text" | "textarea" | "number" | "select" | "checkbox" | "list" | "json";
 type FieldSpec = {
   key: string;
@@ -119,7 +119,7 @@ export function configOf(type: string, values: FieldValues, previous: Record<str
     if (field.kind === "checkbox") {
       if (value === true) out[field.key] = true;
     } else if (field.kind === "list") {
-      const items = String(value ?? "").split(/[\s,]+/).filter((item) => item !== "");
+      const items = String(value ?? "").split(/\s+/).filter((item) => item !== "");
       if (items.length > 0) out[field.key] = items;
     } else if (field.kind === "json") {
       if (String(value ?? "").trim() !== "") out[field.key] = JSON.parse(String(value)) as unknown;
