@@ -1216,6 +1216,7 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       Seen 24 Dec 22:19 UTC: no HTTP answer at all, the connection to the host is reset
       during the TLS handshake, for the web as well. Nothing has been released since
       v0.7.14 (21 Dec); `main` holds the merges since, with migrations 0038 to 0040.
+      Seen again 30 Dec 22:18 UTC, unchanged (the merge of #213, `5fc0d81`, waits too).
       Seen again 29 Dec 22:18 UTC, unchanged (release 0.8.0 of `2f3e6dd` waits on it: re-run that
       release run once staging answers). Seen again 28 Dec 22:18 UTC, unchanged. Seen again 27 Dec 22:18 UTC, unchanged. Seen 25 Dec 22:19 UTC: unchanged from here, and the deploy job of `c8dec4e` says
       `Unable to reach CapRover: connect ECONNREFUSED` on port 443 of the server, so
@@ -1229,6 +1230,12 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
 - [ ] Owner: S19-1, per-organisation OIDC/SAML: needs an Entra (or other) test tenant and
       admin access to staging's Keycloak. Blocks S19-1 and S19-4. Default: skipped; S19-2
       is taken next.
+- [ ] Owner: S21-2, the Capacitor mobile wrapper with push: needs an Apple Developer
+      account (paid) with an APNs key, a Firebase project for FCM, and signing keys for
+      both stores. Blocks S21-2 (its acceptance is a push received on an Android and an iOS
+      build). Default: skipped; S21-3 is taken next.
+- [~] **Spec 093, Explorer: SQL over the cache, read-only with timeouts** (S21-3).
+      In progress on `claude/spec-093-explorer-sql`.
 - [x] **Spec 092, ClickHouse, Cognite Data Fusion and AWS SiteWise connectors** (S21-1):
       ADR-0039, migration 0045. Done 30 Dec 2026.
   - No vendor SDK: the three connectors speak HTTP with `httpx` through the network policy
