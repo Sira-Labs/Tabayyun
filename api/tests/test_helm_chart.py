@@ -272,6 +272,11 @@ def test_worker_imports_every_setting_it_may_read() -> None:
         if name not in api_only and f"TABAYYUN_{name.upper()}" not in worker
     )
     assert missing == []
+    # The Explorer's settings (spec 093) are read by the api's route alone, as the chart
+    # and token limits are; like those they are named in the helper rather than left to the
+    # api's envFrom, so the two roles cannot be told different values.
+    explorer = {f"TABAYYUN_{name.upper()}" for name in Settings.model_fields if name.startswith("explorer_")}
+    assert len(explorer) == 6 and explorer <= set(worker)
     for key in ("TABAYYUN_PUBLIC_URL", "TABAYYUN_TIMESCALE", "TABAYYUN_MASTER_KEY_PREVIOUS"):
         assert worker[key]["valueFrom"]["secretKeyRef"] == {
             "name": "tabayyun-env",
