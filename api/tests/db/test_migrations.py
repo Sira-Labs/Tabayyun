@@ -3419,3 +3419,53 @@ def test_0044_replaces_the_reaper_by_one_that_reads_the_queue_and_downgrades(db_
     finally:
         engine.dispose()
         fresh_schema("auto")
+
+
+def test_0045_takes_the_three_new_source_types_and_its_downgrade_keeps_their_sources(db_url, fresh_schema):
+    """0045 lets `sources.type` be `clickhouse`, `cognite` or `sitewise` (spec 092) and still
+    refuses other values. Its downgrade puts the check of 0008 back without validating it:
+    a source of a new type stays, no new one can be written, and the upgrade validates again."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    tenant = {"org": str(DEFAULT_ORG_ID), "ws": str(DEFAULT_WORKSPACE_ID)}
+    add = text(
+        "INSERT INTO sources (id, org_id, workspace_id, type, name) "
+        "VALUES (gen_random_uuid(), :org, :ws, :type, :name)"
+    )
+    validated = text("SELECT convalidated FROM pg_constraint WHERE conname = 'ck_sources_type'")
+    new_types = ("clickhouse", "cognite", "sitewise")
+
+    def check() -> str:
+        found = {c["name"]: c["sqltext"] for c in inspect(engine).get_check_constraints("sources")}
+        return str(found["ck_sources_type"])
+
+    try:
+        assert _current_revision(db_url) == migrate.head_revision()
+        assert all(word in check() for word in ("upload", "csv_dir", "pi_web_api", "opc_ua", "synthetic"))
+        with engine.begin() as conn:
+            for kind in new_types:
+                conn.execute(add, {"type": kind, "name": kind, **tenant})
+            assert conn.execute(validated).scalar_one() is True
+        with pytest.raises(IntegrityError, match="ck_sources_type"), engine.begin() as conn:
+            conn.execute(add, {"type": "influxdb", "name": "other", **tenant})
+
+        migrate.downgrade(db_url, "0044")
+        assert _current_revision(db_url) == "0044"
+        assert not any(word in check() for word in new_types)
+        with engine.connect() as conn:
+            assert conn.execute(validated).scalar_one() is False
+            kept = conn.execute(text("SELECT type FROM sources ORDER BY type")).scalars().all()
+            assert kept == list(new_types)
+        with pytest.raises(IntegrityError, match="ck_sources_type"), engine.begin() as conn:
+            conn.execute(add, {"type": "clickhouse", "name": "second", **tenant})
+        with engine.begin() as conn:
+            conn.execute(add, {"type": "synthetic", "name": "syn", **tenant})
+
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        with engine.begin() as conn:
+            assert conn.execute(validated).scalar_one() is True
+            conn.execute(add, {"type": "clickhouse", "name": "second", **tenant})
+    finally:
+        engine.dispose()
+        fresh_schema("auto")

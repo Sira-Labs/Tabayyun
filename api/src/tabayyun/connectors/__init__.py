@@ -1,5 +1,8 @@
 """Connector framework (spec 021): the interface, the registry and the built-in connectors.
 
+The connectors to systems with an HTTP API (`pi_web_api`, `clickhouse`, `cognite`, `sitewise`)
+speak HTTP with `httpx` through the network policy and use no vendor SDK (ADR-0039).
+
 `get(type)` gives the connector class of a source type; a type without one (`upload`) is not
 a connector. `build(...)` validates a stored config and credentials and makes the instance.
 """
@@ -25,6 +28,8 @@ from tabayyun.connectors.base import (
     RemotePoint,
     WriteResult,
 )
+from tabayyun.connectors.clickhouse import ClickHouseConnector
+from tabayyun.connectors.cognite import CogniteConnector
 from tabayyun.connectors.csv_dir import CsvDirConnector
 from tabayyun.connectors.errors import (
     AuthError,
@@ -37,10 +42,13 @@ from tabayyun.connectors.errors import (
 from tabayyun.connectors.net import NetPolicy
 from tabayyun.connectors.opc_ua import OpcUaConnector
 from tabayyun.connectors.pi_web_api import PiWebApiConnector
+from tabayyun.connectors.sitewise import SiteWiseConnector
 from tabayyun.connectors.synthetic import SyntheticConnector
 
 __all__ = [
     "BATCH_SCHEMA",
+    "ClickHouseConnector",
+    "CogniteConnector",
     "CsvDirConnector",
     "QUALITIES",
     "AuthError",
@@ -56,6 +64,7 @@ __all__ = [
     "PointMetadata",
     "PointRef",
     "RemotePoint",
+    "SiteWiseConnector",
     "TargetRefusedError",
     "WriteInterruptedError",
     "WriteRefusedError",
@@ -64,6 +73,7 @@ __all__ = [
     "get",
     "is_connector",
     "register",
+    "types",
 ]
 
 _REGISTRY: dict[str, type[Connector]] = {}
@@ -83,6 +93,11 @@ def get(source_type: str) -> type[Connector] | None:
 def is_connector(source_type: str) -> bool:
     """Whether sources of this type fetch through a connector."""
     return source_type in _REGISTRY
+
+
+def types() -> list[str]:
+    """Every source type that has a connector, sorted."""
+    return sorted(_REGISTRY)
 
 
 def build(
@@ -117,3 +132,6 @@ register(SyntheticConnector)
 register(PiWebApiConnector)
 register(OpcUaConnector)
 register(CsvDirConnector)
+register(ClickHouseConnector)
+register(CogniteConnector)
+register(SiteWiseConnector)

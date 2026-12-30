@@ -48,7 +48,7 @@ DEFAULT_ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 DEFAULT_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 BOOTSTRAP_USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 
-SOURCE_TYPES = ("upload", "csv_dir", "pi_web_api", "opc_ua", "synthetic")
+SOURCE_TYPES = ("upload", "csv_dir", "pi_web_api", "opc_ua", "synthetic", "clickhouse", "cognite", "sitewise")
 SERIES_KINDS = ("measurement", "counter", "setpoint", "status")
 RUN_TRIGGERS = ("upload", "suite", "manual")
 RUN_STATUSES = ("queued", "running", "succeeded", "failed")
