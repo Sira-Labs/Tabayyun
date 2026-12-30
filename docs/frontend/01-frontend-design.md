@@ -28,6 +28,7 @@ Research: `docs/research/03-frontend-auth-security.md`.
   /series                            catalogue: search, filters (source, unit, score, kind), bulk actions
   /series/:id                        series detail: chart + findings overlay, profile, checks, history
   /compare                           2–8 series on one chart, state in the URL (spec 018)
+  /explorer                          one SQL SELECT over up to 8 cached series in a window; result table, CSV (spec 093)
   /findings                          triage inbox: group by check / series / asset; ack, mute, resolve, assign
   /datasets                          datasets and their series selection
   /suites, /suites/:id               check suites, schedules, per-check thresholds, run history

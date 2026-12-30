@@ -20,7 +20,13 @@ meters on time, the share of bad quality per hour) without exporting the data fi
 
 ### API
 
-`POST /api/workspaces/{workspace_id}/explorer/query` (action `read`; API tokens allowed).
+`POST /api/explorer/query` (action `read`; API tokens allowed). The workspace is the one of
+the request, as on every other data route: the `X-Tabayyun-Workspace` header, or the token's.
+
+*Edited during implementation:* the path was `/api/workspaces/{workspace_id}/explorer/query`.
+No data route carries the workspace in its path: `require()` (ADR-0007, one authorization
+path; the token gate of spec 087 opens a route to tokens only through it) takes it from the
+header or the token's grant. A path id would have needed a second way to authorise.
 
 Request:
 
@@ -51,7 +57,7 @@ Response 200:
 
 ```json
 {
-  "columns": [{"name": "hour", "type": "Timestamp(Nanosecond, Some(\"UTC\"))"}, …],
+  "columns": [{"name": "hour", "type": "timestamp[ns, tz=UTC]"}, …],
   "rows": [["2026-12-01T00:00:00Z", 4.2], …],
   "row_count": 168,
   "truncated": false,
@@ -65,19 +71,36 @@ numbers (NaN and infinities as null), booleans, strings; decimals, intervals, bi
 and structs as their string form. At most `TABAYYUN_EXPLORER_MAX_RESULT_ROWS` rows are
 returned; `truncated` says that more existed.
 
+*Edited during implementation:* a column's `type` is the Arrow type as pyarrow writes it
+(`timestamp[ns, tz=UTC]`, `double`, `string`), not DataFusion's spelling: the api reads the
+result with pyarrow and never loads DataFusion (ADR-0040). A timestamp without a zone has no
+`Z`; one with a zone is its instant in UTC. Times and durations are string forms too. A
+result within the row limit but over 64 MiB is refused (`explorer_result_too_large`): rows
+bound a count, not a size, and the api holds the result in memory to answer.
+
 Errors (problem JSON as elsewhere):
 
 | Status | `code` | When |
 |---|---|---|
 | 404 | | the workspace or a series is not visible to the caller |
-| 422 | `explorer_invalid` | the body does not validate (names, counts, window) |
-| 422 | `explorer_not_read_only` | the statement is not a single query (DDL, DML, `SET`, `COPY`, several statements) |
+| 422 | `explorer_invalid` | the body breaks a rule (names, counts, window, the SQL's length) |
+| 422 | `explorer_not_read_only` | the statement is not a single query (DDL, DML, `SET`, `COPY`, `EXPLAIN`, `SHOW`, `DESCRIBE`, several statements) |
 | 422 | `explorer_sql_error` | DataFusion refuses or fails the query; its message is returned, cut to 500 characters |
 | 422 | `explorer_too_many_rows` | the tables' rows in the window exceed `TABAYYUN_EXPLORER_MAX_INPUT_ROWS` (by coverage, before anything is read) |
 | 408 | `explorer_timeout` | the query ran longer than `TABAYYUN_EXPLORER_TIMEOUT_S` and was killed |
 | 422 | `explorer_out_of_memory` | the query exceeded its memory limit |
+| 422 | `explorer_result_too_large` | the result is within the row limit and over 64 MiB |
 | 429 | `explorer_busy` | `TABAYYUN_EXPLORER_MAX_CONCURRENT` queries are running in this process |
 | 503 | | the cache cannot be read |
+| 500 | `explorer_failed` | the query's process could not be started or ended without an answer (logged as `explorer.child_failed`) |
+
+*Edited during implementation:* an error with a code is `{"detail": {"code": …, "message":
+…}}`, the object form of `detail` the web client already reads. A body that is not the
+shape of the request at all (a missing field, a wrong type, an unknown field, a time without
+a zone) gets FastAPI's own 422 with its list, as on every other route; `explorer_invalid` is
+for the rules above. `EXPLAIN`, `SHOW` and `DESCRIBE` pass DataFusion's `SQLOptions` and are
+refused by the child (behaviour 5). Two codes were added: `explorer_result_too_large` and
+`explorer_failed`.
 
 ### Settings
 
@@ -87,10 +110,15 @@ Errors (problem JSON as elsewhere):
 | `TABAYYUN_EXPLORER_TIMEOUT_S` | `10` | 1 to 300 | wall time of one query, from the start of its process |
 | `TABAYYUN_EXPLORER_MAX_INPUT_ROWS` | `2000000` | 1 000 to 50 000 000 | rows of all tables of one query |
 | `TABAYYUN_EXPLORER_MAX_RESULT_ROWS` | `10000` | 1 to 100 000 | rows returned |
-| `TABAYYUN_EXPLORER_MEMORY_MB` | `512` | 64 to 16 384 | DataFusion's memory pool, and the child's address-space limit is set from it |
+| `TABAYYUN_EXPLORER_MEMORY_MB` | `512` | 64 to 16 384 | DataFusion's memory pool, and the child's address-space limit is set from it (behaviour 5) |
 | `TABAYYUN_EXPLORER_MAX_CONCURRENT` | `2` | 1 to 16 | queries at once per api process |
 
 The Helm chart and the compose bundle pass them like every other setting.
+
+*Edited during implementation:* in the chart that is the helper's list of named Secret keys
+(`tabayyun.workerSecrets`), as for `TABAYYUN_CHART_MAX_ROWS`: the api gets them through
+`envFrom`, and the worker, which never reads them, is given the same values rather than a
+second list of exceptions in `test_helm_chart.py`.
 
 ### Web
 
@@ -101,12 +129,22 @@ example, a Run button (Ctrl/Cmd+Enter), and the result as a table with the row c
 elapsed time and a "truncated" note. Errors show the API's message under the editor. A CSV
 download of the shown result is made in the browser.
 
+*Edited during implementation:* "the existing range control" is the pair of From and To
+inputs with their helpers (`localInput`, `nsOfInput`), not a shared component: the series
+page's `RangeBar` and the compare view's `Controls` each carry zoom, presets and "Back" for
+a chart, which this page has not. The table names are checked in the browser by the api's
+rule before a request is sent. Text in the CSV that a spreadsheet would run as a formula is
+prefixed with an apostrophe, as the api's own CSV exports do.
+
 ## Behaviour
 
 1. The route authorises `read` on the workspace, finds every series in that workspace (404
    otherwise) and validates the body.
 2. The rows each table would hold are summed from `coverage` for the window; over the limit
    is `explorer_too_many_rows` and nothing is read.
+   *Edited during implementation:* coverage estimates (it spreads a write's rows evenly over
+   its range), so the rows that were read are counted again, table by table, and a total
+   over the limit is the same refusal before any process starts.
 3. A slot of the concurrency limit is taken without waiting; none free is `explorer_busy`.
 4. The tables are read from the cache in a thread (raw: `RunCache.read_series`; corrected:
    `corrections.read_composed`), trimmed to the window, converted to the table schema and
@@ -127,11 +165,38 @@ download of the shown result is made in the browser.
      file plus a small JSON status on stdout.
    The child module imports `datafusion`, `pyarrow` and the standard library only: no
    `tabayyun.settings`, no database code.
+
+   *Edited during implementation:*
+   - The request, the status and the child's stderr are files in the temporary directory,
+     connected as stdin, stdout and stderr: nothing has to be pumped through pipes while
+     the api waits, and a child that writes much cannot fill the api's memory.
+   - `RLIMIT_AS` is not `TABAYYUN_EXPLORER_MEMORY_MB` itself: DataFusion's allocator
+     reserves about 2 GiB of address space when the library loads, so a limit of 512 MiB
+     would end every child at once. The limit is what the process has mapped when it
+     starts (read from `/proc/self/statm`) plus the pool, twice the tables and 256 MiB;
+     without `/proc` it is not set.
+   - `RLIMIT_CPU` counts the processor time of all threads, so "a little above the
+     timeout" would end a query that computes on four threads after a quarter of its
+     time. It is the timeout times the threads (the processors, at most four) plus 5 s:
+     the backstop when the api is gone, not the timeout.
+   - `RLIMIT_FSIZE` is set too (twice the result's byte limit), and no core is dumped.
+   - Nothing spills to disk: the disk manager is disabled, which is the strictest reading
+     of "no spill directory outside the temporary directory". A query that needs more
+     than its pool is `explorer_out_of_memory`.
+   - After `SQLOptions`, the root of the logical plan must be a query's (projection,
+     filter, aggregate, sort, join, union, limit, values, …): `EXPLAIN`, `EXPLAIN ANALYZE`,
+     `DESCRIBE` and `SHOW` are not refused by the options in datafusion 56.
+   - The api's process never imports the child module (it would load DataFusion there).
 6. The parent waits for the child with the timeout. On timeout it kills the child
    (`SIGKILL` to its process group), waits for it and answers `explorer_timeout`. A child
    that dies from its memory limit is `explorer_out_of_memory`. The temporary directory is
    removed in every case, also when the request is cancelled by the client (the child is
    killed then too).
+   *Edited during implementation:* the app's middleware is plain ASGI, so nothing cancels a
+   handler whose client went away. The route asks `request.is_disconnected()` four times a
+   second while the query runs and cancels it then. "Dies from its memory limit" is: the
+   child reports DataFusion's `Resources exhausted`, or it is ended by `SIGABRT` (the
+   allocator), `SIGSEGV`, `SIGBUS` or a `SIGKILL` the api did not send (the kernel's).
 7. The result file is read, converted to JSON values and returned. A line
    `explorer.query` is logged with the workspace, the principal, the table count, input
    rows, result rows, elapsed time and the outcome, and the SQL's SHA-256 (not the SQL).
@@ -142,23 +207,23 @@ download of the shown result is made in the browser.
 
 ## Acceptance criteria
 
-- [ ] A write statement is rejected: every statement of behaviour 8 answers 422
+- [x] A write statement is rejected: every statement of behaviour 8 answers 422
       `explorer_not_read_only` (or `explorer_sql_error` for a path or URL table) and
       changes nothing.
-- [ ] A query that would run longer than the timeout is cancelled: with the timeout set to
+- [x] A query that would run longer than the timeout is cancelled: with the timeout set to
       1 s in the test, a deliberately slow query answers 408 within 3 s and no child process
       is left; the default timeout is 10 s.
-- [ ] A query over two series (join on `ts`, aggregate by hour) returns the expected rows
+- [x] A query over two series (join on `ts`, aggregate by hour) returns the expected rows
       for the raw and the corrected layer.
-- [ ] Input rows over the limit are refused before the cache is read; result rows are cut
+- [x] Input rows over the limit are refused before the cache is read; result rows are cut
       at the limit with `truncated: true`.
-- [ ] The child's environment holds no `TABAYYUN_*` variable and the child module imports
+- [x] The child's environment holds no `TABAYYUN_*` variable and the child module imports
       nothing of `tabayyun` but itself (test).
-- [ ] A viewer of another workspace gets 404; an API token with `read` may query.
-- [ ] The web's Explorer page runs a query and shows result, errors and truncation.
-- [ ] Security baseline line 28 ticked with what holds; ADR-0040; docs in
+- [x] A viewer of another workspace gets 404; an API token with `read` may query.
+- [x] The web's Explorer page runs a query and shows result, errors and truncation.
+- [x] Security baseline line 28 ticked with what holds; ADR-0040; docs in
       `deploy/README.md` (settings) and the architecture document.
-- [ ] `make lint` and `make test` pass.
+- [x] `make lint` and `make test` pass.
 
 ## Test cases
 
@@ -167,6 +232,8 @@ select, join, aggregate; every refused statement; path and URL tables; result tr
 value conversion; memory limit; the environment is empty.
 Unit (`api/tests/test_explorer_runner.py`): timeout kills the process group and leaves no
 child; a cancelled request kills it; the temporary directory is gone afterwards; busy.
+Unit (`api/tests/test_explorer_request.py`, *added during implementation*): the request's
+rules, the settings' bounds, the schema the cache's rows are given.
 Database (`api/tests/db/test_explorer_api.py`): the route end to end over a cache with two
 series, raw and corrected; authorisation; the row limits; an API token.
 Web (`web/src/__tests__/Explorer.test.tsx`): run, result table, error, truncation, CSV.

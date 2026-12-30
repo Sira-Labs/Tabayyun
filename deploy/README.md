@@ -750,6 +750,56 @@ rows than the setting, which the service logs as `flight.slice_larger`.
 `outcome`; a refused token writes `flight.rejected` with the reason and the token's id,
 never the token.
 
+## Explorer (SQL over the cache)
+
+The web app's Explorer page and `POST /api/explorer/query` run one SQL `SELECT` over up to
+eight series of a workspace in a time window (spec 093, ADR-0040). Every member of the
+workspace may use it, and an API token with `read` (the request is a `POST`, so it carries
+the `X-Tabayyun-Request: 1` header like every write). The engine is DataFusion; the query sees
+one table per chosen series with the columns `ts`, `value` and `quality`, from the raw layer
+or with the approved corrections laid over (`corrected`), and nothing else.
+
+```bash
+curl -sS https://tabayyun.example.com/api/explorer/query \
+  -H "Authorization: Bearer $TABAYYUN_TOKEN" -H "X-Tabayyun-Request: 1" \
+  -H "Content-Type: application/json" -d '{
+    "sql": "SELECT quality, count(*) AS n, avg(value) AS mean FROM a GROUP BY quality",
+    "tables": [{"name": "a", "series_id": "5ed6a8ee-587c-4eee-a709-c467894ee177", "layer": "raw"}],
+    "start": "2026-12-01T00:00:00Z", "end": "2026-12-08T00:00:00Z"}'
+```
+
+**What a query cannot do.** Each query runs in a process of its own, started by the api
+without a shell and with an environment that holds none of the api's variables (no database
+URL, no secret, no proxy). The process gets the rows of the chosen series as files in a
+private temporary folder and has no connection to PostgreSQL or to the cache's store. A
+statement that is not a single query is refused before it runs (`CREATE`, `INSERT`,
+`UPDATE`, `DELETE`, `DROP`, `COPY`, `SET`, `EXPLAIN`, several statements in one request); a
+file path or a URL in place of a table name is an unknown table. A query that runs longer
+than the timeout is killed with its process group and answers 408; the folder is removed in
+every case. The SQL is not logged: the line `explorer.query` carries its SHA-256, the
+workspace, the user (and token), the rows read and returned, the time and the outcome.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TABAYYUN_EXPLORER_ENABLED` | `true` | `false`: the route answers 404 (the page then shows that error). |
+| `TABAYYUN_EXPLORER_TIMEOUT_S` | `10` | Wall-clock seconds of one query from the start of its process, 1 to 300; then it is killed (408 `explorer_timeout`). |
+| `TABAYYUN_EXPLORER_MAX_INPUT_ROWS` | `2000000` | Rows the tables of one query may hold together, 1 000 to 50 000 000. Checked by the series' coverage before anything is read, and again on the rows read (422 `explorer_too_many_rows`). |
+| `TABAYYUN_EXPLORER_MAX_RESULT_ROWS` | `10000` | Rows returned, 1 to 100 000; more are cut and the answer says `truncated`. A result over 64 MiB is refused whatever its rows (422 `explorer_result_too_large`). |
+| `TABAYYUN_EXPLORER_MEMORY_MB` | `512` | DataFusion's memory pool of one query in MiB, 64 to 16 384 (422 `explorer_out_of_memory`). The process's address-space limit is set from it. |
+| `TABAYYUN_EXPLORER_MAX_CONCURRENT` | `2` | Queries one api process runs at a time, 1 to 16; one more answers 429 `explorer_busy`. |
+
+**Memory and processors.** A running query is a second process in the api's container. It
+holds its tables (about 25 bytes a row) and up to the memory pool; the api holds the same
+tables while the query runs. Plan `TABAYYUN_EXPLORER_MAX_CONCURRENT` ×
+(`TABAYYUN_EXPLORER_MEMORY_MB` + twice the tables) beside the api's own memory, or lower the
+two settings on a small host. The pool bounds what DataFusion's operators reserve (joins,
+aggregations, sorts), which is most of a query's memory and not all of it; the address-space
+limit behind it is coarse, because DataFusion's allocator reserves about 2 GiB of address
+space when it loads. A container memory limit remains the hard bound: a query that reaches
+it is killed by the kernel and answers `explorer_out_of_memory`, and the api goes on. A query
+computes on at most four threads. The limits are set with `setrlimit` and work on Linux;
+the api's request holds one database connection of the pool while its query runs.
+
 ## Logs
 
 The api and the worker write their log to standard output, one event per line, and nowhere

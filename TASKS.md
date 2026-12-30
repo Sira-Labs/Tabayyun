@@ -1234,8 +1234,42 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       account (paid) with an APNs key, a Firebase project for FCM, and signing keys for
       both stores. Blocks S21-2 (its acceptance is a push received on an Android and an iOS
       build). Default: skipped; S21-3 is taken next.
-- [~] **Spec 093, Explorer: SQL over the cache, read-only with timeouts** (S21-3).
-      In progress on `claude/spec-093-explorer-sql`.
+- [x] **Spec 093, Explorer: SQL over the cache, read-only with timeouts** (S21-3):
+      done 31 Dec. `POST /api/explorer/query`, the `/explorer` page, ADR-0040.
+  - The route is `/api/explorer/query` with the workspace from the header or the token, not
+    in the path as the spec first said: no data route carries it in the path, and a path id
+    would have needed a second authorisation path. Spec edited.
+  - DataFusion is the PyPI package in a child process, not part of the Rust core: the core's
+    Arrow pin (59) and DataFusion's Arrow rarely agree, and a blocking native call can only
+    be stopped by killing its process (ADR-0040).
+  - `SQLOptions` alone is not enough: `EXPLAIN ANALYZE` (which executes), `DESCRIBE` and
+    `SHOW` pass it. The child also requires the plan's root to be a query node (allow-list,
+    so what a later DataFusion adds is refused).
+  - Not-read-only and SQL error are told apart by DataFusion's message text, because its
+    Python errors carry no code. Both are refusals; only the `code` can be wrong.
+  - `RLIMIT_AS` is set relative to what the child has mapped at start: DataFusion's
+    allocator reserves about 2 GiB of address space at import, so a plain 512 MiB limit
+    kills every child. `RLIMIT_CPU` is timeout × threads + 5 s, since it counts all threads.
+    The memory pool has no spill to disk. A container limit stays the hard bound.
+  - stdin, stdout and stderr of the child are files in its private folder, not pipes, so
+    the api pumps nothing while it waits. The api never imports the child module (that
+    would load DataFusion into the api); the shared codes are duplicated and a test holds
+    them equal.
+  - The route polls `request.is_disconnected()` and cancels the query: the app's middleware
+    is plain ASGI and cancels no handler by itself. The request holds one pool connection
+    while its query runs.
+  - Added codes: `explorer_result_too_large` (over 64 MiB) and `explorer_failed` (500).
+    A body of the wrong shape gets FastAPI's usual 422 list, not `explorer_invalid`.
+  - The six settings are passed to the worker too in the Helm helper (as the chart limits
+    are), though only the api reads them, so the two roles cannot be given different values.
+  - `test_api_tokens.py` got `VIEWER_QUERIES`: a read that is a POST. The GET-only rule of
+    `VIEWER_ROUTES` is kept.
+  - Not verified: the Docker image build with `datafusion` (about 135 MB installed; CI's
+    `images` check builds it), the page in a real browser, a dropped socket against real
+    uvicorn, an S3-backed cache, `RLIMIT_CPU` firing, macOS and Windows.
+  - Follow-ups: saved queries; SQL checks; a kernel sandbox (Landlock/seccomp) around the
+    child; threat model and ASVS self-assessment get a section on user SQL; streaming of
+    large results.
 - [x] **Spec 092, ClickHouse, Cognite Data Fusion and AWS SiteWise connectors** (S21-1):
       ADR-0039, migration 0045. Done 30 Dec 2026.
   - No vendor SDK: the three connectors speak HTTP with `httpx` through the network policy

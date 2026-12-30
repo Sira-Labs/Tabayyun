@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Explorer, SQL over the cache (spec 093, ADR-0040):** the new `/explorer` page and
+  `POST /api/explorer/query` run one `SELECT` over up to eight series of a workspace in a
+  time window; each series is a table with `ts`, `value` and `quality`, raw or with the
+  approved corrections. The engine is DataFusion (`datafusion` 56, the one new dependency).
+  Every query runs in a process of its own, started without a shell and with none of the
+  api's environment, so user SQL has no way to PostgreSQL or to the store; anything but a
+  single query is refused (`CREATE`, `INSERT`, `COPY`, `SET`, `EXPLAIN`, several statements,
+  paths and URLs as tables), and a query over the timeout (`TABAYYUN_EXPLORER_TIMEOUT_S`,
+  default 10 s) is killed with its process group and answers 408. Input rows, result rows,
+  memory and queries at a time are bounded by five more `TABAYYUN_EXPLORER_*` settings;
+  results download as CSV in the browser. Open to every member and to API tokens with `read`.
 - **ClickHouse, Cognite Data Fusion and AWS IoT SiteWise connectors (spec 092, ADR-0039):**
   three new source types, `clickhouse` (HTTP interface, read-only, Arrow answers; table and
   column names are validated, every value is a query parameter), `cognite` (REST v1 with

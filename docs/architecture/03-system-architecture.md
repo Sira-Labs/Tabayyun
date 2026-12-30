@@ -103,6 +103,7 @@ The table names areas of the API. The code is in `routers/` (HTTP routes), `serv
 | `audit` | Append-only audit events. |
 | `plugins` | Plugin checks (spec 046, ADR-0025): manifest loading from `TABAYYUN_PLUGIN_DIR` (the api and the worker read `plugin.yaml`; neither imports plugin code), the plugin host that runs each plugin in a child process of the worker over a framed pipe protocol (samples in as Arrow IPC, findings back as JSON, every answer validated), and the sandbox the child puts on itself before it loads the plugin (resource limits, Landlock, seccomp). Runs with a plugin check go to the `plugins` queue, served by a worker of its own (`plugin-worker` in the compose bundle); their findings are scored by the core with its own. Author guide: `docs/plugins.md`. |
 | `flight` | The Arrow Flight service (spec 091, ADR-0038), a process of its own (`python -m tabayyun.flight`) and the only code that imports `pyarrow.flight`: `tickets` (the ticket, the stream's schema, the slices of time; pure), `service` (the token through `auth/api_tokens.py` and `authorize()`, the series, the rows of a slice; async), `bridge` (one event loop in a thread for the server's threads), `server` (the `pyarrow.flight` server). |
+| `explorer` | SQL over the cache (spec 093, ADR-0040): `routers/explorer.py` and `services/explorer.py` validate a request, find its series in the workspace, bound the rows by coverage and read them as the chart route does; `explorer/runner.py` writes them as Arrow IPC files and starts `explorer/child.py`, a process per query and the only code that imports `datafusion`, which it kills at the timeout; `explorer/values.py` turns the result into JSON values. |
 | `jobs` | Workers on several nodes (spec 091): `partitions` (the run queue of a workspace), `recovery` (`requeue_stalled_jobs`, every minute: the jobs of a dead worker go back to the queue, a queue nobody serves is logged) and `attempt` (a task learns that its job ran before). Procrastinate tasks: `fetch_window`, `profile_series`, `run_suite`, `compute_scores`, `deliver_alert`, `expire_shares` (every 15 minutes, across orgs through a `SECURITY DEFINER` function: ends the shares that have expired and those whose series or report is gone, and clears their hashes; specs 040 and 049), `publish_correction` (after an approval) and `publish_series` (a publication by hand; spec 038), `suggest_thresholds` (once a day, org by org; spec 039), `run_due_reports` (every minute, across orgs through a `SECURITY DEFINER` function), `generate_report` and `send_report_email` (spec 048). |
 
 ### 3. Frontend (TypeScript)
@@ -405,6 +406,47 @@ sequenceDiagram
     end
     Note over F: log flight.get with token_id, series_id, window, rows, duration_ms
 ```
+
+## Explorer: SQL over the cache
+
+`POST /api/explorer/query` (spec 093, ADR-0040) runs one `SELECT` a user wrote over up to
+eight series in a time window. The api never executes or parses the SQL. It reads the rows
+and hands them to a child process that holds nothing else: no environment of the api's, no
+database driver, no store configuration, a private temporary directory as its only place.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Member or API token
+    participant A as api (route and runner)
+    participant PG as PostgreSQL
+    participant K as Parquet cache
+    participant C as Child process (DataFusion)
+
+    U->>A: POST /api/explorer/query (sql, tables, window)
+    A->>PG: authorize(read), the series in the workspace, coverage, approved corrections
+    Note over A: rows by coverage over TABAYYUN_EXPLORER_MAX_INPUT_ROWS: 422, nothing read
+    Note over A: no free slot of TABAYYUN_EXPLORER_MAX_CONCURRENT: 429
+    A->>K: read each table (raw, or raw with the approved corrections), in a thread
+    A->>C: start python -I -m tabayyun.explorer.child (empty environment, own process group)
+    Note over A,C: the tables as Arrow IPC files in a private directory, the request on stdin
+    C->>C: resource limits, session with a bounded memory pool, tables registered by name
+    C->>C: plan with SQLOptions (no DDL, DML, statements), the root must be a query
+    alt answered within TABAYYUN_EXPLORER_TIMEOUT_S
+        C-->>A: status line, result as an Arrow IPC file (at most the row limit plus one)
+        A-->>U: 200 columns, rows, truncated, elapsed_ms
+    else still running, or the client is gone
+        A->>C: SIGKILL to the process group
+        A-->>U: 408 explorer_timeout
+    end
+    Note over A: the directory is removed, explorer.query is logged with the SQL's SHA-256
+```
+
+What the child refuses, and what DataFusion refuses by itself, is listed with the tests
+that hold it in ADR-0040. A table has the columns `ts` (`Timestamp(ns, UTC)`), `value`
+(`Float64`, null where the cache holds NaN) and `quality` (`good`, `uncertain`, `bad`,
+`estimated`). The web page (`/explorer`) picks the series, the layer and the window, sends
+the SQL and shows the rows; the CSV of a result is made in the browser.
 
 ## Storage layout
 
