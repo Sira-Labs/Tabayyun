@@ -34,6 +34,7 @@ from tabayyun.authz import (
     workspace_roles,
 )
 from tabayyun.authz.roles import ORG_ADMINS
+from tabayyun.db import for_org
 from tabayyun.db.models import User
 from tabayyun.limits import UNSAFE_METHODS, limit
 from tabayyun.services import runs as runs_service
@@ -595,8 +596,15 @@ async def export_access_review(
     """Who holds which access in the org, read in one snapshot, as JSON or as CSV (with the
     hash in `X-Tabayyun-Content-SHA256`); each call writes `access_review.exported`."""
     now = runs_service.utc_now()
-    review = await access_review.snapshot(request.app.state.session_factory, caller.principal.org_id, now)
-    await access_review.record_export(caller.session, caller.actor, review, format)
+    # The gate has read what it needs. End the request's transaction here, so that its
+    # connection is back in the pool while the snapshot takes one of its own: a request
+    # that held one and waited for a second could use up the pool with its like. Nothing
+    # more is asked of the request's session; the event gets a transaction of its own.
+    await caller.session.commit()
+    factory = request.app.state.session_factory
+    review = await access_review.snapshot(factory, caller.principal.org_id, now)
+    async with for_org(factory, caller.principal.org_id)() as own, own.begin():
+        await access_review.record_export(own, caller.actor, review, format)
     if format == "csv":
         name = f"tabayyun-access-review-{now:%Y%m%dT%H%M%SZ}.csv"
         return Response(

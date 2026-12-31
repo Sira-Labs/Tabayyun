@@ -362,3 +362,13 @@ async def test_the_export_reads_one_snapshot(seeded, monkeypatch):
         after = await alice.get(URL)
     assert "mid-export" not in during.text and "mid-export" in after.text
     assert during.json()["sha256"] != after.json()["sha256"]
+
+
+async def test_an_export_needs_no_second_connection_while_it_holds_one(admin_env):
+    """With a pool of one connection the export still answers and its event is written:
+    the request gives its connection back before the snapshot takes one."""
+    async with admin_env.client(ALICE, db_pool_size=1, db_pool_max_overflow=0) as alice:
+        r = await alice.get(URL, params={"format": "csv"})
+        assert r.status_code == 200, r.status_code
+    events = admin_env.events(access_review.EXPORTED)
+    assert [e.details["sha256"] for e in events] == [r.headers[SHA_HEADER]]

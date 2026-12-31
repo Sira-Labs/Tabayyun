@@ -94,6 +94,7 @@ export function AccessReview() {
           className={`${inputClass} w-full py-2`}
           rows={3}
           maxLength={ATTESTATION_NOTE_MAX}
+          disabled={attest.isPending}
           value={note}
           onChange={(e) => setNote(e.target.value)}
         />
