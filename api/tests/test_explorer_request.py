@@ -327,7 +327,10 @@ async def test_a_slice_far_denser_than_its_coverage_is_refused_inside_the_cache_
     with pytest.raises(explorer.TooManyRowsError) as caught:
         await explorer.read_tables(cache, [burst_source()], T_BURST, BURST_END, max_rows=5000)
     assert isinstance(caught.value.__cause__, CacheRowLimitError)
-    assert "more than 5000 rows" in str(caught.value) and caught.value.code == "explorer_too_many_rows"
+    assert (
+        "stopped after 11000 stored rows" in str(caught.value)
+        and caught.value.code == "explorer_too_many_rows"
+    )
     assert converted == []
     # Within the allowance the same read is the table.
     [table] = await explorer.read_tables(cache, [burst_source()], T_BURST, BURST_END, max_rows=BURST)

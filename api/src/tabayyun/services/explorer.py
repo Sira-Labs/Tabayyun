@@ -70,12 +70,16 @@ class TooManyRowsError(ExplorerError):
 
     code = "explorer_too_many_rows"
 
-    def __init__(self, rows: int, limit: int, *, more: bool = False) -> None:
-        held = f"more than {rows}" if more else f"about {rows}"
-        super().__init__(
-            f"the tables hold {held} rows in this window; the limit is {limit}. "
-            "Choose a shorter window or fewer series."
-        )
+    def __init__(self, rows: int, limit: int, *, stored: int | None = None) -> None:
+        if stored is None:
+            held = f"the tables hold about {rows} rows in this window"
+        else:
+            # The read was stopped on rows as stored, rewritten timestamps counted each time:
+            # the rows after the latest write wins may be fewer, and may even fit.
+            held = (
+                f"a read was stopped after {stored} stored rows (rows written more than once count each time)"
+            )
+        super().__init__(f"{held}; the limit is {limit}. Choose a shorter window or fewer series.")
         self.rows = rows
         self.limit = limit
 
@@ -265,7 +269,7 @@ async def read_tables(
             try:
                 batch = await _read_slice(cache, source, lo, hi, allowed)
             except CacheRowLimitError as exc:
-                raise TooManyRowsError(max_rows, max_rows, more=True) from exc
+                raise TooManyRowsError(max_rows, max_rows, stored=allowed) from exc
             if batch is None:
                 continue
             total += batch.num_rows
