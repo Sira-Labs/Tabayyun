@@ -28,6 +28,22 @@ fn err<E: std::fmt::Display>(e: E) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
+pyo3::create_exception!(
+    _native,
+    RowLimitError,
+    pyo3::exceptions::PyException,
+    "A cache read with `max_rows` found more rows in its window than it may keep."
+);
+
+/// An error of a cache read: the row limit as `RowLimitError`, which is the caller asking
+/// for too much, and everything else as `ValueError`, as every other error of the core.
+fn read_err(e: tabayyun_core::Error) -> PyErr {
+    match e {
+        tabayyun_core::Error::RowLimit { .. } => RowLimitError::new_err(e.to_string()),
+        other => err(other),
+    }
+}
+
 fn batch_from_py(data: &Bound<'_, PyAny>) -> PyResult<RecordBatch> {
     if let Ok(rb) = data.extract::<PyRecordBatch>() {
         return Ok(rb.into_inner());
@@ -730,6 +746,10 @@ impl PyCache {
 
     /// Read series over `[start_ns, end_ns)`; returns `(series_id, pyarrow.RecordBatch)` pairs in
     /// request order (columns ts, value, quality and ingest_ts when every row has one).
+    /// With `max_rows`, raises `RowLimitError` once the window holds more rows than that,
+    /// counted as stored over all the series (`Cache::read_limited`).
+    #[pyo3(signature = (layer, source_id, series_ids, start_ns, end_ns, max_rows=None))]
+    #[allow(clippy::too_many_arguments)]
     fn read<'py>(
         &self,
         py: Python<'py>,
@@ -738,11 +758,20 @@ impl PyCache {
         series_ids: Vec<String>,
         start_ns: i64,
         end_ns: i64,
+        max_rows: Option<usize>,
     ) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
         let ids: Vec<&str> = series_ids.iter().map(String::as_str).collect();
         let frames = py
-            .detach(|| catch_panic(|| self.inner.read(layer, source_id, &ids, start_ns, end_ns)))
-            .map_err(err)?;
+            .detach(|| {
+                catch_panic(|| match max_rows {
+                    None => self.inner.read(layer, source_id, &ids, start_ns, end_ns),
+                    Some(limit) => self
+                        .inner
+                        .read_limited(layer, source_id, &ids, start_ns, end_ns, limit)
+                        .map(|(frames, _)| frames),
+                })
+            })
+            .map_err(read_err)?;
         frames
             .into_iter()
             .map(|f| {
@@ -790,6 +819,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_catalogue, m)?)?;
     m.add_function(wrap_pyfunction!(validate_configs, m)?)?;
     m.add_class::<PyCache>()?;
+    m.add("RowLimitError", m.py().get_type::<RowLimitError>())?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

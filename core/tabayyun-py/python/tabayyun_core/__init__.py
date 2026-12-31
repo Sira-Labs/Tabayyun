@@ -14,8 +14,11 @@ from tabayyun_core import _native
 
 __version__: str = _native.__version__
 
+RowLimitError = _native.RowLimitError
+
 __all__ = [
     "Cache",
+    "RowLimitError",
     "builtin_checks",
     "chart",
     "check_catalogue",
@@ -339,9 +342,24 @@ class Cache:
         )
         return report
 
-    def read(self, layer: str, source_id: str, series_ids: list[str], start_ns: int, end_ns: int) -> dict[str, Any]:
-        """Series over ``[start_ns, end_ns)`` as pyarrow RecordBatches keyed by id, in request order."""
-        return dict(self._native.read(layer, source_id, list(series_ids), start_ns, end_ns))
+    def read(
+        self,
+        layer: str,
+        source_id: str,
+        series_ids: list[str],
+        start_ns: int,
+        end_ns: int,
+        *,
+        max_rows: int | None = None,
+    ) -> dict[str, Any]:
+        """Series over ``[start_ns, end_ns)`` as pyarrow RecordBatches keyed by id, in request order.
+
+        With ``max_rows`` the read raises ``RowLimitError`` as soon as the window holds more
+        rows than that, without decoding or fetching the rest. The rows are counted as stored,
+        over all the series together: a timestamp written twice counts twice, although only
+        its latest write is returned.
+        """
+        return dict(self._native.read(layer, source_id, list(series_ids), start_ns, end_ns, max_rows))
 
 
 def scatter(

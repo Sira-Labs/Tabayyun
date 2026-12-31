@@ -211,6 +211,30 @@ def test_cache_round_trip_pyarrow(tmp_path):
     assert got["missing"].num_rows == 0
 
 
+def test_cache_read_with_a_row_limit(tmp_path):
+    cache = tc.Cache({"url": str(tmp_path / "cache")})
+    batch = tc.synth(n=24 * 60)
+    cache.write("raw", "src", batch, {"id": "series-1"}, quality_col="quality")
+    ts = batch.column("ts")
+    start, end = ts[0].value, ts[-1].value + 1
+    whole = cache.read("raw", "src", ["series-1"], start, end)
+    assert cache.read("raw", "src", ["series-1"], start, end, max_rows=None) == whole
+    assert cache.read("raw", "src", ["series-1"], start, end, max_rows=24 * 60) == whole
+    with pytest.raises(tc.RowLimitError, match="more than 1439 rows") as caught:
+        cache.read("raw", "src", ["series-1"], start, end, max_rows=24 * 60 - 1)
+    # Not a ValueError, which is what a store that cannot be read raises.
+    assert not isinstance(caught.value, ValueError) and tc.RowLimitError is not ValueError
+    # A second write of the same rows is counted, though the read returns each row once.
+    cache.write("raw", "src", batch, {"id": "series-1"}, quality_col="quality")
+    with pytest.raises(tc.RowLimitError):
+        cache.read("raw", "src", ["series-1"], start, end, max_rows=24 * 60)
+    assert cache.read("raw", "src", ["series-1"], start, end, max_rows=2 * 24 * 60) == whole
+    # Only the window's rows count.
+    assert cache.read("raw", "src", ["series-1"], ts[60].value, ts[120].value, max_rows=120)["series-1"].num_rows == 60
+    with pytest.raises((TypeError, OverflowError)):
+        cache.read("raw", "src", ["series-1"], start, end, max_rows=-1)
+
+
 def test_cache_rejects_unknown_scheme(tmp_path):
     with pytest.raises(ValueError, match="unsupported"):
         tc.Cache({"url": "gs://bucket"})
