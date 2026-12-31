@@ -8,6 +8,7 @@ import {
   MAX_SQL_CHARS,
   MAX_TABLES,
   cellText,
+  codePoints,
   csvOf,
   exampleSql,
   explorerApi,
@@ -51,6 +52,8 @@ export function Explorer() {
     setTables((prev) => prev.map((t) => (t.seriesId === seriesId ? { ...t, ...change } : t)));
 
   const submit = () => {
+    // The Run button is disabled while a query runs; the keyboard shortcut comes here too.
+    if (run.isPending) return;
     const from = nsOfInput(range.from);
     const to = nsOfInput(range.to);
     if (tables.length === 0) return setProblem("Choose at least one series.");
@@ -59,7 +62,7 @@ export function Explorer() {
     if (!Number.isFinite(from) || !Number.isFinite(to)) return setProblem("Enter both From and To.");
     if (to <= from) return setProblem("To must be later than From.");
     if (!sql.trim()) return setProblem("Write a query.");
-    if (sql.length > MAX_SQL_CHARS) return setProblem(`The query is longer than ${MAX_SQL_CHARS} characters.`);
+    if (codePoints(sql) > MAX_SQL_CHARS) return setProblem(`The query is longer than ${MAX_SQL_CHARS} characters.`);
     setProblem(null);
     run.mutate({ sql, tables, start: isoOf(from), end: isoOf(to) });
   };
@@ -160,7 +163,6 @@ export function Explorer() {
           <textarea
             className="min-h-40 rounded border border-slate-300 bg-white p-3 font-mono text-sm dark:border-slate-700 dark:bg-slate-900"
             value={sql}
-            maxLength={MAX_SQL_CHARS}
             spellCheck={false}
             aria-describedby="explorer-sql-hint"
             onChange={(e) => setSql(e.target.value)}

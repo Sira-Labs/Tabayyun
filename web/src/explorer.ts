@@ -34,6 +34,12 @@ export const explorerApi = {
     }),
 };
 
+/** The length of a text as the api counts it: in code points. `length` counts UTF-16 units,
+ * so a character outside the basic plane would count twice. */
+export function codePoints(text: string): number {
+  return [...text].length;
+}
+
 /** The example the editor starts with, over the first table. */
 export function exampleSql(table: string): string {
   return `SELECT date_trunc('hour', ts) AS hour, avg(value) AS mean, count(*) AS n\nFROM ${table}\nGROUP BY 1\nORDER BY 1`;

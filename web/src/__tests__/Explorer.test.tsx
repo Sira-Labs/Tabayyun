@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { csvOf, freeName, tableNameError, tablesOf, type ExplorerResult } from "../explorer";
+import { codePoints, csvOf, freeName, tableNameError, tablesOf, type ExplorerResult } from "../explorer";
 import { json, renderApp, stubFetch } from "./helpers";
 
 // jsdom has no object URLs: what the page offers as a download is recorded.
@@ -154,6 +154,43 @@ describe("Explorer", () => {
     expect((editor as HTMLTextAreaElement).value.endsWith("\n")).toBe(true);
   });
 
+  it("does not start a second query from the keyboard while one runs", async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    const asked = backend(() => new Promise((resolve) => (finish = resolve)));
+    const user = await choose(1);
+    const editor = screen.getByLabelText("SQL");
+    await user.click(editor);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(await screen.findByRole("button", { name: "Running…" })).toHaveProperty("disabled", true);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Meta>}{Enter}{/Meta}");
+    expect(asked).toHaveLength(1);
+    finish(RESULT);
+    await screen.findByRole("table", { name: "Result" });
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(asked).toHaveLength(2));
+  });
+
+  it("counts the query's length in code points, as the api does, and cuts nothing", async () => {
+    const asked = backend();
+    const user = await choose(1);
+    const editor = screen.getByLabelText("SQL") as HTMLTextAreaElement;
+    expect(editor.getAttribute("maxlength")).toBeNull();
+    // 20 000 characters, 39 991 UTF-16 units: the api accepts it, so the page sends it whole.
+    const fits = `SELECT '${"😀".repeat(19_991)}'`;
+    expect(fits.length).toBe(39_991);
+    fireEvent.change(editor, { target: { value: fits } });
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    await screen.findByRole("table", { name: "Result" });
+    expect(asked.map((a) => a.sql)).toEqual([fits]);
+    // One more is too long, and is said, not cut.
+    fireEvent.change(editor, { target: { value: `${fits} ` } });
+    expect(editor.value).toBe(`${fits} `);
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("The query is longer than 20000 characters.");
+    expect(asked).toHaveLength(1);
+  });
+
   it("shows the api's message under the editor and keeps no stale result", async () => {
     let fail = false;
     backend(() =>
@@ -263,6 +300,11 @@ describe("explorer helpers", () => {
       { seriesId: "c", name: "s2", layer: "raw" },
       { seriesId: "b", name: "s1", layer: "corrected" },
     ]);
+  });
+
+  it("counts code points", () => {
+    expect([codePoints(""), codePoints("abc"), codePoints("a😀b"), codePoints("é")]).toEqual([0, 3, 3, 1]);
+    expect("a😀b".length).toBe(4);
   });
 
   it("checks table names as the api does", () => {
