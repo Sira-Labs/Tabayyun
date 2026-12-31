@@ -427,7 +427,12 @@ EDITOR_ROUTES = {
     ("POST", "/api/threshold-suggestions/{suggestion_id}/accept"),
     ("POST", "/api/threshold-suggestions/{suggestion_id}/dismiss"),
 }
-ALLOWED = VIEWER_ROUTES | EDITOR_ROUTES
+# Reads that are a POST because they carry a body: open to a viewer token like the GETs.
+# Spec 093: the Explorer's query, which reads the cache and changes nothing.
+VIEWER_QUERIES = {
+    ("POST", "/api/explorer/query"),
+}
+ALLOWED = VIEWER_ROUTES | VIEWER_QUERIES | EDITOR_ROUTES
 # Not routes of the api's own: the interactive docs (never in prod, spec 051), which hold no
 # caller and no data. They answer anyone, with or without a token.
 DOCS = {("GET", "/api/docs"), ("GET", "/api/openapi.json"), ("GET", "/docs/oauth2-redirect")}
@@ -515,7 +520,7 @@ def test_the_allow_list_is_the_routes_open_to_tokens():
     assert len(routes) == len({(m, p) for m, p, _ in routes}) and len(routes) > 150
     opened = {(m, p) for m, p, route in routes if route_open_to_tokens(route)}
     assert opened == ALLOWED
-    assert not VIEWER_ROUTES & EDITOR_ROUTES
+    assert not VIEWER_ROUTES & EDITOR_ROUTES and not VIEWER_QUERIES & EDITOR_ROUTES
     assert {m for m, _ in VIEWER_ROUTES} == {"GET"} and "GET" not in {m for m, _ in EDITOR_ROUTES}
     not_api = {(m, p) for m, p, route in routes if not isinstance(route, APIRoute)}
     assert not_api == DOCS

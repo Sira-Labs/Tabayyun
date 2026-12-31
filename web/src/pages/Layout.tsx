@@ -143,6 +143,9 @@ export function Layout() {
             <Link to="/compare" className={navClass} activeProps={{ className: navActive }}>
               Compare
             </Link>
+            <Link to="/explorer" className={navClass} activeProps={{ className: navActive }}>
+              Explorer
+            </Link>
             <Link to="/sources" className={navClass} activeProps={{ className: navActive }}>
               Sources
             </Link>

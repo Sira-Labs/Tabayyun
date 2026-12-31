@@ -307,6 +307,43 @@ impl Cache {
         start_ns: i64,
         end_ns: i64,
     ) -> Result<(Vec<SeriesFrame>, ReadStats)> {
+        self.read_bounded(layer, source_id, series_ids, start_ns, end_ns, None)
+    }
+
+    /// [`Cache::read_with_stats`] that gives up once the window holds more than `max_rows`
+    /// rows: [`Error::RowLimit`], and nothing is returned.
+    ///
+    /// The rows are counted as stored, over all wanted series together and before the latest
+    /// write of a timestamp replaces the earlier ones: a series written twice counts twice,
+    /// so a caller that wants `n` rows after that step allows more than `n` here.
+    ///
+    /// The count runs while the objects are decoded, row by row, and the objects are decoded
+    /// as their bodies arrive instead of after all of them: when the limit is crossed, no
+    /// further object is decoded or fetched. What is held at that moment is the rows kept so
+    /// far (at most `max_rows + 1`), the record batch being decoded and the bodies of up to
+    /// `READ_CONCURRENCY` objects that were in flight. An object is one series' month of one
+    /// write and is always fetched whole.
+    pub fn read_limited(
+        &self,
+        layer: &str,
+        source_id: &str,
+        series_ids: &[&str],
+        start_ns: i64,
+        end_ns: i64,
+        max_rows: usize,
+    ) -> Result<(Vec<SeriesFrame>, ReadStats)> {
+        self.read_bounded(layer, source_id, series_ids, start_ns, end_ns, Some(max_rows))
+    }
+
+    fn read_bounded(
+        &self,
+        layer: &str,
+        source_id: &str,
+        series_ids: &[&str],
+        start_ns: i64,
+        end_ns: i64,
+        max_rows: Option<usize>,
+    ) -> Result<(Vec<SeriesFrame>, ReadStats)> {
         check_layer(layer)?;
         check_segment("source_id", source_id)?;
         let mut stats = ReadStats::default();
@@ -331,8 +368,13 @@ impl Cache {
             .collect();
         stats.prefixes_listed = prefixes.len();
 
+        // (ts, write_ns) -> row, per series; a later write of the same ts wins.
+        let mut rows: BTreeMap<&str, Vec<Row>> = wanted.iter().map(|id| (*id, Vec::new())).collect();
         let store = self.store.clone();
-        let objects: Vec<(String, Bytes)> = self.runtime.block_on(async move {
+        let wanted = &wanted;
+        let rows_mut = &mut rows;
+        let stats_mut = &mut stats;
+        self.runtime.block_on(async move {
             let mut keys = Vec::new();
             for prefix in &prefixes {
                 let listed: Vec<_> = store
@@ -346,7 +388,8 @@ impl Cache {
                     listed.into_iter().map(|m| m.location).filter(|p| p.as_ref().ends_with(".parquet")),
                 );
             }
-            futures::stream::iter(keys)
+            let listed = keys.len();
+            let bodies = futures::stream::iter(keys)
                 .map(|path| {
                     let store = store.clone();
                     async move {
@@ -361,18 +404,44 @@ impl Cache {
                         Ok::<_, Error>((key, body))
                     }
                 })
-                .buffer_unordered(READ_CONCURRENCY)
-                .try_collect()
-                .await
+                .buffer_unordered(READ_CONCURRENCY);
+            let mut count = RowCount { kept: 0, limit: max_rows };
+            match max_rows {
+                // Without a limit: every body first, then the decoding, as it always was.
+                None => {
+                    let objects: Vec<(String, Bytes)> = bodies.try_collect().await?;
+                    stats_mut.files_read = objects.len();
+                    for (key, body) in objects {
+                        let write_ns = write_ns_of(&key);
+                        decode_part(
+                            &key, body, write_ns, wanted, start_ns, end_ns, rows_mut, stats_mut, &mut count,
+                        )?;
+                    }
+                }
+                // With one: each body is decoded when it arrives, so that crossing the limit
+                // ends the fetching too. Dropping the stream drops the requests in flight.
+                Some(limit) => {
+                    futures::pin_mut!(bodies);
+                    while let Some(object) = bodies.next().await {
+                        let (key, body) = object?;
+                        stats_mut.files_read += 1;
+                        let write_ns = write_ns_of(&key);
+                        decode_part(
+                            &key, body, write_ns, wanted, start_ns, end_ns, rows_mut, stats_mut, &mut count,
+                        )
+                        .map_err(|e| match e {
+                            Error::RowLimit { .. } => Error::RowLimit {
+                                limit,
+                                objects_decoded: stats_mut.files_read,
+                                objects_listed: listed,
+                            },
+                            other => other,
+                        })?;
+                    }
+                }
+            }
+            Ok::<_, Error>(())
         })?;
-        stats.files_read = objects.len();
-
-        // (ts, write_ns) -> row, per series; a later write of the same ts wins.
-        let mut rows: BTreeMap<&str, Vec<Row>> = wanted.iter().map(|id| (*id, Vec::new())).collect();
-        for (key, body) in objects {
-            let write_ns = write_ns_of(&key);
-            decode_part(&key, body, write_ns, &wanted, start_ns, end_ns, &mut rows, &mut stats)?;
-        }
 
         // An id may be asked for more than once: its rows are copied for every use but the
         // last, which takes them, so the usual read holds each series' rows once (spec 050).
@@ -464,7 +533,18 @@ pub fn decode(series_id: &str, parts: &[Bytes]) -> Result<SeriesFrame> {
     let mut stats = ReadStats::default();
     for (k, body) in parts.iter().enumerate() {
         // The position stands in for the write time a stored object carries in its key.
-        decode_part("part", body.clone(), k as i64, &wanted, i64::MIN, END_OF_TIME, &mut rows, &mut stats)?;
+        let mut count = RowCount { kept: 0, limit: None };
+        decode_part(
+            "part",
+            body.clone(),
+            k as i64,
+            &wanted,
+            i64::MIN,
+            END_OF_TIME,
+            &mut rows,
+            &mut stats,
+            &mut count,
+        )?;
     }
     frame_of_rows(series_id, rows.remove(series_id).unwrap_or_default())
 }
@@ -581,6 +661,12 @@ fn row_group_may_match(rg: &RowGroupMetaData, wanted: &BTreeSet<&str>, start_ns:
     true
 }
 
+/// The rows one read has kept so far, and how many it may keep at most (None: any number).
+struct RowCount {
+    kept: usize,
+    limit: Option<usize>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decode_part<'a>(
     key: &str,
@@ -591,6 +677,7 @@ fn decode_part<'a>(
     end_ns: i64,
     rows: &mut BTreeMap<&'a str, Vec<Row>>,
     stats: &mut ReadStats,
+    count: &mut RowCount,
 ) -> Result<()> {
     let ctx = |e: &dyn std::fmt::Display| cache_err(&format!("read {key}"), e);
     let builder = ParquetRecordBatchReaderBuilder::try_new(body).map_err(|e| ctx(&e))?;
@@ -641,6 +728,13 @@ fn decode_part<'a>(
                 continue;
             }
             let Some(list) = rows.get_mut(ids.value(i)) else { continue };
+            count.kept += 1;
+            if let Some(limit) = count.limit {
+                if count.kept > limit {
+                    // The caller fills in how far the read came.
+                    return Err(Error::RowLimit { limit, objects_decoded: 0, objects_listed: 0 });
+                }
+            }
             list.push(Row {
                 ts: t,
                 write_ns,
@@ -881,6 +975,78 @@ mod tests {
         assert_eq!((&frames[0], &frames[1], &frames[2]), (&a, &b, &a));
         assert!(frames[3].is_empty());
         assert_eq!(stats.rows, 48 + 24 + 48);
+    }
+
+    /// Twenty writes of one day each, into one month: twenty objects of 24 rows.
+    fn twenty_days(cache: &Cache) {
+        for day in 0..20 {
+            cache.write("raw", "src", &hourly("a", jan15() - 14 * DAY + day * DAY, 24, 0.0)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_read_under_its_row_limit_is_the_read() {
+        let (_dir, cache) = temp_store();
+        twenty_days(&cache);
+        cache.write("raw", "src", &hourly("b", jan15(), 10, 50.0)).unwrap();
+        let (s, e) = (month_start_ns(2026, 1), month_start_ns(2026, 2));
+        let plain = cache.read_with_stats("raw", "src", &["a", "b", "none"], s, e).unwrap();
+        assert_eq!(plain.1.rows, 480 + 10);
+        // The limit itself is allowed: more than `max_rows` is the refusal.
+        for limit in [490, 491, usize::MAX] {
+            assert_eq!(cache.read_limited("raw", "src", &["a", "b", "none"], s, e, limit).unwrap(), plain);
+        }
+        // Rows outside the window and of other series do not count.
+        let day = cache.read_limited("raw", "src", &["a"], jan15(), jan15() + DAY, 24).unwrap();
+        assert_eq!(day.0[0], hourly("a", jan15(), 24, 0.0));
+        let nothing = cache.read_limited("raw", "src", &["a"], jan15(), jan15(), 0).unwrap();
+        assert!(nothing.0[0].is_empty());
+    }
+
+    #[test]
+    fn a_read_over_its_row_limit_stops_and_decodes_no_further_object() {
+        let (_dir, cache) = temp_store();
+        twenty_days(&cache);
+        let (s, e) = (month_start_ns(2026, 1), month_start_ns(2026, 2));
+        let refused = |limit: usize| match cache.read_limited("raw", "src", &["a"], s, e, limit) {
+            Err(Error::RowLimit { limit: named, objects_decoded, objects_listed }) => {
+                assert_eq!((named, objects_listed), (limit, 20));
+                objects_decoded
+            }
+            other => panic!("expected the row limit, got {other:?}"),
+        };
+        // 480 rows in 20 objects of 24: the 25th row is in the second object decoded, the
+        // 100th in the fifth, and one row less than all of them is still too few.
+        assert_eq!(refused(24), 2);
+        assert_eq!(refused(100), 5);
+        assert_eq!(refused(0), 1);
+        assert_eq!(refused(479), 20);
+        let message = cache.read_limited("raw", "src", &["a"], s, e, 24).unwrap_err().to_string();
+        assert_eq!(message, "row limit exceeded: the window holds more than 24 rows");
+        // The same read without a limit, and with enough, is whole.
+        assert_eq!(cache.read("raw", "src", &["a"], s, e).unwrap()[0].len(), 480);
+        assert_eq!(cache.read_limited("raw", "src", &["a"], s, e, 480).unwrap().1.files_read, 20);
+    }
+
+    #[test]
+    fn a_row_limit_counts_rows_as_stored_before_the_latest_write_wins() {
+        let (_dir, cache) = temp_store();
+        // The same 24 hours written three times: 72 rows stored, 24 after the latest wins.
+        for offset in [0.0, 100.0, 200.0] {
+            cache.write("raw", "src", &hourly("a", jan15(), 24, offset)).unwrap();
+        }
+        let (s, e) = (jan15(), jan15() + DAY);
+        assert_eq!(cache.read("raw", "src", &["a"], s, e).unwrap()[0].len(), 24);
+        for limit in [24, 48, 71] {
+            let refused = cache.read_limited("raw", "src", &["a"], s, e, limit);
+            assert!(matches!(refused, Err(Error::RowLimit { .. })), "{limit}");
+        }
+        let (frames, stats) = cache.read_limited("raw", "src", &["a"], s, e, 72).unwrap();
+        assert_eq!((frames[0].clone(), stats.rows), (hourly("a", jan15(), 24, 200.0), 24));
+        // Over two series together.
+        cache.write("raw", "src", &hourly("b", jan15(), 24, 0.0)).unwrap();
+        assert!(cache.read_limited("raw", "src", &["a", "b"], s, e, 95).is_err());
+        assert!(cache.read_limited("raw", "src", &["a", "b"], s, e, 96).is_ok());
     }
 
     #[test]

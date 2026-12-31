@@ -61,6 +61,18 @@ class CacheError(Exception):
     """The store could not be opened, read or written; `str()` is one line for run stats."""
 
 
+class CacheRowLimitError(Exception):
+    """A read with `max_rows` found more rows in its window than that: the caller asked for
+    too much. Deliberately not a `CacheError`, which says the store could not be read and
+    is answered as unavailable; only a caller that passes `max_rows` can see this one."""
+
+
+def _limit(max_rows: int | None) -> dict[str, int]:
+    """The keyword of a read with a row limit; nothing for a read without one, which then
+    calls the core exactly as it did before there was a limit."""
+    return {} if max_rows is None else {"max_rows": max_rows}
+
+
 def _cache_error(exc: BaseException) -> CacheError:
     """One-line CacheError from any error the core raised."""
     lines = str(exc).strip().splitlines()
@@ -126,18 +138,33 @@ class RunCache:
         )
 
     def read_series(
-        self, *, source_id: str, series_ids: Sequence[str], start_ns: int, end_ns: int
+        self,
+        *,
+        source_id: str,
+        series_ids: Sequence[str],
+        start_ns: int,
+        end_ns: int,
+        max_rows: int | None = None,
     ) -> dict[str, pa.RecordBatch]:
         """Raw-layer rows of series of one source over `[start_ns, end_ns)`; blocking.
 
         Returns a batch (columns ts, value, quality and ingest_ts when every row has one) per
         series that has rows; series without rows are absent.
 
+        With `max_rows` the core stops as soon as the window holds more rows than that, over
+        all the series together and counted as stored (a timestamp written twice counts
+        twice): the rest is neither decoded nor fetched, and no row reaches Python.
+
         Raises:
+            CacheRowLimitError: the window holds more than `max_rows` rows.
             CacheError: the store cannot be opened or read, whatever the cause.
         """
         try:
-            batches = self._open().read(RAW_LAYER, source_id, list(series_ids), start_ns, end_ns)
+            batches = self._open().read(
+                RAW_LAYER, source_id, list(series_ids), start_ns, end_ns, **_limit(max_rows)
+            )
+        except tabayyun_core.RowLimitError as exc:
+            raise CacheRowLimitError(str(exc)) from exc
         # A dataset run cannot proceed without its data; the caller fails the run with this line.
         except Exception as exc:  # noqa: BLE001
             raise _cache_error(exc) from exc
@@ -165,15 +192,26 @@ class RunCache:
         )
 
     def read_layer(
-        self, *, layer: str, source_id: str, series_id: str, start_ns: int, end_ns: int
+        self,
+        *,
+        layer: str,
+        source_id: str,
+        series_id: str,
+        start_ns: int,
+        end_ns: int,
+        max_rows: int | None = None,
     ) -> pa.RecordBatch | None:
         """Rows of one series in any layer over `[start_ns, end_ns)`, None without rows; blocking.
+        `max_rows` as in `read_series`.
 
         Raises:
+            CacheRowLimitError: the window holds more than `max_rows` rows.
             CacheError: the store cannot be opened or read, whatever the cause.
         """
         try:
-            batches = self._open().read(layer, source_id, [series_id], start_ns, end_ns)
+            batches = self._open().read(layer, source_id, [series_id], start_ns, end_ns, **_limit(max_rows))
+        except tabayyun_core.RowLimitError as exc:
+            raise CacheRowLimitError(str(exc)) from exc
         # As in `read_series`.
         except Exception as exc:  # noqa: BLE001
             raise _cache_error(exc) from exc

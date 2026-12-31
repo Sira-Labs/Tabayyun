@@ -151,18 +151,25 @@ def etag(*parts: object) -> str:
     return f'"{digest}"'
 
 
-async def read_window(cache: RunCache, series: Series, start_ns: int, end_ns: int) -> pa.RecordBatch | None:
-    """Raw rows of one series over `[start_ns, end_ns)`, or None when there are none.
+async def read_window(
+    cache: RunCache, series: Series, start_ns: int, end_ns: int, max_rows: int | None = None
+) -> pa.RecordBatch | None:
+    """Raw rows of one series over `[start_ns, end_ns)`, or None when there are none. With
+    `max_rows` the read is refused once the window holds more stored rows than that
+    (`RunCache.read_series`).
 
     Raises:
         CacheError: the store cannot be opened or read.
+        CacheRowLimitError: only with `max_rows`: the window holds more rows.
     """
+    limit = {} if max_rows is None else {"max_rows": max_rows}
     batches = await asyncio.to_thread(
         cache.read_series,
         source_id=str(series.source_id),
         series_ids=[str(series.id)],
         start_ns=start_ns,
         end_ns=end_ns,
+        **limit,
     )
     return batches.get(str(series.id))
 

@@ -334,6 +334,37 @@ class Settings(BaseSettings):
         default=8, ge=1, le=1024, description="Flight streams served at a time; one more gets Unavailable."
     )
 
+    # Explorer (spec 093, ADR-0040): SQL over the cache, each query in a process of its own.
+    explorer_enabled: bool = Field(
+        default=True, description="Serves the Explorer's query route; false answers 404 there."
+    )
+    explorer_timeout_s: int = Field(
+        default=10,
+        ge=1,
+        le=300,
+        description="Wall-clock seconds of one Explorer query, from the start of its process; then "
+        "it is killed.",
+    )
+    explorer_max_input_rows: int = Field(
+        default=2_000_000,
+        ge=1000,
+        le=50_000_000,
+        description="Rows the tables of one Explorer query may hold together.",
+    )
+    explorer_max_result_rows: int = Field(
+        default=10_000, ge=1, le=100_000, description="Rows an Explorer query returns; more are cut."
+    )
+    explorer_memory_mb: int = Field(
+        default=512,
+        ge=64,
+        le=16_384,
+        description="Memory pool of one Explorer query in MiB; its process's address-space limit is "
+        "set from it.",
+    )
+    explorer_max_concurrent: int = Field(
+        default=2, ge=1, le=16, description="Explorer queries one api process runs at a time."
+    )
+
     @field_validator(
         "session_idle",
         "session_absolute",

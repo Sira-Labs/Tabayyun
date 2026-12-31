@@ -16,6 +16,11 @@ pub enum Error {
     Serde(#[from] serde_json::Error),
     #[error("cache error: {0}")]
     Cache(String),
+    /// A read with a row limit ([`crate::cache::Cache::read_limited`]) found more rows than
+    /// it may keep. Not a failure of the store: the caller asked for too much.
+    /// `objects_decoded` of `objects_listed` objects were decoded when it stopped.
+    #[error("row limit exceeded: the window holds more than {limit} rows")]
+    RowLimit { limit: usize, objects_decoded: usize, objects_listed: usize },
     #[error("invalid group {group}: {reason}")]
     InvalidGroup { group: String, reason: String },
 }

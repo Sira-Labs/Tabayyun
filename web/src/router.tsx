@@ -57,6 +57,12 @@ const compareRoute = createRoute({
   validateSearch: validateCompareSearch,
   component: lazyRouteComponent(() => import("./pages/Compare"), "Compare"),
 });
+// The Explorer (spec 093) loads on its first visit too.
+const explorerRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/explorer",
+  component: lazyRouteComponent(() => import("./pages/Explorer"), "Explorer"),
+});
 const sourcesRoute = createRoute({ getParentRoute: () => appRoute, path: "/sources", component: SourcesList });
 const newSourceRoute = createRoute({ getParentRoute: () => appRoute, path: "/sources/new", component: SourceNew });
 const sourceRoute = createRoute({ getParentRoute: () => appRoute, path: "/sources/$sourceId", component: SourceDetail });
@@ -202,6 +208,7 @@ export const routeTree = rootRoute.addChildren([
     seriesRoute,
     seriesDetailRoute,
     compareRoute,
+    explorerRoute,
     sourcesRoute,
     newSourceRoute,
     sourceRoute,

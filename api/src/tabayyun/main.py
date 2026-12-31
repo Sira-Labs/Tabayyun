@@ -55,6 +55,7 @@ from tabayyun.routers import (
     datasets,
     embeds,
     events,
+    explorer,
     findings,
     groups,
     invitations,
@@ -147,6 +148,8 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     app.state.schema_revision = None
     app.state.oidc = oidc
     # Live events (spec 030): the listener's connection is opened with the first stream.
+    # Explorer queries (spec 093): each in a process of its own; None when switched off.
+    app.state.explorer = explorer.make_runner(settings)
     app.state.event_broker = Broker(settings.events_max_streams)
     app.state.event_listener = Listener(libpq_conninfo(settings.database_url), app.state.event_broker)
 
@@ -192,6 +195,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         service_accounts,
         embeds,
         asset_types,
+        explorer,
     ):
         app.include_router(router.router, dependencies=signed_in)
     app.include_router(findings.filters_router, dependencies=signed_in)
