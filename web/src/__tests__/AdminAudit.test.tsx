@@ -60,6 +60,8 @@ describe("Admin: audit log", () => {
       ["service_account.", "Service accounts"],
       ["api_token.", "API tokens"],
       ["embed_key.", "Embed keys"],
+      ["access_review.", "Access reviews"],
+      ["audit.", "Audit log retention"],
       ["auth.", "Sign-ins and refusals"],
       ["auth.signed_in", "Sign-ins: signed in"],
       ["auth.signed_out", "Sign-ins: signed out"],
