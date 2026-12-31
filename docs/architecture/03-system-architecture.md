@@ -100,7 +100,7 @@ The table names areas of the API. The code is in `routers/` (HTTP routes), `serv
 | `embeds` | Embedded charts (spec 088, ADR-0035): the keys a workspace admin manages (`routers/embeds.py`, `services/embeds.py`; no secret is stored, it is derived from the session secret and the key's id), and the frame, `GET /api/embed/frame`, which answers a signed short-lived JWT with one series chart as a page without script (`services/embed_chart.py`, a pure renderer to SVG). The frame has no caller and is the one answer another site may put in an iframe: its `frame-ancestors` are the key's origins. |
 | `shares` | Share grants and link tokens (spec 040; of a report with its issues, spec 049): the management API for workspace admins, and the two read-only doors, `/api/share/{token}` without login and `/api/shared/{share_id}` for the grantee. |
 | `repairs` | Repair flows, corrections, approval, corrected-layer versions, publish targets and write-back jobs. |
-| `audit` | Append-only audit events. |
+| `audit` | Append-only audit events (`services/admin/audit.py`): the app login adds and reads them and changes none. With `TABAYYUN_AUDIT_RETENTION_DAYS` set (spec 094, ADR-0041) the worker's daily `purge_audit_events` job removes each org's events older than the period through the database function `tabayyun_purge_audit_events`, which refuses anything younger than 90 days and writes `audit.purged` (`services/admin/retention.py`). The access review (spec 094): `GET /api/admin/access-review` lists members, workspace access, teams, service accounts, API tokens, embed keys, open invitations and live shares from one snapshot, as JSON or CSV with one SHA-256, and `POST /api/admin/access-review/attestations` records that it was reviewed (`services/admin/access_review.py`); org admins only, never an API token. The policies and the procedure around both: `docs/compliance/`. |
 | `plugins` | Plugin checks (spec 046, ADR-0025): manifest loading from `TABAYYUN_PLUGIN_DIR` (the api and the worker read `plugin.yaml`; neither imports plugin code), the plugin host that runs each plugin in a child process of the worker over a framed pipe protocol (samples in as Arrow IPC, findings back as JSON, every answer validated), and the sandbox the child puts on itself before it loads the plugin (resource limits, Landlock, seccomp). Runs with a plugin check go to the `plugins` queue, served by a worker of its own (`plugin-worker` in the compose bundle); their findings are scored by the core with its own. Author guide: `docs/plugins.md`. |
 | `flight` | The Arrow Flight service (spec 091, ADR-0038), a process of its own (`python -m tabayyun.flight`) and the only code that imports `pyarrow.flight`: `tickets` (the ticket, the stream's schema, the slices of time; pure), `service` (the token through `auth/api_tokens.py` and `authorize()`, the series, the rows of a slice; async), `bridge` (one event loop in a thread for the server's threads), `server` (the `pyarrow.flight` server). |
 | `explorer` | SQL over the cache (spec 093, ADR-0040): `routers/explorer.py` and `services/explorer.py` validate a request, find its series in the workspace, bound the rows by coverage and read them as the chart route does; `explorer/runner.py` writes them as Arrow IPC files and starts `explorer/child.py`, a process per query and the only code that imports `datafusion`, which it kills at the timeout; `explorer/values.py` turns the result into JSON values. |
@@ -477,7 +477,8 @@ the SQL and shows the rows; the CSV of a result is made in the browser.
   in a worker and in the Flight service the node (`TABAYYUN_NODE_NAME`, spec 091), and the id of the
   request, which the api takes from `X-Request-ID` or makes, returns on every answer and
   hands to the jobs the request queues; shipping the lines is the container runtime's.
-  Sign-ins, sign-outs, ended sessions and refused access are audit events. Traces, metrics
+  Sign-ins, sign-outs, ended sessions and refused access are audit events; how long audit
+  events are kept is `TABAYYUN_AUDIT_RETENTION_DAYS` (spec 094; every event by default). Traces, metrics
   and the Prometheus endpoint are not built.
 - **Configuration:** environment variables and mounted secret files only; `.env.example`
   documents every variable; startup validates config and refuses to run with defaults for
@@ -489,7 +490,9 @@ the SQL and shows the rows; the CSV of a result is made in the browser.
   front of every route: a size limit on the request body (`body_limit.py`), the CSRF guard,
   then rate limits and the session. Images are signed and carry an SBOM and provenance,
   which the release checks before it tags them (`deploy/README.md`, "Verifying an image");
-  `cargo deny` gates the core's licences, advisories and sources.
+  `cargo deny` gates the core's licences, advisories and sources. For an operator who
+  prepares a SOC 2 examination, `docs/compliance/` holds policy templates, a control matrix
+  and the access-review procedure (spec 094): readiness material, not a report.
 - **Licensing:** Ed25519-signed offline licence file with entitlements (series count, check
   packs, seats); verified in core.
 - **Versioning:** check semantics and score method are versioned; runs record the versions

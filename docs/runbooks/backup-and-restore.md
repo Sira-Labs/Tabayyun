@@ -161,6 +161,13 @@ Nothing is rotated by the scripts. Keep the last backup of the day and the last 
 somewhere off the host; the dump is the one that matters, the cache archive is optional. A
 `pg_dump` taken while the stack runs is consistent (one snapshot).
 
+The dump holds the audit log as it was. With `TABAYYUN_AUDIT_RETENTION_DAYS` set (spec 094)
+the worker removes audit events older than that period from the database, not from your
+backups: an event stays readable in every dump taken before its purge, so keep dumps no
+longer than you mean to keep audit events (or longer on purpose, as the archive the product
+does not make). After a restore of an older dump the purged events are back until the
+worker's next daily run removes them again.
+
 ## The rehearsal (18 Dec 2026)
 
 Performed while writing spec 053, on the local PostgreSQL 16.2 (pgserver), **direct mode**,

@@ -1236,8 +1236,34 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       account (paid) with an APNs key, a Firebase project for FCM, and signing keys for
       both stores. Blocks S21-2 (its acceptance is a push received on an Android and an iOS
       build). Default: skipped; S21-3 is taken next.
-- [~] **Spec 094, SOC 2 readiness pack: policies, audit-log retention, access reviews**
-      (S22-1). In progress on `claude/spec-094-soc2-readiness`.
+- [x] **Spec 094, SOC 2 readiness pack: policies, audit-log retention, access reviews**
+      (S22-1): done 1 Jan. `docs/compliance/`, `TABAYYUN_AUDIT_RETENTION_DAYS`, the access
+      review under `/api/admin/access-review`, ADR-0041.
+  - The app role still has no `DELETE` on `audit_events`. One `SECURITY DEFINER` function
+    removes events, with the 90-day floor inside it, so neither a wrong setting nor a
+    compromised worker can empty the log (ADR-0041).
+  - The function writes `audit.purged` itself, not the job as the spec first said: a direct
+    call cannot then remove events without the trace. `retention_days` in the event is
+    derived from the cutoff. Spec edited.
+  - Row-level security is enabled but not forced, so the owner's function runs past it. It
+    filters by org itself and refuses an org other than the session's `app.org_id`.
+  - The cutoff is computed on the database's clock: a worker clock running ahead would
+    otherwise trip the floor every night at a retention of exactly 90 days.
+  - The export reads in its own `REPEATABLE READ` transaction on a second connection; the
+    request's transaction has already begun and cannot change its isolation level.
+  - One SHA-256 for both formats: it is the hash of the CSV bytes, and `generated_at` is
+    left out of the CSV so the same state gives the same hash.
+  - `workspace_access` has a third way, `org_role`: org owners and admins are admin in
+    every workspace, and leaving that out would hide the widest access.
+  - A token's 8-character prefix is left out of the export with the token: the row carries
+    the token's id.
+  - `GET /api/admin/access-review` writes an audit event although it is a GET. Accepted:
+    the read itself is the thing to record (noted in the ASVS self-assessment, V3.5.3).
+  - The compliance documents are tested for existing paths, fixed sections and forbidden
+    claim wording (`api/tests/test_compliance_docs.py`); that each sentence is true was
+    checked by reading, not by a test. The criteria's topics are paraphrased, not quoted.
+  - Follow-ups: archive events before the purge; an export of the audit log (ASVS G4);
+    a reminder when the quarterly review is due; container-log retention.
 - [x] **Spec 093, Explorer: SQL over the cache, read-only with timeouts** (S21-3):
       done 31 Dec. `POST /api/explorer/query`, the `/explorer` page, ADR-0040.
   - The route is `/api/explorer/query` with the workspace from the header or the token, not

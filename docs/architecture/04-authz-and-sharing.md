@@ -25,6 +25,7 @@ it gives no role in the workspace and opens only its own routes, see "Sharing".
 | manage members, teams, shares | | | ✔ | ✔ |
 | org settings, SSO, billing, delete workspace | | | | ✔ |
 | read audit log | | | ✔ (workspace) | ✔ (org) |
+| export the access review and record its sign-off (spec 094) | | | | ✔ (org owner and org admin; a fresh passkey sign-in, never an API token) |
 
 ## Enforcement
 
