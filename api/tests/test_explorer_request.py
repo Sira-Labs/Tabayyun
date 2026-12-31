@@ -19,7 +19,8 @@ from pydantic import ValidationError
 
 from tabayyun.explorer.runner import BusyError, Limits, QueryRunner, SqlError
 from tabayyun.routers import explorer as route
-from tabayyun.services import explorer, series_chart
+from tabayyun.services import corrections, explorer, series_chart
+from tabayyun.services.cache import CacheRowLimitError, RunCache
 from tabayyun.services.explorer import InvalidError, TableRef
 from tabayyun.settings import Settings
 
@@ -156,10 +157,14 @@ class DenseCache:
     def __init__(self, per_ns: float, gate: threading.Event | None = None) -> None:
         self.per_ns, self.gate = per_ns, gate
         self.reads: list[tuple[int, int]] = []
+        self.limits: list[int] = []
         self.entered = threading.Event()
 
-    def read_series(self, *, source_id: str, series_ids: list[str], start_ns: int, end_ns: int) -> Any:
+    def read_series(
+        self, *, source_id: str, series_ids: list[str], start_ns: int, end_ns: int, max_rows: int
+    ) -> Any:
         self.reads.append((start_ns, end_ns))
+        self.limits.append(max_rows)
         self.entered.set()
         if self.gate is not None:
             assert self.gate.wait(30)
@@ -188,6 +193,8 @@ async def test_a_window_denser_than_its_coverage_stops_at_the_slice_that_crosses
         await explorer.read_tables(cast(Any, cache), [source("a", 4000)], W0, W1, max_rows=15_000)
     assert cache.reads == [(0, 250_000), (250_000, 500_000)]
     assert caught.value.rows == 20_000
+    # Every read carried a row limit: twice what was still allowed, and a little.
+    assert cache.limits == [2 * 15_000 + 1000, 2 * 5000 + 1000]
     # The limit is on all tables together: the second table's first slice crosses it.
     cache = DenseCache(per_ns=0.004)
     with pytest.raises(explorer.TooManyRowsError):
@@ -270,3 +277,97 @@ async def test_a_place_is_given_back_once_whatever_ends_the_query(tmp_path: Path
     release()
     release()
     assert made.running == 0
+
+
+HOUR_S = 3600
+BURST = 60_000
+
+
+def burst_cache(tmp_path: Path) -> tuple[RunCache, Any]:
+    """A real cache with one series of `BURST` rows a second apart, and that series."""
+    cache = RunCache({"url": str(tmp_path / "cache")})
+    ts = pa.array([T_BURST + i * 10**9 for i in range(BURST)], pa.int64())
+    cache.write_series(
+        source_id=str(SERIES.source_id),
+        series_id=str(SID),
+        table=pa.table({"ts": ts, "value": [1.0] * BURST}),
+        ts_col="ts",
+        value_col="value",
+        quality_col=None,
+        ingest_col=None,
+    )
+    return cache, SERIES
+
+
+T_BURST = 1_700_000_000 * 10**9
+BURST_END = T_BURST + BURST * 10**9
+
+
+def burst_source(overlays: tuple[corrections.Layered, ...] | None = None) -> explorer.Source:
+    """Coverage that says 100 rows where the cache holds `BURST`: one slice, far too dense."""
+    ranges = (series_chart.CoverageRange(T_BURST, BURST_END, 100, WRITTEN),)
+    return explorer.Source("a", cast(Any, SERIES), overlays, 100, ranges)
+
+
+async def test_a_slice_far_denser_than_its_coverage_is_refused_inside_the_cache_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound of review finding 6: 60 000 rows stored where coverage says 100 and the
+    query may read 5 000. The core's reader stops at its row limit (11 000 stored rows), so
+    no batch comes back to Python and nothing is converted; the answer is the same 422."""
+    cache, _ = burst_cache(tmp_path)
+    converted: list[int] = []
+    real = explorer.as_table
+
+    def counting(batch: Any) -> pa.Table:
+        converted.append(0 if batch is None else batch.num_rows)
+        return real(batch)
+
+    monkeypatch.setattr(explorer, "as_table", counting)
+    with pytest.raises(explorer.TooManyRowsError) as caught:
+        await explorer.read_tables(cache, [burst_source()], T_BURST, BURST_END, max_rows=5000)
+    assert isinstance(caught.value.__cause__, CacheRowLimitError)
+    assert "more than 5000 rows" in str(caught.value) and caught.value.code == "explorer_too_many_rows"
+    assert converted == []
+    # Within the allowance the same read is the table.
+    [table] = await explorer.read_tables(cache, [burst_source()], T_BURST, BURST_END, max_rows=BURST)
+    assert table.table.num_rows == BURST and converted == [BURST]
+    # Stored rows count: under twice the allowance the read passes and the exact count refuses.
+    converted.clear()
+    with pytest.raises(explorer.TooManyRowsError) as exact:
+        await explorer.read_tables(cache, [burst_source()], T_BURST, BURST_END, max_rows=BURST // 2)
+    assert exact.value.__cause__ is None and exact.value.rows == BURST and converted == []
+
+
+async def test_the_corrections_of_a_slice_are_bounded_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The corrected layer is the raw rows and each correction's rows, read one by one:
+    a correction that holds far more rows than the query may read is refused in the core."""
+    cache = RunCache({"url": str(tmp_path / "cache")})
+    few = pa.table({"ts": pa.array([T_BURST, T_BURST + 10**9], pa.int64()), "value": [1.0, 2.0]})
+    cache.write_series(
+        source_id=str(SERIES.source_id),
+        series_id=str(SID),
+        table=few,
+        ts_col="ts",
+        value_col="value",
+        quality_col=None,
+        ingest_col=None,
+    )
+    dense = pa.record_batch(
+        {
+            "ts": pa.array([T_BURST + i * 10**6 for i in range(BURST)], pa.timestamp("ns", tz="UTC")),
+            "value": pa.array([3.0] * BURST),
+            "quality": pa.array([3] * BURST, pa.uint8()),
+        }
+    )
+    cache.write_layer(layer="corrected/v1", source_id=str(SERIES.source_id), series_id=str(SID), batch=dense)
+    monkeypatch.setattr(explorer, "as_table", lambda batch: pytest.fail("rows reached Python"))
+    overlays = (corrections.Layered(1, T_BURST, BURST_END),)
+    with pytest.raises(explorer.TooManyRowsError) as caught:
+        await explorer.read_tables(cache, [burst_source(overlays)], T_BURST, BURST_END, max_rows=5000)
+    assert isinstance(caught.value.__cause__, CacheRowLimitError)
+    monkeypatch.undo()
+    [table] = await explorer.read_tables(cache, [burst_source(overlays)], T_BURST, BURST_END, max_rows=BURST)
+    assert table.table.num_rows == BURST and set(table.table.column("quality").to_pylist()) == {"estimated"}

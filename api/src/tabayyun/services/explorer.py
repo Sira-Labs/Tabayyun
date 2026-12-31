@@ -26,7 +26,7 @@ from tabayyun.explorer.runner import ExplorerError, NamedTable, Outcome, QueryRu
 from tabayyun.flight import tickets
 from tabayyun.services import corrections, layers, series_chart
 from tabayyun.services import series as series_service
-from tabayyun.services.cache import RunCache
+from tabayyun.services.cache import CacheRowLimitError, RunCache
 from tabayyun.services.timeconv import datetime_to_ns, to_core_ns
 
 MAX_SQL_CHARS = 20_000
@@ -46,6 +46,10 @@ DISCONNECT_POLL_S = 0.25
 # Rows, by coverage, of one slice of time a table is read in: the unit after which the rows
 # read so far are counted against the limit.
 READ_SLICE_ROWS = 250_000
+# The row limit of one read of the cache, from the rows a query may still read: the cache
+# counts stored rows, so a series uploaded twice has two for each row that is returned.
+STORED_PER_ROW = 2
+STORED_SLACK = 1000
 
 T = TypeVar("T")
 log = structlog.get_logger()
@@ -66,9 +70,10 @@ class TooManyRowsError(ExplorerError):
 
     code = "explorer_too_many_rows"
 
-    def __init__(self, rows: int, limit: int) -> None:
+    def __init__(self, rows: int, limit: int, *, more: bool = False) -> None:
+        held = f"more than {rows}" if more else f"about {rows}"
         super().__init__(
-            f"the tables hold about {rows} rows in this window; the limit is {limit}. "
+            f"the tables hold {held} rows in this window; the limit is {limit}. "
             "Choose a shorter window or fewer series."
         )
         self.rows = rows
@@ -207,12 +212,19 @@ def as_table(batch: pa.RecordBatch | None) -> pa.Table:
     )
 
 
-async def _read_slice(cache: RunCache, source: Source, start_ns: int, end_ns: int) -> pa.RecordBatch | None:
-    """One slice of a table's rows, raw or with the corrections that touch the slice."""
+async def _read_slice(
+    cache: RunCache, source: Source, start_ns: int, end_ns: int, max_rows: int
+) -> pa.RecordBatch | None:
+    """One slice of a table's rows, raw or with the corrections that touch the slice. No
+    read of the cache it is made of keeps more than `max_rows` stored rows.
+
+    Raises:
+        CacheRowLimitError: a read holds more.
+    """
     if source.overlays is None:
-        return await series_chart.read_window(cache, source.series, start_ns, end_ns)
+        return await series_chart.read_window(cache, source.series, start_ns, end_ns, max_rows)
     overlays = [o for o in source.overlays if o.start_ns < end_ns and o.end_ns > start_ns]
-    return await corrections.read_composed(cache, source.series, overlays, start_ns, end_ns)
+    return await corrections.read_composed(cache, source.series, overlays, start_ns, end_ns, max_rows)
 
 
 async def read_tables(
@@ -225,17 +237,20 @@ async def read_tables(
 ) -> list[NamedTable]:
     """The tables' rows of `[start_ns, end_ns)`, one series after the other, each in slices
     of time of at most `READ_SLICE_ROWS` rows by its coverage (as Flight reads, spec 091).
-    The rows are counted after every slice and before anything is converted, so a window
-    that holds far more rows than its coverage says stops at the slice that crosses the
-    limit. What one slice holds is not bounded: coverage spreads a write's rows evenly over
-    its range, and a burst denser than that is read whole.
+    The rows are counted after every slice and before anything is converted, and every read
+    of the cache carries a row limit of its own: twice the rows still allowed plus
+    `STORED_SLACK`. A slice far denser than its coverage says is therefore refused inside
+    the core's reader, which stops decoding and fetching there; its rows never reach Python.
+    The factor is for rows stored more than once (a re-upload); a window whose rows were
+    written more than about twice over is refused although its rows would fit.
 
     `abandoned` is asked before each slice; once it says yes nothing more is read and what
     was read is returned (nobody waits for it).
 
     Raises:
         CacheError: the store cannot be opened or read.
-        TooManyRowsError: the rows read so far exceed `max_rows`.
+        TooManyRowsError: the rows read so far exceed `max_rows`, or a read was refused by
+            its row limit.
     """
     tables: list[NamedTable] = []
     total = 0
@@ -244,7 +259,13 @@ async def read_tables(
         for lo, hi in tickets.slices(source.ranges, start_ns, end_ns, READ_SLICE_ROWS):
             if abandoned():
                 return tables
-            batch = await _read_slice(cache, source, lo, hi)
+            # The cache counts rows as stored, a timestamp written twice twice; the rows are
+            # counted exactly below, after its latest write has won.
+            allowed = STORED_PER_ROW * (max_rows - total) + STORED_SLACK
+            try:
+                batch = await _read_slice(cache, source, lo, hi, allowed)
+            except CacheRowLimitError as exc:
+                raise TooManyRowsError(max_rows, max_rows, more=True) from exc
             if batch is None:
                 continue
             total += batch.num_rows

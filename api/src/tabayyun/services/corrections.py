@@ -515,8 +515,9 @@ async def approved_layers(
 
 
 async def _read(
-    cache: RunCache, series: Series, layer: str, start_ns: int, end_ns: int
+    cache: RunCache, series: Series, layer: str, start_ns: int, end_ns: int, max_rows: int | None = None
 ) -> pa.RecordBatch | None:
+    limit = {} if max_rows is None else {"max_rows": max_rows}
     return await asyncio.to_thread(
         cache.read_layer,
         layer=layer,
@@ -524,44 +525,65 @@ async def _read(
         series_id=str(series.id),
         start_ns=start_ns,
         end_ns=end_ns,
+        **limit,
     )
 
 
 async def read_overlays(
-    cache: RunCache, series: Series, layers: Sequence[Layered], start_ns: int, end_ns: int
+    cache: RunCache,
+    series: Series,
+    layers: Sequence[Layered],
+    start_ns: int,
+    end_ns: int,
+    max_rows: int | None = None,
 ) -> list[tuple[int, int, pa.RecordBatch | None]]:
     """What `overlay` lays over the raw rows of `[start_ns, end_ns)`: for each correction in
-    order, the part of its window inside the read and its rows there.
+    order, the part of its window inside the read and its rows there. `max_rows` bounds the
+    read of each correction's rows by itself (`RunCache.read_layer`).
 
     Raises:
         CacheError: the store cannot be opened or read.
+        CacheRowLimitError: only with `max_rows`: one correction holds more rows there.
     """
     parts: list[tuple[int, int, pa.RecordBatch | None]] = []
     for layer in layers:
         lo, hi = max(start_ns, layer.start_ns), min(end_ns, layer.end_ns)
-        parts.append((lo, hi, await _read(cache, series, corrected_layer(layer.version), lo, hi)))
+        rows = await _read(cache, series, corrected_layer(layer.version), lo, hi, max_rows)
+        parts.append((lo, hi, rows))
     return parts
 
 
-async def read_raw(cache: RunCache, series: Series, start_ns: int, end_ns: int) -> pa.RecordBatch | None:
+async def read_raw(
+    cache: RunCache, series: Series, start_ns: int, end_ns: int, max_rows: int | None = None
+) -> pa.RecordBatch | None:
     """Raw rows of `[start_ns, end_ns)` as the cache holds them, raw status codes included.
 
     Raises:
         CacheError: the store cannot be opened or read.
+        CacheRowLimitError: only with `max_rows`: the window holds more stored rows.
     """
-    return await _read(cache, series, RAW_LAYER, start_ns, end_ns)
+    return await _read(cache, series, RAW_LAYER, start_ns, end_ns, max_rows)
 
 
 async def read_composed(
-    cache: RunCache, series: Series, layers: Sequence[Layered], start_ns: int, end_ns: int
+    cache: RunCache,
+    series: Series,
+    layers: Sequence[Layered],
+    start_ns: int,
+    end_ns: int,
+    max_rows: int | None = None,
 ) -> pa.RecordBatch | None:
     """Raw rows of `[start_ns, end_ns)` with the given corrections laid over, in order.
 
+    `max_rows` bounds each read this is made of by itself, the raw rows and every
+    correction's: what is held before the composition is at most that many rows per read.
+
     Raises:
         CacheError: the store cannot be opened or read.
+        CacheRowLimitError: only with `max_rows`: one of the reads holds more rows.
     """
-    raw = await read_raw(cache, series, start_ns, end_ns)
-    parts = await read_overlays(cache, series, layers, start_ns, end_ns)
+    raw = await read_raw(cache, series, start_ns, end_ns, max_rows)
+    parts = await read_overlays(cache, series, layers, start_ns, end_ns, max_rows)
     if not parts:
         return overlay(raw, parts)  # nothing to lay over: a selection of columns
     # The composition filters and concatenates whole tables: off the event loop, which the
