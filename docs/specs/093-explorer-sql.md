@@ -152,9 +152,16 @@ prefixed with an apostrophe, as the api's own CSV exports do.
    the same refusal before any process starts. The tables are read in slices of time of
    250 000 rows by coverage (as Flight reads) and counted after every slice, so the read
    stops at the slice that crosses the limit (review round 1: it read the whole window
-   first). One slice is still read whole: a burst denser than the coverage's even spread is
-   in memory before it is counted. An exact bound needs a row limit in the core's cache
-   reader, which is not part of this spec.
+   first). Every read of the cache carries a row limit of its own, enforced by the core's
+   reader (`Cache::read_limited`, review round 2): twice the rows the query may still read
+   plus 1 000, counted as stored. A slice far denser than its coverage says is refused
+   there, before its rows are decoded further, fetched further or handed to Python; for the
+   corrected layer the raw read and each correction's read are bounded alike. Twice,
+   because the cache counts a timestamp that was written twice as two rows and returns one:
+   the exact count stays in the api. A window whose rows were written more than about twice
+   over is therefore refused although its rows would fit. Not bounded: the bodies of the
+   objects in flight when the reader stops (at most eight; an object is one series' month
+   of one write and is fetched whole), and the rows of one read up to its limit.
 3. A slot of the concurrency limit is taken without waiting; none free is `explorer_busy`.
 4. The tables are read from the cache in a thread (raw: `RunCache.read_series`; corrected:
    `corrections.read_composed`), trimmed to the window, converted to the table schema and

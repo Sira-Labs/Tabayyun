@@ -18,6 +18,9 @@ All notable changes to this project are documented here. The format follows
   default 10 s) is killed with its process group and answers 408. Input rows, result rows,
   memory and queries at a time are bounded by five more `TABAYYUN_EXPLORER_*` settings;
   results download as CSV in the browser. Open to every member and to API tokens with `read`.
+  The core's cache reader gains an optional row limit (`Cache::read_limited`,
+  `Cache.read(..., max_rows=)` in the wheel) that stops decoding and fetching once a window
+  holds more rows than allowed; the Explorer reads through it.
 - **ClickHouse, Cognite Data Fusion and AWS IoT SiteWise connectors (spec 092, ADR-0039):**
   three new source types, `clickhouse` (HTTP interface, read-only, Arrow answers; table and
   column names are validated, every value is a query parameter), `cognite` (REST v1 with

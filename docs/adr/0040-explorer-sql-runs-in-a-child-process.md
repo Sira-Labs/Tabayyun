@@ -125,15 +125,28 @@ Facts that bound the choice:
   Python string takes up to four times its UTF-8 bytes, a cell about 60 bytes beside its
   value, and the answer is built once as values and once as JSON: up to about 150 MiB per
   query for the largest result, far less for a usual one.
-- The input is bounded by rows in three steps, the last of which is not exact. Coverage
-  refuses a window before anything is read; the tables are then read in slices of time of
-  250 000 rows by coverage, and the rows are counted after each slice, before they are
-  converted, so a window that holds many times what its coverage says stops at the slice
-  that crosses the limit. One slice is read whole whatever it holds: coverage spreads a
-  write's rows evenly over its range, and a burst denser than that is in memory before it
-  is counted. An exact bound needs the cache reader in the core to stop at a row count (or
-  to count from the Parquet metadata), which the wheel's `Cache.read` does not offer; that
-  is a change to the core and was not made here.
+- The input is bounded by rows in three steps. Coverage refuses a window before anything
+  is read. The tables are then read in slices of time of 250 000 rows by coverage, and the
+  rows are counted after each slice, before they are converted. And because coverage only
+  estimates (it spreads a write's rows evenly over its range, so a burst can be far denser
+  than its slice says), every read of the cache carries a row limit that the core's reader
+  enforces: `Cache::read_limited` in `tabayyun-core`, `Cache.read(..., max_rows=)` in the
+  wheel, `RunCache.read_series` and `read_layer` in the api. The reader counts the rows it
+  keeps while it decodes, decodes each object when its body arrives instead of after all
+  of them, and stops at the first row over the limit: nothing more is decoded or fetched
+  and no row reaches Python (`RowLimitError`, in the api `CacheRowLimitError`, which is
+  not a `CacheError` and so never an "unavailable"). The Explorer gives each read twice
+  the rows its query may still read, plus 1 000. Twice, because the reader counts rows as
+  stored, before the latest write of a timestamp replaces the earlier ones: a series that
+  was uploaded twice has two stored rows for each one returned. The exact count stays in
+  the api, after that step. For the corrected layer the raw read and the read of every
+  correction that touches the slice carry the limit, each by itself.
+  What this leaves: a read holds up to its limit in rows (so a query's input is bounded
+  by about twice its allowance per read, not by the allowance); a window whose rows were
+  written more than about twice over is refused although its rows would fit; the bodies of
+  up to eight objects in flight are held when the reader stops, and an object, which is one
+  series' month of one write, is always fetched whole. Reads without a limit (charts,
+  Flight, runs) behave and are called exactly as before.
 - A place of `TABAYYUN_EXPLORER_MAX_CONCURRENT` is held until the work it stood for has
   ended. A cache read runs in a thread that a cancelled request cannot stop, so a request
   whose client left during the read keeps its place until that thread returns, and the

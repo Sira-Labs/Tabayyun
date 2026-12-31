@@ -1269,9 +1269,14 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
     `images` check builds it), the page in a real browser, a dropped socket against real
     uvicorn, an S3-backed cache, `RLIMIT_CPU` firing, macOS and Windows.
   - Review: tables are read in slices of 250 000 rows by coverage and counted after each,
-    so a window denser than its coverage stops early; one slice is still read whole. An
-    exact bound needs a row limit in the core's cache reader (`core/tabayyun-core/src/cache.rs`
-    and the PyO3 wrapper): follow-up, not in this PR.
+    so a window denser than its coverage stops early. Every cache read of the Explorer
+    carries a row limit the core enforces (`Cache::read_limited`, `Cache.read(max_rows=)`,
+    `RunCache.read_series/read_layer(max_rows=)` raising `CacheRowLimitError`, which is not
+    a `CacheError`): twice the rows still allowed plus 1 000, counted as stored, so a dense
+    slice is refused in the reader and its rows never reach Python. Reads without a limit
+    are unchanged. Still held when it stops: the rows up to the limit and the bodies of up
+    to eight objects in flight; a month object is fetched whole. Rows written more than
+    about twice over are refused though they would fit.
   - Review: a place of the runner is held until an abandoned cache read's thread returns;
     the child sets its `oom_score_adj` to 1000, which makes it the kernel's preferred, not
     guaranteed, victim at a container memory limit.
