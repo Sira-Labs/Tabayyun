@@ -1217,6 +1217,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       during the TLS handshake, for the web as well. Nothing has been released since
       v0.7.14 (21 Dec); `main` holds the merges since, with migrations 0038 to 0040.
       Seen again 30 Dec 22:18 UTC, unchanged (the merge of #213, `5fc0d81`, waits too).
+      Seen again 31 Dec 22:18 UTC, unchanged: no HTTP answer, the deploy of #214 (`b4e51ee`)
+      failed too, the last release is still v0.7.14.
       Seen again 29 Dec 22:18 UTC, unchanged (release 0.8.0 of `2f3e6dd` waits on it: re-run that
       release run once staging answers). Seen again 28 Dec 22:18 UTC, unchanged. Seen again 27 Dec 22:18 UTC, unchanged. Seen 25 Dec 22:19 UTC: unchanged from here, and the deploy job of `c8dec4e` says
       `Unable to reach CapRover: connect ECONNREFUSED` on port 443 of the server, so
@@ -1234,6 +1236,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       account (paid) with an APNs key, a Firebase project for FCM, and signing keys for
       both stores. Blocks S21-2 (its acceptance is a push received on an Android and an iOS
       build). Default: skipped; S21-3 is taken next.
+- [~] **Spec 094, SOC 2 readiness pack: policies, audit-log retention, access reviews**
+      (S22-1). In progress on `claude/spec-094-soc2-readiness`.
 - [x] **Spec 093, Explorer: SQL over the cache, read-only with timeouts** (S21-3):
       done 31 Dec. `POST /api/explorer/query`, the `/explorer` page, ADR-0040.
   - The route is `/api/explorer/query` with the workspace from the header or the token, not
