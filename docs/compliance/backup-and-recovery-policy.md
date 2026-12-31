@@ -68,8 +68,10 @@ The scripts do **not** schedule, rotate, encrypt or copy off the host. Those are
 4. **Keep the secrets separately**: `TABAYYUN_SESSION_SECRET`, `TABAYYUN_MASTER_KEY` and
    the database passwords in a secret manager that survives the host. Without the master
    key the stored connector credentials cannot be read after a restore.
-5. **Keep the identity provider recoverable**: its own database, or the realm rendered
-   from `deploy/keycloak/render.py` with its inputs.
+5. **Keep the identity provider recoverable**: back up its own database, which holds the
+   users and their passkeys. The realm rendered from `deploy/keycloak/render.py` with its
+   inputs restores the realm's configuration only: without the database every user is
+   created again and registers a passkey again.
 6. **Rotate** backups on the retention in the table, in step with
    `docs/compliance/data-retention-and-disposal-policy.md`.
 7. **Drill the restore** on the cadence above, onto a fresh host or database: follow the

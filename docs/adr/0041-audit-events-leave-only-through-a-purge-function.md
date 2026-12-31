@@ -38,8 +38,10 @@ to delete rows, and the application's role cannot. What had to be decided:
   stops the process at start instead of failing every night.
 - **The function names its tenant twice.** As the owner's function it runs past row-level
   security, so it filters `org_id = p_org` itself, and it raises unless `p_org` equals the
-  caller's tenant context (`app.org_id`). A session of one org cannot purge another's
-  events, and a session without an org can purge none.
+  caller's tenant context (`app.org_id`). A transaction in one org's context cannot purge
+  another's events, and one without an org can purge none. The application sets that
+  context itself, so this keeps a wrong call from reaching the wrong org; it is no bound
+  on a login that was taken over (see Consequences).
 - **Both sides of the floor are the database's clock.** The job computes the cutoff in SQL
   (`now() - make_interval(days => …)`) in the transaction that calls the function, so a
   worker whose clock runs ahead cannot push a 90-day retention under the floor.
@@ -77,11 +79,15 @@ period.
   for direct deletion, and gains a qualifier wherever it is written: `threat-model.md`,
   `docs/security/asvs-l2-self-assessment.md`, `docs/frontend/02-security-baseline.md`,
   `deploy/README.md`.
-- A compromised application login can, at worst, remove its own org's events older than 90
-  days, in one org context at a time, and every such removal writes `audit.purged`, which
-  it can neither change nor delete while younger than 90 days. An operator who must rule
-  even that out keeps backups for as long as the evidence is needed, or ships the audit
-  log elsewhere (not built: gap G4).
+- The tenant check guards against mistakes, not against a compromised application login.
+  The application sets `app.org_id` itself (row-level security rests on the same setting,
+  ADR-0007), so whoever holds that login can name any org's context in turn and remove
+  **any org's events older than 90 days**, whatever the retention setting says: the
+  function does not read the setting, only the job does. What the database does enforce
+  against that login: nothing younger than 90 days goes, and every removal writes
+  `audit.purged` in that org, which the login can neither change nor delete while it is
+  younger than 90 days. An operator who must rule even that out keeps backups for as long
+  as the evidence is needed, or ships the audit log elsewhere (not built: gap G4).
 - An operator who sets a period loses events for good unless a backup holds them. The
   deploy guide and the retention policy say so.
 - The `auth.refused` limiter and the attestation rule of spec 094 read recent events only

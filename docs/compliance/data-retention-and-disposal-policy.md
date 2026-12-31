@@ -71,9 +71,12 @@ migration `api/src/tabayyun/db/migrations/versions/0046_audit_retention.py`,
    same) and check after a day that the worker logged `audit.purge_done`
    (`deploy/README.md`, "Audit log: retention and access reviews").
 3. **Backups follow the same clock.** A purged event is still in every backup taken before
-   the purge. Rotate backups so that the oldest is not older than the longest retention
-   you promise, and remember that restoring an old backup brings old events back until the
-   next purge.
+   the purge, and a backup holds events of every age up to the retention period on the day
+   it was taken. An event can therefore outlive its period by as long as you keep backups:
+   with 90 days of retention and backups kept for 30 days, up to 120 days. Either promise
+   the sum (retention plus the life of a backup), or keep backups short enough that the
+   sum stays within what you promise; state the figure you chose. Restoring an old backup
+   brings old events back until the next purge, which runs only while a period is set.
 4. **Logs.** Set the collector's retention and the container runtime's rotation
    (`docs/compliance/logging-and-monitoring-policy.md`).
 5. **Data without a product schedule** (findings, runs, series, the cache): if you promise
@@ -82,7 +85,10 @@ migration `api/src/tabayyun/db/migrations/versions/0046_audit_retention.py`,
 6. **End of a contract; deletion requests.** Remove the customer's members, revoke tokens
    and shares, delete their data by your procedure within the deadline above, and let the
    backups expire. For a single-tenant install, destroying the database volume, the cache
-   bucket and the backups is the whole deletion.
+   bucket and the backups removes what Tabayyun itself stores. The deletion is complete
+   only when the other copies named under Scope are gone too, each by its own procedure:
+   what was published to targets outside Tabayyun, the collected application logs, and the
+   customer's accounts at the identity provider.
 7. **Personal data.** Email addresses, names, client addresses and user agents are in
    `users`, `sessions`, `audit_events` and the logs. A person's request for erasure meets
    the audit log's purpose of keeping who did what; decide the balance with your

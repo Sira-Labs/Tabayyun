@@ -41,7 +41,9 @@ Three records, which differ in who keeps them:
 ### What Tabayyun does
 
 1. **Audit events** are written in the same transaction as the change they describe, with
-   the actor, the client address, the user agent and the database's time: changes to
+   the actor, the client address, the user agent and the database's time (an event nobody
+   signed in caused has no actor: a view of a share link, a failed sign-in, and
+   `audit.purged`, which the database writes without address or agent either): changes to
    members, roles, teams, workspaces, invitations, sources and their credentials, suites,
    alert rules, reports, shares, publish targets, service accounts, API tokens and embed
    keys; every view of a share link; sign-ins, sign-outs, ended sessions, failed sign-ins
@@ -93,6 +95,8 @@ Three records, which differ in who keeps them:
    - any `db.rls_violation` (it is a bug or an attack, never routine);
    - `rate.limited` on the sign-in routes;
    - `run.crashed`, `audit.purge_failed`, and a worker whose log goes silent;
+   - with a retention period set, a day without `audit.purge_done`: a purge that fails
+     before it reaches the first org logs neither that line nor `audit.purge_failed`;
    - `/healthz` failing or degraded, a full disk, an expiring certificate.
 6. **Review the audit log** on the cadence above: new owners and admins, new service
    accounts and tokens, new share links, role changes of the reviewer's own colleagues.

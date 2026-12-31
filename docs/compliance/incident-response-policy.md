@@ -41,7 +41,7 @@ Tabayyun does not detect or handle incidents. It keeps records and offers the sw
 |---|---|---|
 | See what an account did | The audit log filtered by actor; the access-log lines with the user's id | `GET /api/admin/audit`, `deploy/README.md` ("Logs") |
 | Follow one request across api and worker | The request id on every line | `api/src/tabayyun/request_log.py` |
-| Lock an account out | Remove the member: grants and sessions in the org end at once. Disable the account at the identity provider | `api/src/tabayyun/services/admin/members.py` |
+| Lock an account out | Remove the member: grants and sessions in the org end at once. Disable the account at the identity provider. An admin cannot remove an owner, and nobody can remove the last owner: then disable the account at the identity provider and rotate `TABAYYUN_SESSION_SECRET` (next row), which ends that owner's open session with everyone else's | `api/src/tabayyun/services/admin/members.py` |
 | End every session and every share link, API token and embed key at once | Rotate `TABAYYUN_SESSION_SECRET` and restart | `deploy/.env.example`, `docs/architecture/04-authz-and-sharing.md` |
 | Stop one token | Revoke it, or disable its service account; effective on the next request | `api/src/tabayyun/services/api_tokens.py` |
 | Stop one share, or all links of a workspace | Revoke the share; switch the workspace's public links off | `api/src/tabayyun/services/shares.py`, `api/src/tabayyun/services/admin/workspaces.py` |

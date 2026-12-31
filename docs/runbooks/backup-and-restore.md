@@ -163,10 +163,13 @@ somewhere off the host; the dump is the one that matters, the cache archive is o
 
 The dump holds the audit log as it was. With `TABAYYUN_AUDIT_RETENTION_DAYS` set (spec 094)
 the worker removes audit events older than that period from the database, not from your
-backups: an event stays readable in every dump taken before its purge, so keep dumps no
-longer than you mean to keep audit events (or longer on purpose, as the archive the product
-does not make). After a restore of an older dump the purged events are back until the
-worker's next daily run removes them again.
+backups: an event stays readable in every dump taken before its purge. A dump holds events
+up to the full period old on the day it was taken, so an event can outlive its period by as
+long as you keep the dump: count retention plus the life of a dump when you state how long
+audit events are kept (or keep dumps longer on purpose, as the archive the product does not
+make). After a restore of an older dump the purged events are back; the worker's next daily
+run removes them again only if the period is still set (with `0` nothing is purged) and
+that run succeeds (`audit.purge_done` in the worker's log).
 
 ## The rehearsal (18 Dec 2026)
 

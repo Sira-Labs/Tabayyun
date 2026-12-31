@@ -1251,6 +1251,11 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
     otherwise trip the floor every night at a retention of exactly 90 days.
   - The export reads in its own `REPEATABLE READ` transaction on a second connection; the
     request's transaction has already begun and cannot change its isolation level.
+    The route gives the request's connection back first and writes the event in a third
+    transaction, so exports cannot use up the pool by each holding one and waiting.
+  - The tenant check in the purge function guards against mistakes only: the app login sets
+    `app.org_id` itself, so a login that is taken over can purge any org's events older
+    than 90 days. ADR-0041 and the threat model say so; the floor and the trace hold.
   - One SHA-256 for both formats: it is the hash of the CSV bytes, and `generated_at` is
     left out of the CSV so the same state gives the same hash.
   - `workspace_access` has a third way, `org_role`: org owners and admins are admin in

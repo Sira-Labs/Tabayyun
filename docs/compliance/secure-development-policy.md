@@ -44,7 +44,10 @@ integrations.
 4. **Dependencies are locked and audited**: lock files are committed and builds use them
    (`core/Cargo.lock`, `api/uv.lock`, `web/pnpm-lock.yaml`); known vulnerabilities block
    a pull request and are checked again every week (`cargo audit`, `pip-audit`,
-   `pnpm audit`; `.github/workflows/audit.yml`); licences, advisories and sources of the
+   `pnpm audit`; `.github/workflows/audit.yml`), within two limits that
+   `.github/workflows/ci.yml` shows: the web audit blocks at severity high and above, and
+   an advisory can be accepted by naming it there with a reason (one is today, for
+   Pillow); licences, advisories and sources of the
    Rust dependencies are gated (`core/deny.toml`); updates are proposed weekly, a week
    after their release at the earliest (`.github/dependabot.yml`).
 5. **Security-relevant code follows fixed patterns**:

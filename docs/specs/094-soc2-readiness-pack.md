@@ -189,9 +189,10 @@ areas, "Access reviews" and "Audit log retention", and shows an event's counts b
    *Edited during implementation:* the snapshot is a transaction of its own
    (`REPEATABLE READ`, read-only) on a second connection, in the caller's org: the request's
    transaction has already begun at `READ COMMITTED` when the route runs, and PostgreSQL
-   sets the isolation level only before a transaction's first query. The
-   `access_review.exported` event is written in the request's transaction, as every other
-   audit event is.
+   sets the isolation level only before a transaction's first query. The route ends the
+   request's transaction before the snapshot, so that no request holds one connection
+   while it waits for a second (a pool of one connection still serves an export), and
+   writes the `access_review.exported` event in a transaction of its own afterwards.
 2. CSV cells that begin with `=`, `+`, `-`, `@`, tab or carriage return get a leading
    apostrophe, as the other exports do.
 3. A non-admin gets 403, a caller without a session 401, an API token 403.
