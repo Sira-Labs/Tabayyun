@@ -1,7 +1,9 @@
 """The append-only audit log (spec 014): one event per mutation, written in the same transaction.
 
 The app login may only insert and read `audit_events` (migration 0006). Reads are keyset-paged
-by (`created_at`, `id`), newest first.
+by (`created_at`, `id`), newest first. No event is ever changed; one leaves the table only
+through the retention purge (spec 094, ADR-0041, `services/admin/retention.py`), which is
+off unless `TABAYYUN_AUDIT_RETENTION_DAYS` is set.
 """
 
 from __future__ import annotations
@@ -60,27 +62,28 @@ async def record(
     *,
     workspace_id: uuid.UUID | None = None,
     details: dict[str, Any] | None = None,
-) -> None:
-    """Add one event to the caller's transaction; an event of a request that came with an
-    API token names the token's id in its details."""
+) -> AuditEvent:
+    """Add one event to the caller's transaction and return it (its `created_at` is the
+    database's, known after a flush); an event of a request that came with an API token
+    names the token's id in its details."""
     details = dict(details or {})
     token_id = acting_token.get()
     if token_id is not None and actor.user_id is not None:
         details[ACTING_DETAIL] = str(token_id)
-    session.add(
-        AuditEvent(
-            id=uuid.uuid4(),
-            org_id=actor.org_id,
-            workspace_id=workspace_id,
-            actor_user_id=actor.user_id,
-            action=action,
-            target_type=target_type,
-            target_id=str(target_id),
-            details=details,
-            ip_address=actor.ip_address,
-            user_agent=(actor.user_agent or None) and actor.user_agent[:500],
-        )
+    event = AuditEvent(
+        id=uuid.uuid4(),
+        org_id=actor.org_id,
+        workspace_id=workspace_id,
+        actor_user_id=actor.user_id,
+        action=action,
+        target_type=target_type,
+        target_id=str(target_id),
+        details=details,
+        ip_address=actor.ip_address,
+        user_agent=(actor.user_agent or None) and actor.user_agent[:500],
     )
+    session.add(event)
+    return event
 
 
 @dataclass(frozen=True)
