@@ -15,6 +15,7 @@
 | Retention of findings, runs and series data | `<<operator: period, or "life of the contract">>` |
 | Retention of application logs in the collector | `<<operator: days>>` |
 | Retention of backups | `<<operator: e.g. daily for 30 days, monthly for 12 months>>` |
+| Deadline to repair a failing audit purge | `<<operator: e.g. two working days>>` |
 | Deadline to delete a customer's data at the end of a contract | `<<operator: days>>` |
 | Who handles a deletion request | `<<operator: role>>` |
 | How storage media are disposed of | `<<operator: provider's process, or your own>>` |
@@ -74,10 +75,14 @@ migration `api/src/tabayyun/db/migrations/versions/0046_audit_retention.py`,
    the purge, and a backup holds events of every age up to the retention period on the day
    it was taken. An event can therefore outlive its period by as long as you keep backups:
    with 90 days of retention and backups kept for 30 days, up to 120 days, plus the day
-   between two purges and however long a failing purge goes unnoticed (alert on a day
-   without `audit.purge_done`, `docs/compliance/logging-and-monitoring-policy.md`). Either promise
-   the sum (retention, a day for the purge, and the life of a backup), or keep backups short enough that the
-   sum stays within what you promise; state the figure you chose. Restoring an old backup
+   between two purges. That sum holds only while the purge runs: a purge that fails keeps
+   events until it is repaired, for as long as that takes. Alert on `audit.purge_failed`
+   (one org failed; `audit.purge_done` is still written) and on a day without
+   `audit.purge_done` (`docs/compliance/logging-and-monitoring-policy.md`), set the deadline
+   for the repair (table above), and add it. Promise the sum
+   (retention, a day for the purge, the repair deadline, and the life of a backup), or
+   keep backups short enough that the sum stays within what you promise; state the figure
+   you chose, and that it is not kept while a failure stays unrepaired. Restoring an old backup
    brings old events back until the next purge, which runs only while a period is set.
 4. **Logs.** Set the collector's retention and the container runtime's rotation
    (`docs/compliance/logging-and-monitoring-policy.md`).
