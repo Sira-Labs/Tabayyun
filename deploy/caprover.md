@@ -108,6 +108,7 @@ Rules:
     | `TABAYYUN_SHARE_LINK_TTL`, `TABAYYUN_SHARE_LINK_MAX_TTL` | optional; the expiry of a share link made without one and the longest a link may have (spec 040), defaults `30d` and `365d`. Link tokens are hashed with `TABAYYUN_SESSION_SECRET`: rotating it ends every link |
     | `TABAYYUN_API_TOKEN_DEFAULT_DAYS`, `TABAYYUN_API_TOKEN_MAX_DAYS` | optional; the days an API token lives when it is issued without an expiry and the longest life one may be given (spec 087), defaults `90` and `366`. Tokens are hashed with `TABAYYUN_SESSION_SECRET`: rotating it ends every token |
     | `TABAYYUN_EMBED_MAX_SECONDS` | optional; the longest life of an embed token in seconds (spec 088), 60 to 3600, default `3600`. An embed key's secret is derived from `TABAYYUN_SESSION_SECRET`: rotating it ends every embed key. The web app's Caddy leaves the framing headers to the api under `/api/embed/*`; CapRover's nginx adds none of its own, so nothing is to be set there |
+    | `TABAYYUN_AUDIT_RETENTION_DAYS` | optional; days an audit event is kept (spec 094), default `0`: every event is kept. Otherwise 90 to 3650; the worker's daily purge removes older events and writes `audit.purged`. The same value on the worker, which runs the purge. See "Audit log: retention and access reviews" in `deploy/README.md` |
     | `TABAYYUN_MASTER_KEY` | encrypts connector credentials (spec 021): `openssl rand -base64 32`, kept in the password manager; the same value on the worker. Unset: sources work, but credentials cannot be stored |
     | `TABAYYUN_CONNECTOR_ALLOWED_NETWORKS` | optional; comma-separated CIDRs of the plant networks connectors may reach, e.g. `10.20.0.0/16`. Private ranges are refused otherwise; loopback and cloud metadata always |
     | `TABAYYUN_CONNECTOR_ALLOW_PUBLIC` | optional, default `true`; `false` keeps connectors on the allowed networks only |
@@ -142,7 +143,7 @@ which the live system uses.
 | Name | Value |
 |---|---|
 | `TABAYYUN_ROLE` | `worker` |
-| the api variables | identical to the api app (`TABAYYUN_ENV`, `TABAYYUN_DATABASE_URL` with the app login, `TABAYYUN_SESSION_SECRET`, `TABAYYUN_PUBLIC_URL` and the `TABAYYUN_SMTP_*` rows, since the worker sends the invitation emails, and the connector rows `TABAYYUN_MASTER_KEY`, `TABAYYUN_CONNECTOR_*` and `TABAYYUN_RUN_FETCH_BUDGET_S`, since the worker fetches); the worker never needs `TABAYYUN_MIGRATION_DATABASE_URL` |
+| the api variables | identical to the api app (`TABAYYUN_ENV`, `TABAYYUN_DATABASE_URL` with the app login, `TABAYYUN_SESSION_SECRET`, `TABAYYUN_PUBLIC_URL` and the `TABAYYUN_SMTP_*` rows, since the worker sends the invitation emails, and the connector rows `TABAYYUN_MASTER_KEY`, `TABAYYUN_CONNECTOR_*` and `TABAYYUN_RUN_FETCH_BUDGET_S`, since the worker fetches, and `TABAYYUN_AUDIT_RETENTION_DAYS`, since the worker runs the purge); the worker never needs `TABAYYUN_MIGRATION_DATABASE_URL` |
 | `TABAYYUN_CACHE_URL` and `TABAYYUN_S3_*` | see section 3a; without them the cache is `/data/cache` inside the container (tick persistent data with that path to keep it) |
 | `TABAYYUN_WORKER_CONCURRENCY` | optional, default `2` |
 

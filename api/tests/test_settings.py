@@ -281,6 +281,21 @@ def test_suggestion_settings(monkeypatch):
             Settings(**bad)
 
 
+def test_audit_retention_days(monkeypatch):
+    """Spec 094: the audit log keeps every event unless a retention is set; a retention is 90
+    to 3650 days, so that a mistaken value cannot empty the log (the database function
+    refuses the same)."""
+    monkeypatch.delenv("TABAYYUN_AUDIT_RETENTION_DAYS", raising=False)
+    assert Settings().audit_retention_days == 0
+    for days in ("0", "90", "400", "3650"):
+        monkeypatch.setenv("TABAYYUN_AUDIT_RETENTION_DAYS", days)
+        assert Settings().audit_retention_days == int(days)
+    for bad in ("1", "30", "89", "3651", "-1", "forever"):
+        monkeypatch.setenv("TABAYYUN_AUDIT_RETENTION_DAYS", bad)
+        with pytest.raises(ValidationError):
+            Settings()
+
+
 def test_share_link_durations(monkeypatch):
     """Spec 040: a link without an expiry gets 30 days, none may have more than 365; both
     take the duration forms, and the longest is at least the default and at most ten years."""

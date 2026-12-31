@@ -2,8 +2,8 @@
 (spec 014), connector fetches, checks, polling and their pruning (spec 021), scans of
 file-drop sources (spec 026), and corrections with their re-scoring and publication (specs
 035, 036, 038), threshold suggestions (spec 039), the end of expired shares (spec 040), and
-quality reports: the tick, making an issue and its email (spec 048), and the recovery of the
-jobs of a dead worker (spec 091).
+quality reports: the tick, making an issue and its email (spec 048), the recovery of the
+jobs of a dead worker (spec 091), and the retention of the audit log (spec 094).
 
 A job may run a second time: `requeue_stalled_jobs` puts the jobs of a worker that died back
 in the queue. What each task does then is listed in `docs/specs/091-multi-node-workers-and-flight.md`;
@@ -41,6 +41,7 @@ from tabayyun.jobs.names import (
     PRUNE_SOURCE_FETCHES_TASK,
     PUBLISH_CORRECTION_TASK,
     PUBLISH_SERIES_TASK,
+    PURGE_AUDIT_EVENTS_TASK,
     REAP_STALE_RUNS_TASK,
     REFRESH_BASELINES_TASK,
     REOPEN_EXPIRED_MUTES_TASK,
@@ -75,7 +76,7 @@ from tabayyun.services import (
     triage,
 )
 from tabayyun.services import runs as runs_service
-from tabayyun.services.admin import invitations
+from tabayyun.services.admin import invitations, retention
 from tabayyun.settings import get_settings
 
 log = structlog.get_logger()
@@ -404,6 +405,20 @@ async def suggest_thresholds(timestamp: int) -> None:
             totals[key] += counts[key]
     if failed or any(totals.values()):
         log.info("suggestions.done", orgs=len(orgs), failed=failed, tick=timestamp, **totals)
+
+
+@app.periodic(cron="47 3 * * *")
+@app.task(queue=MAINTENANCE_QUEUE, name=PURGE_AUDIT_EVENTS_TASK, retry=False)
+async def purge_audit_events(timestamp: int) -> None:
+    """Once a day: remove each org's audit events older than `TABAYYUN_AUDIT_RETENTION_DAYS`
+    and write one `audit.purged` event per org that lost any (spec 094). With the setting at
+    0 it returns without a query. Not retried, and safe to run twice: the second run finds
+    nothing older than the cutoff."""
+    days = get_settings().audit_retention_days
+    if days <= 0:
+        return
+    done = await retention.purge(runtime.session_factory(), days)
+    log.info("audit.purge_done", orgs=done.orgs, removed=done.removed, failed=done.failed, tick=timestamp)
 
 
 @app.periodic(cron="* * * * *")

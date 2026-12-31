@@ -49,6 +49,10 @@ def default_node_name() -> str:
 
 # The longest `TABAYYUN_SHARE_LINK_MAX_TTL` (spec 040).
 SHARE_LINK_TTL_CEILING = timedelta(days=3650)
+# The audit log's retention (spec 094): the shortest period the purge accepts, which the
+# database function `tabayyun_purge_audit_events` enforces too (migration 0046), and the longest.
+AUDIT_RETENTION_MIN_DAYS = 90
+AUDIT_RETENTION_MAX_DAYS = 3650
 
 
 # Names of Python's `logging` levels that are not one of the four this setting has, each as
@@ -258,6 +262,17 @@ class Settings(BaseSettings):
         description="The longest life (`exp` − `iat`) an embed token may have, in seconds.",
     )
 
+    # Audit-log retention (spec 094, ADR-0041).
+    audit_retention_days: int = Field(
+        default=0,
+        ge=0,
+        le=AUDIT_RETENTION_MAX_DAYS,
+        description=(
+            "Days an audit event is kept before the daily purge removes it: 0 keeps every "
+            "event, otherwise 90 to 3650."
+        ),
+    )
+
     # Plugin checks (spec 046, ADR-0025).
     plugin_dir: str | None = Field(
         default=None,
@@ -380,6 +395,17 @@ class Settings(BaseSettings):
         if isinstance(value, str) and (m := re.fullmatch(r"\s*(\d+)\s*([smhd])\s*", value)):
             unit = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}[m.group(2)]
             return timedelta(**{unit: int(m.group(1))})
+        return value
+
+    @field_validator("audit_retention_days")
+    @classmethod
+    def _audit_retention(cls, value: int) -> int:
+        """Zero (keep everything) or at least the floor the database enforces as well."""
+        if 0 < value < AUDIT_RETENTION_MIN_DAYS:
+            raise ValueError(
+                f"audit_retention_days must be 0 (keep every event) or {AUDIT_RETENTION_MIN_DAYS} "
+                f"to {AUDIT_RETENTION_MAX_DAYS}"
+            )
         return value
 
     @model_validator(mode="after")
