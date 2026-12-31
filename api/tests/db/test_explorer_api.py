@@ -29,6 +29,7 @@ from tabayyun.db.models import BOOTSTRAP_USER_ID, DEFAULT_ORG_ID, DEFAULT_WORKSP
 from tabayyun.explorer import runner
 from tabayyun.main import create_app
 from tabayyun.services import api_tokens as token_service
+from tabayyun.services import explorer
 from tabayyun.services.admin.audit import Actor
 from tabayyun.services.api_tokens import TokenPolicy
 from tabayyun.services.cache import CacheError
@@ -124,6 +125,27 @@ async def test_a_join_of_two_series_by_hour_on_the_raw_and_the_corrected_layer(w
         tables = [{"name": "b", "series_id": world.level, "layer": "corrected"}]
         plain = await world.ask(c, "SELECT count(*) AS n, count(value) AS v FROM b", tables=tables)
         assert plain.json()["rows"] == [[HOURS, HOURS]]
+
+
+async def test_tables_read_in_slices_are_the_same_tables(world, monkeypatch):
+    """Seven rows a slice by coverage: the raw table and the one with corrections laid over
+    come out as when read whole, and encoded or far-off values come back as plain JSON."""
+    monkeypatch.setattr(explorer, "READ_SLICE_ROWS", 7)
+    async with world.lab.client() as c:
+        raw = await world.ask(c, BY_HOUR)
+        assert [r[0] for r in raw.json()["rows"]] == [stamp(h) for h in range(HOURS) if h not in MISSING]
+        corrected = await world.ask(c, BY_HOUR, layer="corrected")
+        assert corrected.json()["rows"] == [
+            [stamp(h), 1, 100.0 + 2 * h, "estimated" if h in MISSING else "good"] for h in range(HOURS)
+        ]
+        odd = await world.ask(
+            c,
+            "SELECT arrow_cast(quality, 'Dictionary(Int32, Utf8)') AS q, arrow_cast(2932897, 'Date32') AS d, "
+            "make_array(arrow_cast(1000000000000000, 'Timestamp(Second, None)')) AS l FROM b LIMIT 1",
+        )
+        assert odd.status_code == 200, odd.text
+        assert odd.json()["rows"] == [["good", "10000-01-01", "['<value out of range: 1000000000000000>']"]]
+        assert odd.json()["columns"][0] == {"name": "q", "type": "string"}
 
 
 async def test_the_window_is_half_open_and_missing_values_are_null(world):

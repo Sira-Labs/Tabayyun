@@ -17,11 +17,13 @@ from typing import Literal, TypeVar
 
 import pyarrow as pa
 import pyarrow.compute as pc
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import Series
-from tabayyun.explorer.runner import ExplorerError, NamedTable
+from tabayyun.explorer.runner import ExplorerError, NamedTable, Outcome, QueryRunner
+from tabayyun.flight import tickets
 from tabayyun.services import corrections, layers, series_chart
 from tabayyun.services import series as series_service
 from tabayyun.services.cache import RunCache
@@ -41,8 +43,12 @@ TABLE_SCHEMA = pa.schema(
     [("ts", pa.timestamp("ns", tz="UTC")), ("value", pa.float64()), ("quality", pa.string())]
 )
 DISCONNECT_POLL_S = 0.25
+# Rows, by coverage, of one slice of time a table is read in: the unit after which the rows
+# read so far are counted against the limit.
+READ_SLICE_ROWS = 250_000
 
 T = TypeVar("T")
+log = structlog.get_logger()
 
 
 class InvalidError(ExplorerError):
@@ -95,12 +101,14 @@ class Query:
 @dataclass(frozen=True)
 class Source:
     """A table that may be read: its series, the corrections its layer lays over the raw
-    rows (None reads raw) and its rows in the window by coverage."""
+    rows (None reads raw), its rows in the window by coverage and the coverage itself,
+    from which the slices of a read are cut."""
 
     name: str
     series: Series
     overlays: tuple[corrections.Layered, ...] | None
     estimated_rows: int
+    ranges: tuple[series_chart.CoverageRange, ...] = ()
 
 
 def validate(sql: str, tables: Sequence[TableRef], start: datetime, end: datetime) -> Query:
@@ -163,7 +171,10 @@ async def sources(session: AsyncSession, scope: Scope, query: Query) -> list[Sou
                 )
         extent = await series_chart.extent(session, series.id)
         rows = 0 if extent is None else series_chart.estimate_rows(extent, query.start_ns, query.end_ns)
-        found.append(Source(name=table.name, series=series, overlays=overlays, estimated_rows=rows))
+        ranges = () if extent is None else extent.ranges
+        found.append(
+            Source(name=table.name, series=series, overlays=overlays, estimated_rows=rows, ranges=ranges)
+        )
     return found
 
 
@@ -196,27 +207,97 @@ def as_table(batch: pa.RecordBatch | None) -> pa.Table:
     )
 
 
+async def _read_slice(cache: RunCache, source: Source, start_ns: int, end_ns: int) -> pa.RecordBatch | None:
+    """One slice of a table's rows, raw or with the corrections that touch the slice."""
+    if source.overlays is None:
+        return await series_chart.read_window(cache, source.series, start_ns, end_ns)
+    overlays = [o for o in source.overlays if o.start_ns < end_ns and o.end_ns > start_ns]
+    return await corrections.read_composed(cache, source.series, overlays, start_ns, end_ns)
+
+
 async def read_tables(
-    cache: RunCache, found: Sequence[Source], start_ns: int, end_ns: int, max_rows: int
+    cache: RunCache,
+    found: Sequence[Source],
+    start_ns: int,
+    end_ns: int,
+    max_rows: int,
+    abandoned: Callable[[], bool] = lambda: False,
 ) -> list[NamedTable]:
-    """The tables' rows of `[start_ns, end_ns)`, one series after the other.
+    """The tables' rows of `[start_ns, end_ns)`, one series after the other, each in slices
+    of time of at most `READ_SLICE_ROWS` rows by its coverage (as Flight reads, spec 091).
+    The rows are counted after every slice and before anything is converted, so a window
+    that holds far more rows than its coverage says stops at the slice that crosses the
+    limit. What one slice holds is not bounded: coverage spreads a write's rows evenly over
+    its range, and a burst denser than that is read whole.
+
+    `abandoned` is asked before each slice; once it says yes nothing more is read and what
+    was read is returned (nobody waits for it).
 
     Raises:
         CacheError: the store cannot be opened or read.
-        TooManyRowsError: the rows read so far exceed `max_rows` (coverage only estimates).
+        TooManyRowsError: the rows read so far exceed `max_rows`.
     """
     tables: list[NamedTable] = []
     total = 0
     for source in found:
-        if source.overlays is None:
-            batch = await series_chart.read_window(cache, source.series, start_ns, end_ns)
-        else:
-            batch = await corrections.read_composed(cache, source.series, source.overlays, start_ns, end_ns)
-        table = await asyncio.to_thread(as_table, batch)
-        total += table.num_rows
-        check_rows(total, max_rows)
+        parts: list[pa.Table] = []
+        for lo, hi in tickets.slices(source.ranges, start_ns, end_ns, READ_SLICE_ROWS):
+            if abandoned():
+                return tables
+            batch = await _read_slice(cache, source, lo, hi)
+            if batch is None:
+                continue
+            total += batch.num_rows
+            check_rows(total, max_rows)
+            parts.append(await asyncio.to_thread(as_table, batch))
+        table = pa.concat_tables(parts) if parts else TABLE_SCHEMA.empty_table()
         tables.append(NamedTable(source.name, table))
     return tables
+
+
+async def run_query(
+    runner: QueryRunner,
+    cache: RunCache,
+    found: Sequence[Source],
+    query: Query,
+    max_rows: int,
+    seen: dict[str, int],
+) -> tuple[list[NamedTable], Outcome]:
+    """Take a place of the runner, read the tables and run the query; the tables and the
+    outcome. `seen` gets `input_rows` once the tables are read.
+
+    The place is given back when the work has ended, not when the caller stops waiting: a
+    read of the cache runs in a thread that a cancelled request cannot stop, so a request
+    cancelled while it reads keeps its place until that thread has returned (and reads no
+    further slice). Otherwise clients that come and go could hold any number of reads.
+
+    Raises:
+        BusyError: no place is free.
+        CacheError, TooManyRowsError: as `read_tables`.
+        ExplorerError: as `QueryRunner.run`.
+    """
+    release = runner.take()
+    gone = False
+    reading = asyncio.ensure_future(
+        read_tables(cache, found, query.start_ns, query.end_ns, max_rows, lambda: gone)
+    )
+    try:
+        tables = await asyncio.shield(reading)
+        seen["input_rows"] = sum(t.table.num_rows for t in tables)
+        return tables, await runner.run(query.sql, tables)
+    finally:
+        if reading.done():
+            release()
+        else:
+            gone = True
+            reading.add_done_callback(lambda done: _abandoned(done, release))
+
+
+def _abandoned(reading: asyncio.Future[list[NamedTable]], release: Callable[[], None]) -> None:
+    """The end of a read nobody waits for any more: its place is free, its error is logged."""
+    release()
+    if not reading.cancelled() and reading.exception() is not None:
+        log.info("explorer.abandoned_read_failed", error=type(reading.exception()).__name__)
 
 
 async def unless_disconnected(work: Awaitable[T], is_disconnected: Callable[[], Awaitable[bool]]) -> T | None:

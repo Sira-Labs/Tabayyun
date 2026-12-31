@@ -193,6 +193,134 @@ def test_a_result_over_the_byte_limit_is_refused(tmp_path: Path) -> None:
     assert not (tmp_path / "result.arrow").exists()
 
 
+def dictionary_of(kilobytes: int, rows: int, kind: str = "Dictionary(Int32, Utf8)") -> str:
+    """A query whose rows all name one value of `kilobytes`: small encoded, large decoded."""
+    return (
+        f"SELECT arrow_cast(repeat('x', {kilobytes * 1000}), '{kind}') AS d FROM generate_series(1, {rows})"
+    )
+
+
+REE = 'RunEndEncoded("run_ends": non-null Int32, "values": Utf8)'
+
+
+@pytest.mark.parametrize("kind", ["Dictionary(Int32, Utf8)", "Utf8View", REE])
+def test_a_result_is_measured_decoded(tmp_path: Path, kind: str) -> None:
+    """200 rows that share one 100 kB value are a few hundred kB as DataFusion returns them
+    and 20 MB as values: the child decodes before it measures, so its limit is the bound."""
+    import datafusion
+
+    encoded = datafusion.SessionContext().sql(dictionary_of(100, 200, kind)).to_arrow_table()
+    assert encoded.nbytes < 1 << 20 and len(encoded.column("d")[0].as_py()) == 100_000
+    ended = run_child(tmp_path, dictionary_of(100, 200, kind), {"a": A}, max_result_bytes=1 << 20)
+    assert ended.status == {"status": "error", "code": "result_too_large", "message": child.TOO_LARGE}
+    assert not (tmp_path / "result.arrow").exists()
+    # Within the limit it comes back as plain text, which the parent accepts.
+    small = run_child(tmp_path, dictionary_of(1, 3, kind), {"a": A}, max_result_bytes=1 << 20)
+    assert small.status == {"status": "ok", "rows": 3, "truncated": False}
+    assert not values.shares_bytes(small.table.schema.field("d").type)
+    assert values.rows_of(small.table) == [["x" * 1000]] * 3
+
+
+def test_encodings_nested_in_a_value_are_decoded_too(tmp_path: Path) -> None:
+    sql = """SELECT make_array(arrow_cast(quality, 'Dictionary(Int32, Utf8)')) AS in_list,
+        named_struct('q', arrow_cast(quality, 'Utf8View')) AS in_struct,
+        map(['k'], [arrow_cast(quality, 'Dictionary(Int8, Utf8)')]) AS in_map FROM a LIMIT 1"""
+    ended = run_child(tmp_path, sql, {"a": A})
+    assert ended.status == {"status": "ok", "rows": 1, "truncated": False}
+    assert [values.shares_bytes(f.type) for f in ended.table.schema] == [False, False, False]
+    assert values.rows_of(ended.table) == [["['good']", "{'q': 'good'}", "[('k', 'good')]"]]
+
+
+def test_values_refuse_a_column_that_was_not_decoded() -> None:
+    """The parent never expands: a dictionary, a view or a run-end encoding is an error."""
+    text = pa.array(["a", "b"])
+    for column in (
+        text.dictionary_encode(),
+        text.cast(pa.string_view()),
+        pa.array([[text[0].as_py()]], pa.list_(pa.dictionary(pa.int8(), pa.string()))),
+        pa.RunEndEncodedArray.from_arrays([1, 2], text),
+        pa.ListViewArray.from_arrays([0, 0], [2, 2], text),
+    ):
+        assert values.shares_bytes(column.type), column.type
+        with pytest.raises(ValueError, match="must be decoded"):
+            values.rows_of(pa.table({"c": column}))
+    for plain in (
+        pa.string(),
+        pa.list_(pa.int64()),
+        pa.struct([("a", pa.date32())]),
+        pa.map_(pa.string(), pa.int8()),
+    ):
+        assert not values.shares_bytes(plain), plain
+
+
+def test_a_result_of_too_many_cells_is_refused(tmp_path: Path) -> None:
+    ended = run_child(tmp_path, "SELECT 1 AS a, 2 AS b, 3 AS c FROM a", {"a": A}, max_result_cells=11)
+    assert ended.status == {"status": "error", "code": "result_too_large", "message": child.TOO_LARGE}
+    fits = run_child(tmp_path, "SELECT 1 AS a, 2 AS b, 3 AS c FROM a", {"a": A}, max_result_cells=12)
+    assert fits.status == {"status": "ok", "rows": 4, "truncated": False}
+
+
+def test_values_outside_pythons_dates_become_text_not_errors(tmp_path: Path) -> None:
+    """Each of these made `to_pylist()` or `as_py()` raise (pyarrow 27): a date beyond the
+    year 9999, the longest duration, a time of day that is none, and the same inside a list,
+    a struct or a map. The text is Arrow's; no value is converted to a Python date."""
+    sql = """SELECT
+        arrow_cast(2932897, 'Date32') AS year_10000,
+        arrow_cast(-800000, 'Date32') AS before_year_1,
+        arrow_cast(253402300800000, 'Date64') AS date64,
+        date '2026-01-02' AS day,
+        arrow_cast(9223372036854775807, 'Duration(Second)') AS seconds,
+        arrow_cast(9223372036854775807, 'Duration(Nanosecond)') AS nanos,
+        arrow_cast(9223372036854775807, 'Time64(Nanosecond)') AS no_time,
+        interval '2000000000 months' AS months,
+        cast('99999999999999999999999999999999999999' AS decimal(38, 0)) AS widest,
+        arrow_cast(1000000000000000, 'Timestamp(Second, None)') AS far,
+        arrow_cast(-40000000000, 'Timestamp(Second, None)') AS year_702,
+        make_array(arrow_cast(1000000000000000, 'Timestamp(Second, None)')) AS list_of_far,
+        make_array(arrow_cast(2932897, 'Date32')) AS list_of_dates,
+        named_struct('d', arrow_cast(9223372036854775807, 'Duration(Second)')) AS struct_of_duration,
+        map(['k'], [arrow_cast(2932897, 'Date32')]) AS map_of_dates,
+        make_array(to_timestamp_nanos('2026-01-02T03:04:05.123456789Z')) AS list_of_nanos
+    """
+    ended = run_child(tmp_path, sql, {"a": A})
+    assert ended.status == {"status": "ok", "rows": 1, "truncated": False}
+    row = dict(zip(ended.table.schema.names, values.rows_of(ended.table)[0], strict=True))
+    assert row == {
+        "year_10000": "10000-01-01",
+        "before_year_1": "-0221-09-04",
+        "date64": "10000-01-01",
+        "day": "2026-01-02",
+        "seconds": "9223372036854775807",
+        "nanos": "9223372036854775807",
+        "no_time": "<value out of range: 9223372036854775807>",
+        "months": "MonthDayNano(months=2000000000, days=0, nanoseconds=0)",
+        "widest": "99999999999999999999999999999999999999",
+        "far": "1000000000000000",
+        "year_702": "0702-06-15T00:53:20",
+        "list_of_far": "['<value out of range: 1000000000000000>']",
+        "list_of_dates": "['10000-01-01']",
+        "struct_of_duration": "{'d': '9223372036854775807'}",
+        "map_of_dates": "[('k', '10000-01-01')]",
+        "list_of_nanos": "['2026-01-02 03:04:05.123456789']",
+    }
+    json.dumps(row, allow_nan=False)
+
+
+def test_a_year_below_1000_has_four_digits() -> None:
+    """`strftime("%Y")` writes 702 on Linux before Python 3.14."""
+    seconds = pa.table({"t": pa.array([-40_000_000_000, -62_135_596_800], pa.timestamp("s", tz="UTC"))})
+    assert values.rows_of(seconds) == [["0702-06-15T00:53:20Z"], ["0001-01-01T00:00:00Z"]]
+
+
+def test_a_value_no_cast_reaches_is_arrows_print() -> None:
+    """A union has no cast to text and its date cannot become a Python date: the last resort
+    is Arrow's own print, which converts nothing."""
+    dates = pa.array([2932897], pa.date32())
+    union = pa.UnionArray.from_dense(pa.array([0], pa.int8()), pa.array([0], pa.int32()), [dates])
+    [[text]] = values.rows_of(pa.table({"u": union}))
+    assert isinstance(text, str) and text.endswith("[ 10000-01-01 ]") and "\n" not in text
+
+
 def test_values_become_json(tmp_path: Path) -> None:
     sql = """SELECT
         to_timestamp_nanos('2026-01-02T03:04:05.123456789Z') AS naive,

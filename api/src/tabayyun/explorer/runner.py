@@ -21,7 +21,7 @@ import signal
 import sys
 import tempfile
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,7 +29,7 @@ from typing import Any
 import pyarrow as pa
 import structlog
 
-from tabayyun.explorer.values import Column, columns_of, rows_of
+from tabayyun.explorer.values import Column, columns_of, rows_of, shares_bytes
 
 log = structlog.get_logger()
 
@@ -43,7 +43,12 @@ STDERR_FILE = "stderr.log"
 RESULT_FILE = "result.arrow"
 MAX_STATUS_BYTES = 64 * 1024
 STDERR_TAIL_BYTES = 2 * 1024
-MAX_RESULT_BYTES = 64 * 1024 * 1024
+# A result is refused over this many bytes of Arrow data (measured by the child after it
+# decoded every dictionary and view) or this many cells. The api turns the result into
+# Python values and then JSON: a string can take four times its UTF-8 bytes and a cell
+# about 60 bytes beside its value, so one result costs the api up to roughly 150 MiB.
+MAX_RESULT_BYTES = 16 * 1024 * 1024
+MAX_RESULT_CELLS = 1_000_000
 # Address space above what the child has mapped when it starts, beside the memory pool and
 # the tables: thread stacks and what DataFusion allocates outside its pool.
 HEADROOM_BYTES = 256 * 1024 * 1024
@@ -111,7 +116,7 @@ CHILD_CODES: dict[str, type[ExplorerError]] = {
 }
 MAX_MESSAGE = 500
 NO_MEMORY = "the query needs more memory than it may use"
-TOO_LARGE = "the result is too large; select fewer or shorter columns"
+TOO_LARGE = "the result is too large; select fewer rows, fewer columns or shorter values"
 
 
 @dataclass(frozen=True)
@@ -165,6 +170,7 @@ def _write_inputs(directory: Path, sql: str, tables: Sequence[NamedTable], limit
         "result_file": RESULT_FILE,
         "max_result_rows": limits.max_result_rows,
         "max_result_bytes": MAX_RESULT_BYTES,
+        "max_result_cells": MAX_RESULT_CELLS,
         "memory_bytes": memory_bytes,
         # The tables are read once and handed to DataFusion without a copy; twice their
         # size leaves room for the reader's own buffers.
@@ -200,9 +206,14 @@ def _stderr_tail(directory: Path) -> str:
 def _read_result(directory: Path, max_rows: int) -> tuple[list[Column], list[list[Any]]]:
     """The result file as JSON values; blocking.
 
+    Nothing here trusts the child to have kept its limits: the file's size, the table's
+    bytes and cells and its types are checked again before a value is made, because making
+    values is where a small file could become a large answer.
+
     Raises:
-        ResultTooLargeError: a file larger than the child may write.
-        ChildFailedError: no file, or one that is not Arrow IPC.
+        ResultTooLargeError: a file, a table or a number of cells over the limit.
+        ChildFailedError: no file, one that is not Arrow IPC, or one with a column in an
+            encoding the child was to decode (`values.shares_bytes`).
     """
     path = directory / RESULT_FILE
     try:
@@ -213,6 +224,10 @@ def _read_result(directory: Path, max_rows: int) -> tuple[list[Column], list[lis
     except (OSError, pa.ArrowException) as exc:
         raise ChildFailedError("the query's result could not be read") from exc
     table = table.slice(0, max_rows)
+    if any(shares_bytes(field.type) for field in table.schema):
+        raise ChildFailedError("the query's result holds an encoded column")
+    if table.nbytes > MAX_RESULT_BYTES or table.num_rows * table.num_columns > MAX_RESULT_CELLS:
+        raise ResultTooLargeError(TOO_LARGE)
     return columns_of(table.schema), rows_of(table)
 
 
@@ -240,9 +255,11 @@ class QueryRunner:
         self._tmp_root = tmp_root
         self._running = 0
 
-    @contextlib.contextmanager
-    def slot(self) -> Iterator[None]:
-        """One of the `max_concurrent` places, taken without waiting and held for the block.
+    def take(self) -> Callable[[], None]:
+        """One of the `max_concurrent` places, taken without waiting. Returns what gives it
+        back; calling that again does nothing. Whoever takes a place gives it back when the
+        work it stood for has really ended, which for work in a thread is when the thread
+        returns, not when the request that started it was cancelled.
 
         Raises:
             BusyError: none is free.
@@ -250,10 +267,33 @@ class QueryRunner:
         if self._running >= self.limits.max_concurrent:
             raise BusyError("too many queries are running; try again in a moment")
         self._running += 1
+        given_back = False
+
+        def release() -> None:
+            nonlocal given_back
+            if not given_back:
+                given_back = True
+                self._running -= 1
+
+        return release
+
+    @property
+    def running(self) -> int:
+        """Places taken now."""
+        return self._running
+
+    @contextlib.contextmanager
+    def slot(self) -> Iterator[None]:
+        """A place (`take`) held for the block.
+
+        Raises:
+            BusyError: none is free.
+        """
+        release = self.take()
         try:
             yield
         finally:
-            self._running -= 1
+            release()
 
     async def run(self, sql: str, tables: Sequence[NamedTable]) -> Outcome:
         """Run `sql` over `tables` in a child process and return its result.
@@ -268,14 +308,26 @@ class QueryRunner:
         """
         made = await asyncio.to_thread(tempfile.mkdtemp, prefix="tabayyun-explorer-", dir=self._tmp_root)
         directory = Path(made)
+        # Kept: a cancelled request must not remove the directory under a writer that is
+        # still in its thread, which would write the rest of the tables into it again.
+        writing = asyncio.ensure_future(asyncio.to_thread(_write_inputs, directory, sql, tables, self.limits))
         try:
-            await asyncio.to_thread(_write_inputs, directory, sql, tables, self.limits)
+            try:
+                await asyncio.shield(writing)
+            except OSError as exc:
+                raise ChildFailedError(f"the query's tables were not written ({type(exc).__name__})") from exc
             elapsed_ms, status = await self._child(directory)
             columns, rows = await asyncio.to_thread(_read_result, directory, self.limits.max_result_rows)
             return Outcome(columns, rows, bool(status.get("truncated")), elapsed_ms)
         finally:
             # Shielded: a cancelled request still removes what it wrote.
-            await asyncio.shield(asyncio.to_thread(shutil.rmtree, directory, ignore_errors=True))
+            await asyncio.shield(self._remove(directory, writing))
+
+    @staticmethod
+    async def _remove(directory: Path, writing: asyncio.Future[None]) -> None:
+        """Remove the directory once the writer of its tables has returned, however it ended."""
+        await asyncio.gather(writing, return_exceptions=True)
+        await asyncio.to_thread(shutil.rmtree, directory, ignore_errors=True)
 
     async def _child(self, directory: Path) -> tuple[int, dict[str, Any]]:
         """Start the child, wait for it at most the timeout and return how long it ran and

@@ -9,6 +9,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,20 @@ def gone(pid: int) -> bool:
 def left(directory: Path) -> list[str]:
     """What is in the folder the runner makes its private directories in."""
     return sorted(p.name for p in directory.iterdir())
+
+
+def files_in(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.iterdir() if p.suffix in {".arrow", ".json"})
+
+
+def oom_score_adj(pid: int, wanted: str, seconds: float) -> str:
+    """The process's `oom_score_adj`, read until it is `wanted` or the time is over."""
+    deadline = time.monotonic() + seconds
+    while True:
+        value = Path(f"/proc/{pid}/oom_score_adj").read_text().strip()
+        if value == wanted or time.monotonic() >= deadline:
+            return value
+        time.sleep(0.05)
 
 
 def folder(path: Path) -> Path:
@@ -345,3 +360,95 @@ def test_the_runner_and_the_child_name_the_same_codes_and_messages() -> None:
 
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=120)
     assert done.stdout.strip() == b"False", done.stderr.decode()
+
+
+ENCODED = """
+import json, sys
+import pyarrow as pa
+table = pa.table({"d": pa.array(["a", "a", "b"]).dictionary_encode()})
+with pa.OSFile("result.arrow", "wb") as sink, pa.ipc.new_file(sink, table.schema) as writer:
+    writer.write_table(table)
+sys.stdout.write(json.dumps({"status": "ok", "rows": 3, "truncated": False}))
+"""
+WIDE = """
+import json, sys
+import pyarrow as pa
+table = pa.table({f"c{n}": pa.array([True] * 100) for n in range(%d)})
+with pa.OSFile("result.arrow", "wb") as sink, pa.ipc.new_file(sink, table.schema) as writer:
+    writer.write_table(table)
+sys.stdout.write(json.dumps({"status": "ok", "rows": 100, "truncated": False}))
+"""
+
+
+async def test_the_api_does_not_expand_a_result_the_child_left_encoded(tmp_path: Path) -> None:
+    """The child decodes before it measures; a result file that still holds a dictionary is
+    not turned into values at all, whatever wrote it."""
+    made = QueryRunner(Limits(), command=(sys.executable, "-I", "-c", ENCODED), tmp_root=str(tmp_path))
+    with capture_logs(), pytest.raises(runner.ChildFailedError, match="encoded column"):
+        await made.run("SELECT 1", [A])
+    assert left(tmp_path) == []
+
+
+async def test_the_api_counts_bytes_and_cells_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bit per cell is little Arrow and much Python: cells are bounded beside bytes, and
+    the api checks both on what it read, not on what the child said."""
+    monkeypatch.setattr(runner, "MAX_RESULT_CELLS", 1000)
+    fits = QueryRunner(Limits(), command=(sys.executable, "-I", "-c", WIDE % 10), tmp_root=str(tmp_path))
+    assert len((await fits.run("SELECT 1", [A])).rows) == 100
+    wide = QueryRunner(Limits(), command=(sys.executable, "-I", "-c", WIDE % 11), tmp_root=str(tmp_path))
+    with pytest.raises(runner.ResultTooLargeError):
+        await wide.run("SELECT 1", [A])
+    monkeypatch.setattr(runner, "MAX_RESULT_BYTES", 100)
+    with pytest.raises(runner.ResultTooLargeError):
+        await fits.run("SELECT 1", [A])
+    assert left(tmp_path) == []
+    assert (runner.MAX_RESULT_BYTES, runner.MAX_RESULT_CELLS) == (100, 1000)
+    monkeypatch.undo()
+    assert (runner.MAX_RESULT_BYTES, runner.MAX_RESULT_CELLS) == (16 * 1024 * 1024, 1_000_000)
+
+
+async def test_a_request_cancelled_while_its_tables_are_written_leaves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The writer is in a thread that a cancellation does not stop. The directory is removed
+    after the writer returned, not under it: removed earlier, the writer would fail or, were
+    the directory made again, leave a copy of the series behind."""
+    real = runner._write_inputs
+    first_written, go_on = threading.Event(), threading.Event()
+    seen: list[Path] = []
+
+    def slow(directory: Path, sql: str, tables: Any, limits: Limits) -> None:
+        real(directory, sql, tables[:1], limits)
+        seen.append(directory)
+        first_written.set()
+        assert go_on.wait(30)
+        real(directory, sql, tables, limits)
+
+    monkeypatch.setattr(runner, "_write_inputs", slow)
+    made = make(tmp_path)
+    task = asyncio.ensure_future(made.run("SELECT 1", [A, B]))
+    assert await asyncio.to_thread(first_written.wait, 30)
+    task.cancel()
+    await asyncio.sleep(0.3)
+    # Cancelled, and still there: the writer has not returned.
+    assert not task.done() and files_in(seen[0]) == ["request.json", "table0.arrow"]
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert left(tmp_path) == []
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/oom_score_adj"), reason="oom_score_adj is Linux's")
+async def test_the_child_offers_itself_to_the_kernel_first(tmp_path: Path, started: Started) -> None:
+    """At a container's memory limit the kernel kills the process with the highest score:
+    the child raises its own to the maximum, with its resource limits in force."""
+    made = make(tmp_path)
+    task = asyncio.ensure_future(made.run(SLOW_SQL, [A]))
+    await asyncio.wait_for(started.first.wait(), 30)
+    pid = started[0][0].pid
+    value = await asyncio.to_thread(oom_score_adj, pid, "1000", 20.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert value == "1000"
+    assert oom_score_adj(os.getpid(), "", 0.0) != "1000"

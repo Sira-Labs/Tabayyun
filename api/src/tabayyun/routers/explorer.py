@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tabayyun.authz import Principal, ReadScope, Scope, get_principal, get_session
 from tabayyun.explorer import runner as explorer_runner
-from tabayyun.explorer.runner import ExplorerError, Outcome, QueryRunner
+from tabayyun.explorer.runner import ExplorerError, QueryRunner
 from tabayyun.services import explorer
 from tabayyun.services.cache import CacheError
 from tabayyun.settings import Settings
@@ -122,21 +122,14 @@ async def _answer(
     except explorer.SeriesNotFoundError as exc:
         raise HTTPException(status_code=404, detail="series not found") from exc
     explorer.check_rows(sum(s.estimated_rows for s in found), settings.explorer_max_input_rows)
-    with runner.slot():
-        try:
-            read = await explorer.read_tables(
-                request.app.state.run_cache,
-                found,
-                query.start_ns,
-                query.end_ns,
-                settings.explorer_max_input_rows,
-            )
-        except CacheError as exc:
-            # The store's own message goes to the log only: it names hosts and buckets.
-            log.warning("explorer.cache_read_failed", error=str(exc))
-            raise HTTPException(status_code=503, detail="cache_unavailable") from exc
-        seen["input_rows"] = sum(t.table.num_rows for t in read)
-        outcome: Outcome = await runner.run(query.sql, read)
+    try:
+        read, outcome = await explorer.run_query(
+            runner, request.app.state.run_cache, found, query, settings.explorer_max_input_rows, seen
+        )
+    except CacheError as exc:
+        # The store's own message goes to the log only: it names hosts and buckets.
+        log.warning("explorer.cache_read_failed", error=str(exc))
+        raise HTTPException(status_code=503, detail="cache_unavailable") from exc
     seen["result_rows"] = len(outcome.rows)
     seen["elapsed_ms"] = outcome.elapsed_ms
     return QueryOut(
