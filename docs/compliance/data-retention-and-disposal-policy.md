@@ -73,8 +73,10 @@ migration `api/src/tabayyun/db/migrations/versions/0046_audit_retention.py`,
 3. **Backups follow the same clock.** A purged event is still in every backup taken before
    the purge, and a backup holds events of every age up to the retention period on the day
    it was taken. An event can therefore outlive its period by as long as you keep backups:
-   with 90 days of retention and backups kept for 30 days, up to 120 days. Either promise
-   the sum (retention plus the life of a backup), or keep backups short enough that the
+   with 90 days of retention and backups kept for 30 days, up to 120 days, plus the day
+   between two purges and however long a failing purge goes unnoticed (alert on a day
+   without `audit.purge_done`, `docs/compliance/logging-and-monitoring-policy.md`). Either promise
+   the sum (retention, a day for the purge, and the life of a backup), or keep backups short enough that the
    sum stays within what you promise; state the figure you chose. Restoring an old backup
    brings old events back until the next purge, which runs only while a period is set.
 4. **Logs.** Set the collector's retention and the container runtime's rotation
