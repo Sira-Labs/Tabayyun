@@ -1258,7 +1258,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
   - The route polls `request.is_disconnected()` and cancels the query: the app's middleware
     is plain ASGI and cancels no handler by itself. The request holds one pool connection
     while its query runs.
-  - Added codes: `explorer_result_too_large` (over 64 MiB) and `explorer_failed` (500).
+  - Added codes: `explorer_result_too_large` (over 16 MiB decoded, or a million cells) and
+    `explorer_failed` (500).
     A body of the wrong shape gets FastAPI's usual 422 list, not `explorer_invalid`.
   - The six settings are passed to the worker too in the Helm helper (as the chart limits
     are), though only the api reads them, so the two roles cannot be given different values.
@@ -1267,6 +1268,13 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
   - Not verified: the Docker image build with `datafusion` (about 135 MB installed; CI's
     `images` check builds it), the page in a real browser, a dropped socket against real
     uvicorn, an S3-backed cache, `RLIMIT_CPU` firing, macOS and Windows.
+  - Review: tables are read in slices of 250 000 rows by coverage and counted after each,
+    so a window denser than its coverage stops early; one slice is still read whole. An
+    exact bound needs a row limit in the core's cache reader (`core/tabayyun-core/src/cache.rs`
+    and the PyO3 wrapper): follow-up, not in this PR.
+  - Review: a place of the runner is held until an abandoned cache read's thread returns;
+    the child sets its `oom_score_adj` to 1000, which makes it the kernel's preferred, not
+    guaranteed, victim at a container memory limit.
   - Follow-ups: saved queries; SQL checks; a kernel sandbox (Landlock/seccomp) around the
     child; threat model and ASVS self-assessment get a section on user SQL; streaming of
     large results.

@@ -112,14 +112,45 @@ Facts that bound the choice:
   A deployment plans `TABAYYUN_EXPLORER_MAX_CONCURRENT` × (`TABAYYUN_EXPLORER_MEMORY_MB` +
   twice the tables) beside the api's own memory. The tables are also written to the
   temporary directory (the system's, `/tmp` in the image) and read back.
+- The result is bounded where it is produced and again where it is used. Arrow can say
+  much with few bytes: 10 000 rows that name one 100 kB dictionary entry are 240 kB as
+  DataFusion returns them and 1 GB as values (the same for string views and run-end
+  encoding). The child therefore decodes every dictionary, view and run-end encoding, at
+  any depth, before it measures the result, under its own limits; a column it cannot decode
+  (a list view, run-end encoding inside a list) is an SQL error that asks for a cast. A
+  result may hold 16 MiB and a million cells (rows × columns: a column of booleans is a bit
+  a cell in Arrow and a pointer in Python). The api checks the file's size, the table's
+  bytes, its cells and its types again and turns no encoded column into values, whoever
+  wrote the file. Within those limits the api's cost is known roughly, not exactly: a
+  Python string takes up to four times its UTF-8 bytes, a cell about 60 bytes beside its
+  value, and the answer is built once as values and once as JSON: up to about 150 MiB per
+  query for the largest result, far less for a usual one.
+- The input is bounded by rows in three steps, the last of which is not exact. Coverage
+  refuses a window before anything is read; the tables are then read in slices of time of
+  250 000 rows by coverage, and the rows are counted after each slice, before they are
+  converted, so a window that holds many times what its coverage says stops at the slice
+  that crosses the limit. One slice is read whole whatever it holds: coverage spreads a
+  write's rows evenly over its range, and a burst denser than that is in memory before it
+  is counted. An exact bound needs the cache reader in the core to stop at a row count (or
+  to count from the Parquet metadata), which the wheel's `Cache.read` does not offer; that
+  is a change to the core and was not made here.
+- A place of `TABAYYUN_EXPLORER_MAX_CONCURRENT` is held until the work it stood for has
+  ended. A cache read runs in a thread that a cancelled request cannot stop, so a request
+  whose client left during the read keeps its place until that thread returns, and the
+  read goes on to no further slice; the next request is `explorer_busy` meanwhile. The
+  writer of the tables is waited for in the same way before their directory is removed.
 - A window is bounded by rows, not served by pushdown: the Explorer answers questions over
   millions of rows, not over a year of second data. Flight and the export are for that.
 - The memory pool bounds what DataFusion's operators reserve. It does not count everything
   (a constant folded at planning, the result being collected). The address-space limit
   behind it is coarse: DataFusion's allocator reserves about 2 GiB of address space when it
   loads, so the limit is set relative to the size at that moment and the process can still
-  touch what was reserved. A container's memory limit is the hard bound; a child the kernel
-  kills is answered as `explorer_out_of_memory` and the api goes on. `setrlimit` and
+  touch what was reserved. A container's memory limit is the hard bound, and the
+  kernel enforces it by killing a process of its choice. The child writes 1000 to its own
+  `/proc/self/oom_score_adj` when it starts (a process may raise its own score without a
+  privilege), so the kernel prefers it; a child the kernel kills is answered as
+  `explorer_out_of_memory` and the api goes on. Preferred is not guaranteed: the kernel may
+  kill the api instead, which fails its requests until it restarts. `setrlimit` and
   `/proc` are Linux's: on another platform (a developer's macOS) the pool and the timeout
   hold and the address-space limit is not set.
 - `EXPLAIN` is refused with the write statements, though it changes nothing: the rule is

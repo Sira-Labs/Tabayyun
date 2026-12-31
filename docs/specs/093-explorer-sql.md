@@ -75,8 +75,13 @@ returned; `truncated` says that more existed.
 (`timestamp[ns, tz=UTC]`, `double`, `string`), not DataFusion's spelling: the api reads the
 result with pyarrow and never loads DataFusion (ADR-0040). A timestamp without a zone has no
 `Z`; one with a zone is its instant in UTC. Times and durations are string forms too. A
-result within the row limit but over 64 MiB is refused (`explorer_result_too_large`): rows
-bound a count, not a size, and the api holds the result in memory to answer.
+result within the row limit but over 16 MiB or a million cells (rows × columns) is refused
+(`explorer_result_too_large`): rows bound a count, not a size, and the api holds the result
+in memory to answer. The size is measured by the child after it decoded every dictionary,
+string view and run-end encoding (which say much with few bytes), and the api checks size,
+cells and types again and never decodes one itself (review round 1: the limit was 64 MiB,
+measured encoded). Dates are Arrow's text of them, so a year beyond 9999 is text and no
+error; the same holds for dates, times and durations inside lists, structs and maps.
 
 Errors (problem JSON as elsewhere):
 
@@ -89,7 +94,7 @@ Errors (problem JSON as elsewhere):
 | 422 | `explorer_too_many_rows` | the tables' rows in the window exceed `TABAYYUN_EXPLORER_MAX_INPUT_ROWS` (by coverage, before anything is read) |
 | 408 | `explorer_timeout` | the query ran longer than `TABAYYUN_EXPLORER_TIMEOUT_S` and was killed |
 | 422 | `explorer_out_of_memory` | the query exceeded its memory limit |
-| 422 | `explorer_result_too_large` | the result is within the row limit and over 64 MiB |
+| 422 | `explorer_result_too_large` | the result is within the row limit and over 16 MiB (decoded) or a million cells |
 | 429 | `explorer_busy` | `TABAYYUN_EXPLORER_MAX_CONCURRENT` queries are running in this process |
 | 503 | | the cache cannot be read |
 | 500 | `explorer_failed` | the query's process could not be started or ended without an answer (logged as `explorer.child_failed`) |
@@ -143,8 +148,13 @@ prefixed with an apostrophe, as the api's own CSV exports do.
 2. The rows each table would hold are summed from `coverage` for the window; over the limit
    is `explorer_too_many_rows` and nothing is read.
    *Edited during implementation:* coverage estimates (it spreads a write's rows evenly over
-   its range), so the rows that were read are counted again, table by table, and a total
-   over the limit is the same refusal before any process starts.
+   its range), so the rows that were read are counted again and a total over the limit is
+   the same refusal before any process starts. The tables are read in slices of time of
+   250 000 rows by coverage (as Flight reads) and counted after every slice, so the read
+   stops at the slice that crosses the limit (review round 1: it read the whole window
+   first). One slice is still read whole: a burst denser than the coverage's even spread is
+   in memory before it is counted. An exact bound needs a row limit in the core's cache
+   reader, which is not part of this spec.
 3. A slot of the concurrency limit is taken without waiting; none free is `explorer_busy`.
 4. The tables are read from the cache in a thread (raw: `RunCache.read_series`; corrected:
    `corrections.read_composed`), trimmed to the window, converted to the table schema and
@@ -187,6 +197,12 @@ prefixed with an apostrophe, as the api's own CSV exports do.
      filter, aggregate, sort, join, union, limit, values, …): `EXPLAIN`, `EXPLAIN ANALYZE`,
      `DESCRIBE` and `SHOW` are not refused by the options in datafusion 56.
    - The api's process never imports the child module (it would load DataFusion there).
+   - The child raises its own `oom_score_adj` to 1000 when it starts (Linux, best effort),
+     so that at a container's memory limit the kernel prefers it to the api. Preferred,
+     not guaranteed.
+   - Before the result is measured and written, every dictionary, string or binary view
+     and run-end encoding in it is decoded, at any depth; a column that cannot be decoded
+     is `explorer_sql_error` and asks for a cast.
 6. The parent waits for the child with the timeout. On timeout it kills the child
    (`SIGKILL` to its process group), waits for it and answers `explorer_timeout`. A child
    that dies from its memory limit is `explorer_out_of_memory`. The temporary directory is
@@ -197,6 +213,10 @@ prefixed with an apostrophe, as the api's own CSV exports do.
    second while the query runs and cancels it then. "Dies from its memory limit" is: the
    child reports DataFusion's `Resources exhausted`, or it is ended by `SIGABRT` (the
    allocator), `SIGSEGV`, `SIGBUS` or a `SIGKILL` the api did not send (the kernel's).
+   The place of behaviour 3 is given back when the work has ended, not when the request
+   has: a request cancelled while the cache is read keeps its place until that read's
+   thread has returned (and reads no further slice), and the directory is removed only
+   after the thread that writes the tables has returned.
 7. The result file is read, converted to JSON values and returned. A line
    `explorer.query` is logged with the workspace, the principal, the table count, input
    rows, result rows, elapsed time and the outcome, and the SQL's SHA-256 (not the SQL).
