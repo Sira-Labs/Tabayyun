@@ -87,7 +87,10 @@ migration `api/src/tabayyun/db/migrations/versions/0046_audit_retention.py`,
    sum assumes that no backup is taken in between: a backup of a freshly restored database
    would hold those events for its own life again. After a restore, back up only once the
    purge has run (`docs/runbooks/backup-and-restore.md`, step 5 of the restore); a backup
-   taken earlier is deleted once it has.
+   taken earlier is deleted once it has. The sum is for normal operation and does not cover
+   a restore: events a restore brought back stay in the live database until that purge
+   completes, up to a day longer, or as long as its repair takes. Say so where you state
+   the figure.
 4. **Logs.** Set the collector's retention and the container runtime's rotation
    (`docs/compliance/logging-and-monitoring-policy.md`).
 5. **Data without a product schedule** (findings, runs, series, the cache): if you promise

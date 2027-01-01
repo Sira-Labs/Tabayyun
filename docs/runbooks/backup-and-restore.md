@@ -126,8 +126,9 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
    install. `GET /healthz` should answer `{"status": "ok", "db": "ok", ...}`.
 4. **Point the clients** at the new host (DNS, `TABAYYUN_PUBLIC_URL` in `.env`), and keep the
    old install read-only until that is done.
-5. **With `TABAYYUN_AUDIT_RETENTION_DAYS` set, take no backup of the restored database
-   before the next purge**: the restore brought back audit events that had been purged,
+5. **With `TABAYYUN_AUDIT_RETENTION_DAYS` set to a period (90 to 3650; not `0`, which purges
+   nothing and logs no `audit.purge_done`, so this step does not apply), take no backup of
+   the restored database before the next purge**: the restore brought back audit events that had been purged,
    and a dump taken now would keep them for its own life on top. Wait for
    `audit.purge_done` in the worker's log (the daily run at 03:47 UTC) without
    `audit.purge_failed`, then back up. If you must back up earlier, mark that dump and
