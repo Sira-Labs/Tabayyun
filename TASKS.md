@@ -1224,6 +1224,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       `Unable to reach CapRover: connect ECONNREFUSED` on port 443 of the server, so
       nothing listens there at all (CapRover's own proxy is down, or the machine's Docker).
       `main` now holds migrations 0038 to 0041.
+      Seen again 1 Jan 2027 22:18 UTC, unchanged: no HTTP answer; #215 (`41d221a`) waits
+      with the others.
 - [ ] Owner: S18-4, the public benchmark corpus: publishing a repository under CC-BY and
       redistributing PVDAQ, Kelmarsh/Penmanshiel, OPSD, Elia and 3W data are licence and
       account decisions (each source has its own terms). Blocks S18-4 and with it the end
@@ -1236,6 +1238,14 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       account (paid) with an APNs key, a Firebase project for FCM, and signing keys for
       both stores. Blocks S21-2 (its acceptance is a push received on an Android and an iOS
       build). Default: skipped; S21-3 is taken next.
+- [ ] Owner: S22-2, licensing: custody of the licence signing key (where the private key
+      lives and who may issue), and which features and limits a commercial edition gates.
+      Blocks nothing in the code: spec 095 ships the mechanism with licensing off, a
+      vocabulary of gateable features, and a command that makes a key pair. Default: no
+      public key is configured in any build or install of this repository, so nothing is
+      gated.
+- [~] **Spec 095, offline licensing and entitlements** (S22-2). In progress on
+      `claude/spec-095-offline-licensing`.
 - [x] **Spec 094, SOC 2 readiness pack: policies, audit-log retention, access reviews**
       (S22-1): done 1 Jan. `docs/compliance/`, `TABAYYUN_AUDIT_RETENTION_DAYS`, the access
       review under `/api/admin/access-review`, ADR-0041.
