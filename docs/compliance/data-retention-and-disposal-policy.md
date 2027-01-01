@@ -83,7 +83,11 @@ migration `api/src/tabayyun/db/migrations/versions/0046_audit_retention.py`,
    (retention, a day for the purge, the repair deadline, and the life of a backup), or
    keep backups short enough that the sum stays within what you promise; state the figure
    you chose, and that it is not kept while a failure stays unrepaired. Restoring an old backup
-   brings old events back until the next purge, which runs only while a period is set.
+   brings old events back until the next purge, which runs only while a period is set. The
+   sum assumes that no backup is taken in between: a backup of a freshly restored database
+   would hold those events for its own life again. After a restore, back up only once the
+   purge has run (`docs/runbooks/backup-and-restore.md`, step 5 of the restore); a backup
+   taken earlier is deleted once it has.
 4. **Logs.** Set the collector's retention and the container runtime's rotation
    (`docs/compliance/logging-and-monitoring-policy.md`).
 5. **Data without a product schedule** (findings, runs, series, the cache): if you promise

@@ -126,6 +126,12 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
    install. `GET /healthz` should answer `{"status": "ok", "db": "ok", ...}`.
 4. **Point the clients** at the new host (DNS, `TABAYYUN_PUBLIC_URL` in `.env`), and keep the
    old install read-only until that is done.
+5. **With `TABAYYUN_AUDIT_RETENTION_DAYS` set, take no backup of the restored database
+   before the next purge**: the restore brought back audit events that had been purged,
+   and a dump taken now would keep them for its own life on top. Wait for
+   `audit.purge_done` in the worker's log (the daily run at 03:47 UTC) without
+   `audit.purge_failed`, then back up. If you must back up earlier, mark that dump and
+   delete it once the purge has run. This holds for a restore over a running install too.
 
 Restoring **over a running install** (not a fresh host) is the same command with `--force`;
 take a backup first. `pg_restore --clean` drops and recreates the objects that are in the
@@ -170,7 +176,8 @@ when you state how long audit events are kept (or keep dumps longer on purpose, 
 make). After a restore of an older dump the purged events are back; the worker's next daily
 run removes them again only if the period is still set (with `0` nothing is purged), they
 are older than the period as it is set now (a period lengthened since keeps them until
-then) and that run succeeds (`audit.purge_done` in the worker's log).
+then) and that run succeeds (`audit.purge_done` in the worker's log). Until then take no new
+dump (step 5 of the restore above).
 
 ## The rehearsal (18 Dec 2026)
 
