@@ -872,9 +872,52 @@ keep logs is your decision, with your data-protection officer: long enough to in
 an incident, no longer than the purpose allows. Who signed in, who signed out, whose session
 was ended, which sign-ins failed and which requests of a signed-in user were refused are
 also in the audit log (**Admin** → Audit log, area "Sign-ins and refusals"), which lives in
-Postgres, is append-only for the application and is covered by the database backup; the
+Postgres, is append-only for the application (an event leaves it only through the retention
+purge of the next section, which is off by default) and is covered by the database backup; the
 identity provider records its side too once the realm's events are on (`deploy/caprover.md`,
-section 4a). Exporting the audit log to another system is not built yet.
+section 4a). Exporting the audit log to another system is not built yet; how long its events
+are kept is the next section.
+
+## Audit log: retention and access reviews
+
+**Retention** (spec 094, ADR-0041). The audit log (**Admin** → Audit log) keeps every event
+unless a retention period is set:
+
+| Setting | Default | What it is |
+|---|---|---|
+| `TABAYYUN_AUDIT_RETENTION_DAYS` | `0` | Days an audit event is kept. `0` keeps every event and nothing is ever removed. Otherwise 90 to 3650; any other value stops the process at start. |
+
+Set it on the worker: once a day (03:47 UTC) its `purge_audit_events` job removes, org by
+org, the events older than the period, and writes one event `audit.purged` per org that lost
+any (how many, older than when, under which period). The worker's log has
+`audit.purge_done` (orgs, removed, failed) and `audit.purge_failed` for an org whose purge
+did not commit; the next day's run makes up for it.
+
+- The app login still has no `DELETE` on `audit_events`. The job calls the database function
+  `tabayyun_purge_audit_events` (migration 0046), which refuses to remove an event younger
+  than 90 days whatever the setting says, and only purges the org of the calling transaction.
+- A purged event is gone: nothing archives it first. If your policy asks for a longer record
+  than the period, keep database backups (`docs/runbooks/backup-and-restore.md`) for that
+  long, or export the log before you shorten the period. A restore of an older backup brings
+  old events back, and the next run removes them again.
+- Choose the period from your own obligations; `docs/compliance/data-retention-and-disposal-policy.md`
+  has the place to write it down.
+
+**Access review** (spec 094). An org owner or admin (with a fresh passkey sign-in, like every
+admin route; never an API token) reads who holds which access:
+
+- `GET /api/admin/access-review?format=csv` (or `json`): members, workspace access (direct,
+  through a team, through the org role), teams, service accounts, API tokens, embed keys,
+  open invitations and live shares, read in one database snapshot. No token, key, password
+  or hash is in it. The CSV's SHA-256 is in the header `X-Tabayyun-Content-SHA256` and in
+  the JSON's `sha256`: the same state gives the same hash in both formats.
+- `POST /api/admin/access-review/attestations` with that `sha256` and a `note` records that
+  the review was done; `GET` on the same path lists the last 50 sign-offs. A sign-off needs
+  an export of the same org from the last 30 days.
+- Each export and each sign-off is an audit event (`access_review.exported`,
+  `access_review.attested`). In the web app: **Admin** → Access review. The procedure is
+  `docs/compliance/access-review-procedure.md`; the rest of the SOC 2 readiness pack is in
+  `docs/compliance/` (it is preparation material, not a report and not legal advice).
 
 ## Plugin checks
 

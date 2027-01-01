@@ -7,6 +7,24 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **SOC 2 readiness pack (spec 094, ADR-0041):** `docs/compliance/` holds a control matrix
+  for the common criteria CC1.1 to CC9.2 plus Availability and Confidentiality, ten policy
+  templates written for this product, and the procedure for a quarterly access review.
+  Each row and rule says what the software does, where the evidence is in the repository
+  and what stays the operator's. It is readiness material: not a SOC 2 report, not legal
+  advice, and no examination has taken place.
+  - **Audit-log retention:** `TABAYYUN_AUDIT_RETENTION_DAYS` (default 0: keep every event;
+    otherwise 90 to 3650). A daily job removes older events per org and leaves an
+    `audit.purged` event. The application's role still cannot delete from `audit_events`:
+    removal goes through one database function that refuses a cutoff younger than 90 days
+    and writes the event itself (migration 0046). Purged events are gone unless a backup
+    holds them.
+  - **Access review:** `GET /api/admin/access-review` (JSON or CSV, org admins only, not
+    API tokens) lists members, workspace access, teams, service accounts, API tokens, embed
+    keys, open invitations and live shares, without any secret, with one SHA-256 for both
+    formats. `POST /api/admin/access-review/attestations` records a sign-off for an export
+    of the last 30 days; export and sign-off are audit events. The admin area has a new
+    "Access review" tab.
 - **Explorer, SQL over the cache (spec 093, ADR-0040):** the new `/explorer` page and
   `POST /api/explorer/query` run one `SELECT` over up to eight series of a workspace in a
   time window; each series is a table with `ts`, `value` and `quality`, raw or with the

@@ -1461,7 +1461,9 @@ class Invitation(OrgMixin, Base):
 
 
 class AuditEvent(OrgMixin, Base):
-    """One authz-relevant change (spec 014). Append-only: the app login may only insert and read.
+    """One authz-relevant change (spec 014). Append-only: the app login may only insert and
+    read; with a retention period set, the daily purge removes old events through
+    `tabayyun_purge_audit_events` (spec 094, migration 0046).
 
     `workspace_id` has no foreign key, so events outlive a deleted workspace; `actor_user_id`
     null means the system (an invitation accepted at sign-in).

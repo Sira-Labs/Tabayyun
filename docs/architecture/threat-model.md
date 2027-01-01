@@ -9,7 +9,9 @@
   new embed frame, and the residual risks; the parts that the Arrow Flight service and
   workers on several nodes touch (spec 091, ADR-0038) on 28 December 2026: the data flow,
   the sign-in pathways, the logging inventory and the new STRIDE rows of the Flight
-  service and of the worker. The rest was not read again.
+  service and of the worker; the rows that the audit log's retention touches (spec 094,
+  ADR-0041) on 31 December 2026: the assets, the logging inventory, the Postgres row on the
+  audit trail and residual risk R8. The rest was not read again.
 - **Review rule:** at each minor release, and with any change that adds a component, a trust
   boundary or a way in (a new connector type, API tokens, embeds). The head names the
   release it was last reviewed for; a release whose head is older has not been reviewed.
@@ -127,8 +129,8 @@ What crosses a boundary, and what is checked there:
 | Secret | API tokens (spec 087) | Wherever the program that uses one keeps it; Postgres holds only HMAC-SHA256 and an 8-character prefix | Keyed hash at rest; in one response, the one that issues it; never in an event, a log line or an error (`tests/db/test_api_tokens.py::test_only_the_hash_is_in_the_database`, `::test_no_log_line_holds_the_token`) |
 | Secret | Embed keys' secrets and embed tokens (spec 088) | The secret on the customer's server; Postgres holds none (it is derived from the session secret and the key's id). A token is in the URL of a frame, for minutes | Nothing at rest; the secret is in one response, the one that creates the key; neither is in an event, a log line or an error (`tests/db/test_embeds.py::test_the_database_holds_no_secret_and_no_token`, `::test_no_log_line_holds_a_token_or_a_secret`) |
 | Confidential | Time series (uploads, fetched observations, corrections), findings, scores, reports | Postgres and the Parquet cache | Row-level security per org, a workspace role on every route; the cache is reached only through the api and the worker; encryption at rest is the operator's (A5) |
-| Personal | Email, display name, sessions' address and user agent, audit events' actor and address, ID tokens kept for sign-out | Postgres | As confidential; `users` is read-only to the app login. Retention is undefined (G3) |
-| Internal | Configuration of suites, sources, alerts, shares; the audit trail | Postgres | Row-level security; the audit trail is append-only for the app login |
+| Personal | Email, display name, sessions' address and user agent, audit events' actor and address, ID tokens kept for sign-out | Postgres | As confidential; `users` is read-only to the app login. Audit events have a retention period the operator sets (spec 094, `TABAYYUN_AUDIT_RETENTION_DAYS`; off by default); for the rest retention is undefined (G3) |
+| Internal | Configuration of suites, sources, alerts, shares; the audit trail | Postgres | Row-level security; the audit trail is append-only for the app login (it can add and read; an event leaves only by age through the purge function of ADR-0041, when a retention period is set) |
 | Public | The SPA's files, `/healthz`, `/api/version`, the sign-in options | Edge and api | Integrity by TLS and the image's signature |
 
 ## Sign-in pathways
@@ -202,7 +204,7 @@ the browser (the CSP allows `'self'` only).
 | Application log of the Flight service (spec 091), in the same format with `service: flight` and `node` | Standard output of the flight container | `flight.get` per stream: the token's id, the series, the layer, the window, the rows sent, the duration and the outcome. `flight.rejected` for a refused token: the reason and the token's id when one was found, never the token. No address of the client |
 | Access line of the api (`http.request`, written by the api; uvicorn's own access log is off) | The same | Method, path (a share link's token replaced, no query string, so never the token of an embed frame), status, duration, the request id, the user id of a signed-in request; for a request with an API token the service account's user id and the token's id (`token_id`), never the token |
 | Access log of the edge | The edge container; CapRover's nginx on CapRover | Paths as requested: **a share link's token is in it** (R6), and where the proxy logs query strings, **the token of an embed frame** (R12) |
-| `audit_events` | Postgres, append-only for the app login | Who (user, address, agent) changed which membership, role, team, workspace, invitation, source, credential, suite, alert rule, report, share or publish target, every view of a share link, and since spec 055 who signed in and out, whose session was ended and why, which sign-ins failed and which requests of a signed-in user were refused |
+| `audit_events` | Postgres, append-only for the app login; kept without limit unless `TABAYYUN_AUDIT_RETENTION_DAYS` is set (spec 094), then purged by age, each purge an event `audit.purged` | Who (user, address, agent) changed which membership, role, team, workspace, invitation, source, credential, suite, alert rule, report, share or publish target, every view of a share link, and since spec 055 who signed in and out, whose session was ended and why, which sign-ins failed and which requests of a signed-in user were refused |
 | Keycloak's events | Keycloak; on in the realm template since spec 055 (user and admin events, 90 days). A realm imported from an earlier file needs them set by hand (`deploy/caprover.md`, 4a step 9) | Sign-ins and their failures, changes in the admin console without the changed representation |
 
 Nothing is shipped off the host by Tabayyun itself, no install has a log driver or a
@@ -312,7 +314,7 @@ Evidence paths are under `api/src/tabayyun/` or `api/tests/` unless they start e
 | Threat | What counters it | Residual risk | Follow-up |
 |---|---|---|---|
 | I, T: cross-tenant access through the app login | Row-level security on every tenant table (`tests/db/test_rls.py::test_every_tenant_table_has_rls`); without a context nothing is visible | The owner login used by migrations bypasses it by nature | It is a separate URL, used only by the migration command |
-| T, R: the audit trail is edited | `UPDATE`, `DELETE` and `TRUNCATE` on `audit_events` are revoked from the app login (migration 0006) | The database owner and the host's root can edit it; it is not exported | G4 |
+| T, R: the audit trail is edited | `UPDATE`, `DELETE` and `TRUNCATE` on `audit_events` are revoked from the app login (migration 0006). The retention purge (spec 094, ADR-0041) goes through `tabayyun_purge_audit_events` (migration 0046), which the app login may only execute: it removes events of the org named by the transaction's tenant context (which the app login sets itself), never one younger than 90 days, and writes `audit.purged` in the same statement (`tests/db/test_audit_retention.py`) | The database owner and the host's root can edit it; it is not exported. An app login that is taken over can remove any org's events older than 90 days, whether or not a retention period is set; each removal leaves `audit.purged` behind in that org, and the events are then only in backups | G4 |
 | I: a copy of the database leaks | Tokens are keyed hashes, credentials are sealed, passwords are scrypt | Series, findings, emails and stored ID tokens are plain; disk encryption is the operator's | A5 |
 | I, T: traffic to the database | It stays on the install's private network | Not encrypted on that network | A3 (G12) |
 | D: loss of data | None yet | No backups are built | G8 |
@@ -409,7 +411,7 @@ read first.
 | R5 | A flaw nobody on the project sees: no outside test yet; a change reaches staging without a person reading the diff | Owner decision on the pen test; production stays behind the owner's approval | G16 |
 | R6 | A share link's token is read from somewhere it was copied to: a chat, a browser history, the edge's access log | Links are bearer secrets by design; they expire, can be revoked and can carry a password | Operators keep the edge's access log as protected as the database |
 | R7 | The plugin sandbox is broken by a kernel flaw | It is defence against a faulty plugin, not against hostile code | A6 |
-| R8 | Data kept longer than anybody needs: nothing is deleted on a schedule | Retention is its own story | G3 |
+| R8 | Data kept longer than anybody needs: only audit events can be given a retention period (spec 094, off by default); findings, uploads, series data and the cache are deleted on no schedule | The audit log's period is the operator's decision (`docs/compliance/data-retention-and-disposal-policy.md`); the rest is its own story | G3 |
 | R9 | A workspace admin uses a connector or a webhook to reach a public host from the server | Open by default so that cloud historians work | A4, G13 |
 | R10 | Keys below 128 bits of strength (RSA-2048) and scrypt below current guidance | Defaults of Keycloak and of ADR-0020 | G20 |
 | R11 | An API token is read from where the program that uses it keeps it (a CI variable, a script, a shell history) and used by someone else until it expires or is revoked | Tokens are bearer secrets; they are bound to one workspace and at most editor, expire within `TABAYYUN_API_TOKEN_MAX_DAYS`, show their last use, and are revoked or their account disabled in one step. There is no binding to an address and no alert on unusual use | Operators give a job the viewer role unless it writes, a short life, and keep the token where secrets are kept; an address allow list per token would be a later story |

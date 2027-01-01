@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
 from tabayyun.db import migrate
@@ -3466,6 +3467,74 @@ def test_0045_takes_the_three_new_source_types_and_its_downgrade_keeps_their_sou
         with engine.begin() as conn:
             assert conn.execute(validated).scalar_one() is True
             conn.execute(add, {"type": "clickhouse", "name": "second", **tenant})
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
+def test_0046_adds_the_audit_purge_functions_and_its_downgrade_drops_them(db_url, fresh_schema):
+    """0046 brings the two functions of the audit log's retention (spec 094): owner's,
+    `SECURITY DEFINER`, a pinned search path, callable by the app role and not by PUBLIC.
+    It changes no privilege on `audit_events` and touches no row; its downgrade drops both
+    functions and leaves the events."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    names = ("tabayyun_orgs_with_audit_before", "tabayyun_purge_audit_events")
+    functions = text(
+        "SELECT proname, prosecdef, proconfig, pg_get_function_identity_arguments(oid) AS args, "
+        "       pg_get_function_result(oid) AS result, "
+        "       has_function_privilege('tabayyun_app', oid, 'EXECUTE') AS app, "
+        "       has_function_privilege('public', oid, 'EXECUTE') AS public "
+        "  FROM pg_proc WHERE proname = ANY(:names) ORDER BY proname"
+    )
+    may = text("SELECT has_table_privilege('tabayyun_app', 'audit_events', :p)")
+    count = text("SELECT count(*) FROM audit_events")
+
+    def privileges(conn: Connection) -> dict[str, bool]:
+        return {
+            p: bool(conn.execute(may, {"p": p}).scalar_one())
+            for p in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
+        }
+
+    append_only = {"SELECT": True, "INSERT": True, "UPDATE": False, "DELETE": False, "TRUNCATE": False}
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO audit_events (id, org_id, action, target_type, target_id, created_at) "
+                    "VALUES (gen_random_uuid(), :org, 'team.created', 'team', 'x', "
+                    "        now() - interval '2 years')"
+                ),
+                {"org": str(DEFAULT_ORG_ID)},
+            )
+        with engine.connect() as conn:
+            found = conn.execute(functions, {"names": list(names)}).all()
+            assert [(f.proname, f.args, f.result) for f in found] == [
+                ("tabayyun_orgs_with_audit_before", "p_before timestamp with time zone", "SETOF uuid"),
+                ("tabayyun_purge_audit_events", "p_org uuid, p_before timestamp with time zone", "bigint"),
+            ]
+            for f in found:
+                assert (f.prosecdef, f.proconfig, f.app, f.public) == (
+                    True,
+                    ["search_path=public, pg_temp"],
+                    True,
+                    False,
+                ), f.proname
+            assert privileges(conn) == append_only
+
+        migrate.downgrade(db_url, "0045")
+        assert _current_revision(db_url) == "0045"
+        with engine.connect() as conn:
+            assert conn.execute(functions, {"names": list(names)}).all() == []
+            assert privileges(conn) == append_only
+            assert conn.execute(count).scalar_one() == 1
+
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        with engine.connect() as conn:
+            assert len(conn.execute(functions, {"names": list(names)}).all()) == 2
+            assert privileges(conn) == append_only
+            assert conn.execute(count).scalar_one() == 1
     finally:
         engine.dispose()
         fresh_schema("auto")

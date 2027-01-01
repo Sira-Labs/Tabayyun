@@ -1,7 +1,8 @@
 // The admin API (spec 014): org, members, invitations, teams, workspaces and the audit log.
 // Every call needs a passkey sign-in from the last 12 hours; `isPasskeyRequired` recognises
 // the answer when it is missing.
-import { ApiError, apiGet, apiSend } from "./api";
+import { ApiError, apiBlob, apiGet, apiSend } from "./api";
+import { fileNameOf } from "./download";
 import type { WorkspaceRole } from "./workspace";
 
 export type OrgRole = "owner" | "admin" | "member";
@@ -77,6 +78,13 @@ export type AuditEvent = {
 };
 export type AuditPage = { items: AuditEvent[]; next: string | null };
 
+/** A recorded access review (spec 094): who signed which export off, when, with which note. */
+export type Attestation = { id: string; created_at: string; actor: Person | null; sha256: string; note: string };
+/** An access-review export as the browser holds it: the file and the hash the server gave it. */
+export type AccessReviewFile = { blob: Blob; name: string; sha256: string };
+/** The longest note of a sign-off. */
+export const ATTESTATION_NOTE_MAX = 2000;
+
 export const ORG_ROLES: OrgRole[] = ["owner", "admin", "member"];
 export const WORKSPACE_ROLES: WorkspaceRole[] = ["admin", "editor", "viewer"];
 export const ORG_ADMIN_ROLES = new Set<string>(["owner", "admin"]);
@@ -104,6 +112,7 @@ export const ERROR_TEXT: Record<string, string> = {
   "second-factor-required": "Sign in with a passkey again: admin actions need one from the last 12 hours.",
   "not found": "It no longer exists, or you cannot see it.",
   service_account: "A service account's role is changed, and the account deleted, under API tokens.",
+  unknown_export: "That export is not known any more (a sign-off needs one from the last 30 days). Download the CSV again.",
   rate_limited: "Too many changes in a short time. Wait a little and try again; invitations allow 50 an hour.",
 };
 
@@ -162,4 +171,15 @@ export const adminApi = {
 
   audit: (params: { workspace_id?: string; action?: string; before?: string | null } = {}) =>
     apiGet<AuditPage>(`/api/admin/audit${q({ ...params, limit: 50 })}`),
+
+  /** The access list as CSV (spec 094), with the SHA-256 the server names for it. */
+  accessReviewCsv: async (): Promise<AccessReviewFile> => {
+    const { blob, headers } = await apiBlob("/api/admin/access-review?format=csv");
+    const sha256 = headers.get("X-Tabayyun-Content-SHA256") ?? "";
+    if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error("The export came without its hash; nothing was saved.");
+    return { blob, name: fileNameOf(headers, "tabayyun-access-review.csv"), sha256 };
+  },
+  attestations: () => apiGet<Attestation[]>("/api/admin/access-review/attestations"),
+  attest: (sha256: string, note: string) =>
+    apiSend<Attestation>("POST", "/api/admin/access-review/attestations", { sha256, note }),
 };

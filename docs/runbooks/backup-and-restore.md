@@ -126,6 +126,13 @@ deploy/backup/backup.sh --out /var/backups/tabayyun \
    install. `GET /healthz` should answer `{"status": "ok", "db": "ok", ...}`.
 4. **Point the clients** at the new host (DNS, `TABAYYUN_PUBLIC_URL` in `.env`), and keep the
    old install read-only until that is done.
+5. **With `TABAYYUN_AUDIT_RETENTION_DAYS` set to a period (90 to 3650; not `0`, which purges
+   nothing and logs no `audit.purge_done`, so this step does not apply), take no backup of
+   the restored database before the next purge**: the restore brought back audit events that had been purged,
+   and a dump taken now would keep them for its own life on top. Wait for
+   `audit.purge_done` in the worker's log (the daily run at 03:47 UTC) without
+   `audit.purge_failed`, then back up. If you must back up earlier, mark that dump and
+   delete it once the purge has run. This holds for a restore over a running install too.
 
 Restoring **over a running install** (not a fresh host) is the same command with `--force`;
 take a backup first. `pg_restore --clean` drops and recreates the objects that are in the
@@ -160,6 +167,18 @@ dump's `alembic_version` is what defines the schema afterwards.
 Nothing is rotated by the scripts. Keep the last backup of the day and the last of the month
 somewhere off the host; the dump is the one that matters, the cache archive is optional. A
 `pg_dump` taken while the stack runs is consistent (one snapshot).
+
+The dump holds the audit log as it was. With `TABAYYUN_AUDIT_RETENTION_DAYS` set (spec 094)
+the worker removes audit events older than that period from the database, not from your
+backups: an event stays readable in every dump taken before its purge. A dump holds events
+up to the full period old on the day it was taken, so an event can outlive its period by as
+long as you keep the dump: count retention, a day between two purges and the life of a dump
+when you state how long audit events are kept (or keep dumps longer on purpose, as the archive the product does not
+make). After a restore of an older dump the purged events are back; the worker's next daily
+run removes them again only if the period is still set (with `0` nothing is purged), they
+are older than the period as it is set now (a period lengthened since keeps them until
+then) and that run succeeds (`audit.purge_done` in the worker's log). Until then take no new
+dump (step 5 of the restore above).
 
 ## The rehearsal (18 Dec 2026)
 

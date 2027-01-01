@@ -1,5 +1,6 @@
 """Admin API (spec 014): the org, members, teams, workspaces with their access lists, and the
-audit log. Invitations live in `routers/invitations.py` under the same prefix and gate.
+audit log; the access review and its sign-offs (spec 094). Invitations live in
+`routers/invitations.py` under the same prefix and gate.
 
 Every route needs, in this order: a session (401), a passkey sign-in younger than
 `TABAYYUN_PASSKEY_FRESH` (403 `second-factor-required`), and the role the route names (403
@@ -12,7 +13,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
@@ -33,9 +34,11 @@ from tabayyun.authz import (
     workspace_roles,
 )
 from tabayyun.authz.roles import ORG_ADMINS
+from tabayyun.db import for_org
 from tabayyun.db.models import User
 from tabayyun.limits import UNSAFE_METHODS, limit
-from tabayyun.services.admin import audit, members, org, teams, workspaces
+from tabayyun.services import runs as runs_service
+from tabayyun.services.admin import access_review, audit, members, org, teams, workspaces
 from tabayyun.services.admin import errors as admin_errors
 from tabayyun.services.pagination import decode_keyset, encode_keyset
 
@@ -534,3 +537,106 @@ async def list_audit(
     ]
     last = rows[-1][0] if rows else None
     return AuditPage(items=items, next=encode_keyset(last.created_at, last.id) if more and last else None)
+
+
+# Access review (spec 094)
+
+SHA256_HEADER = "X-Tabayyun-Content-SHA256"
+
+
+class AccessReviewOrg(BaseModel):
+    id: str
+    name: str
+
+
+class AccessReviewOut(BaseModel):
+    """The access list as of `generated_at`. `sha256` is of the CSV the same state gives, so
+    the JSON and the CSV of one state carry one hash."""
+
+    generated_at: datetime
+    org: AccessReviewOrg
+    sha256: str
+    members: list[access_review.Row]
+    workspace_access: list[access_review.Row]
+    teams: list[access_review.Row]
+    service_accounts: list[access_review.Row]
+    api_tokens: list[access_review.Row]
+    embed_keys: list[access_review.Row]
+    invitations: list[access_review.Row]
+    shares: list[access_review.Row]
+
+
+class AttestationIn(BaseModel):
+    sha256: str = Field(pattern=access_review.SHA256_PATTERN)
+    note: str = Field(default="", max_length=access_review.NOTE_MAX)
+
+
+class AttestationOut(BaseModel):
+    id: str
+    created_at: datetime
+    actor: Person | None
+    sha256: str
+    note: str
+
+    @classmethod
+    def of(cls, event: Any, actor: User | None) -> AttestationOut:
+        return cls(
+            id=str(event.id),
+            created_at=event.created_at,
+            actor=None if actor is None else Person.of(actor),
+            sha256=str(event.details.get("sha256", "")),
+            note=str(event.details.get("note", "")),
+        )
+
+
+@router.get("/access-review", response_model=AccessReviewOut)
+async def export_access_review(
+    request: Request, caller: OrgAdmin, format: Literal["json", "csv"] = "json"
+) -> Any:
+    """Who holds which access in the org, read in one snapshot, as JSON or as CSV (with the
+    hash in `X-Tabayyun-Content-SHA256`); each call writes `access_review.exported`."""
+    now = runs_service.utc_now()
+    # The gate has read what it needs. End the request's transaction here, so that its
+    # connection is back in the pool while the snapshot takes one of its own: a request
+    # that held one and waited for a second could use up the pool with its like. Nothing
+    # more is asked of the request's session; the event gets a transaction of its own.
+    await caller.session.commit()
+    factory = request.app.state.session_factory
+    review = await access_review.snapshot(factory, caller.principal.org_id, now)
+    async with for_org(factory, caller.principal.org_id)() as own, own.begin():
+        await access_review.record_export(own, caller.actor, review, format)
+    if format == "csv":
+        name = f"tabayyun-access-review-{now:%Y%m%dT%H%M%SZ}.csv"
+        return Response(
+            content=review.csv_text.encode(),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{name}"',
+                SHA256_HEADER: review.sha256,
+                "Cache-Control": "no-store",
+            },
+        )
+    return AccessReviewOut(
+        generated_at=review.generated_at,
+        org=AccessReviewOrg(id=str(review.org_id), name=review.org_name),
+        sha256=review.sha256,
+        **review.sections,
+    )
+
+
+@router.post("/access-review/attestations", response_model=AttestationOut, status_code=201)
+async def attest_access_review(body: AttestationIn, caller: OrgAdmin) -> AttestationOut:
+    """Record that the caller reviewed the export with this hash (422 `unknown_export` when
+    the org made none with it in the last 30 days)."""
+    event = await access_review.attest(
+        caller.session, caller.actor, body.sha256, body.note, now=runs_service.utc_now()
+    )
+    actor = await caller.session.get(User, caller.principal.user_id)
+    return AttestationOut.of(event, actor)
+
+
+@router.get("/access-review/attestations", response_model=list[AttestationOut])
+async def list_access_review_attestations(caller: OrgAdmin) -> list[AttestationOut]:
+    """The org's last 50 sign-offs, newest first."""
+    found = await access_review.list_attestations(caller.session, caller.principal.org_id)
+    return [AttestationOut.of(a.event, a.actor) for a in found]

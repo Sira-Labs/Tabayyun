@@ -357,7 +357,7 @@ Goal: a pilot site can install and trust it.
 
 | ID | Story | Prio | Done when |
 |---|---|---|---|
-| S22-1 | SOC 2 readiness pack: policies, audit-log retention, access reviews | M | policy documents in `docs/compliance/`; retention job and access-review export exist |
+| S22-1 | SOC 2 readiness pack: policies, audit-log retention, access reviews | M | policy documents in `docs/compliance/`; retention job and access-review export exist — ✅ spec 094: control matrix, ten policy templates and the review procedure; `TABAYYUN_AUDIT_RETENTION_DAYS` with a purge function that has a 90-day floor (ADR-0041); `GET /api/admin/access-review` with sign-offs |
 | S22-2 | Offline licensing and entitlements | M | signed licence file gates features without network access; expiry warns 30 days ahead |
 | S22-3 | Release 1.0: docs site, upgrade guide, changelog | M | `v1.0.0` |
 

@@ -24,6 +24,9 @@ const AREAS = [
   { value: "api_token.", label: "API tokens" },
   // Spec 088: the keys of embedded charts.
   { value: "embed_key.", label: "Embed keys" },
+  // Spec 094: exports and sign-offs of the access review, and what the retention removed.
+  { value: "access_review.", label: "Access reviews" },
+  { value: "audit.", label: "Audit log retention" },
   // Spec 055: who signed in and out, whose session was ended, and who was refused.
   { value: "auth.", label: "Sign-ins and refusals" },
   { value: "auth.signed_in", label: "Sign-ins: signed in" },
@@ -42,6 +45,10 @@ export function describeDetails(details: Record<string, unknown>): string {
     if (typeof value === "object" && value && "before" in value && "after" in value) {
       const change = value as { before: unknown; after: unknown };
       parts.push(`${key}: ${String(change.before)} → ${String(change.after)}`);
+    } else if (typeof value === "object" && !Array.isArray(value)) {
+      // Counts by name (the rows of an access-review export, spec 094).
+      const counts = Object.entries(value as Record<string, unknown>).map(([name, n]) => `${name} ${String(n)}`);
+      parts.push(`${key}: ${counts.join(", ")}`);
     } else {
       parts.push(`${key}: ${String(value)}`);
     }

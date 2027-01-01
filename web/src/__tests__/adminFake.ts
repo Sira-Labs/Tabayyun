@@ -1,5 +1,5 @@
 // An in-memory admin API (spec 014) for the panel tests: enough state to see a change land.
-import type { Access, AdminWorkspace, AuditEvent, Invitation, Member, Team } from "../admin";
+import type { Access, AdminWorkspace, Attestation, AuditEvent, Invitation, Member, Team } from "../admin";
 import { json, type Route } from "./helpers";
 
 export type AdminState = {
@@ -9,6 +9,11 @@ export type AdminState = {
   workspaces: AdminWorkspace[];
   access: Record<string, Access>;
   audit: AuditEvent[];
+  /** The access review (spec 094): the hash the next export carries, the hashes of the
+   * exports made so far, and the sign-offs, newest first. */
+  exportSha: string;
+  exported: string[];
+  attestations: Attestation[];
   requests: { method: string; url: string; body: unknown }[];
 };
 
@@ -25,6 +30,9 @@ export function adminState(): AdminState {
     workspaces: [{ id: "w1", name: "default", timezone: "UTC", created_at: "2026-10-01T00:00:00Z", role: "admin" }],
     access: { w1: { members: [], teams: [], org_admins: [{ ...person("u1", "ana@example.org"), role: "owner" }] } },
     audit: [],
+    exportSha: "ab".repeat(32),
+    exported: [],
+    attestations: [],
     requests: [],
   };
 }
@@ -140,6 +148,30 @@ export function adminRoute(state: AdminState, { gate = false } = {}): Route {
       const start = before ? items.findIndex((e) => e.id === before) + 1 : 0;
       const page = items.slice(start, start + 2);
       return { items: page, next: start + 2 < items.length ? page.at(-1)!.id : null };
+    }
+    if (seg[0] === "access-review") {
+      if (seg[1] === "attestations") {
+        if (method === "GET") return state.attestations;
+        if (!state.exported.includes(body.sha256)) return json({ detail: "unknown_export" }, 422);
+        const made: Attestation = {
+          id: `a${state.attestations.length + 1}`,
+          created_at: "2026-12-31T09:30:00Z",
+          actor: person("u1", "ana@example.org"),
+          sha256: body.sha256,
+          note: body.note,
+        };
+        state.attestations.unshift(made);
+        return json(made, 201);
+      }
+      state.exported.push(state.exportSha);
+      return new Response("section,user_id\r\nmembers,u1\r\n", {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="tabayyun-access-review-20261231T093000Z.csv"',
+          "X-Tabayyun-Content-SHA256": state.exportSha,
+        },
+      });
     }
     throw new Error(`unexpected ${method} ${url}`);
   };
