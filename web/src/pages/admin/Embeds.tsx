@@ -146,7 +146,7 @@ function KeyRow({ embedKey, locked = false }: { embedKey: EmbedKey; locked?: boo
           </span>
         )}
       </div>
-      {!editing && (
+      {(!editing || locked) && (
         <ul aria-label={`Origins of ${embedKey.name}`} className="flex flex-wrap gap-2">
           {embedKey.origins.map((origin) => (
             <li key={origin}>
@@ -155,7 +155,7 @@ function KeyRow({ embedKey, locked = false }: { embedKey: EmbedKey; locked?: boo
           ))}
         </ul>
       )}
-      {editing && (
+      {editing && !locked && (
         <form aria-label={`Origins of ${embedKey.name}`} onSubmit={submit} className="space-y-2">
           <div className="flex flex-col gap-1">
             <label htmlFor={originsId}>Origins, one a line</label>

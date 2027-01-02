@@ -975,8 +975,9 @@ refused is growth and the optional features:
 
 - a new series (an upload that names a new series, registering points of a source) answers
   403 `licence_limit`; a file-drop scan records a file whose new series do not fit as
-  failed, with the reason, and reads the other files. Copy that file again once there is
-  room: a failed file is read again when it changes.
+  failed, with the reason, and reads the other files. Once there is room, drop that
+  file again under a new name or with changed content: the same bytes over the same path
+  are not read again.
 - an invitation is not accepted while no seat is free: the invited person signs in, sees
   "No access yet" with the reason, and joins at a later sign-in. Inviting is never refused;
   **Admin → Licence** says when open invitations cannot all be accepted. The first owner
