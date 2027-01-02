@@ -41,6 +41,8 @@ from tabayyun.connectors.csv_dir import (
 )
 from tabayyun.connectors.csv_dir import files as file_listing
 from tabayyun.db.models import Series, SourceFetch, SourceFile
+from tabayyun.licence import OFF, Status
+from tabayyun.licence import enforce as licence_enforce
 from tabayyun.services import coverage as coverage_service
 from tabayyun.services.cache import CacheError, CacheWrite, RunCache
 from tabayyun.services.fetches import FetchDeps, FetchOutcome, JobPlan, StopError, finish, prepare
@@ -52,6 +54,8 @@ log = structlog.get_logger()
 READ_FAILED = "could not read the file"
 OPEN_FAILED = "could not open the file"
 NO_CACHE = "no cache configured"
+# How the error of a file starts that was not read because of the licence's series limit.
+LICENCE_LIMIT = "licence limit"
 SERIES_CHUNK = 1000
 
 
@@ -79,6 +83,8 @@ class _Scan:
     resumed: bool = False
     # The paths this execution met as known files and counted as such.
     unchanged: set[str] = field(default_factory=set)
+    # The licence's state when the scan started (spec 095); off asks nothing of it.
+    licence: Status = OFF
 
     @property
     def config(self) -> CsvDirConfig:
@@ -111,7 +117,8 @@ async def execute_ingest(
         outcome = FetchOutcome("failed", error="this source does not ingest files")
         return await finish(factory, deps, fetch_id, outcome, scan_log)
     assert plan.workspace_id is not None  # `prepare` sets it
-    scan = _Scan(plan, plan.connector, fetch_id, deps.clock, resumed=resume)
+    licence = OFF if deps.licence is None else deps.licence.status()
+    scan = _Scan(plan, plan.connector, fetch_id, deps.clock, resumed=resume, licence=licence)
     try:
         outcome = await _scan(factory, deps, scan, scan_log)
     except StopError as stop:
@@ -283,8 +290,24 @@ async def _ingest_file(
         file_log.error("ingest.read_crashed", error_type=type(exc).__name__)
         await _record_failure(factory, scan, found, digest, READ_FAILED)
         return
-    async with factory() as session, session.begin():
-        ids, created = await _series(session, scan.plan, list(rows.series))
+    new = 0
+    try:
+        async with factory() as session, session.begin():
+            if scan.licence.limit("max_series") is not None:
+                # A licence limits the series (spec 095): a file whose new series would pass
+                # the limit makes none of them, and the scan goes on with the next file.
+                new = await _missing(session, scan.plan.source_id, list(rows.series))
+                await licence_enforce.check_new_series(session, scan.licence, new)
+            ids, created = await _series(session, scan.plan, list(rows.series))
+    except licence_enforce.LicenceRefusedError as refused:
+        allowed, used = refused.detail["allowed"], refused.detail["used"]
+        file_log.warning("licence.limit", limit="max_series", allowed=allowed, used=used, new_series=new)
+        reason = (
+            f"{LICENCE_LIMIT}: its {new} new series would pass the licence's limit of {allowed} "
+            f"series ({used} in use); once there is room, drop it under a new name or with changed content"
+        )
+        await _record_failure(factory, scan, found, digest, reason)
+        return
     written: dict[uuid.UUID, CacheWrite] = {}
     for external_id, table in rows.series.items():
         if table.num_rows == 0:
@@ -341,6 +364,18 @@ async def _write(cache: RunCache, source_id: uuid.UUID, series_id: uuid.UUID, ta
         )
     except CacheError as exc:
         raise StopError(f"cache write failed: {exc}", retryable=True) from None
+
+
+async def _missing(session: AsyncSession, source_id: uuid.UUID, external_ids: list[str]) -> int:
+    """How many of these external ids are not yet series of the source."""
+    known: set[str] = set()
+    for lo in range(0, len(external_ids), SERIES_CHUNK):
+        chunk = external_ids[lo : lo + SERIES_CHUNK]
+        found = await session.execute(
+            select(Series.external_id).where(Series.source_id == source_id, Series.external_id.in_(chunk))
+        )
+        known.update(found.scalars())
+    return len(set(external_ids) - known)
 
 
 async def _series(

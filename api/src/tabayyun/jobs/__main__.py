@@ -79,6 +79,9 @@ async def main() -> None:
         cache_scheme=cache_scheme(settings.cache_url),
         run_partitions=settings.run_partitions,
         stalled_after_s=settings.worker_stalled_after_s,
+        # Read here, at start, so that a licence that is missing or not valid is in the log
+        # before the first job (spec 095); `off` without a public key.
+        licence=runtime.licence().status().state,
     )
     if PLUGINS_QUEUE in queues:
         # Read the manifests and say what this host's sandbox can do before the first run.

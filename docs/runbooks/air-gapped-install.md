@@ -62,6 +62,15 @@ cp .env.example .env             # then edit: secrets, OIDC, SMTP, TABAYYUN_TAG
   makes Caddy request an ACME certificate from the internet, which cannot work without a
   path to it; there is no internal-CA setting in the bundled Caddyfile.
 
+- **A licence, if the build asks for one** (spec 095; the images this project publishes do
+  not): set `TABAYYUN_LICENCE_PUBLIC_KEYS` in `.env` to the line you were given with the
+  licence, put the licence file in a folder `licence/` beside `.env` as `licence.txt`, and
+  set `TABAYYUN_LICENCE_FILE=/licence/licence.txt`. Let the containers' user read it
+  (`chmod 644 licence/licence.txt`). Nothing is activated and nothing is fetched: the file
+  is checked against the public key on the host. Without the file the stack still starts,
+  in the state `missing`: sign in and read **Admin → Licence**. States and what each
+  allows: `deploy/README.md`, "Licence".
+
 Then check the bundle without loading anything, load the images, and install:
 
 ```bash
@@ -100,7 +109,8 @@ cp ../tabayyun-airgap-<old tag>/.env .env      # same secrets, same COMPOSE_PROJ
 - `COMPOSE_PROJECT_NAME` keeps compose on the same project, volumes and containers although
   the folder name changed (when it is missing from an old `.env`, add the project name that
   install already uses: `docker compose ls` in the old folder shows it).
-- Bind-mounted folders are not named volumes: `TABAYYUN_DROP_DIR`, `TABAYYUN_PLUGINS_DIR` and
+- Bind-mounted folders are not named volumes: `TABAYYUN_DROP_DIR`, `TABAYYUN_PLUGINS_DIR`,
+  `TABAYYUN_LICENCE_DIR` (the folder with the licence file, `./licence` by default) and
   a relative `TABAYYUN_PUBLISH_DIR` point into the bundle folder. Give them stable absolute
   paths in `.env` (or copy the folders into the new bundle folder) before starting the new
   stack, or the new folder starts with empty folders.
@@ -130,4 +140,10 @@ beyond restoring the backup taken before the update.
 - **Docker base images and the release**: nothing pulls; the images in the bundle are the
   version you run.
 - **Time**: the pinning of actions and the release trust nothing here; the target only needs a
-  correct clock for Caddy's certificates (an internal CA otherwise).
+  correct clock for Caddy's certificates (an internal CA otherwise), and, with a licence,
+  for its period: the licence's state is read from the host's clock.
+- **Licence renewal**: a new licence arrives as a file, by the same way the bundle did.
+  Copy it over `licence.txt` in the licence folder (`./licence` beside `.env`, or the folder
+  `TABAYYUN_LICENCE_DIR` names); it holds within a minute, without a restart. A banner
+  tells every signed-in user from 30 days before the end, and the worker logs
+  `licence.expiring` once a day from then on.

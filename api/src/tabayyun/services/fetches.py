@@ -50,6 +50,7 @@ from tabayyun.connectors import (
 from tabayyun.connectors.plan import Call, Pacer, plan_calls, settled_end
 from tabayyun.db.models import Series, Source, SourceFetch
 from tabayyun.jobs.names import CHECK_SOURCE_TASK, FETCH_QUEUE, FETCH_WINDOW_TASK, INGEST_SOURCE_TASK
+from tabayyun.licence import Licensing
 from tabayyun.logs import JOB_TRACE
 from tabayyun.services import coverage as coverage_service
 from tabayyun.services import source_metadata
@@ -98,6 +99,9 @@ class FetchDeps:
     clock: Callable[[], datetime] = utc_now
     pacer: Callable[[float], Pacer] = Pacer
     monotonic: Callable[[], float] = time.monotonic
+    # The process's licence (spec 095); None is licensing off. A scan of a file-drop source
+    # asks it before it makes a series.
+    licence: Licensing | None = None
 
 
 @dataclass

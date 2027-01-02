@@ -2,8 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { ApiError } from "../../api";
 import { buttonClass } from "../../components/Brand";
+import { NotLicensed } from "../../components/Licence";
 import { formatLocalTime } from "../../format";
 import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
+import { featureNotLicensed, licenceRefusal, refusalText } from "../../licence";
 import { ADMINS_ONLY, filterWords, mailInFlight, reportKeys, reportsApi, windowWords, type Report, type ReportIssue } from "../../reports";
 import type { Page } from "../../types";
 import { ErrorLine, dangerButtonClass, dialogs, linkButtonClass, panelClass } from "../admin/ui";
@@ -21,6 +23,8 @@ export function ReportDetail() {
 
   if (report.isPending) return <p>Loading report…</p>;
   if (report.isError) {
+    const notLicensed = featureNotLicensed(report.error);
+    if (notLicensed) return <NotLicensed feature={notLicensed} />;
     const missing = report.error instanceof ApiError && report.error.status === 404;
     return missing ? <p role="alert">This report does not exist (any more).</p> : <ErrorLine error={report.error} prefix="Could not load the report" />;
   }
@@ -87,8 +91,12 @@ function Definition({ report }: { report: Report }) {
 }
 
 /** What a failed "Generate" means for the user. */
-function generateErrorText(error: unknown): string | null {
+export function generateErrorText(error: unknown): string | null {
   if (!error) return null;
+  // The licence stopped naming reports while the page was open (spec 095): also a 403, and
+  // not one about the caller's role.
+  const refusal = licenceRefusal(error);
+  if (refusal) return `${refusalText(refusal)}.`;
   if (error instanceof ApiError && error.status === 403) return ADMINS_ONLY;
   if (error instanceof ApiError && error.status === 422) {
     return "This report has no recipients, so there is no one to send it to. Edit the report and add an address.";

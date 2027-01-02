@@ -62,6 +62,7 @@ describe("Admin: audit log", () => {
       ["embed_key.", "Embed keys"],
       ["access_review.", "Access reviews"],
       ["audit.", "Audit log retention"],
+      ["licence.", "Licence"],
       ["auth.", "Sign-ins and refusals"],
       ["auth.signed_in", "Sign-ins: signed in"],
       ["auth.signed_out", "Sign-ins: signed out"],

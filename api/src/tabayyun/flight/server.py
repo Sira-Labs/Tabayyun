@@ -32,12 +32,15 @@ import structlog
 from tabayyun.flight import tickets
 from tabayyun.flight.bridge import LoopThread
 from tabayyun.flight.service import UNAVAILABLE, Caller, Opened, Reader, RefusedError
+from tabayyun.licence import Licensing
 
 log = structlog.get_logger()
 
 AUTH_MIDDLEWARE = "auth"
 AUTH_HEADER = "authorization"
 TOO_MANY_STREAMS = "too many streams, try again later"
+LICENCE_FEATURE = "flight"
+NOT_LICENSED = "licence_required: flight is not part of this installation's licence"
 
 
 def _status(refused: RefusedError) -> Exception:
@@ -179,8 +182,11 @@ class SeriesFlightServer(fl.FlightServerBase):  # type: ignore[misc]  # as above
         slice_rows: int,
         max_streams: int,
         tls_certificates: list[tuple[bytes, bytes]] | None = None,
+        licence: Licensing | None = None,
     ) -> None:
         self.reader = reader
+        # The process's licence (spec 095); None is licensing off.
+        self._licence = licence
         self.slice_rows = slice_rows
         self._bridge = bridge
         self._slots = threading.BoundedSemaphore(max_streams)
@@ -231,6 +237,11 @@ class SeriesFlightServer(fl.FlightServerBase):  # type: ignore[misc]  # as above
     def do_get(self, context: Any, ticket: Any) -> Any:
         """The samples of the ticket's window as record batches in time order."""
         caller = self._caller(context)
+        if self._licence is not None and not self._licence.status().allows_feature(LICENCE_FEATURE):
+            # Flight is not part of the licence (spec 095): refused as a caller without a
+            # right to the stream is, and told why.
+            log.info("flight.rejected", reason="licence", token_id=str(caller.token_id))
+            raise fl.FlightUnauthenticatedError(NOT_LICENSED)
         problem: str | None = None
         wanted: tickets.Ticket | None = None
         try:

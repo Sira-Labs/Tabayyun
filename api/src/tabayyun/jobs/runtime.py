@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from tabayyun.alerts import delivery as alert_delivery
 from tabayyun.connectors import NetPolicy
 from tabayyun.db import make_engine, make_session_factory
+from tabayyun.licence import Licensing
 from tabayyun.plugins import host as plugin_host
 from tabayyun.plugins.registry import Registry
 from tabayyun.secrets import Keyring
@@ -20,6 +21,7 @@ _engine: AsyncEngine | None = None
 _factory: async_sessionmaker[AsyncSession] | None = None
 _cache: RunCache | None = None
 _plugins: Registry | None = None
+_licence: Licensing | None = None
 
 
 def engine() -> AsyncEngine:
@@ -54,6 +56,15 @@ def plugin_registry() -> Registry:
     return _plugins
 
 
+def licence() -> Licensing:
+    """The worker's licence (spec 095), read from the settings on first call and again when
+    its file changes; off without `TABAYYUN_LICENCE_PUBLIC_KEYS`."""
+    global _licence
+    if _licence is None:
+        _licence = Licensing.from_settings(get_settings())
+    return _licence
+
+
 def plugin_deps() -> plugin_host.Deps:
     """What dataset runs in this worker need for their plugin checks: the plugins installed
     here and the limits of the settings."""
@@ -69,6 +80,7 @@ def fetch_deps() -> FetchDeps:
         net=NetPolicy.from_settings(settings),
         keyring=Keyring.from_settings(settings),
         files_root=settings.files_root,
+        licence=licence(),
     )
 
 

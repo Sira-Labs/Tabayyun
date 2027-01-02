@@ -5,9 +5,11 @@ import { ORG_ADMIN_ROLES } from "../admin";
 import { ApiError, api, apiGet } from "../api";
 import { authApi, signOut } from "../auth";
 import { Brand, buttonClass } from "../components/Brand";
+import { LicenceBanner } from "../components/Licence";
 import { WorkspacePicker } from "../components/WorkspacePicker";
 import { useIsPhone } from "../hooks/useIsPhone";
 import { useLiveEvents } from "../hooks/useLiveEvents";
+import { refusalOf, type LicenceRefusal } from "../licence";
 import { PwaNotices } from "../pwa/Notices";
 import { currentWorkspaceId, resolveWorkspace, setWorkspaceId } from "../workspace";
 import { BottomBar, MENU_ID, Menu } from "./MobileNav";
@@ -27,6 +29,13 @@ function noAccessEmail(error: unknown): string | null | undefined {
   return typeof body.email === "string" ? body.email : null;
 }
 
+/** Why an invitation was not accepted, when a 403 `no_access` answer says the licence has
+ * no seat free (spec 095); null otherwise. */
+function noSeat(error: unknown): LicenceRefusal | null {
+  if (!(error instanceof ApiError) || error.status !== 403) return null;
+  return refusalOf((error.body as { licence?: unknown } | null)?.licence);
+}
+
 /** Holds the workspace's live event stream (spec 030) for as long as the frame shows it. */
 function LiveEvents({ workspaceId }: { workspaceId: string | null }) {
   useLiveEvents(workspaceId);
@@ -36,7 +45,8 @@ function LiveEvents({ workspaceId }: { workspaceId: string | null }) {
 /** Page frame of the signed-in app: checks the session (spec 013) and picks the workspace
  * (spec 014), then the header with navigation, the workspace, the user and sign-out, the
  * route, and the API status. Below `md` (spec 045) the row of links gives way to a `Menu`
- * button and a bottom bar. A 401 goes to /login (the API client's handler); a user without
+ * button and a bottom bar. Under the header, the licence's warning when there is one (spec
+ * 095). A 401 goes to /login (the API client's handler); a user without
  * access sees "No access yet", a member without a workspace "No workspace yet" (but the
  * admin panel and "Shared with me", which need none). */
 export function Layout() {
@@ -72,7 +82,7 @@ export function Layout() {
   useEffect(() => router.subscribe("onBeforeNavigate", () => setMenuWanted(false)), [router]);
 
   const denied = noAccessEmail(me.error);
-  if (denied !== undefined) return <NoAccess email={denied} />;
+  if (denied !== undefined) return <NoAccess email={denied} licence={noSeat(me.error)} />;
   // The first check only: once it has failed (offline, spec 045), a page that asks for the
   // session again must not put this in the page's place, which would unmount the page, end
   // its request and start over.
@@ -189,6 +199,7 @@ export function Layout() {
           </div>
         )}
       </header>
+      <LicenceBanner enabled={me.isSuccess} />
       <PwaNotices />
       <main id="main" className="mx-auto max-w-5xl space-y-6 px-4 py-6">
         {me.isError && (

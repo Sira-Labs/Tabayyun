@@ -43,7 +43,8 @@ Three records, which differ in who keeps them:
 1. **Audit events** are written in the same transaction as the change they describe, with
    the actor, the client address, the user agent and the database's time (an event nobody
    signed in caused has no actor: a view of a share link, a failed sign-in, and
-   `audit.purged`, which the database writes without address or agent either): changes to
+   `audit.purged` and, where licensing is on, `licence.changed`, which the database writes
+   without address or agent either): changes to
    members, roles, teams, workspaces, invitations, sources and their credentials, suites,
    alert rules, reports, shares, publish targets, service accounts, API tokens and embed
    keys; every view of a share link; sign-ins, sign-outs, ended sessions, failed sign-ins

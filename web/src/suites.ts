@@ -23,6 +23,8 @@ export type CatalogueCheck = {
   dimension?: string;
   summary?: string;
   plugin?: { id: string; name: string; version: string };
+  /** False when the install's licence does not allow the check (spec 095): runs skip it. */
+  licensed?: boolean;
 };
 
 /** The value that applies for one parameter of a suite's check, and why. */

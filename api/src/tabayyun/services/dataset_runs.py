@@ -50,6 +50,8 @@ from tabayyun import connectors, core, events
 from tabayyun import plugins as plugin_ids
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import DatasetSeries, Run, Score, Series, Source
+from tabayyun.licence import OFF, Status
+from tabayyun.licence import enforce as licence_enforce
 from tabayyun.plugins import host as plugin_host
 from tabayyun.plugins.registry import Registry
 from tabayyun.services import asset_types as asset_types_service
@@ -122,6 +124,9 @@ class Plan:
     missing: dict[str, list[list[int]]] = field(default_factory=dict)
     fetched: dict[str, int] = field(default_factory=dict)
     fetch_errors: list[dict[str, Any]] = field(default_factory=list)
+    # The enabled checks the licence does not allow (spec 095): left out of `configs` and
+    # `plugin_checks`, and listed in the skipped checks of every series they would have run on.
+    licence_denied: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -402,6 +407,31 @@ def _read(cache: RunCache, plan: Plan) -> dict[str, pa.RecordBatch]:
     return batches
 
 
+def apply_licence(plan: Plan, licence: Status) -> None:
+    """Take the checks the licence does not allow out of the plan (spec 095): a built-in
+    check by its pack, a plugin check by the feature `plugins`. With licensing off, or when
+    every check is allowed, the plan is left exactly as it is (`configs` None stays None)."""
+    if not licence.enforced:
+        return
+    allowed = licence_enforce.builtin_checks(licence, plan.configs)
+    plugins_denied = tuple(licence_enforce.denied_ids(licence, (c["id"] for c in plan.plugin_checks)))
+    if not allowed.denied and not plugins_denied:
+        return
+    plan.configs = allowed.configs
+    plan.plugin_checks = [c for c in plan.plugin_checks if c["id"] not in plugins_denied]
+    plan.licence_denied = allowed.denied + plugins_denied
+
+
+def licence_skips(plan: Plan, series_id: str) -> list[dict[str, str]]:
+    """The skipped-check entries of one series for the checks the licence left out: all of
+    them, or with rules per series (spec 047) those that would have run on this series."""
+    denied: list[str] = list(plan.licence_denied)
+    if plan.rules is not None and series_id in plan.rules.per_series:
+        on_series = {check_id for check_id, _ in plan.rules.per_series[series_id]}
+        denied = [check_id for check_id in denied if check_id in on_series]
+    return [{"check": check_id, "reason": licence_enforce.SKIP_REASON} for check_id in denied]
+
+
 def _run_plugins(
     plan: Plan, batches: dict[str, pa.RecordBatch], deps: plugin_host.Deps | None
 ) -> plugin_host.Outcome:
@@ -445,6 +475,12 @@ def _check(
     metas = {sid: m.meta for m in plan.members if (sid := str(m.id)) in batches}
     # The binding takes one ingest column for all tables: use it only when every series has one.
     has_ingest = all(INGEST_COL in b.schema.names for b in batches.values())
+    per_series = series_configs(plan.configs, plan.rules)
+    if plan.licence_denied:
+        # The rules resolve the suite's checks as stored: what the licence left out goes here too.
+        per_series = {
+            sid: [c for c in own if c["id"] not in plan.licence_denied] for sid, own in per_series.items()
+        }
     report = core.run_checks_multi(
         batches,
         metas,
@@ -457,11 +493,14 @@ def _check(
         # A series without a stored baseline is judged against its own data in the window.
         profiles={sid: profile for sid, (_, profile) in plan.baselines.items() if sid in batches},
         extra_findings=plugins.findings if plugins else None,
-        series_configs=series_configs(plan.configs, plan.rules),
+        series_configs=per_series,
     )
     for sid, skipped in (plugins.skipped if plugins else {}).items():
         if sid in report.reports:
             report.reports[sid].skipped.extend(skipped)
+    if plan.licence_denied:
+        for sid, series_report in report.reports.items():
+            series_report.skipped.extend(licence_skips(plan, sid))
     return report
 
 
@@ -473,8 +512,11 @@ async def execute_dataset_run(
     plugins: plugin_host.Deps | None = None,
     *,
     restart: bool = False,
+    licence: Status = OFF,
 ) -> None:
     """Execute one queued dataset run to a terminal state. Never raises; failures land on the run.
+    The checks `licence` does not allow (spec 095) are skipped with the reason `licence`;
+    the run succeeds without them.
     `plugins` holds the plugins of this process and how to run them; without it the run's
     plugin checks are skipped as not installed. With `restart`, a run left `running` by a
     dead worker is executed from the beginning (`runs.claimable`, spec 091): what its first
@@ -522,6 +564,7 @@ async def execute_dataset_run(
             plan.rules = await asyncio.to_thread(
                 suite_rules.resolve, plan.checks, [m.facts for m in plan.members if str(m.id) in batches]
             )
+        apply_licence(plan, licence)
         # Off the event loop: the plugin host waits for its child processes.
         plugin_outcome = await asyncio.to_thread(_run_plugins, plan, batches, plugins)
         report = await asyncio.to_thread(_check, plan, batches, plugin_outcome)

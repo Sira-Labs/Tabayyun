@@ -3,9 +3,9 @@
 Exposes health, version, the login (spec 013), stateless check execution, runs, findings and
 series results, the caller's workspaces and the admin API (spec 014), shares with their two
 doors (spec 040), service accounts and API tokens (spec 087), embedded charts and their keys
-(spec 088), and owns the process-wide database engine (spec 001). Every other `/api` router
-requires a principal, except the link door of a share and the frame of an embedded chart;
-routers for corrections are added per
+(spec 088), the licence's state (spec 095), and owns the process-wide database engine (spec
+001). Every other `/api` router requires a principal, except the link door of a share and
+the frame of an embedded chart; routers for corrections are added per
 `docs/architecture/03-system-architecture.md`.
 """
 
@@ -40,6 +40,9 @@ from tabayyun.headers import (
 )
 from tabayyun.jobs import libpq_conninfo
 from tabayyun.jobs.names import WORKER_APPLICATION_NAME
+from tabayyun.licence import Licensing
+from tabayyun.licence import record as licence_record
+from tabayyun.licence.enforce import LicenceRefusedError, feature_gate
 from tabayyun.limits import RateLimitedError
 from tabayyun.limits import response_for as rate_limited_response
 from tabayyun.plugins.registry import Registry as PluginRegistry
@@ -59,6 +62,7 @@ from tabayyun.routers import (
     findings,
     groups,
     invitations,
+    licence,
     overview,
     plugins,
     publishing,
@@ -86,10 +90,30 @@ from tabayyun.settings import Settings, get_settings
 log = structlog.get_logger()
 
 
-def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = None) -> FastAPI:
+# The optional features a licence can gate (spec 095) and the routers that are theirs. The
+# frame of an embedded chart and a request that comes with an API token are refused where
+# they are decided (`routers.embeds.frame`, `authz.token_gate`), not by a router's dependency.
+FEATURE_ROUTERS = {
+    "explorer": explorer,
+    "embeds": embeds,
+    "plugins": plugins,
+    "reports": reports,
+    "repair_flows": repair_flows,
+    "api_tokens": service_accounts,
+}
+# Those whose `GET` routes only list what an admin manages (keys, accounts, tokens): they
+# answer in every state, so that what exists can be found and removed. The feature itself is
+# refused where it is used: the frame, and a request that comes with a token.
+LISTED_FEATURES = frozenset({"embeds", "api_tokens"})
+
+
+def create_app(
+    settings: Settings | None = None, *, oidc: OidcClient | None = None, licensing: Licensing | None = None
+) -> FastAPI:
     """Build the FastAPI app with its routers, database engine and lifespan.
 
-    `oidc` replaces the client built from the settings (tests serve a fake IdP through it).
+    `oidc` replaces the client built from the settings (tests serve a fake IdP through it);
+    `licensing` replaces the licence read from the settings (tests give it a clock).
     """
     settings = settings or get_settings()
     # First, so that what the checks below say is written in the configured format (spec 055).
@@ -114,6 +138,10 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         await check_login(engine, settings.env)
         if settings.env == "prod" and not settings.rate_limits:
             log.warning("rate.disabled", hint="TABAYYUN_RATE_LIMITS=false is for load tests only")
+        if app.state.licence.on and app.state.schema_revision is not None:
+            # A state or a licence other than the last one seen is an audit event in every
+            # org (spec 095); with licensing off nothing is asked.
+            await licence_record.note(app.state.session_factory, app.state.licence)
         yield
         log.info("api.stop")
         await app.state.event_listener.stop()
@@ -146,6 +174,9 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     # Plugin manifests (spec 046) are read once; plugin code is never imported by this process.
     app.state.plugins = PluginRegistry.load(settings.plugin_dir)
     app.state.schema_revision = None
+    # The licence (spec 095): off unless a public key is configured. A licence that is
+    # missing or not valid does not stop the start: an operator signs in and sees why.
+    app.state.licence = licensing if licensing is not None else Licensing.from_settings(settings)
     app.state.oidc = oidc
     # Live events (spec 030): the listener's connection is opened with the first stream.
     # Explorer queries (spec 093): each in a process of its own; None when switched off.
@@ -172,6 +203,16 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     # Everything else needs a principal (spec 013), also routers that do not authorize() a
     # workspace, such as the stateless check run. FastAPI resolves it once per request.
     signed_in = [Depends(get_principal)]
+    # With licensing on, the routes of an optional feature ask the licence after the caller
+    # is known (401 before 403). With it off they carry no such dependency at all.
+    gates = (
+        {
+            module.__name__: [Depends(feature_gate(name, listed=name in LISTED_FEATURES))]
+            for name, module in FEATURE_ROUTERS.items()
+        }
+        if app.state.licence.on
+        else {}
+    )
     for router in (
         checks,
         runs,
@@ -196,8 +237,9 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         embeds,
         asset_types,
         explorer,
+        licence,
     ):
-        app.include_router(router.router, dependencies=signed_in)
+        app.include_router(router.router, dependencies=signed_in + gates.get(router.__name__, []))
     app.include_router(findings.filters_router, dependencies=signed_in)
     app.include_router(events.router, dependencies=signed_in)
     # A grant is read by its user or a member of its team, signed in (spec 040).
@@ -220,6 +262,14 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         if exc.errors is not None:
             content["errors"] = exc.errors
         return JSONResponse(status_code=exc.status, content=content)
+
+    @app.exception_handler(LicenceRefusedError)
+    async def licence_refused(request: Request, exc: LicenceRefusedError) -> JSONResponse:
+        """What the licence does not allow (spec 095): 403 with `licence_required` and the
+        feature, or `licence_limit` with the limit, what is allowed and what is used. Not an
+        `auth.refused` event: the caller's rights were enough, the install's were not."""
+        log.info("licence.refused", method=request.method, path=loggable_path(request.url.path), **exc.detail)
+        return JSONResponse(status_code=exc.status, content={"detail": exc.detail})
 
     @app.exception_handler(ShareError)
     async def share_refused(request: Request, exc: ShareError) -> JSONResponse:

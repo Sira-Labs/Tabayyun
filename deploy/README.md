@@ -133,6 +133,9 @@ docker save ghcr.io/sira-labs/tabayyun-api:<version> ghcr.io/sira-labs/tabayyun-
 zstd -d < tabayyun-images.tar.zst | docker load
 ```
 
+A licence, where the build asks for one, needs no network either: the file goes into the
+licence folder on the target host ("Licence" below; the runbook has the step).
+
 ### Data from a site without a network path
 
 A file-drop source (spec 026) reads CSV and Parquet exports that someone copies onto the
@@ -918,6 +921,116 @@ admin route; never an API token) reads who holds which access:
   `access_review.attested`). In the web app: **Admin** → Access review. The procedure is
   `docs/compliance/access-review-procedure.md`; the rest of the SOC 2 readiness pack is in
   `docs/compliance/` (it is preparation material, not a report and not legal advice).
+
+## Licence
+
+Offline licensing (spec 095, ADR-0042). **It is off unless a public key is configured**, and
+that is the default of every image this project publishes: nothing is checked, limited or
+gated. The other settings of this section are then not used but still validated at start: a
+grace period out of range, or both `TABAYYUN_LICENCE_FILE` and `TABAYYUN_LICENCE`, stop the
+process. Whoever distributes a build with
+licensing gives you the line for `TABAYYUN_LICENCE_PUBLIC_KEYS` and a licence file.
+
+| Setting | Default | What it is |
+|---|---|---|
+| `TABAYYUN_LICENCE_PUBLIC_KEYS` | empty | Comma-separated `key_id:base64` pairs, each a raw 32-byte Ed25519 public key. Empty: licensing is off. Not a secret. A malformed list stops the process at start. |
+| `TABAYYUN_LICENCE_FILE` | unset | Path of the licence file inside the container. In the compose bundle: `/licence/licence.txt`, with the file in the host folder `TABAYYUN_LICENCE_DIR` (default `./licence`, beside `.env`; mounted read-only). |
+| `TABAYYUN_LICENCE` | unset | The licence's one line of text itself, where no folder can be mounted (CapRover, the Helm chart's Secret). At most one of the two; both set stops the process at start. |
+| `TABAYYUN_LICENCE_GRACE_DAYS` | `14` | Days after the licence's end during which what it allows still holds, 0 to 90. |
+
+The same four values on the api, on every worker and on the Flight service: each reads the
+licence itself, and each enforces its part.
+
+**Installing and renewing.** Put the file in the licence folder and start (or restart) the
+stack. A licence file is read at start and again when its modification time or size
+changes, looked at once a minute: replace the file (copy the new one over it, or rename it
+into place) and the new licence holds within a minute, without a restart. With
+`TABAYYUN_LICENCE` a renewal is a new value and a restart. A licence is one line,
+`TBY1.<payload>.<signature>`, at most 16 KiB; it names the customer, the period and what it
+allows. It works without any network access: nothing is activated and nothing is fetched.
+
+**What a licence names.** How many series and how many seats the whole install may have (a
+seat is a person who is a member of an organisation and not disabled; service accounts are
+no seats), which check packs run beyond the generic `tby` checks (`energy`, …), and which
+optional features are on: `explorer`, `embeds`, `flight`, `plugins`, `api_tokens`,
+`reports`, `repair_flows`. Everything else is never gated.
+
+**States.** An org owner or admin reads the state, the customer, the period, the
+entitlements and the usage under **Admin → Licence** (`GET /api/admin/licence`); every
+signed-in user sees a banner from 30 days before the end (`GET /api/licence`).
+
+| State | When | What holds |
+|---|---|---|
+| `valid` | the signature is good, the period runs, more than 30 days are left | what the file names |
+| `expiring` | 30 days or fewer are left | what the file names; everyone sees the notice (it can be dismissed for the session) |
+| `grace` | past the end, within the grace days | what the file names; the notice stays |
+| `expired` | past the grace days | nothing |
+| `not_yet_valid` | before the licence's `not_before` | nothing |
+| `invalid` | not a licence, an unknown key id, a signature that does not match, a bad field | nothing; the admin page says why |
+| `missing` | a key is configured and no licence is given, or the file is not there | nothing |
+
+With nothing, the install **keeps running on what exists**: sign-in, every read, runs of
+existing suites, alerts and the admin area work, and nothing is deleted or hidden. What is
+refused is growth and the optional features:
+
+- a new series (an upload that names a new series, registering points of a source) answers
+  403 `licence_limit`; a file-drop scan records a file whose new series do not fit as
+  failed, with the reason, and reads the other files. Once there is room, drop that
+  file again under a new name or with changed content: the same bytes over the same path
+  are not read again.
+- an invitation is not accepted while no seat is free: the invited person signs in, sees
+  "No access yet" with the reason, and joins at a later sign-in. Inviting is never refused;
+  **Admin → Licence** says when open invitations cannot all be accepted. The first owner
+  (`TABAYYUN_ADMIN_EMAIL`) is never held to the limit.
+- a check of a pack the licence does not name is skipped; the run succeeds and lists it
+  under its skipped checks with the reason `licence`, and the suite editor marks it.
+- the routes of a feature the licence does not name answer 403 `licence_required`; its
+  page shows "Not part of this licence". Deleting always works: a token can be revoked, a
+  key, a report or a flow removed, in every state. Without `api_tokens`, requests that come
+  with an API token are refused too; without `embeds`, frames show their refusal page;
+  without `flight`, `DoGet` is refused; without `reports` or `repair_flows`, the schedules
+  do not fire (they do again once the licence names the feature).
+
+**Logs and audit.** A change of state or of licence is the audit event `licence.changed` in
+every organisation and the api's log line `licence.state`. Each process logs `licence.read`
+when what it read changes (with the reason for a file it refused), the worker logs
+`licence.expiring` once a day in the last 30 days and in the grace days, and
+`licence.skipped` once a day for a schedule it did not fire. A refused request is the line
+`licence.refused`. Two refusals are the line `licence.limit` instead: an invitation left
+open at sign-in because no seat is free (the api's log), and a file-drop file whose new
+series do not fit (the log of the process that runs the scan, normally the worker). No
+line, event or answer holds the licence's text.
+
+**What it is not.** A licence binds an operator who means to keep to it. It is not bound to
+a machine, it is not checked online, and the state comes from the host's clock: keep the
+clock synchronised, as for everything else here. See `docs/architecture/threat-model.md`,
+"Licence".
+
+### Issuing a licence (the vendor)
+
+On a machine that holds the signing key, which is never an install:
+
+```bash
+# once: a key pair. The private key goes to FILE (mode 0600, never overwritten); the line
+# printed is what installs get as TABAYYUN_LICENCE_PUBLIC_KEYS.
+python -m tabayyun.licence keygen --key-id acme-2027 --out-private /secure/acme-2027.pem
+
+# per customer: prints the licence (one line) to standard output
+python -m tabayyun.licence issue --private /secure/acme-2027.pem --key-id acme-2027 \
+  --id L-2027-0042 --customer "Example Plant GmbH" --expires 2028-12-31 \
+  --max-series 5000 --max-seats 40 --pack energy --feature explorer --feature reports \
+  > licence.txt
+
+python -m tabayyun.licence show licence.txt      # the payload as written; nothing is checked
+python -m tabayyun.licence verify licence.txt    # against TABAYYUN_LICENCE_PUBLIC_KEYS (or --public-keys)
+```
+
+`--max-series` and `--max-seats` left out mean no limit; `--pack '*'` and `--feature '*'`
+allow all. `--expires` takes a date (its last second, UTC) or an RFC 3339 time in UTC. The
+private key is read from the file named on the command line only: never from an environment
+variable, and it is never printed or logged. Keep it off every install and out of every
+repository. To change keys, make a new pair under a new key id and give installs both lines,
+comma-separated, until no licence of the old key is in use.
 
 ## Plugin checks
 

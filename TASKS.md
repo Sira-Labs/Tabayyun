@@ -1224,6 +1224,8 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       `Unable to reach CapRover: connect ECONNREFUSED` on port 443 of the server, so
       nothing listens there at all (CapRover's own proxy is down, or the machine's Docker).
       `main` now holds migrations 0038 to 0041.
+      Seen again 1 Jan 2027 22:18 UTC, unchanged: no HTTP answer; #215 (`41d221a`) waits
+      with the others.
 - [ ] Owner: S18-4, the public benchmark corpus: publishing a repository under CC-BY and
       redistributing PVDAQ, Kelmarsh/Penmanshiel, OPSD, Elia and 3W data are licence and
       account decisions (each source has its own terms). Blocks S18-4 and with it the end
@@ -1236,6 +1238,39 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
       account (paid) with an APNs key, a Firebase project for FCM, and signing keys for
       both stores. Blocks S21-2 (its acceptance is a push received on an Android and an iOS
       build). Default: skipped; S21-3 is taken next.
+- [ ] Owner: S22-2, licensing: custody of the licence signing key (where the private key
+      lives and who may issue), and which features and limits a commercial edition gates.
+      Blocks nothing in the code: spec 095 ships the mechanism with licensing off, a
+      vocabulary of gateable features, and a command that makes a key pair. Default: no
+      public key is configured in any build or install of this repository, so nothing is
+      gated.
+- [x] **Spec 095, offline licensing and entitlements** (S22-2). Done 2 Jan 2027.
+  - Verification is in the api package with `cryptography`, not in the Rust core as the
+    architecture doc said (ADR-0042): the gates are all in the api, worker and Flight, and
+    the core and the CLI stay ungated.
+  - Public keys are configured, not embedded; without one licensing is off and no count is
+    queried. That is the default everywhere, staging included.
+  - The seat limit is enforced inside `tabayyun_accept_invitations` (migration 0047), the
+    one place a membership is made, told through a transaction-local setting. An invitation
+    over the limit stays open and is accepted at a later sign-in; the first owner
+    (`TABAYYUN_ADMIN_EMAIL`) is exempt so an install can always get its administrator.
+  - States without entitlements refuse growth as `licence_limit` with `allowed: 0`; reads,
+    the admin pages and every `DELETE` of a gated feature keep working in every state.
+  - Embed keys, service accounts and tokens stay listed (`GET`) without their feature, and
+    `GET /api/licence` names the features that are off: what cannot be listed cannot be
+    found to revoke (review of #216).
+  - `api_tokens` not licensed refuses requests that come with a token too, not only the
+    management routes; Flight asks for `flight` only.
+  - The api has no timer: a state change is recorded (`licence.changed` in every org) at
+    start and on the first `GET /api/licence` after it; usage counts are of the whole
+    install, through a `SECURITY DEFINER` function that returns three numbers.
+  - Narrowed, with the reason in the spec: re-scoring a corrected layer is not filtered by
+    check packs; no "not part of this licence" panel for repair flows and plugins (no web
+    page for either); a file-drop file refused at the series limit is re-read only when it
+    changes.
+  - Follow-ups: machine binding, revocation and clock-rollback detection are out of scope;
+    the compose mount and the chart are not tried on a real host or cluster; two api
+    replicas recording one change at once is tested sequentially only.
 - [x] **Spec 094, SOC 2 readiness pack: policies, audit-log retention, access reviews**
       (S22-1): done 1 Jan. `docs/compliance/`, `TABAYYUN_AUDIT_RETENTION_DAYS`, the access
       review under `/api/admin/access-review`, ADR-0041.

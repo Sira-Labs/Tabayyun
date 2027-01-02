@@ -13,8 +13,10 @@ import {
   type TokenRole,
 } from "../../apiTokens";
 import { buttonClass } from "../../components/Brand";
+import { NotLicensed, useNotLicensed } from "../../components/Licence";
 import { formatLocalTime } from "../../format";
 import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
+import { featureNotLicensed } from "../../licence";
 import { currentWorkspaceId, resolveWorkspace } from "../../workspace";
 import { RoleSelect, dangerButtonClass, dialogs, inputClass, linkButtonClass, panelClass, selectClass } from "./ui";
 
@@ -50,6 +52,9 @@ export function ApiTokens() {
   const workspace = workspaces.data ? resolveWorkspace(workspaces.data, currentWorkspaceId()) : null;
   const accounts = useQuery({ queryKey: apiTokenKeys.accounts, queryFn: apiTokensApi.accounts, enabled: canManage });
   const items = accounts.data?.items ?? [];
+  // Not part of the licence (spec 095): accounts and tokens are still listed and can be
+  // deleted or revoked; nothing else is offered, as the api would refuse it.
+  const notLicensed = useNotLicensed("api_tokens") ?? featureNotLicensed(accounts.error);
 
   return (
     <div className="space-y-4">
@@ -63,26 +68,29 @@ export function ApiTokens() {
           administers anything: members, sources, shares, publish targets and tokens themselves stay with people.
         </p>
         {role !== null && !canManage && <p className={`text-sm ${mutedClass}`}>Only admins of this workspace manage its API tokens.</p>}
-        <Refused error={accounts.error} prefix="Could not load the service accounts" />
+        {notLicensed && <NotLicensed feature={notLicensed} />}
+        {!featureNotLicensed(accounts.error) && <Refused error={accounts.error} prefix="Could not load the service accounts" />}
         {canManage &&
           (accounts.isPending ? (
             <p className={`text-sm ${mutedClass}`}>Loading…</p>
-          ) : items.length === 0 && !accounts.error ? (
-            <p className={`text-sm ${mutedClass}`}>No service accounts yet.</p>
+          ) : items.length === 0 ? (
+            !accounts.error && !notLicensed && <p className={`text-sm ${mutedClass}`}>No service accounts yet.</p>
           ) : (
             <ul aria-label="Service accounts" className="space-y-4">
               {items.map((account) => (
-                <AccountRow key={account.id} account={account} />
+                <AccountRow key={account.id} account={account} locked={notLicensed !== null} />
               ))}
             </ul>
           ))}
       </section>
-      {canManage && <AddAccount />}
+      {canManage && !notLicensed && <AddAccount />}
     </div>
   );
 }
 
-function AccountRow({ account }: { account: ServiceAccount }) {
+/** `locked`: the feature is not part of the licence, so an account can only be deleted and
+ * its tokens revoked. */
+function AccountRow({ account, locked = false }: { account: ServiceAccount; locked?: boolean }) {
   const refresh = useRefreshAccounts();
   const setRole = useMutation({ mutationFn: (role: TokenRole) => apiTokensApi.updateAccount(account.id, { role }), onSuccess: refresh });
   const toggle = useMutation({ mutationFn: () => apiTokensApi.updateAccount(account.id, { disabled: !account.disabled }), onSuccess: refresh });
@@ -101,16 +109,20 @@ function AccountRow({ account }: { account: ServiceAccount }) {
           </span>
         </span>
         <span className="flex flex-wrap items-center gap-1">
-          <RoleSelect
-            label={`Role of ${account.name}`}
-            value={account.role}
-            roles={TOKEN_ROLES}
-            disabled={setRole.isPending}
-            onChange={(role) => setRole.mutate(role)}
-          />
-          <button type="button" className={linkButtonClass} disabled={toggle.isPending} onClick={() => toggle.mutate()}>
-            {account.disabled ? "Enable" : "Disable"}
-          </button>
+          {!locked && (
+            <>
+              <RoleSelect
+                label={`Role of ${account.name}`}
+                value={account.role}
+                roles={TOKEN_ROLES}
+                disabled={setRole.isPending}
+                onChange={(role) => setRole.mutate(role)}
+              />
+              <button type="button" className={linkButtonClass} disabled={toggle.isPending} onClick={() => toggle.mutate()}>
+                {account.disabled ? "Enable" : "Disable"}
+              </button>
+            </>
+          )}
           <button type="button" className={dangerButtonClass} disabled={remove.isPending} onClick={confirmDelete}>
             Delete
           </button>
@@ -120,12 +132,12 @@ function AccountRow({ account }: { account: ServiceAccount }) {
       <Refused error={setRole.error} prefix="Could not change the role" />
       <Refused error={toggle.error} prefix="Could not change the account" />
       <Refused error={remove.error} prefix="Could not delete the account" />
-      <Tokens account={account} />
+      <Tokens account={account} locked={locked} />
     </li>
   );
 }
 
-function Tokens({ account }: { account: ServiceAccount }) {
+function Tokens({ account, locked }: { account: ServiceAccount; locked: boolean }) {
   const queryClient = useQueryClient();
   const tokens = useQuery({ queryKey: apiTokenKeys.tokens(account.id), queryFn: () => apiTokensApi.tokens(account.id) });
   const refresh = () => {
@@ -141,7 +153,7 @@ function Tokens({ account }: { account: ServiceAccount }) {
     <div className="space-y-2">
       <Refused error={tokens.error} prefix="Could not load the tokens" />
       <Refused error={revoke.error} prefix="Could not revoke the token" />
-      {tokens.isSuccess && items.length === 0 && <p className={mutedClass}>No tokens yet.</p>}
+      {tokens.isSuccess && items.length === 0 && !locked && <p className={mutedClass}>No tokens yet.</p>}
       {items.length > 0 && (
         <ul aria-label={`Tokens of ${account.name}`} className="divide-y divide-slate-200 dark:divide-slate-800">
           {items.map((token) => (
@@ -166,7 +178,7 @@ function Tokens({ account }: { account: ServiceAccount }) {
           ))}
         </ul>
       )}
-      <IssueToken account={account} />
+      {!locked && <IssueToken account={account} />}
     </div>
   );
 }

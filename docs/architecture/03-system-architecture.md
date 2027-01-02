@@ -84,7 +84,7 @@ of the dataset before the checks start, so its memory grows with the dataset (op
 
 The table names areas of the API. The code is in `routers/` (HTTP routes), `services/`
 (logic called by the routers and jobs) and `db/` (models, RLS), with `auth/`, `authz/`,
-`connectors/`, `alerts/`, `plugins/` and `jobs/` as packages of their own.
+`connectors/`, `alerts/`, `plugins/`, `licence/` and `jobs/` as packages of their own.
 
 | Package | Responsibility |
 |---|---|
@@ -104,6 +104,7 @@ The table names areas of the API. The code is in `routers/` (HTTP routes), `serv
 | `plugins` | Plugin checks (spec 046, ADR-0025): manifest loading from `TABAYYUN_PLUGIN_DIR` (the api and the worker read `plugin.yaml`; neither imports plugin code), the plugin host that runs each plugin in a child process of the worker over a framed pipe protocol (samples in as Arrow IPC, findings back as JSON, every answer validated), and the sandbox the child puts on itself before it loads the plugin (resource limits, Landlock, seccomp). Runs with a plugin check go to the `plugins` queue, served by a worker of its own (`plugin-worker` in the compose bundle); their findings are scored by the core with its own. Author guide: `docs/plugins.md`. |
 | `flight` | The Arrow Flight service (spec 091, ADR-0038), a process of its own (`python -m tabayyun.flight`) and the only code that imports `pyarrow.flight`: `tickets` (the ticket, the stream's schema, the slices of time; pure), `service` (the token through `auth/api_tokens.py` and `authorize()`, the series, the rows of a slice; async), `bridge` (one event loop in a thread for the server's threads), `server` (the `pyarrow.flight` server). |
 | `explorer` | SQL over the cache (spec 093, ADR-0040): `routers/explorer.py` and `services/explorer.py` validate a request, find its series in the workspace, bound the rows by coverage and read them as the chart route does; `explorer/runner.py` writes them as Arrow IPC files and starts `explorer/child.py`, a process per query and the only code that imports `datafusion`, which it kills at the timeout; `explorer/values.py` turns the result into JSON values. |
+| `licence` | Offline licensing (spec 095, ADR-0042), off unless a public key is configured: `file` (the format `TBY1.<payload>.<signature>`, the Ed25519 signature, the fields), `state` (`Licensing`, one per process, which reads the licence at start and again when its file changes, and the `Status` it gives for the clock's now), `enforce` (the refusals `licence_required` and `licence_limit`, the dependency of a feature's routes, the series and seat limits, the checks a run may not run), `record` (the last state the api saw, in `licence_state`, with the audit event `licence.changed` in every org), and `python -m tabayyun.licence` for the vendor. Routes: `GET /api/licence` (`routers/licence.py`) and `GET /api/admin/licence` (`routers/admin.py`). Counts of the whole install and the seat limit are database functions (migration 0047). |
 | `jobs` | Workers on several nodes (spec 091): `partitions` (the run queue of a workspace), `recovery` (`requeue_stalled_jobs`, every minute: the jobs of a dead worker go back to the queue, a queue nobody serves is logged) and `attempt` (a task learns that its job ran before). Procrastinate tasks: `fetch_window`, `profile_series`, `run_suite`, `compute_scores`, `deliver_alert`, `expire_shares` (every 15 minutes, across orgs through a `SECURITY DEFINER` function: ends the shares that have expired and those whose series or report is gone, and clears their hashes; specs 040 and 049), `publish_correction` (after an approval) and `publish_series` (a publication by hand; spec 038), `suggest_thresholds` (once a day, org by org; spec 039), `run_due_reports` (every minute, across orgs through a `SECURITY DEFINER` function), `generate_report` and `send_report_email` (spec 048). |
 
 ### 3. Frontend (TypeScript)
@@ -493,7 +494,26 @@ the SQL and shows the rows; the CSV of a result is made in the browser.
   `cargo deny` gates the core's licences, advisories and sources. For an operator who
   prepares a SOC 2 examination, `docs/compliance/` holds policy templates, a control matrix
   and the access-review procedure (spec 094): readiness material, not a report.
-- **Licensing:** Ed25519-signed offline licence file with entitlements (series count, check
-  packs, seats); verified in core.
+- **Licensing** (spec 095, ADR-0042): an Ed25519-signed offline licence file
+  (`TBY1.<payload>.<signature>`) with entitlements: series count, seats, check packs and
+  optional features (`explorer`, `embeds`, `flight`, `plugins`, `api_tokens`, `reports`,
+  `repair_flows`). It is verified in the api package (`tabayyun.licence`, with
+  `cryptography`), not in the core: every decision it drives is taken in Python, and the
+  core and the `tabayyun` binary gate nothing. An install holds public keys only
+  (`TABAYYUN_LICENCE_PUBLIC_KEYS`); with none configured, the default, licensing is off and
+  nothing is checked, gated or counted. The api, the worker and the Flight service each
+  read the licence (`TABAYYUN_LICENCE_FILE` or `TABAYYUN_LICENCE`) at start and again when
+  the file changes. Enforced in `licence/enforce.py`: a dependency on the routers of each
+  feature, the series limit where a series is made (upload, registration of points, a
+  file-drop scan), the seat limit where an invitation is accepted (the database function of
+  migration 0047), check packs where a run starts (a check that is not allowed is skipped
+  with the reason `licence`), and the ticks of reports and repair flows. A licence that is
+  missing, invalid or ended narrows an install to what exists (no growth, no optional
+  feature); it never stops it and never hides or deletes anything. State and usage:
+  `GET /api/licence` (every signed-in user: state and warning) and `GET /api/admin/licence`
+  (org admins); a change of state is the audit event `licence.changed` in every org.
+  Issuing is `python -m tabayyun.licence keygen | issue | show | verify`, on a machine that
+  holds the private key, which is no install. It is a commercial control, not a security
+  control (`threat-model.md`).
 - **Versioning:** check semantics and score method are versioned; runs record the versions
   used so historic scores remain interpretable.

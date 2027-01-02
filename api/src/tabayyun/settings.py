@@ -53,6 +53,42 @@ SHARE_LINK_TTL_CEILING = timedelta(days=3650)
 # database function `tabayyun_purge_audit_events` enforces too (migration 0046), and the longest.
 AUDIT_RETENTION_MIN_DAYS = 90
 AUDIT_RETENTION_MAX_DAYS = 3650
+# Offline licensing (spec 095): the most days after a licence's end during which what it
+# allows still holds, and what the id of a public key may be.
+LICENCE_GRACE_MAX_DAYS = 90
+_LICENCE_KEY_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
+
+
+def parse_licence_keys(value: str) -> dict[str, bytes]:
+    """`TABAYYUN_LICENCE_PUBLIC_KEYS` as key id to the raw 32 bytes of an Ed25519 public key.
+
+    Comma-separated `key_id:base64` pairs; an empty value is no key.
+
+    Raises:
+        ValueError: a pair without a colon, an id that is not 1 to 32 characters of letters,
+            digits, `.`, `_` and `-`, a key that is not base64 of 32 bytes, or an id twice.
+    """
+    keys: dict[str, bytes] = {}
+    for pair in (p.strip() for p in value.split(",")):
+        if not pair:
+            continue
+        key_id, colon, encoded = pair.partition(":")
+        key_id = key_id.strip()
+        if not colon or not _LICENCE_KEY_ID.fullmatch(key_id):
+            raise ValueError(
+                "licence_public_keys must be comma-separated key_id:base64 pairs; a key id is 1 to "
+                "32 characters of letters, digits, '.', '_' and '-'"
+            )
+        try:
+            raw = base64.b64decode(encoded.strip(), validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError(f"licence_public_keys: the key of {key_id!r} is not base64") from None
+        if len(raw) != 32:
+            raise ValueError(f"licence_public_keys: the key of {key_id!r} must decode to 32 bytes")
+        if key_id in keys:
+            raise ValueError(f"licence_public_keys names {key_id!r} twice")
+        keys[key_id] = raw
+    return keys
 
 
 # Names of Python's `logging` levels that are not one of the four this setting has, each as
@@ -273,6 +309,30 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Offline licensing (spec 095, ADR-0042). No public key: licensing is off and nothing is
+    # checked or gated.
+    licence_public_keys: str = Field(
+        default="",
+        description="Comma-separated `key_id:base64` pairs, each a raw 32-byte Ed25519 public key "
+        "a licence may be signed with. Empty: licensing is off. Not a secret.",
+    )
+    licence_file: str | None = Field(
+        default=None,
+        description="Path of the licence file; read at start and again when the file changes. "
+        "At most one of this and `licence`.",
+    )
+    licence: SecretStr | None = Field(
+        default=None,
+        description="The licence text itself, for an install path without a volume. At most one "
+        "of this and `licence_file`.",
+    )
+    licence_grace_days: int = Field(
+        default=14,
+        ge=0,
+        le=LICENCE_GRACE_MAX_DAYS,
+        description="Days after a licence's `expires_at` during which what it allows still holds.",
+    )
+
     # Plugin checks (spec 046, ADR-0025).
     plugin_dir: str | None = Field(
         default=None,
@@ -408,6 +468,26 @@ class Settings(BaseSettings):
             )
         return value
 
+    @field_validator("licence_public_keys")
+    @classmethod
+    def _licence_public_keys(cls, value: str) -> str:
+        """Every entry a `key_id:base64` pair of a 32-byte key; normalised and comma-joined.
+        A malformed list stops the process at start (spec 095)."""
+        keys = parse_licence_keys(value)
+        return ",".join(f"{key_id}:{base64.b64encode(raw).decode()}" for key_id, raw in keys.items())
+
+    @model_validator(mode="after")
+    def _one_licence_source(self) -> Self:
+        """The licence comes from a file or from the setting itself, never from both."""
+        if self.licence_file is not None and self.licence is not None:
+            raise ValueError("set TABAYYUN_LICENCE_FILE or TABAYYUN_LICENCE, not both")
+        return self
+
+    @property
+    def licence_keys(self) -> dict[str, bytes]:
+        """`licence_public_keys` parsed: key id to the raw public key. Empty: licensing is off."""
+        return parse_licence_keys(self.licence_public_keys)
+
     @model_validator(mode="after")
     def _share_ttls(self) -> Self:
         """Both share durations positive, and the default expiry within the longest one."""
@@ -440,7 +520,15 @@ class Settings(BaseSettings):
         name = value.strip().lower() or "info"
         return LOG_LEVEL_ALIASES.get(name, name)
 
-    @field_validator("plugin_dir", "worker_queues", "flight_tls_cert", "flight_tls_key", mode="before")
+    @field_validator(
+        "plugin_dir",
+        "worker_queues",
+        "flight_tls_cert",
+        "flight_tls_key",
+        "licence_file",
+        "licence",
+        mode="before",
+    )
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         """Trimmed; an empty value (a variable a deployment form leaves blank) is unset."""

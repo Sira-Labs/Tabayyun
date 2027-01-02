@@ -587,7 +587,8 @@ async def test_the_walk_over_every_route(env):
                 assert (r.status_code, r.json()) == (403, NOT_ALLOWED), where
     # Spec 088 added five: the four routes of the embed keys and the frame. Spec 094 added
     # three: the access review and its two attestation routes, none of them open to a token.
-    assert counts == {"allowed": len(ALLOWED), "refused": 114, "docs": 3}
+    # Spec 095 added two, closed to a token as well: the licence's state and the admin's view.
+    assert counts == {"allowed": len(ALLOWED), "refused": 116, "docs": 3}
     # Nothing the walk was refused changed anything: no account, token, member or share.
     assert sql(env, "SELECT count(*) FROM service_accounts")[0][0] == 1
     assert sql(env, "SELECT count(*) FROM api_tokens WHERE revoked_at IS NULL")[0][0] == 1

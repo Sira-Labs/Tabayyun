@@ -17,12 +17,17 @@ const PROGRESS_TEXT: Record<string, string> = {
 };
 
 /** Most severe first, then earliest window. */
+/** Why a check did not run, as the report says it: the reason `licence` (spec 095) in words. */
+const skipReason = (reason: string): string => (reason === "licence" ? "not allowed by this installation's licence" : reason);
+
 /** The skipped checks as lines: a built-in check names the metadata it needs, a plugin check
- * (spec 046) why it did not run. The same check and reason on several series is one line. */
+ * (spec 046) why it did not run, a check the licence leaves out (spec 095) that it does. The
+ * same check and reason on several series is one line. */
 export function skippedLines(skipped: SkippedCheck[]): { check: string; text: string; series: number }[] {
   const lines = new Map<string, { check: string; text: string; series: number }>();
   for (const s of skipped) {
-    const line = "check" in s ? { check: s.check, text: `did not run: ${s.reason}` } : { check: s.check_id, text: `needs ${s.missing}` };
+    const line =
+      "check" in s ? { check: s.check, text: `did not run: ${skipReason(s.reason)}` } : { check: s.check_id, text: `needs ${s.missing}` };
     const key = `${line.check}\u0000${line.text}`;
     const seen = lines.get(key);
     if (seen) seen.series += 1;

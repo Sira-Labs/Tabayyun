@@ -6,6 +6,7 @@ import { AccessReview } from "./AccessReview";
 import { ApiTokens } from "./ApiTokens";
 import { Audit } from "./Audit";
 import { Embeds } from "./Embeds";
+import { Licence } from "./Licence";
 import { Members } from "./Members";
 import { PasskeyGate } from "./PasskeyGate";
 import { PublishTargets } from "./PublishTargets";
@@ -13,8 +14,8 @@ import { Shares } from "./Shares";
 import { Teams } from "./Teams";
 import { Workspaces } from "./Workspaces";
 
-export type AdminTab = "members" | "workspaces" | "teams" | "publish" | "shares" | "tokens" | "embeds" | "review" | "audit";
-export const ADMIN_TABS: AdminTab[] = ["members", "workspaces", "teams", "publish", "shares", "tokens", "embeds", "review", "audit"];
+export type AdminTab = "members" | "workspaces" | "teams" | "publish" | "shares" | "tokens" | "embeds" | "review" | "licence" | "audit";
+export const ADMIN_TABS: AdminTab[] = ["members", "workspaces", "teams", "publish", "shares", "tokens", "embeds", "review", "licence", "audit"];
 const TAB_LABELS: Record<AdminTab, string> = {
   members: "Members",
   workspaces: "Workspaces",
@@ -24,6 +25,7 @@ const TAB_LABELS: Record<AdminTab, string> = {
   tokens: "API tokens",
   embeds: "Embeds",
   review: "Access review",
+  licence: "Licence",
   audit: "Audit log",
 };
 
@@ -34,8 +36,8 @@ const tabActive = "bg-slate-200 text-slate-900 dark:bg-slate-800 dark:text-white
 
 /** `/admin` (spec 014): members and invitations, workspaces and their access, teams, and the
  * audit log; the current workspace's publish targets (spec 038), shares (spec 041), API
- * tokens (spec 087) and embed keys (spec 088); the access review of the org (spec 094), for
- * org admins alone. Org admins see every tab; workspace admins see
+ * tokens (spec 087) and embed keys (spec 088); the access review of the org (spec 094) and
+ * the install's licence (spec 095), for org admins alone. Org admins see every tab; workspace admins see
  * their workspaces, the publish targets, the shares, the API tokens, the embeds and the log.
  * A missing passkey sign-in shows the gate instead. */
 export function Admin() {
@@ -88,6 +90,7 @@ export function Admin() {
           {current === "tokens" && <ApiTokens />}
           {current === "embeds" && <Embeds />}
           {current === "review" && <AccessReview />}
+          {current === "licence" && <Licence />}
           {current === "audit" && <Audit isOrgAdmin={isOrgAdmin} />}
         </>
       )}

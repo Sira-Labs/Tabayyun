@@ -1,5 +1,6 @@
 """Admin API (spec 014): the org, members, teams, workspaces with their access lists, and the
-audit log; the access review and its sign-offs (spec 094). Invitations live in
+audit log; the access review and its sign-offs (spec 094); the licence with its usage (spec
+095). Invitations live in
 `routers/invitations.py` under the same prefix and gate.
 
 Every route needs, in this order: a session (401), a passkey sign-in younger than
@@ -36,7 +37,9 @@ from tabayyun.authz import (
 from tabayyun.authz.roles import ORG_ADMINS
 from tabayyun.db import for_org
 from tabayyun.db.models import User
+from tabayyun.licence import enforce as licence_enforce
 from tabayyun.limits import UNSAFE_METHODS, limit
+from tabayyun.routers.licence import LicenceOut, current_status
 from tabayyun.services import runs as runs_service
 from tabayyun.services.admin import access_review, audit, members, org, teams, workspaces
 from tabayyun.services.admin import errors as admin_errors
@@ -640,3 +643,75 @@ async def list_access_review_attestations(caller: OrgAdmin) -> list[AttestationO
     """The org's last 50 sign-offs, newest first."""
     found = await access_review.list_attestations(caller.session, caller.principal.org_id)
     return [AttestationOut.of(a.event, a.actor) for a in found]
+
+
+# Licence (spec 095)
+
+
+class LicenceUsageOut(BaseModel):
+    """Counts of the whole install, not of the caller's org. `invited` are the open
+    invitations to people who hold no seat yet: each would take one on accepting."""
+
+    series: int
+    seats: int
+    invited: int
+
+
+class LicenceEntitlementsOut(BaseModel):
+    max_series: int | None
+    max_seats: int | None
+    check_packs: list[str]
+    features: list[str]
+
+
+class AdminLicenceOut(LicenceOut):
+    """The licence as an org admin sees it. `entitlements` are what the file names (they
+    hold in the states `valid`, `expiring` and `grace`); `reason` says in words why the
+    state is `invalid` or `missing`. Never the licence's text or its signature."""
+
+    id: str | None
+    customer: str | None
+    issued_at: datetime | None
+    not_before: datetime | None
+    key_id: str | None
+    grace_days: int | None
+    reason: str | None
+    entitlements: LicenceEntitlementsOut | None
+    usage: LicenceUsageOut | None
+
+
+@router.get("/licence", response_model=AdminLicenceOut)
+async def get_admin_licence(request: Request, caller: OrgAdmin) -> AdminLicenceOut:
+    """Whom the licence is for, its period and state, what it allows and how much of each
+    limit is used. With licensing off: the state `off` and nothing else, and no count is
+    asked of the database."""
+    status = await current_status(request)
+    base = LicenceOut.of(status).model_dump()
+    licensing = licence_enforce.licensing_of(request)
+    if not status.enforced or licensing is None:
+        return AdminLicenceOut(
+            **base,
+            id=None,
+            customer=None,
+            issued_at=None,
+            not_before=None,
+            key_id=None,
+            grace_days=None,
+            reason=None,
+            entitlements=None,
+            usage=None,
+        )
+    found = status.licence
+    counted = await licence_enforce.shown_usage(caller.session, licensing)
+    return AdminLicenceOut(
+        **base,
+        id=None if found is None else found.id,
+        customer=None if found is None else found.customer,
+        issued_at=None if found is None else found.issued_at,
+        not_before=None if found is None else found.not_before,
+        key_id=None if found is None else found.key_id,
+        grace_days=status.grace_days,
+        reason=status.reason,
+        entitlements=None if found is None else LicenceEntitlementsOut(**found.entitlements.to_json()),
+        usage=LicenceUsageOut(series=counted.series, seats=counted.seats, invited=counted.invited),
+    )

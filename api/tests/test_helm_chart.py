@@ -277,6 +277,10 @@ def test_worker_imports_every_setting_it_may_read() -> None:
     # api's envFrom, so the two roles cannot be told different values.
     explorer = {f"TABAYYUN_{name.upper()}" for name in Settings.model_fields if name.startswith("explorer_")}
     assert len(explorer) == 6 and explorer <= set(worker)
+    # Licensing (spec 095) is enforced by the api and the worker alike (limits, check packs,
+    # the periodic ticks): the public keys, the licence and the grace days reach both.
+    licence = {f"TABAYYUN_{name.upper()}" for name in Settings.model_fields if name.startswith("licence")}
+    assert len(licence) == 4 and licence <= set(worker)
     for key in ("TABAYYUN_PUBLIC_URL", "TABAYYUN_TIMESCALE", "TABAYYUN_MASTER_KEY_PREVIOUS"):
         assert worker[key]["valueFrom"]["secretKeyRef"] == {
             "name": "tabayyun-env",

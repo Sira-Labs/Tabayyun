@@ -3,7 +3,8 @@
 file-drop sources (spec 026), and corrections with their re-scoring and publication (specs
 035, 036, 038), threshold suggestions (spec 039), the end of expired shares (spec 040), and
 quality reports: the tick, making an issue and its email (spec 048), the recovery of the
-jobs of a dead worker (spec 091), and the retention of the audit log (spec 094).
+jobs of a dead worker (spec 091), the retention of the audit log (spec 094), and the daily
+word on a licence that is about to end (spec 095).
 
 A job may run a second time: `requeue_stalled_jobs` puts the jobs of a worker that died back
 in the queue. What each task does then is listed in `docs/specs/091-multi-node-workers-and-flight.md`;
@@ -14,7 +15,7 @@ is where a job goes by default: the services defer them to the workspace's parti
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import date, timedelta
 
 import structlog
 from procrastinate import JobContext, RetryStrategy
@@ -33,6 +34,7 @@ from tabayyun.jobs.names import (
     FETCH_WINDOW_TASK,
     GENERATE_REPORT_TASK,
     INGEST_SOURCE_TASK,
+    LICENCE_EXPIRING_TASK,
     MAIL_QUEUE,
     MAINTENANCE_QUEUE,
     POLL_SOURCES_TASK,
@@ -81,6 +83,24 @@ from tabayyun.settings import get_settings
 
 log = structlog.get_logger()
 
+# The day this process last logged `licence.skipped` for a feature's tick (spec 095): the
+# ticks run every minute, the line is written once a day.
+_skip_logged: dict[str, date] = {}
+
+
+def licensed(feature: str) -> bool:
+    """Whether a periodic tick of an optional feature does its work (spec 095): always with
+    licensing off; otherwise by the licence, and a tick that is skipped logs
+    `licence.skipped` once a day per feature in this process."""
+    status = runtime.licence().status()
+    if status.allows_feature(feature):
+        return True
+    today = runs_service.utc_now().date()
+    if _skip_logged.get(feature) != today:
+        _skip_logged[feature] = today
+        log.warning("licence.skipped", feature=feature, state=status.state)
+    return False
+
 
 @app.task(queue=RUNS_QUEUE, name=RUN_CHECKS_TASK, retry=False)
 async def run_checks_job(run_id: str, org_id: str | None = None) -> None:
@@ -96,6 +116,10 @@ async def run_checks_job(run_id: str, org_id: str | None = None) -> None:
     """
     org = DEFAULT_ORG_ID if org_id is None else uuid.UUID(org_id)
     factory = for_org(runtime.session_factory(), org)
+    # The checks a licence does not allow are skipped, never a reason to fail (spec 095).
+    # With licensing off the executor is called exactly as before that spec.
+    licence = runtime.licence().status()
+    licensed_run = {"licence": licence} if licence.enforced else {}
     # Alerts on what the run stored are evaluated here and delivered by `deliver_alert`.
     await execution.execute(
         factory,
@@ -105,6 +129,7 @@ async def run_checks_job(run_id: str, org_id: str | None = None) -> None:
         alert_delivery.Dispatch(),
         runtime.plugin_deps(),
         restart=attempt.again(),
+        **licensed_run,
     )
 
 
@@ -421,10 +446,35 @@ async def purge_audit_events(timestamp: int) -> None:
     log.info("audit.purge_done", orgs=done.orgs, removed=done.removed, failed=done.failed, tick=timestamp)
 
 
+@app.periodic(cron="13 6 * * *")
+@app.task(queue=MAINTENANCE_QUEUE, name=LICENCE_EXPIRING_TASK, retry=False)
+async def licence_expiring(timestamp: int) -> None:
+    """Once a day: the log line `licence.expiring` while the licence is in its last 30 days
+    or in its grace days (spec 095). Nothing is asked of the database, and with licensing
+    off nothing is done. Not retried; a second run only writes the line again."""
+    status = runtime.licence().status()
+    if status.state not in ("expiring", "grace"):
+        return
+    expires = status.expires_at
+    log.warning(
+        "licence.expiring",
+        state=status.state,
+        id=status.licence_id,
+        expires_at=None if expires is None else expires.isoformat(),
+        days_left=status.days_left,
+        grace_days=status.grace_days,
+        tick=timestamp,
+    )
+
+
 @app.periodic(cron="* * * * *")
 @app.task(queue=MAINTENANCE_QUEUE, name=RUN_DUE_REPORTS_TASK, retry=False)
 async def run_due_reports(timestamp: int) -> None:
-    """Every minute: a `generate_report` job for each report whose schedule is due (spec 048)."""
+    """Every minute: a `generate_report` job for each report whose schedule is due (spec 048).
+    Skipped while a licence does not name the feature `reports` (spec 095); the schedules
+    are left as they are and fire again once it does."""
+    if not licensed("reports"):
+        return
     queued = await reports.fire_due_reports(runtime.session_factory(), runs_service.utc_now())
     if queued:
         log.info("reports.fired", count=len(queued), tick=timestamp)
@@ -444,7 +494,10 @@ async def generate_report(report_id: str, org_id: str) -> None:
 @app.periodic(cron="* * * * *")
 @app.task(queue=MAINTENANCE_QUEUE, name=RUN_DUE_REPAIR_FLOWS_TASK, retry=False)
 async def run_due_repair_flows(timestamp: int) -> None:
-    """Every minute: a run for each repair flow whose schedule is due (spec 059)."""
+    """Every minute: a run for each repair flow whose schedule is due (spec 059). Skipped
+    while a licence does not name the feature `repair_flows` (spec 095)."""
+    if not licensed("repair_flows"):
+        return
     queued = await repair_flows.fire_due_flows(runtime.session_factory(), runs_service.utc_now())
     if queued:
         log.info("repair_flows.fired", count=len(queued), tick=timestamp)

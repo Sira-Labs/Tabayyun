@@ -1582,6 +1582,30 @@ class SourceFile(TenantMixin, Base):
     )
 
 
+LICENCE_STATES = ("valid", "expiring", "grace", "expired", "not_yet_valid", "invalid", "missing")
+
+
+class LicenceState(Base):
+    """The licence state the api last saw (spec 095): at most one row. Not tenant data: no
+    `org_id`, no RLS. Read-only to the app login: `tabayyun_record_licence_state()`
+    (migration 0047) is the only writer, and writes the audit event of the change with it."""
+
+    __tablename__ = "licence_state"
+    __table_args__ = (
+        CheckConstraint("singleton", name="singleton"),
+        CheckConstraint(_in("state", LICENCE_STATES), name="state"),
+    )
+
+    singleton: Mapped[bool] = mapped_column(Boolean, primary_key=True, server_default=text("true"))
+    state: Mapped[str] = mapped_column(Text, nullable=False)
+    licence_id: Mapped[str | None] = mapped_column(Text)
+    key_id: Mapped[str | None] = mapped_column(Text)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class RateLimit(Base):
     """One fixed window of one rate-limit bucket and key (spec 015). Not tenant data: no
     `org_id`, no RLS; read before any org is known, pruned after a day."""

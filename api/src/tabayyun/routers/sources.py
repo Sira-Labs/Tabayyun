@@ -31,6 +31,7 @@ from tabayyun.authz import (
 from tabayyun.authz.scope import Scope
 from tabayyun.db import for_org
 from tabayyun.db.models import SERIES_KINDS, Source, SourceFetch
+from tabayyun.licence import enforce as licence_enforce
 from tabayyun.limits import limit
 from tabayyun.services import fetches, ingest
 from tabayyun.services import series as series_service
@@ -279,7 +280,11 @@ async def _start(
         return
     await session.commit()
     deps = fetches.FetchDeps(
-        cache=state.run_cache, net=state.net_policy, keyring=state.keyring, files_root=state.files_root
+        cache=state.run_cache,
+        net=state.net_policy,
+        keyring=state.keyring,
+        files_root=state.files_root,
+        licence=state.licence,
     )
     if fetch.trigger in fetches.TASK_TRIGGERS:
         run = fetches.execute_task
@@ -406,7 +411,12 @@ async def register_series(
 ) -> SeriesRegistered:
     """Make points of the source's system series of the source (editors)."""
     created, existing = await sources_service.register_series(
-        session, scope, _actor(request, principal), source_id, [p.model_dump() for p in body]
+        session,
+        scope,
+        _actor(request, principal),
+        source_id,
+        [p.model_dump() for p in body],
+        licence=licence_enforce.status_of(request),
     )
     return SeriesRegistered(created=created, existing=existing)
 

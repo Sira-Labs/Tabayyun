@@ -92,7 +92,20 @@ function CheckField({ check, draft, errors, onChange }: CheckProps) {
           </span>
         )}
         {check.origin === "plugin" && <PluginBadge plugin={check.plugin} />}
+        {check.licensed === false && (
+          <span
+            title="This installation's licence does not allow this check: runs skip it and list it under their skipped checks"
+            className="rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-950 dark:bg-amber-950 dark:text-amber-200"
+          >
+            not in this licence
+          </span>
+        )}
       </label>
+      {check.licensed === false && draft.enabled && (
+        <p className={`mt-1 text-sm ${mutedClass}`}>
+          This installation&apos;s licence does not allow this check. Runs skip it and list it under their skipped checks.
+        </p>
+      )}
       {check.origin === "plugin" && check.summary && (
         <p className={`mt-1 text-sm ${mutedClass}`}>
           {check.summary}
