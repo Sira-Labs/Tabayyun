@@ -171,7 +171,7 @@ describe("admin.shares", () => {
     admin([LINK]);
     view = renderApp("/admin");
     nav = await screen.findByRole("navigation", { name: "Admin sections" });
-    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Members", "Workspaces", "Teams", "Publish targets", "Shares", "API tokens", "Embeds", "Access review", "Audit log"]);
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Members", "Workspaces", "Teams", "Publish targets", "Shares", "API tokens", "Embeds", "Access review", "Licence", "Audit log"]);
     view.unmount();
 
     // Editors and viewers have no Admin in the navigation, and the server refuses the list.

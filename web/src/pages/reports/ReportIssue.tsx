@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { ApiError } from "../../api";
+import { NotLicensed } from "../../components/Licence";
 import { formatLocalTime } from "../../format";
+import { featureNotLicensed } from "../../licence";
 import { mailInFlight, reportKeys, reportsApi } from "../../reports";
 import { ErrorLine } from "../admin/ui";
 import { mutedClass } from "../suites/parts";
@@ -20,6 +22,8 @@ export function ReportIssuePage() {
 
   if (issue.isPending) return <p>Loading the issue…</p>;
   if (issue.isError) {
+    const notLicensed = featureNotLicensed(issue.error);
+    if (notLicensed) return <NotLicensed feature={notLicensed} />;
     const missing = issue.error instanceof ApiError && issue.error.status === 404;
     return missing ? (
       <p role="alert">This issue does not exist (any more). A report keeps its newest 30 issues.</p>

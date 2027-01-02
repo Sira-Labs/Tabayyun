@@ -27,6 +27,8 @@ const AREAS = [
   // Spec 094: exports and sign-offs of the access review, and what the retention removed.
   { value: "access_review.", label: "Access reviews" },
   { value: "audit.", label: "Audit log retention" },
+  // Spec 095: a change of the licence's state or of the licence itself.
+  { value: "licence.", label: "Licence" },
   // Spec 055: who signed in and out, whose session was ended, and who was refused.
   { value: "auth.", label: "Sign-ins and refusals" },
   { value: "auth.signed_in", label: "Sign-ins: signed in" },

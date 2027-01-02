@@ -5,6 +5,7 @@ import { vi } from "vitest";
 import { makeRouter } from "../router";
 import { track } from "./settle";
 import type { Me } from "../auth";
+import type { Licence } from "../licence";
 import type { Run } from "../types";
 import { setWorkspaceId, type Workspace } from "../workspace";
 
@@ -27,15 +28,25 @@ export const ME: Me = {
 /** The one workspace most tests run in, where the signed-in owner is admin. */
 export const WORKSPACE: Workspace = { id: "w1", name: "default", timezone: "UTC", created_at: "2026-10-01T00:00:00Z", role: "admin" };
 
+/** What `/api/licence` answers unless a test says otherwise: licensing is off (spec 095),
+ * as on every install without a public key. */
+export const LICENCE_OFF: Licence = { state: "off", expires_at: null, days_left: null, warning: null };
+
 /** Stub `fetch` with a router function; a returned Response is passed through, anything else is JSON.
  * `/api/auth/me` answers `me` (the signed-in `ME` unless given), `/api/workspaces` the given
- * workspaces (`WORKSPACE` alone unless given). The stored workspace choice is cleared. */
+ * workspaces (`WORKSPACE` alone unless given), `/api/licence` the given licence (off unless
+ * given). The stored workspace choice is cleared. */
 export function stubFetch(
   route: Route,
   {
     me = ME,
     workspaces = [WORKSPACE],
-  }: { me?: Me | Response | (() => Me | Response); workspaces?: Workspace[] | (() => Workspace[]) } = {},
+    licence = LICENCE_OFF,
+  }: {
+    me?: Me | Response | (() => Me | Response);
+    workspaces?: Workspace[] | (() => Workspace[]);
+    licence?: Licence | Response | (() => Licence | Response);
+  } = {},
 ) {
   setWorkspaceId(null);
   const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -46,6 +57,10 @@ export function stubFetch(
       return answer instanceof Response ? answer.clone() : json(answer);
     }
     if (url === "/api/workspaces") return json(typeof workspaces === "function" ? workspaces() : workspaces);
+    if (url === "/api/licence") {
+      const answer = typeof licence === "function" ? licence() : licence;
+      return answer instanceof Response ? answer.clone() : json(answer);
+    }
     const out = await route(url, init);
     return out instanceof Response ? out : json(out);
   });

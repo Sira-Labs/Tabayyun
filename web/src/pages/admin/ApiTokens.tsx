@@ -13,8 +13,10 @@ import {
   type TokenRole,
 } from "../../apiTokens";
 import { buttonClass } from "../../components/Brand";
+import { NotLicensed } from "../../components/Licence";
 import { formatLocalTime } from "../../format";
 import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
+import { featureNotLicensed } from "../../licence";
 import { currentWorkspaceId, resolveWorkspace } from "../../workspace";
 import { RoleSelect, dangerButtonClass, dialogs, inputClass, linkButtonClass, panelClass, selectClass } from "./ui";
 
@@ -50,6 +52,7 @@ export function ApiTokens() {
   const workspace = workspaces.data ? resolveWorkspace(workspaces.data, currentWorkspaceId()) : null;
   const accounts = useQuery({ queryKey: apiTokenKeys.accounts, queryFn: apiTokensApi.accounts, enabled: canManage });
   const items = accounts.data?.items ?? [];
+  const notLicensed = featureNotLicensed(accounts.error);
 
   return (
     <div className="space-y-4">
@@ -63,8 +66,13 @@ export function ApiTokens() {
           administers anything: members, sources, shares, publish targets and tokens themselves stay with people.
         </p>
         {role !== null && !canManage && <p className={`text-sm ${mutedClass}`}>Only admins of this workspace manage its API tokens.</p>}
-        <Refused error={accounts.error} prefix="Could not load the service accounts" />
+        {notLicensed ? (
+          <NotLicensed feature={notLicensed} />
+        ) : (
+          <Refused error={accounts.error} prefix="Could not load the service accounts" />
+        )}
         {canManage &&
+          !notLicensed &&
           (accounts.isPending ? (
             <p className={`text-sm ${mutedClass}`}>Loading…</p>
           ) : items.length === 0 && !accounts.error ? (
@@ -77,7 +85,7 @@ export function ApiTokens() {
             </ul>
           ))}
       </section>
-      {canManage && <AddAccount />}
+      {canManage && !notLicensed && <AddAccount />}
     </div>
   );
 }

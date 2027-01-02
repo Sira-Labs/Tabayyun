@@ -2,6 +2,7 @@ import { useMutation, useQueries } from "@tanstack/react-query";
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 import { api } from "../api";
 import { buttonClass } from "../components/Brand";
+import { NotLicensed } from "../components/Licence";
 import { saveFile } from "../download";
 import {
   DEFAULT_SPAN_MS,
@@ -18,6 +19,7 @@ import {
   type ExplorerResult,
   type ExplorerTable,
 } from "../explorer";
+import { featureNotLicensed } from "../licence";
 import { ErrorLine, inputClass, linkButtonClass, panelClass, selectClass } from "./admin/ui";
 import { SeriesPicker } from "./compare/SeriesPicker";
 import { localInput, nsOfInput } from "./SeriesDetail";
@@ -44,6 +46,8 @@ export function Explorer() {
   const [sql, setSql] = useState(exampleSql("s1"));
   const [problem, setProblem] = useState<string | null>(null);
   const run = useMutation({ mutationFn: explorerApi.query });
+  // The Explorer is a feature a licence can leave out (spec 095): a panel, not an error.
+  const notLicensed = featureNotLicensed(run.error);
   const names = useQueries({
     queries: tables.map((t) => ({ queryKey: ["series", t.seriesId], queryFn: () => api.getSeries(t.seriesId), retry: false })),
   });
@@ -180,7 +184,8 @@ export function Explorer() {
             {problem}
           </p>
         )}
-        {!problem && <ErrorLine error={run.error} prefix="The query did not run" />}
+        {!problem && !notLicensed && <ErrorLine error={run.error} prefix="The query did not run" />}
+        {!problem && notLicensed && <NotLicensed feature={notLicensed} />}
       </form>
 
       {run.data && !run.isPending && <Result result={run.data} />}

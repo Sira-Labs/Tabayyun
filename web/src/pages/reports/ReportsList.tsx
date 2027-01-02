@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { NotLicensed } from "../../components/Licence";
 import { formatLocalTime } from "../../format";
 import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
+import { featureNotLicensed } from "../../licence";
 import { mailInFlight, reportKeys, reportsApi, windowWords } from "../../reports";
 import { ErrorLine } from "../admin/ui";
 import { ScheduleText, mutedClass, primaryLink } from "../suites/parts";
@@ -18,6 +20,7 @@ export function ReportsList() {
     refetchInterval: (q) => ((q.state.data?.items ?? []).some((r) => mailInFlight(r.last_issue)) ? 5000 : false),
   });
   const items = reports.data?.items ?? [];
+  const notLicensed = featureNotLicensed(reports.error);
 
   return (
     <section aria-labelledby="reports-heading" className="space-y-4">
@@ -32,7 +35,7 @@ export function ReportsList() {
         )}
       </div>
       {reports.isPending && <p>Loading reports…</p>}
-      <ErrorLine error={reports.error} prefix="Could not load reports" />
+      {notLicensed ? <NotLicensed feature={notLicensed} /> : <ErrorLine error={reports.error} prefix="Could not load reports" />}
       {reports.isSuccess && items.length === 0 && (
         <p className={mutedClass}>
           No reports yet. A report is the overview of the last full days as PDF and CSV, made on request or on a schedule

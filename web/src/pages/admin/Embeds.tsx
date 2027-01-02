@@ -2,9 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type FormEvent } from "react";
 import { ApiError, api } from "../../api";
 import { buttonClass } from "../../components/Brand";
+import { NotLicensed } from "../../components/Licence";
 import { embedErrorText, embedKeyKeys, embedKeysApi, parseOrigins, type EmbedKey } from "../../embedKeys";
 import { formatLocalTime } from "../../format";
 import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
+import { featureNotLicensed } from "../../licence";
 import { currentWorkspaceId, resolveWorkspace } from "../../workspace";
 import { dangerButtonClass, dialogs, inputClass, linkButtonClass, panelClass } from "./ui";
 
@@ -46,6 +48,7 @@ export function Embeds() {
   const workspace = workspaces.data ? resolveWorkspace(workspaces.data, currentWorkspaceId()) : null;
   const keys = useQuery({ queryKey: embedKeyKeys.list, queryFn: embedKeysApi.list, enabled: canManage });
   const items = keys.data?.items ?? [];
+  const notLicensed = featureNotLicensed(keys.error);
 
   return (
     <div className="space-y-4">
@@ -59,8 +62,9 @@ export function Embeds() {
           key&apos;s origins can frame it.
         </p>
         {role !== null && !canManage && <p className={`text-sm ${mutedClass}`}>Only admins of this workspace manage its embed keys.</p>}
-        <Refused error={keys.error} prefix="Could not load the embed keys" />
+        {notLicensed ? <NotLicensed feature={notLicensed} /> : <Refused error={keys.error} prefix="Could not load the embed keys" />}
         {canManage &&
+          !notLicensed &&
           (keys.isPending ? (
             <p className={`text-sm ${mutedClass}`}>Loading…</p>
           ) : items.length === 0 && !keys.error ? (
@@ -73,8 +77,8 @@ export function Embeds() {
             </ul>
           ))}
       </section>
-      {canManage && <AddKey />}
-      <HowToEmbed />
+      {canManage && !notLicensed && <AddKey />}
+      {!notLicensed && <HowToEmbed />}
     </div>
   );
 }

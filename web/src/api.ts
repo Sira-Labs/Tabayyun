@@ -72,6 +72,23 @@ export function detailText(detail: unknown): string | null {
     return parts.length ? parts.join("; ") : null;
   }
   if (detail && typeof detail === "object" && "message" in detail) return String((detail as { message: unknown }).message);
+  return licenceText(detail);
+}
+
+/** A refusal of the licence (spec 095) as one line: `{code: "licence_required", feature}` or
+ * `{code: "licence_limit", limit, allowed, used}`. Kept here, beside the other shapes of
+ * `detail`; `licence.ts` reads the same object from an error's `body`. */
+function licenceText(detail: unknown): string | null {
+  if (!detail || typeof detail !== "object") return null;
+  const d = detail as { code?: unknown; feature?: unknown; limit?: unknown; allowed?: unknown; used?: unknown };
+  if (d.code === "licence_required" && typeof d.feature === "string") {
+    return `${d.feature.replaceAll("_", " ")}: not part of this installation's licence`;
+  }
+  if (d.code === "licence_limit" && typeof d.allowed === "number" && typeof d.used === "number") {
+    const what = d.limit === "max_seats" ? (d.allowed === 1 ? "seat" : "seats") : "series";
+    if (d.allowed === 0) return `this installation's licence allows no new ${what} at the moment`;
+    return `this installation's licence allows ${d.allowed} ${what}, and ${d.used} are in use`;
+  }
   return null;
 }
 
