@@ -76,6 +76,22 @@ Everything not in this list is never gated.
 
 The api and the worker both read these; the Flight process reads them too.
 
+*Edited during implementation:* what the lines above left open.
+
+- A key id is 1 to 32 characters of letters, digits, `.`, `_` and `-`, and the key is
+  standard base64 (as `TABAYYUN_MASTER_KEY` is); the same id twice fails at start.
+- `TABAYYUN_LICENCE` is held as a secret string in the settings although it is no
+  credential: behaviour 5 forbids the licence text in a log line, and a settings object that
+  is printed would show it otherwise.
+- A file that does not exist, cannot be read or is empty is the state `missing` (with the
+  reason); one that is larger than 16 KiB, is not text or does not verify is `invalid`.
+- The compose bundle mounts the host folder `TABAYYUN_LICENCE_DIR` (default `./licence`,
+  beside `.env`) read-only at `/licence` in the api, the workers and the Flight service, so
+  that "next to the configuration" is a place a container can read:
+  `TABAYYUN_LICENCE_FILE=/licence/licence.txt`. A folder is mounted, not the file: a renewal
+  that replaces the file is then seen without a restart. The Helm chart takes the four
+  settings from the Secret like every other and mounts nothing: `TABAYYUN_LICENCE` there.
+
 ### States
 
 | State | When | Entitlements |
@@ -98,6 +114,13 @@ hidden, ever, because of a licence.
 The licence is read at start and again when the file's modification time or size changes
 (checked at most once a minute), so a renewal needs no restart where the file is mounted.
 
+*Edited during implementation:* `days_left` is the whole days from now to `expires_at`,
+rounded down, so it is 0 on the last day and negative afterwards (−1 in the first day of
+the grace period); it is null without a licence that verified. A state also changes when
+the clock passes a boundary, not only when the file changes; see "Audit and log" for when
+such a change is recorded. The warning every user sees names dates and never the reason a
+file was refused (that is the admin's `reason`): the reason can name a key id.
+
 ### API
 
 - `GET /api/licence` (any signed-in user; no API token): `{state, expires_at, days_left,
@@ -110,6 +133,26 @@ The licence is read at start and again when the file's modification time or size
 - A refusal is `403` with `{"detail": {"code": "licence_required", "feature": "<name>"}}`
   for a feature or pack and `{"code": "licence_limit", "limit": "max_series" | "max_seats",
   "allowed": n, "used": m}` for a limit.
+
+*Edited during implementation:*
+
+- With licensing off both routes answer the state `off` and null for every other field; the
+  admin route asks for no count then (`usage` is null).
+- `usage` has a third count, `invited`: open invitations to emails that hold no seat yet,
+  each email once. The admin page needs it to say when open invitations would pass the seat
+  limit (see "Enforcement points"), and only the database can count it across orgs.
+- `entitlements` are what the file names, and are shown whenever a licence verified, also
+  in the states `expired` and `not_yet_valid`, where they do not hold; the state says which.
+- In the states without entitlements a creation is refused with `licence_limit` and
+  `allowed: 0` (the limit in force is nothing), not with a third code.
+- A refusal is not an `auth.refused` audit event: the caller's rights were enough. The api
+  writes the log line `licence.refused` with the route and the refusal.
+- `GET /api/checks/catalogue` marks a check the licence does not allow with
+  `licensed: false` (the key is absent otherwise, and always with licensing off). The suite
+  editor needs it and may not read the admin route.
+- `GET /api/auth/me` adds `licence: {"code": "licence_limit", "limit": "max_seats", …}` to
+  its 403 `no_access` answer when an invitation of the caller was left open for lack of a
+  seat. A sign-in ends in a redirect and cannot carry a 403 of its own.
 
 ### Enforcement points
 
@@ -127,6 +170,54 @@ The licence is read at start and again when the file's modification time or size
   `plugins`, plugin checks are skipped like a pack; for `reports` and `repair_flows` the
   periodic ticks skip their work and log `licence.skipped` once a day, not every minute.
 
+*Edited during implementation:* how each point was built, and where the lines above were
+narrowed or widened, with the reason.
+
+- **Series limit.** A series is made in three places. (1) An upload: the series is created
+  by the run, in the worker, after the checks. The limit is asked at the request
+  (`POST /api/runs`) when the upload names a series that does not exist yet; the run that
+  follows is not asked again, so uploads that were accepted together at the limit each make
+  their series (the race of behaviour 3). (2) The registration of a connector source's
+  points (`POST /api/sources/{id}/series`), which is also the only way a series is made by
+  hand: the call is refused whole. (3) A scan of a file-drop source: each file is one batch.
+  A file whose new series would pass the limit makes none, is recorded as `failed` with an
+  error that starts with `licence limit`, and the scan goes on and ends `partial`. Like any
+  failed file it is read again when it changes, not on every scan: after a renewal the
+  operator copies it again. There is no other path: connector discovery lists points and
+  makes no series until they are registered.
+- **Seat limit.** A person becomes a member in one place, the database function
+  `tabayyun_accept_invitations` (called by `tabayyun_login` at sign-in and by
+  `GET /api/auth/me` for a session without access). The limit is enforced there (migration
+  0047): the api tells the function the limit through the transaction-local setting
+  `tabayyun.max_seats`; an invitation that would give a seat to a person who holds none is
+  left open while none is free, and is accepted at a later sign-in. A person who is a member
+  of an org already accepts as before. The first owner (`TABAYYUN_ADMIN_EMAIL`) is not held
+  to the limit: without it an install whose seats are taken, or whose licence is missing,
+  could not get its administrator. The refusal reaches the person on the "No access yet"
+  page (see "API") and the log as `licence.limit`; it is no audit event.
+- **Check packs** are enforced where checks are run for a run: an upload's run (the core's
+  default set, written out without the checks that are not allowed), a dataset's or a
+  suite's run (its built-in checks and, per series, what its rules resolve), and the
+  stateless `POST /api/checks/run`. A skipped check is listed as
+  `{"check": id, "reason": "licence"}` in the skipped checks of each series it would have
+  run on, as a plugin check that did not run is. The re-scoring of a corrected layer (spec
+  036) is not filtered: it replays the checks of the run whose score it compares with, for
+  the corrected and the raw layer alike, and stores a pair of scores and no finding.
+  Filtering it meant a licence argument through the correction and repair-flow paths for no
+  finding that anyone sees.
+- **Features.** The dependency is added to a feature's router only when licensing is on
+  (behaviour 4). It lets `DELETE` pass in every state: a token can always be revoked, a key,
+  a report or a flow deleted, whatever the licence says ("operable on what exists").
+  `api_tokens` also refuses a request that comes with a token, on every route (403
+  `licence_required`): gating only the routes that manage tokens would leave every issued
+  token working for good. The frame of an embedded chart answers the 404 page it answers to
+  every refusal, and the log says `embed.refused` with the reason `licence`: that route
+  never tells the embedding site why. `flight` refuses `DoGet` only, as written; a licence
+  with `flight` and without `api_tokens` serves the tokens that exist and lets nobody make
+  new ones, so who issues a licence names both.
+- `licence.skipped` is logged once a day per feature by each worker process that takes the
+  tick, since the memory of having logged it is the process's.
+
 ### Audit and log
 
 - A change of state or of licence id, seen by the api at start or on reload, writes the log
@@ -135,6 +226,26 @@ The licence is read at start and again when the file's modification time or size
   the last recorded one (a small table or the existing settings table keeps the last seen
   id and state).
 - The worker logs `licence.expiring` once a day in the states `expiring` and `grace`.
+
+*Edited during implementation:*
+
+- The api has no timer, and a state changes with the clock as well as with the file. The
+  api records what it sees at its start and whenever `GET /api/licence` is asked (every
+  signed-in page asks it, for the banner): a change is therefore recorded by the first
+  request after it, at the latest. Each process remembers what it recorded, so a request in
+  an unchanged state asks the database nothing.
+- The last seen state is the one row of `licence_state` (migration 0047), which the app
+  role may read and not write. The database function `tabayyun_record_licence_state`
+  compares, writes the row and the events in one transaction, and returns whether anything
+  changed; several api processes record one change once. The event's target is the licence
+  (`target_type` `licence`, `target_id` its id, or `none`), its details are `state`,
+  `licence_id`, `key_id`, `expires_at`, `previous_state` and `previous_licence_id`.
+- The state `off` is not recorded: with licensing off nothing is asked of the database. An
+  install that switches licensing off and on again is compared with the row it left.
+- A process also logs `licence.read` (licence id, key id, or the problem and its reason)
+  when what it read from the file or the setting changes; the worker and the Flight service
+  name the state in their start line. The worker's `licence.expiring` is the periodic task
+  `licence_expiring`, daily at 06:13 UTC.
 
 ### Web
 
@@ -147,6 +258,19 @@ The licence is read at start and again when the file's modification time or size
   "not part of this licence" panel instead of an error when the api answers
   `licence_required`.
 
+*Edited during implementation:*
+
+- The web app has no page for repair flows and none for plugins (plugin checks appear in
+  the suite editor only), so there is nothing to put a panel on. The panel is on the
+  Explorer (when a query is refused), on Admin → Embeds and Admin → API tokens, and on the
+  reports list, a report and an issue.
+- The suite editor marks a check the licence does not allow ("not in this licence") from
+  the catalogue's `licensed: false`, and a run's report says "did not run: not allowed by
+  this installation's licence" for the reason `licence`.
+- "Dismissible for the session" is the browser's session storage, and the dismissal is of
+  one end date: a renewed licence that is about to end again is shown again.
+- The "No access yet" page says when an invitation waits for a free seat.
+
 ### Issuing
 
 `python -m tabayyun.licence keygen --key-id K --out-private FILE` writes a new private key
@@ -156,6 +280,14 @@ The licence is read at start and again when the file's modification time or size
 licence. `python -m tabayyun.licence show FILE` prints a licence's payload without
 verifying; `verify` checks it against the configured keys. The private key is never read
 from an environment variable and never logged.
+
+*Edited during implementation:* `--expires` and `--not-before` take an RFC 3339 time in UTC
+or a date (`--expires 2028-12-31` is the last second of that day, `--not-before` its first);
+`issue` has `--issued-at` (default: now) and checks what it made with the key's own public
+half before it prints it. `keygen` never overwrites a file. `verify` takes `--public-keys`
+in place of the setting and `--grace-days`, prints the state the install would be in now,
+and exits 0 for a licence that verifies (whatever its state), 1 for one that does not, 2
+for a command that cannot be done. `show` and `verify` read `-` as standard input.
 
 ## Behaviour
 
@@ -174,24 +306,24 @@ from an environment variable and never logged.
 
 ## Acceptance criteria
 
-- [ ] A licence signed with a configured key is accepted offline; a changed payload, a
+- [x] A licence signed with a configured key is accepted offline; a changed payload, a
       wrong key, an unknown `key_id`, a wrong version and a malformed file are `invalid`
       with a reason.
-- [ ] The states follow the table, including `expiring` at 30 days, `grace` and `expired`.
-- [ ] With licensing off nothing is gated and no count is queried.
-- [ ] The series and seat limits refuse growth with `licence_limit`; existing data stays
+- [x] The states follow the table, including `expiring` at 30 days, `grace` and `expired`.
+- [x] With licensing off nothing is gated and no count is queried.
+- [x] The series and seat limits refuse growth with `licence_limit`; existing data stays
       usable in every state.
-- [ ] A check of a pack that is not allowed is skipped with the reason `licence`; the run
+- [x] A check of a pack that is not allowed is skipped with the reason `licence`; the run
       succeeds.
-- [ ] Each feature of the list is refused with `licence_required` when not entitled, and
+- [x] Each feature of the list is refused with `licence_required` when not entitled, and
       works when entitled.
-- [ ] Every signed-in user sees the warning from 30 days before expiry; an org admin sees
+- [x] Every signed-in user sees the warning from 30 days before expiry; an org admin sees
       the licence and usage.
-- [ ] `keygen`, `issue`, `show` and `verify` work, and a licence made by `issue` is
+- [x] `keygen`, `issue`, `show` and `verify` work, and a licence made by `issue` is
       accepted by the api.
-- [ ] Deploy docs, `.env.example`, the Helm chart, the air-gapped runbook, the threat
+- [x] Deploy docs, `.env.example`, the Helm chart, the air-gapped runbook, the threat
       model and the architecture document describe it; ADR-0042 is written.
-- [ ] `make lint` and `make test` pass.
+- [x] `make lint` and `make test` pass.
 
 ## Test cases
 
@@ -207,6 +339,13 @@ from an environment variable and never logged.
   count query, the no-entitlement states leaving reads and existing runs alone.
 - Web tests: the banner per state, the admin tab, the gated-page panel.
 - Keys in tests are generated in the test; no key is committed.
+
+*Edited during implementation:* also `api/tests/test_licence_enforce.py` (which checks a run
+may run, the catalogue's marks and the feature dependency, without a database; and that the
+core's default set written out gives the report the core gives by itself),
+`api/tests/test_licence_jobs.py` (the worker's ticks and the daily line), a test of
+migration 0047 in `api/tests/db/test_migrations.py`, and the helpers in
+`api/tests/licence_support.py`. The web tests are `web/src/__tests__/licence.test.tsx`.
 
 ## Out of scope
 

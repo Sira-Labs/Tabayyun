@@ -7,6 +7,22 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Offline licensing (spec 095, ADR-0042):** an install can be given a signed licence file
+  (`TBY1.<payload>.<signature>`, Ed25519) that is checked without network access. It names
+  a customer, a period and entitlements: a number of series, a number of seats, check
+  packs and optional features (`explorer`, `embeds`, `flight`, `plugins`, `api_tokens`,
+  `reports`, `repair_flows`). Licensing is **off unless `TABAYYUN_LICENCE_PUBLIC_KEYS` is
+  set**, which no build of this repository does: an existing install changes in nothing.
+  With it on, every signed-in user sees a warning from 30 days before the end, what the
+  licence allows holds for `TABAYYUN_LICENCE_GRACE_DAYS` (default 14) after it, and then
+  growth and the licensed features are refused (403 `licence_limit` / `licence_required`)
+  while everything that exists stays readable; nothing is deleted or hidden. Checks of a
+  pack the licence does not name are skipped with the reason `licence`. Admin → Licence
+  shows the period, the entitlements and the usage; `GET /api/licence` and
+  `GET /api/admin/licence`; audit event `licence.changed`. `python -m tabayyun.licence
+  keygen | issue | show | verify` makes keys and licences; the private key never belongs
+  on an install. Migration `0047`. The compose bundle mounts `${TABAYYUN_LICENCE_DIR:-./licence}`
+  read-only at `/licence`.
 - **SOC 2 readiness pack (spec 094, ADR-0041):** `docs/compliance/` holds a control matrix
   for the common criteria CC1.1 to CC9.2 plus Availability and Confidentiality, ten policy
   templates written for this product, and the procedure for a quarterly access review.
