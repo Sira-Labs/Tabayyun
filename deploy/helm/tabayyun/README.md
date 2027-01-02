@@ -57,6 +57,10 @@ default, because the chart passes the database passwords as `TABAYYUN_DATABASE_P
   (`publish.existingClaim`), as in `TABAYYUN_PUBLISH_DIR` in compose.
 - The file-drop folder is an `emptyDir` unless `fileSources.existingClaim` names a claim; an
   emptyDir only lives with its pod, so give a claim for real file-drop sources.
+- Licensing (spec 095) is off unless the Secret holds `TABAYYUN_LICENCE_PUBLIC_KEYS`. With
+  it, put the licence's one line of text in the Secret as `TABAYYUN_LICENCE`: the chart
+  mounts no licence file, and the api and the workers read the same four `TABAYYUN_LICENCE*`
+  keys from the Secret. A renewal is a new Secret value and a restart of the pods.
 - The api reads `POSTGRES_PASSWORD` and the app login's password from the Secret (as named,
   non-optional keys) and passes them to the app as `TABAYYUN_MIGRATION_DATABASE_PASSWORD` and
   `TABAYYUN_DATABASE_PASSWORD`; the app percent-encodes them into the URLs, so a Secret value

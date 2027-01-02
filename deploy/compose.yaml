@@ -47,6 +47,10 @@ services:
       - ${TABAYYUN_PUBLISH_DIR:-published}:/data/published
       # The host folder with one sub-folder per plugin. Docker creates it empty when missing.
       - ${TABAYYUN_PLUGINS_DIR:-./plugins}:/plugins:ro
+      # The host folder a licence file is put in (spec 095), for TABAYYUN_LICENCE_FILE; the
+      # folder is mounted, not the file, so a renewed file is seen without a restart. Unused
+      # while no TABAYYUN_LICENCE_PUBLIC_KEYS is set. Docker creates it empty when missing.
+      - ${TABAYYUN_LICENCE_DIR:-./licence}:/licence:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -77,6 +81,8 @@ services:
       - ${TABAYYUN_DROP_DIR:-./drop}:/data/files:ro
       # Published Parquet files: the `published` volume, or a host folder the consumers read.
       - ${TABAYYUN_PUBLISH_DIR:-published}:/data/published
+      # The licence file's folder (spec 095), as on the api: the worker enforces it too.
+      - ${TABAYYUN_LICENCE_DIR:-./licence}:/licence:ro
     depends_on:
       api:
         condition: service_healthy
@@ -106,6 +112,7 @@ services:
     volumes:
       - cache:/data/cache
       - ${TABAYYUN_PLUGINS_DIR:-./plugins}:/plugins:ro
+      - ${TABAYYUN_LICENCE_DIR:-./licence}:/licence:ro
     depends_on:
       api:
         condition: service_healthy
@@ -134,6 +141,7 @@ services:
       # The service reads the cache and writes nothing to it.
       - cache:/data/cache
       - ${TABAYYUN_FLIGHT_CERT_DIR:-./flight-certs}:/certs:ro
+      - ${TABAYYUN_LICENCE_DIR:-./licence}:/licence:ro
     depends_on:
       api:
         condition: service_healthy
