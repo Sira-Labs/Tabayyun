@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Res
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from tabayyun.auth import events, store
 from tabayyun.auth.deps import (
@@ -34,6 +35,7 @@ from tabayyun.auth.store import CurrentSession, Flow
 from tabayyun.auth.tokens import new_token, safe_next, token_hash
 from tabayyun.db import for_org
 from tabayyun.db.models import BOOTSTRAP_USER_ID, DEFAULT_ORG_ID, SIGN_IN_METHODS, Org, OrgMembership, User
+from tabayyun.licence import enforce as licence_enforce
 from tabayyun.limits import limit
 from tabayyun.settings import Settings
 
@@ -256,6 +258,9 @@ async def callback(
     previous = request.cookies.get(SESSION_COOKIE)
     replaced: store.Revoked | None = None
     async with factory_of(request)() as db, db.begin():
+        # A licence's seat limit (spec 095) is enforced where an invitation is accepted, in
+        # the login function; with licensing off, or no limit, nothing is told or asked.
+        seats = await licence_enforce.set_seat_limit(db, licence_enforce.status_of(request))
         result = await store.login(
             db,
             issuer=oidc.issuer,
@@ -265,6 +270,8 @@ async def callback(
             display_name=str(claims.get("name") or ""),
             admin_email=settings.admin_email,
         )
+        if seats:
+            await _seat_refusal(request, db, result.user_id)
         if result.disabled:
             ended = await store.revoke_user_sessions(db, result.user_id)
             await events.sessions_revoked(db, request, None, ended, events.REASON_USER_DISABLED)
@@ -337,6 +344,18 @@ async def _describe(request: Request, user_id: uuid.UUID, org_id: uuid.UUID) -> 
     return None if row is None else (row[0], row[1], row[2])
 
 
+async def _seat_refusal(request: Request, db: AsyncSession, user_id: uuid.UUID) -> dict[str, Any] | None:
+    """After invitations were accepted under a licence's seat limit (spec 095): None when
+    every one was, else the refusal (`licence_limit`, `max_seats`) of the one left open for
+    lack of a seat, which is logged. The invitation stays open for a later sign-in."""
+    used = await licence_enforce.seats_refused(db)
+    if used is None:
+        return None
+    allowed = licence_enforce.status_of(request).limit("max_seats") or 0
+    log.info("licence.limit", limit="max_seats", allowed=allowed, used=used, user_id=str(user_id))
+    return licence_enforce.LicenceRefusedError.limit("max_seats", allowed, used).detail
+
+
 async def _email_of(request: Request, user_id: uuid.UUID) -> str | None:
     """The user's email (users span orgs: no tenant context needed)."""
     async with factory_of(request)() as db, db.begin():
@@ -354,6 +373,7 @@ async def me(request: Request) -> Any:
     settings = settings_of(request)
     session: CurrentSession | None = None
     org_id: uuid.UUID | None
+    no_seat: dict[str, Any] | None = None
     if settings.resolved_auth_mode == "dev":
         user_id, org_id, method = BOOTSTRAP_USER_ID, DEFAULT_ORG_ID, "dev"
     else:
@@ -362,12 +382,17 @@ async def me(request: Request) -> Any:
         if org_id is None:
             # Invited after signing in (spec 014): join now, so "Check again" needs no new sign-in.
             async with factory_of(request)() as db, db.begin():
+                seats = await licence_enforce.set_seat_limit(db, licence_enforce.status_of(request))
                 org_id = await store.join_invited_org(db, session.id, user_id)
+                if seats:
+                    no_seat = await _seat_refusal(request, db, user_id)
     described = await _describe(request, user_id, org_id) if org_id is not None else None
     if described is None:
-        return JSONResponse(
-            status_code=403, content={"detail": "no_access", "email": await _email_of(request, user_id)}
-        )
+        content: dict[str, Any] = {"detail": "no_access", "email": await _email_of(request, user_id)}
+        if no_seat is not None:
+            # Invited, and no seat of the licence is free (spec 095): the page says so.
+            content["licence"] = no_seat
+        return JSONResponse(status_code=403, content=content)
     user, org, role = described
     return MeOut(
         user=UserOut(id=str(user.id), email=user.email or "", display_name=user.display_name),

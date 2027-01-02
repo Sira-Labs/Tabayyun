@@ -24,6 +24,7 @@ from tabayyun.db.roles import check_login
 from tabayyun.flight.bridge import LoopThread
 from tabayyun.flight.server import SeriesFlightServer
 from tabayyun.flight.service import Reader
+from tabayyun.licence import Licensing
 from tabayyun.services.cache import RunCache, cache_scheme
 from tabayyun.settings import Settings, get_settings
 
@@ -54,8 +55,11 @@ def tls_certificates(settings: Settings) -> list[tuple[bytes, bytes]] | None:
         raise SystemExit(f"flight: cannot read the TLS certificate or key: {exc.strerror}") from exc
 
 
-def make_server(settings: Settings, bridge: LoopThread, reader: Reader) -> SeriesFlightServer:
-    """The server of these settings; it listens when this returns."""
+def make_server(
+    settings: Settings, bridge: LoopThread, reader: Reader, licence: Licensing | None = None
+) -> SeriesFlightServer:
+    """The server of these settings; it listens when this returns. `licence` is the
+    process's licence (spec 095): `DoGet` is refused while it does not name `flight`."""
     return SeriesFlightServer(
         location(settings),
         bridge=bridge,
@@ -63,6 +67,7 @@ def make_server(settings: Settings, bridge: LoopThread, reader: Reader) -> Serie
         slice_rows=settings.flight_slice_rows,
         max_streams=settings.flight_max_streams,
         tls_certificates=tls_certificates(settings),
+        licence=licence,
     )
 
 
@@ -103,7 +108,8 @@ def main() -> None:
             raise SystemExit("flight: database unreachable, not starting")
         secret = settings.session_secret.get_secret_value() if settings.session_secret else None
         reader = Reader(make_session_factory(engine), RunCache.from_settings(settings), secret)
-        server = make_server(settings, bridge, reader)
+        licence = Licensing.from_settings(settings)
+        server = make_server(settings, bridge, reader, licence)
         log.info(
             "flight.start",
             version=__version__,
@@ -116,6 +122,7 @@ def main() -> None:
             cache_scheme=cache_scheme(settings.cache_url),
             max_streams=settings.flight_max_streams,
             slice_rows=settings.flight_slice_rows,
+            licence=licence.status().state,
         )
         try:
             wait_for_signal()

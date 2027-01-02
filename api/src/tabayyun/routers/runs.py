@@ -21,6 +21,7 @@ from tabayyun.alerts import delivery as alert_delivery
 from tabayyun.authz import ReadScope, Scope, WriteScope, get_session
 from tabayyun.db import for_org
 from tabayyun.db.models import Run
+from tabayyun.licence import enforce as licence_enforce
 from tabayyun.plugins import host as plugin_host
 from tabayyun.services import dataset_runs, execution, fetches
 from tabayyun.services import runs as runs_service
@@ -136,6 +137,7 @@ async def dispatch_dataset_run(
             inline_alerts(request),
             # Plugin checks of an inline run start their sandboxed children from this process.
             plugin_host.Deps.from_settings(state.settings, state.plugins),
+            licence=licence_enforce.status_of(request),
         )
     else:
         # A run with an enabled plugin check waits for a worker that has the plugins (spec 046).
@@ -200,6 +202,10 @@ async def create_run(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     # The form's limits must fit the stored series (spec 004); checked again by the worker.
     stored = await series_service.find_upload_series(session, scope, series_id)
+    if stored is None:
+        # The upload would make a series (spec 095): refused here when the licence's limit
+        # is reached; with licensing off nothing is counted.
+        await licence_enforce.check_new_series(session, licence_enforce.status_of(request), 1)
     overrides = series_service.upload_overrides(params.unit, physical_min, physical_max)
     try:
         series_service.merged_for_run(stored, overrides)
@@ -227,6 +233,7 @@ async def create_run(
             request.app.state.run_cache,
             None,
             inline_alerts(request),
+            licence=licence_enforce.status_of(request),
         )
     else:
         await runs_service.enqueue_run(

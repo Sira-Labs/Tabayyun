@@ -23,6 +23,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tabayyun import connectors, secrets
 from tabayyun.authz.scope import Scope
 from tabayyun.db.models import Series, Source, SourceFetch, SourceFile
+from tabayyun.licence import OFF as LICENCE_OFF
+from tabayyun.licence import Status as LicenceStatus
+from tabayyun.licence import enforce as licence_enforce
 from tabayyun.services import fetches
 from tabayyun.services import series as series_service
 from tabayyun.services.admin import audit
@@ -312,12 +315,21 @@ async def clear_credentials(
 
 
 async def register_series(
-    session: AsyncSession, scope: Scope, actor: audit.Actor, source_id: uuid.UUID, items: list[dict[str, Any]]
+    session: AsyncSession,
+    scope: Scope,
+    actor: audit.Actor,
+    source_id: uuid.UUID,
+    items: list[dict[str, Any]],
+    *,
+    licence: LicenceStatus = LICENCE_OFF,
 ) -> tuple[int, int]:
     """Make each point a series of the source; (created, already there). Audited with the counts.
+    With a licence that limits the series (spec 095), a call whose new series would pass the
+    limit creates none.
 
     Raises:
         SourceError: 404, 409 `not_a_connector`.
+        LicenceRefusedError: `licence_limit`, the whole call.
     """
     source = await get_source(session, scope, source_id)
     require_connector(source)
@@ -332,6 +344,7 @@ async def register_series(
         ).scalars()
     )
     if set(wanted) - known:
+        await licence_enforce.check_new_series(session, licence, len(set(wanted) - known))
         # A new series: waits for a publication that is writing through this source (spec 085).
         await series_service.lock_source_for_new_series(session, source.id)
     created = 0

@@ -30,6 +30,8 @@ from tabayyun.authz.scope import Scope
 from tabayyun.db.models import Run, Score, Upload
 from tabayyun.jobs.names import PLUGINS_QUEUE, RUN_CHECKS_TASK, RUNS_QUEUE
 from tabayyun.jobs.partitions import run_queue
+from tabayyun.licence import OFF, Status
+from tabayyun.licence import enforce as licence_enforce
 from tabayyun.logs import JOB_TRACE
 from tabayyun.services import coverage as coverage_service
 from tabayyun.services import findings as findings_service
@@ -365,8 +367,11 @@ async def execute_run(
     cache: RunCache | None = None,
     *,
     restart: bool = False,
+    licence: Status = OFF,
 ) -> None:
     """Execute one queued run to a terminal state. Never raises; failures land on the run.
+    The checks `licence` does not allow (spec 095) are left out and listed in the run's
+    skipped checks with the reason `licence`; with licensing off the core's default set runs.
 
     With a `cache`, a succeeded upload run is also written to the Parquet cache (spec 006).
     With `restart`, a run left `running` by a dead worker is executed from the beginning
@@ -415,11 +420,17 @@ async def execute_run(
             raise RunFailureError(exc.detail) from exc
         table = parsed.table
         meta = series_service.meta_for_core(params.series_id, merged)
+        # An upload runs the core's default set; with a licence, what it allows of that.
+        allowed = licence_enforce.builtin_checks(licence, None, groups=False)
+        configs = (
+            None if allowed.configs is None else [core.CheckConfigIn(id=c["id"]) for c in allowed.configs]
+        )
         # The core releases the GIL; a thread keeps the worker's event loop responsive.
         report = await asyncio.to_thread(
             core.run_checks,
             table,
             meta,
+            configs,
             now_ns=params.now_ns,
             ts_col=params.ts_col,
             value_col=params.value_col,
@@ -492,9 +503,9 @@ async def execute_run(
                 "n_metrics": outcome.metrics,
                 "n_findings_new": outcome.new,
                 "n_findings_merged": outcome.merged,
-                "skipped": len(report.skipped),
+                "skipped": len(report.skipped) + len(allowed.skipped),
                 # Which checks could not run and what they need, for the run report (spec 005).
-                "skipped_checks": report.skipped,
+                "skipped_checks": report.skipped + allowed.skipped,
                 "ts_unit": parsed.ts_unit,
                 "window": {"start": report.window["start"], "end": report.window["end"]},
                 "series": [

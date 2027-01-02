@@ -320,3 +320,109 @@ def test_share_link_durations(monkeypatch):
         with pytest.raises(ValueError):
             Settings(_env_file=None, **bad)
     assert Settings(_env_file=None, share_link_ttl="7d", share_link_max_ttl="7d").share_link_ttl.days == 7
+
+
+LICENCE_ENV = (
+    "TABAYYUN_LICENCE_PUBLIC_KEYS",
+    "TABAYYUN_LICENCE_FILE",
+    "TABAYYUN_LICENCE",
+    "TABAYYUN_LICENCE_GRACE_DAYS",
+)
+
+
+def _licence_key(fill: int = 7) -> str:
+    """The base64 of 32 bytes: the shape of a public key, made here."""
+    import base64
+
+    return base64.b64encode(bytes([fill]) * 32).decode()
+
+
+def test_licensing_is_off_by_default(monkeypatch):
+    """Spec 095: no public key is the default, and then nothing about a licence is set."""
+    for name in LICENCE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    s = Settings(_env_file=None)
+    assert (s.licence_public_keys, s.licence_keys) == ("", {})
+    assert (s.licence_file, s.licence, s.licence_grace_days) == (None, None, 14)
+    # A variable a deployment form leaves blank is unset.
+    monkeypatch.setenv("TABAYYUN_LICENCE_PUBLIC_KEYS", "  ")
+    monkeypatch.setenv("TABAYYUN_LICENCE_FILE", " ")
+    monkeypatch.setenv("TABAYYUN_LICENCE", "")
+    s = Settings(_env_file=None)
+    assert (s.licence_keys, s.licence_file, s.licence) == ({}, None, None)
+
+
+def test_licence_public_keys_are_pairs_of_an_id_and_a_32_byte_key(monkeypatch):
+    """Spec 095: comma-separated `key_id:base64`; a malformed list fails at start."""
+    for name in LICENCE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    first, second = _licence_key(1), _licence_key(2)
+    monkeypatch.setenv("TABAYYUN_LICENCE_PUBLIC_KEYS", f" a-2027:{first} , b.2028:{second},")
+    s = Settings(_env_file=None)
+    assert s.licence_public_keys == f"a-2027:{first},b.2028:{second}"
+    assert s.licence_keys == {"a-2027": bytes([1]) * 32, "b.2028": bytes([2]) * 32}
+    import base64
+
+    short = base64.b64encode(b"x" * 31).decode()
+    for bad in (
+        first,  # no id
+        f":{first}",
+        f"has space:{first}",
+        f"{'k' * 33}:{first}",
+        "a:not base64!",
+        f"a:{short}",
+        f"a:{first},a:{second}",  # the same id twice
+        f"a:{first};b:{second}",
+    ):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, licence_public_keys=bad)
+
+
+def test_the_licence_comes_from_a_file_or_from_the_setting_not_both(monkeypatch):
+    """Spec 095: both set fails at start; either alone is taken, and the text is not shown
+    when the settings are printed."""
+    for name in LICENCE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TABAYYUN_LICENCE_FILE", "/etc/tabayyun/licence.txt")
+    assert Settings(_env_file=None).licence_file == "/etc/tabayyun/licence.txt"
+    monkeypatch.setenv("TABAYYUN_LICENCE", "TBY1.payload.signature")
+    with pytest.raises(ValidationError, match="TABAYYUN_LICENCE_FILE or TABAYYUN_LICENCE, not both"):
+        Settings(_env_file=None)
+    monkeypatch.delenv("TABAYYUN_LICENCE_FILE")
+    s = Settings(_env_file=None)
+    assert s.licence is not None and s.licence.get_secret_value() == "TBY1.payload.signature"
+    assert "payload" not in repr(s) and "payload" not in str(s.model_dump())
+    # Neither needs a key to be configured: without one, licensing is simply off.
+    assert s.licence_keys == {}
+
+
+def test_licence_grace_days(monkeypatch):
+    """Spec 095: 0 to 90 days, 14 by default."""
+    for name in LICENCE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    for days in ("0", "14", "90"):
+        monkeypatch.setenv("TABAYYUN_LICENCE_GRACE_DAYS", days)
+        assert Settings(_env_file=None).licence_grace_days == int(days)
+    for bad in ("-1", "91", "two weeks"):
+        monkeypatch.setenv("TABAYYUN_LICENCE_GRACE_DAYS", bad)
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None)
+
+
+def test_a_missing_or_invalid_licence_does_not_stop_the_start(monkeypatch, tmp_path):
+    """Spec 095: with a key configured and no usable licence the process starts, in the
+    state `missing` or `invalid`, so that an operator can sign in and see why."""
+    from tabayyun.licence import Licensing
+
+    for name in LICENCE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TABAYYUN_LICENCE_PUBLIC_KEYS", f"k:{_licence_key()}")
+    assert Licensing.from_settings(Settings(_env_file=None)).status().state == "missing"
+    monkeypatch.setenv("TABAYYUN_LICENCE_FILE", str(tmp_path / "absent.txt"))
+    assert Licensing.from_settings(Settings(_env_file=None)).status().state == "missing"
+    monkeypatch.delenv("TABAYYUN_LICENCE_FILE")
+    monkeypatch.setenv("TABAYYUN_LICENCE", "TBY1.e30.c2ln")
+    found = Licensing.from_settings(Settings(_env_file=None)).status()
+    assert found.state == "invalid" and found.reason == "the field key_id is missing"
+    monkeypatch.delenv("TABAYYUN_LICENCE_PUBLIC_KEYS")
+    assert Licensing.from_settings(Settings(_env_file=None)).status().state == "off"

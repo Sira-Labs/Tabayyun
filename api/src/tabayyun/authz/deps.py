@@ -36,6 +36,7 @@ from tabayyun.authz.roles import REQUIRED, TOKEN_ACTIONS, Action
 from tabayyun.authz.scope import Principal, Scope, TokenGrant
 from tabayyun.db import open_session
 from tabayyun.db.models import BOOTSTRAP_USER_ID, DEFAULT_ORG_ID, DEFAULT_WORKSPACE_ID, Workspace
+from tabayyun.licence import enforce as licence_enforce
 
 BOOTSTRAP_PRINCIPAL = Principal(user_id=BOOTSTRAP_USER_ID, org_id=DEFAULT_ORG_ID)
 WORKSPACE_HEADER = "X-Tabayyun-Workspace"
@@ -167,6 +168,10 @@ async def token_gate(request: Request) -> None:
         return
     if not route_open_to_tokens(request.scope.get("route")):
         raise token_not_allowed()
+    # API tokens are a feature a licence can gate (spec 095): with licensing on and the
+    # feature not part of the licence, a valid token on an open route is refused too
+    # (403 `licence_required`). Off, this asks nothing.
+    licence_enforce.require_feature(licence_enforce.status_of(request), "api_tokens")
 
 
 ReadScope = Annotated[Scope, Depends(require(Action.READ))]

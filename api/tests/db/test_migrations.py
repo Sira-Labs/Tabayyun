@@ -82,6 +82,8 @@ EXPECTED_TABLES = {
     "embed_keys",
     # Spec 089.
     "asset_types",
+    # Spec 095.
+    "licence_state",
 }
 HYPERTABLES = {"findings", "metrics", "scores"}
 # Spec 042: every member role after migration 0025.
@@ -3535,6 +3537,130 @@ def test_0046_adds_the_audit_purge_functions_and_its_downgrade_drops_them(db_url
             assert len(conn.execute(functions, {"names": list(names)}).all()) == 2
             assert privileges(conn) == append_only
             assert conn.execute(count).scalar_one() == 1
+    finally:
+        engine.dispose()
+        fresh_schema("auto")
+
+
+def test_0047_adds_the_licence_state_and_the_seat_limit_and_its_downgrade_restores_0006(db_url, fresh_schema):
+    """0047 (spec 095): the table of the last licence state, read-only to the app role; the
+    functions that record a state and count the install's usage (owner's, `SECURITY DEFINER`,
+    a pinned search path, callable by the app role and not by PUBLIC); and the invitation
+    function with the seat limit. Without the setting `tabayyun.max_seats` that function
+    accepts as the one of 0006 did. The downgrade drops the table and the two functions and
+    puts the function of 0006 back; no tenant row is touched either way."""
+    fresh_schema("auto")
+    engine = create_engine(db_url)
+    names = ("tabayyun_licence_usage", "tabayyun_record_licence_state")
+    functions = text(
+        "SELECT proname, prosecdef, proconfig, pg_get_function_identity_arguments(oid) AS args, "
+        "       pg_get_function_result(oid) AS result, "
+        "       has_function_privilege('tabayyun_app', oid, 'EXECUTE') AS app, "
+        "       has_function_privilege('public', oid, 'EXECUTE') AS public "
+        "  FROM pg_proc WHERE proname = ANY(:names) ORDER BY proname"
+    )
+    accept = text(
+        "SELECT prosrc, prosecdef, proconfig, has_function_privilege('tabayyun_app', oid, 'EXECUTE') AS app, "
+        "       has_function_privilege('public', oid, 'EXECUTE') AS public "
+        "  FROM pg_proc WHERE proname = 'tabayyun_accept_invitations'"
+    )
+    may = text("SELECT has_table_privilege('tabayyun_app', 'licence_state', :p)")
+    invitee, second = uuid.uuid4(), uuid.uuid4()
+
+    def invite(conn: Connection, user: uuid.UUID, email: str) -> None:
+        conn.execute(
+            text("INSERT INTO users (id, email, display_name) VALUES (:id, :email, :email)"),
+            {"id": user, "email": email},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO invitations (id, org_id, email, org_role, invited_by, expires_at) "
+                "VALUES (gen_random_uuid(), :org, :email, 'member', :by, now() + interval '1 day')"
+            ),
+            {"org": str(DEFAULT_ORG_ID), "email": email, "by": str(BOOTSTRAP_USER_ID)},
+        )
+
+    def joined(conn: Connection, user: uuid.UUID) -> int:
+        return len(conn.execute(text("SELECT * FROM tabayyun_accept_invitations(:u)"), {"u": user}).all())
+
+    try:
+        with engine.connect() as conn:
+            found = conn.execute(functions, {"names": list(names)}).all()
+            assert [(f.proname, f.args, f.result) for f in found] == [
+                ("tabayyun_licence_usage", "", "TABLE(series bigint, seats bigint, invited bigint)"),
+                (
+                    "tabayyun_record_licence_state",
+                    "p_state text, p_licence_id text, p_key_id text, p_expires_at timestamp with time zone",
+                    "boolean",
+                ),
+            ]
+            for f in found:
+                assert (f.prosecdef, f.proconfig, f.app, f.public) == (
+                    True,
+                    ["search_path=public, pg_temp"],
+                    True,
+                    False,
+                ), f.proname
+            replaced = conn.execute(accept).one()
+            assert "tabayyun.max_seats" in replaced.prosrc
+            assert (replaced.prosecdef, replaced.proconfig, replaced.app, replaced.public) == (
+                True,
+                ["search_path=public, pg_temp"],
+                True,
+                False,
+            )
+            # Read by the app role, written through the function only.
+            assert {
+                p: bool(conn.execute(may, {"p": p}).scalar_one())
+                for p in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
+            } == {"SELECT": True, "INSERT": False, "UPDATE": False, "DELETE": False, "TRUNCATE": False}
+            assert conn.execute(text("SELECT count(*) FROM licence_state")).scalar_one() == 0
+            # A fresh install: no series, no seat (the bootstrap user holds none), no invitation.
+            assert tuple(conn.execute(text("SELECT * FROM tabayyun_licence_usage()")).one()) == (0, 0, 0)
+
+        with engine.begin() as conn:
+            invite(conn, invitee, "invitee@example.test")
+            assert tuple(conn.execute(text("SELECT * FROM tabayyun_licence_usage()")).one()) == (0, 0, 1)
+            # The table takes one row and a known state only.
+            with pytest.raises(IntegrityError), conn.begin_nested():
+                conn.execute(text("INSERT INTO licence_state (state) VALUES ('splendid')"))
+            conn.execute(text("INSERT INTO licence_state (state) VALUES ('valid')"))
+            with pytest.raises(IntegrityError), conn.begin_nested():
+                conn.execute(text("INSERT INTO licence_state (state) VALUES ('expired')"))
+            with pytest.raises(IntegrityError), conn.begin_nested():
+                conn.execute(text("INSERT INTO licence_state (singleton, state) VALUES (false, 'expired')"))
+            conn.execute(text("DELETE FROM licence_state"))
+        with engine.begin() as conn:
+            # No limit told: accepted as the function of 0006 accepted it.
+            assert joined(conn, invitee) == 1
+            assert tuple(conn.execute(text("SELECT * FROM tabayyun_licence_usage()")).one()) == (0, 1, 0)
+
+        migrate.downgrade(db_url, "0046")
+        assert _current_revision(db_url) == "0046"
+        with engine.begin() as conn:
+            assert conn.execute(functions, {"names": list(names)}).all() == []
+            assert "licence_state" not in inspect(conn).get_table_names()
+            restored = conn.execute(accept).one()
+            assert "tabayyun.max_seats" not in restored.prosrc
+            assert (restored.prosecdef, restored.app, restored.public) == (True, True, False)
+            # The membership made above stays; the function of 0006 knows no limit.
+            assert (
+                conn.execute(
+                    text("SELECT count(*) FROM org_memberships WHERE user_id = :u"), {"u": invitee}
+                ).scalar_one()
+                == 1
+            )
+            invite(conn, second, "second@example.test")
+            conn.execute(text("SELECT set_config('tabayyun.max_seats', '1', true)"))
+            assert joined(conn, second) == 1
+
+        migrate.upgrade(db_url, "head", timescale="auto")
+        assert _current_revision(db_url) == migrate.head_revision()
+        with engine.connect() as conn:
+            assert len(conn.execute(functions, {"names": list(names)}).all()) == 2
+            assert "tabayyun.max_seats" in conn.execute(accept).one().prosrc
+            assert conn.execute(text("SELECT count(*) FROM licence_state")).scalar_one() == 0
+            assert tuple(conn.execute(text("SELECT * FROM tabayyun_licence_usage()")).one()) == (0, 2, 0)
     finally:
         engine.dispose()
         fresh_schema("auto")
