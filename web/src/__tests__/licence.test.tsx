@@ -1,4 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
+import { generateErrorText } from "../pages/reports/ReportDetail";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, detailText } from "../api";
@@ -279,6 +280,12 @@ describe("a page whose feature is not part of the licence", () => {
     expect((await panel()).textContent).toContain("does not include embedded charts");
     expect(screen.queryByRole("button", { name: /Add/ })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a report's Generate refused by the licence says so, not that admins are needed", () => {
+    const refused = new ApiError(403, "x", { detail: { code: "licence_required", feature: "reports" } });
+    expect(generateErrorText(refused)).toBe("This installation's licence does not include quality reports.");
+    expect(generateErrorText(new ApiError(403, "forbidden", { detail: "forbidden" }))).toBe("Only workspace admins change reports.");
   });
 
   it("the Explorer: the panel when a query is refused", async () => {
