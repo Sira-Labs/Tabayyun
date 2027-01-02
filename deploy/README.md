@@ -996,7 +996,10 @@ every organisation and the api's log line `licence.state`. Each process logs `li
 when what it read changes (with the reason for a file it refused), the worker logs
 `licence.expiring` once a day in the last 30 days and in the grace days, and
 `licence.skipped` once a day for a schedule it did not fire. A refused request is the line
-`licence.refused`. No line, event or answer holds the licence's text.
+`licence.refused`. Two refusals are the line `licence.limit` instead: an invitation left
+open at sign-in because no seat is free (the api's log), and a file-drop file whose new
+series do not fit (the log of the process that runs the scan, normally the worker). No
+line, event or answer holds the licence's text.
 
 **What it is not.** A licence binds an operator who means to keep to it. It is not bound to
 a machine, it is not checked online, and the state comes from the host's clock: keep the
