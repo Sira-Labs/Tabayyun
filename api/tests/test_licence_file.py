@@ -243,7 +243,7 @@ def test_days_left_and_the_warning_per_state():
     clock.advance(hours=12)
     status = licensed.status()
     assert (status.state, status.days_left) == ("expiring", 0)
-    assert status.warning == "The licence of this installation ends today, on 2028-01-01."
+    assert status.warning == "The licence of this installation ends in less than a day, on 2028-01-01."
 
     clock.advance(days=1)
     status = licensed.status()

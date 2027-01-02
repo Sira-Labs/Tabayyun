@@ -141,7 +141,8 @@ class Status:
         expires = self.expires_at
         if self.state == "expiring" and expires is not None:
             left = self.days_left or 0
-            when = "today" if left <= 0 else ("in 1 day" if left == 1 else f"in {left} days")
+            # Under 24 hours left is not "today": the end can be on the next UTC day.
+            when = "in less than a day" if left <= 0 else ("in 1 day" if left == 1 else f"in {left} days")
             return f"The licence of this installation ends {when}, on {_day(expires)}."
         if self.state == "grace" and expires is not None:
             until = expires + timedelta(days=self.grace_days)
