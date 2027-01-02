@@ -304,7 +304,7 @@ async def _ingest_file(
         file_log.warning("licence.limit", limit="max_series", allowed=allowed, used=used, new_series=new)
         reason = (
             f"{LICENCE_LIMIT}: its {new} new series would pass the licence's limit of {allowed} "
-            f"series ({used} in use); copy the file again once there is room"
+            f"series ({used} in use); once there is room, drop it under a new name or with changed content"
         )
         await _record_failure(factory, scan, found, digest, reason)
         return

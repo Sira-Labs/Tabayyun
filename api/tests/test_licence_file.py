@@ -171,6 +171,17 @@ def test_a_malformed_file_is_refused_with_the_reason(text, reason):
     assert reason in str(refused.value)
 
 
+def test_a_payload_nested_too_deep_is_refused_not_raised():
+    """Under 16 KiB a payload can still be nested deeper than the parser goes: that is an
+    invalid licence (and the state `invalid`), never an error that stops the process."""
+    issuer = Issuer()
+    deep = base64.urlsafe_b64encode(b"[" * 8000).rstrip(b"=").decode("ascii")
+    with pytest.raises(licence_file.LicenceError, match="not UTF-8 JSON"):
+        licence_file.verify(f"TBY1.{deep}.AAAA", issuer.keys)
+    status = Licensing(issuer.keys, text=f"TBY1.{deep}.AAAA").status()
+    assert (status.state, status.reason) == ("invalid", "the payload is not UTF-8 JSON")
+
+
 def test_a_licence_over_16_kib_is_refused():
     issuer = Issuer()
     text = issuer.issue()

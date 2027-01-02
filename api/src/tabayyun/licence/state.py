@@ -25,7 +25,7 @@ from typing import Literal
 import structlog
 
 from tabayyun import plugins as plugin_ids
-from tabayyun.licence.file import FREE_PACK, MAX_BYTES, Entitlements, Licence, LicenceError, verify
+from tabayyun.licence.file import FEATURES, FREE_PACK, MAX_BYTES, Entitlements, Licence, LicenceError, verify
 from tabayyun.settings import Settings
 
 log = structlog.get_logger()
@@ -101,6 +101,12 @@ class Status:
             return True
         held = self.entitlements
         return held is not None and held.allows_feature(feature)
+
+    @property
+    def unlicensed_features(self) -> list[str]:
+        """The optional features that are off now, in the order of `FEATURES`; none with
+        licensing off."""
+        return [name for name in FEATURES if not self.allows_feature(name)]
 
     def allows_pack(self, pack: str) -> bool:
         """Whether checks of a pack may run; the generic pack in every state."""

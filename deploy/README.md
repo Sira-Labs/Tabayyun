@@ -926,7 +926,9 @@ admin route; never an API token) reads who holds which access:
 
 Offline licensing (spec 095, ADR-0042). **It is off unless a public key is configured**, and
 that is the default of every image this project publishes: nothing is checked, limited or
-gated, and the rest of this section does not apply. Whoever distributes a build with
+gated. The other settings of this section are then not used but still validated at start: a
+grace period out of range, or both `TABAYYUN_LICENCE_FILE` and `TABAYYUN_LICENCE`, stop the
+process. Whoever distributes a build with
 licensing gives you the line for `TABAYYUN_LICENCE_PUBLIC_KEYS` and a licence file.
 
 | Setting | Default | What it is |

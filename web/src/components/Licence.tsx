@@ -26,6 +26,14 @@ function writeDismissed(value: string): void {
   }
 }
 
+/** The feature's name when the licence leaves it out, else null: for a page that still lists
+ * what exists (so that it can be removed) and offers nothing new. It reads the answer the
+ * banner already asked for. */
+export function useNotLicensed(feature: string): string | null {
+  const licence = useQuery({ queryKey: licenceKeys.state, queryFn: licenceApi.get, retry: false, staleTime: 300_000 });
+  return licence.data?.unlicensed_features?.includes(feature) ? feature : null;
+}
+
 /** The licence's warning on every signed-in page: 30 days before the end, in the grace days,
  * and whenever the licence gives nothing (ended, not yet valid, not valid, missing). It can
  * be dismissed for the browser session while the licence is only about to end; every other

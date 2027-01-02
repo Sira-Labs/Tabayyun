@@ -26,7 +26,7 @@ from tabayyun.licence import Licensing
 from tabayyun.main import create_app
 from tenancy import app_settings
 
-OFF = {"state": "off", "expires_at": None, "days_left": None, "warning": None}
+OFF = {"state": "off", "expires_at": None, "days_left": None, "warning": None, "unlicensed_features": []}
 ADMIN_OFF = OFF | {
     "id": None,
     "customer": None,
@@ -112,10 +112,17 @@ async def test_a_valid_licence_as_everyone_and_as_an_admin_see_it(admin_env, db_
         public = await mia.get("/api/licence")
         assert (public.status_code, public.json()) == (
             200,
-            {"state": "valid", "expires_at": "2028-01-01T12:00:00Z", "days_left": 365, "warning": None},
+            {
+                "state": "valid",
+                "expires_at": "2028-01-01T12:00:00Z",
+                "days_left": 365,
+                "warning": None,
+                # What the licence does not name, so that a page need not ask to be refused.
+                "unlicensed_features": ["embeds", "flight", "plugins", "api_tokens", "repair_flows"],
+            },
         )
         # No customer, no limit: those are the admin's.
-        assert set(public.json()) == {"state", "expires_at", "days_left", "warning"}
+        assert set(public.json()) == {"state", "expires_at", "days_left", "warning", "unlicensed_features"}
         admin = await alice.get("/api/admin/licence")
         assert admin.status_code == 200, admin.text
         assert admin.json() == public.json() | {
@@ -397,6 +404,15 @@ async def test_the_states_over_time_and_the_record_of_each_change(admin_env, db_
             "expires_at": "2029-02-19T12:00:00Z",
             "days_left": 400,
             "warning": None,
+            "unlicensed_features": [
+                "explorer",
+                "embeds",
+                "flight",
+                "plugins",
+                "api_tokens",
+                "reports",
+                "repair_flows",
+            ],
         }
     last = changes(admin_env)[-1][1]
     assert (last["licence_id"], last["previous_licence_id"], last["previous_state"]) == (

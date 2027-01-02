@@ -19,7 +19,8 @@ All notable changes to this project are documented here. The format follows
   while everything that exists stays readable; nothing is deleted or hidden. Checks of a
   pack the licence does not name are skipped with the reason `licence`. Admin → Licence
   shows the period, the entitlements and the usage; `GET /api/licence` and
-  `GET /api/admin/licence`; audit event `licence.changed`. `python -m tabayyun.licence
+  `GET /api/admin/licence`; audit event `licence.changed`. Embed keys, service accounts
+  and tokens stay listed without their feature, so that they can be revoked or deleted. `python -m tabayyun.licence
   keygen | issue | show | verify` makes keys and licences; the private key never belongs
   on an install. Migration `0047`. The compose bundle mounts `${TABAYYUN_LICENCE_DIR:-./licence}`
   read-only at `/licence`.

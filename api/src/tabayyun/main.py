@@ -101,6 +101,10 @@ FEATURE_ROUTERS = {
     "repair_flows": repair_flows,
     "api_tokens": service_accounts,
 }
+# Those whose `GET` routes only list what an admin manages (keys, accounts, tokens): they
+# answer in every state, so that what exists can be found and removed. The feature itself is
+# refused where it is used: the frame, and a request that comes with a token.
+LISTED_FEATURES = frozenset({"embeds", "api_tokens"})
 
 
 def create_app(
@@ -202,7 +206,10 @@ def create_app(
     # With licensing on, the routes of an optional feature ask the licence after the caller
     # is known (401 before 403). With it off they carry no such dependency at all.
     gates = (
-        {module.__name__: [Depends(feature_gate(name))] for name, module in FEATURE_ROUTERS.items()}
+        {
+            module.__name__: [Depends(feature_gate(name, listed=name in LISTED_FEATURES))]
+            for name, module in FEATURE_ROUTERS.items()
+        }
         if app.state.licence.on
         else {}
     )

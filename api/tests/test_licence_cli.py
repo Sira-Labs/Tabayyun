@@ -60,6 +60,32 @@ def test_keygen_in_a_folder_that_does_not_exist(tmp_path, capsys):
     assert code == 2 and "cannot write" in err
 
 
+def test_a_key_id_with_blanks_around_it_is_the_id_the_setting_reads(tmp_path, capsys):
+    """`parse_licence_keys` drops blanks around an id; `keygen` and `issue` write the id it
+    reads, so the licence names a key the install has."""
+    private = tmp_path / "k.pem"
+    code, out, err = run(capsys, "keygen", "--key-id", " k ", "--out-private", str(private))
+    assert (code, err) == (0, "")
+    line = out.strip()
+    assert list(parse_licence_keys(line)) == ["k"] and line.startswith("k:")
+    code, out, err = run(
+        capsys,
+        "issue",
+        "--private",
+        str(private),
+        "--key-id",
+        " k ",
+        "--id",
+        "L-1",
+        "--customer",
+        "c",
+        "--expires",
+        "2099-12-31",
+    )
+    assert (code, err) == (0, "")
+    assert licence_file.verify(out.strip(), parse_licence_keys(line)).key_id == "k"
+
+
 def test_issue_prints_a_licence_the_install_accepts(vendor, capsys, monkeypatch):
     private, line = vendor
     code, out, err = run(

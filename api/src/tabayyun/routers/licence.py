@@ -1,6 +1,7 @@
 """The licence as every signed-in user sees it (spec 095): the state and the warning.
 
-`GET /api/licence` answers any signed-in person; it is not open to API tokens (it has no
+`GET /api/licence` answers any signed-in person, with the optional features that are off;
+it is not open to API tokens (it has no
 `require()`, so `token_gate` refuses one). It names no customer and no limit: those are the
 admin's (`GET /api/admin/licence`, `routers/admin.py`). Neither answer holds the licence's
 text or its signature.
@@ -28,6 +29,9 @@ class LicenceOut(BaseModel):
     expires_at: datetime | None
     days_left: int | None
     warning: str | None
+    # The optional features that are off now (empty with licensing off): a page says so
+    # instead of offering what the api would refuse. No limit and no customer.
+    unlicensed_features: list[str]
 
     @classmethod
     def of(cls, status: Status) -> LicenceOut:
@@ -36,6 +40,7 @@ class LicenceOut(BaseModel):
             expires_at=status.expires_at,
             days_left=status.days_left,
             warning=status.warning,
+            unlicensed_features=status.unlicensed_features,
         )
 
 

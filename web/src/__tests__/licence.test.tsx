@@ -25,7 +25,7 @@ const runs: Route = (url) => {
 const required = (feature: string) => json({ detail: { code: "licence_required", feature } }, 403);
 
 function licence(state: Licence["state"], warning: string | null, more: Partial<Licence> = {}): Licence {
-  return { state, expires_at: "2028-01-01T12:00:00Z", days_left: 12, warning, ...more };
+  return { state, expires_at: "2028-01-01T12:00:00Z", days_left: 12, warning, unlicensed_features: [], ...more };
 }
 
 const EXPIRING = licence("expiring", "The licence of this installation ends in 12 days, on 2028-01-01.");
@@ -117,6 +117,7 @@ const VALID: AdminLicence = {
   expires_at: "2028-01-01T12:00:00Z",
   days_left: 200,
   warning: null,
+  unlicensed_features: [],
   id: "L-2027-0042",
   customer: "Example Plant GmbH",
   issued_at: "2027-01-01T12:00:00Z",
@@ -236,23 +237,48 @@ describe("a page whose feature is not part of the licence", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("embeds and API tokens: the panel in the admin tab, without the forms", async () => {
+  it("embeds and API tokens: the panel, and what exists can still be revoked or deleted", async () => {
+    // The api lists keys, accounts and tokens in every state; `/api/licence` names what is off.
     const admin = adminRoute(adminState());
-    stubFetch((url, init) => {
-      if (url.startsWith("/api/embed-keys")) return required("embeds");
-      if (url.startsWith("/api/service-accounts")) return required("api_tokens");
+    const key = { id: "k1", name: "operations portal", origins: ["https://portal.example.com"], created_at: "2026-12-01T00:00:00Z", last_used_at: null, revoked_at: null };
+    const account = { id: "a1", name: "nightly export", role: "editor", disabled: false, created_at: "2026-12-01T00:00:00Z", tokens: 1 };
+    const token = { id: "t1", name: "export job", role: "viewer", prefix: "ZmFrZS10", expires_at: "2027-03-01T00:00:00Z", created_at: "2026-12-01T00:00:00Z", last_used_at: null, revoked_at: null, state: "active" };
+    const licence = { state: "valid" as const, expires_at: "2028-01-01T12:00:00Z", days_left: 200, warning: null, unlicensed_features: ["embeds", "api_tokens"] };
+    const route = (url: string, init?: RequestInit) => {
+      if (url === "/api/embed-keys") return { items: [key] };
+      if (url === "/api/service-accounts") return { items: [account] };
+      if (url === "/api/service-accounts/a1/tokens") return { items: [token] };
       return admin(url, init);
-    });
+    };
+    stubFetch(route, { licence });
     const view = renderApp("/admin?tab=embeds");
     expect((await panel()).textContent).toContain("does not include embedded charts");
+    const keys = await screen.findByRole("list", { name: "Embed keys" });
+    expect(within(keys).getByRole("button", { name: "Revoke" })).toBeTruthy();
+    expect(within(keys).queryByRole("button", { name: "Edit origins" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Add/ })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     view.unmount();
 
+    stubFetch(route, { licence });
     renderApp("/admin?tab=tokens");
     expect((await panel()).textContent).toContain("does not include API tokens and service accounts");
+    const accounts = await screen.findByRole("list", { name: "Service accounts" });
+    expect(within(accounts).getByRole("button", { name: "Delete" })).toBeTruthy();
+    expect(await within(accounts).findByRole("button", { name: "Revoke" })).toBeTruthy();
+    expect(within(accounts).queryByRole("button", { name: /Enable|Disable/ })).toBeNull();
+    expect(within(accounts).queryByRole("combobox")).toBeNull();
+    expect(within(accounts).queryByRole("button", { name: /Issue|Add/ })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("list", { name: "Service accounts" })).toBeNull();
+  });
+
+  it("embeds: a list the licence refuses (an older api) shows the panel and no error", async () => {
+    const admin = adminRoute(adminState());
+    stubFetch((url, init) => (url.startsWith("/api/embed-keys") ? required("embeds") : admin(url, init)));
+    renderApp("/admin?tab=embeds");
+    expect((await panel()).textContent).toContain("does not include embedded charts");
+    expect(screen.queryByRole("button", { name: /Add/ })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("the Explorer: the panel when a query is refused", async () => {

@@ -72,7 +72,10 @@ What had to be decided:
   they are. It refuses growth (a new series, a new member) and the optional features, and a
   run skips the checks of packs other than `tby`. The process starts in every state, so that
   an operator can sign in and read why under Admin, Licence. `DELETE` routes of the gated
-  features pass in every state: what exists can always be taken away.
+  features pass in every state: what exists can always be taken away. For embed keys and
+  for service accounts with their tokens the listing `GET` routes pass as well, since what
+  cannot be listed cannot be found to remove; those two features are refused where they
+  are used (the frame, a request with a token).
 - **The counts are the install's, and the database counts them.**
   `tabayyun_licence_usage()` (migration 0047) is a `SECURITY DEFINER` function of the owner
   that returns three numbers (series, seats, invited emails without a seat) and no row of any
@@ -138,8 +141,9 @@ What had to be decided:
   is no audit event for it: the admin's Licence page shows the seats in use and how many
   open invitations cannot be accepted.
 - A file of a file-drop source whose new series would pass the limit is recorded as failed
-  with the reason. Like every failed file it is read again when it changes: after a renewal
-  the operator copies it again.
+  with the reason. Like every failed file it is read again when it changes, and the same
+  bytes under the same name are not a change: after a renewal the operator drops it under
+  a new name or with changed content.
 - Usage on the admin page may be 30 seconds old per api process; the limits never read that
   cache.
 - Clock rollback, a rebuilt image and a database owner who edits the state are not

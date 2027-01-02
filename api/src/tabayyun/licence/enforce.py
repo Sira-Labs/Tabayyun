@@ -81,14 +81,16 @@ def require_feature(status: Status, feature: str) -> None:
         raise LicenceRefusedError.required(feature)
 
 
-def feature_gate(feature: str) -> Callable[[Request], Awaitable[None]]:
+def feature_gate(feature: str, *, listed: bool = False) -> Callable[[Request], Awaitable[None]]:
     """The dependency of a feature's routes: 403 `licence_required` unless the licence names
     the feature. `create_app` adds it only when licensing is on, so an install without it has
     no dependency that can refuse. `DELETE` passes in every state: what exists can always be
-    taken away (a token revoked, a key, a report or a flow deleted), whatever the licence."""
+    taken away (a token revoked, a key, a report or a flow deleted), whatever the licence.
+    With `listed`, `GET` passes too: the routes only list what exists (embed keys, service
+    accounts and their tokens), which an admin must see to take it away."""
 
     async def gate(request: Request) -> None:
-        if request.method == "DELETE":
+        if request.method == "DELETE" or (listed and request.method in ("GET", "HEAD")):
             return
         require_feature(status_of(request), feature)
 

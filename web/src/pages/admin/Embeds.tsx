@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type FormEvent } from "react";
 import { ApiError, api } from "../../api";
 import { buttonClass } from "../../components/Brand";
-import { NotLicensed } from "../../components/Licence";
+import { NotLicensed, useNotLicensed } from "../../components/Licence";
 import { embedErrorText, embedKeyKeys, embedKeysApi, parseOrigins, type EmbedKey } from "../../embedKeys";
 import { formatLocalTime } from "../../format";
 import { atLeast, useWorkspaceRole } from "../../hooks/useWorkspaceRole";
@@ -48,7 +48,9 @@ export function Embeds() {
   const workspace = workspaces.data ? resolveWorkspace(workspaces.data, currentWorkspaceId()) : null;
   const keys = useQuery({ queryKey: embedKeyKeys.list, queryFn: embedKeysApi.list, enabled: canManage });
   const items = keys.data?.items ?? [];
-  const notLicensed = featureNotLicensed(keys.error);
+  // Not part of the licence (spec 095): the keys are still listed and can be revoked; nothing
+  // new is offered, as the api would refuse it.
+  const notLicensed = useNotLicensed("embeds") ?? featureNotLicensed(keys.error);
 
   return (
     <div className="space-y-4">
@@ -62,17 +64,17 @@ export function Embeds() {
           key&apos;s origins can frame it.
         </p>
         {role !== null && !canManage && <p className={`text-sm ${mutedClass}`}>Only admins of this workspace manage its embed keys.</p>}
-        {notLicensed ? <NotLicensed feature={notLicensed} /> : <Refused error={keys.error} prefix="Could not load the embed keys" />}
+        {notLicensed && <NotLicensed feature={notLicensed} />}
+        {!featureNotLicensed(keys.error) && <Refused error={keys.error} prefix="Could not load the embed keys" />}
         {canManage &&
-          !notLicensed &&
           (keys.isPending ? (
             <p className={`text-sm ${mutedClass}`}>Loading…</p>
-          ) : items.length === 0 && !keys.error ? (
-            <p className={`text-sm ${mutedClass}`}>No embed keys yet.</p>
+          ) : items.length === 0 ? (
+            !keys.error && !notLicensed && <p className={`text-sm ${mutedClass}`}>No embed keys yet.</p>
           ) : (
             <ul aria-label="Embed keys" className="space-y-3">
               {items.map((key) => (
-                <KeyRow key={key.id} embedKey={key} />
+                <KeyRow key={key.id} embedKey={key} locked={notLicensed !== null} />
               ))}
             </ul>
           ))}
@@ -83,7 +85,8 @@ export function Embeds() {
   );
 }
 
-function KeyRow({ embedKey }: { embedKey: EmbedKey }) {
+/** `locked`: the feature is not part of the licence, so a key can only be revoked. */
+function KeyRow({ embedKey, locked = false }: { embedKey: EmbedKey; locked?: boolean }) {
   const refresh = useRefresh();
   const live = embedKey.revoked_at === null;
   const [editing, setEditing] = useState(false);
@@ -132,7 +135,7 @@ function KeyRow({ embedKey }: { embedKey: EmbedKey }) {
         </span>
         {live && (
           <span className="flex flex-wrap items-center gap-1">
-            {!editing && (
+            {!editing && !locked && (
               <button type="button" className={linkButtonClass} onClick={startEditing}>
                 Edit origins
               </button>

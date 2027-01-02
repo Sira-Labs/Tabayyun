@@ -126,6 +126,8 @@ file was refused (that is the admin's `reason`): the reason can name a key id.
 - `GET /api/licence` (any signed-in user; no API token): `{state, expires_at, days_left,
   warning}` where `warning` is a short text for the states `expiring`, `grace`, `expired`,
   `not_yet_valid`, `invalid`, `missing`, else null. No customer, no limits.
+  *Edited in review:* also `unlicensed_features`, the optional features that are off now
+  (empty with licensing off), so that a page can say so and still list what exists.
 - `GET /api/admin/licence` (org admins; the admin gate): the above plus `id`, `customer`,
   `issued_at`, `not_before`, `key_id`, `grace_days`, `reason` (why it is invalid, in words,
   never the licence text), `entitlements` and `usage` (`series`, `seats`: counts of the
@@ -182,8 +184,10 @@ narrowed or widened, with the reason.
   hand: the call is refused whole. (3) A scan of a file-drop source: each file is one batch.
   A file whose new series would pass the limit makes none, is recorded as `failed` with an
   error that starts with `licence limit`, and the scan goes on and ends `partial`. Like any
-  failed file it is read again when it changes, not on every scan: after a renewal the
-  operator copies it again. There is no other path: connector discovery lists points and
+  failed file it is read again when it changes, not on every scan. *Edited in review:*
+  the same bytes copied over the same path are not a change (the scan knows the refused
+  content by its digest), so after a renewal the operator drops the file under a new name
+  or with changed content, and the recorded error says so. There is no other path: connector discovery lists points and
   makes no series until they are registered.
 - **Seat limit.** A person becomes a member in one place, the database function
   `tabayyun_accept_invitations` (called by `tabayyun_login` at sign-in and by
@@ -208,6 +212,11 @@ narrowed or widened, with the reason.
 - **Features.** The dependency is added to a feature's router only when licensing is on
   (behaviour 4). It lets `DELETE` pass in every state: a token can always be revoked, a key,
   a report or a flow deleted, whatever the licence says ("operable on what exists").
+  *Edited in review:* for `embeds` and `api_tokens` the router's `GET` routes pass too.
+  They only list what an admin manages (keys, accounts, tokens), and a key that cannot be
+  listed cannot be found to revoke; the feature itself is refused where it is used, at the
+  frame and at a request that comes with a token. The web pages keep the list with only
+  Revoke and Delete and show the "not part of this licence" panel.
   `api_tokens` also refuses a request that comes with a token, on every route (403
   `licence_required`): gating only the routes that manage tokens would leave every issued
   token working for good. The frame of an embedded chart answers the 404 page it answers to

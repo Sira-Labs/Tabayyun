@@ -179,9 +179,9 @@ async def frame(request: Request) -> HTMLResponse:
         return _answer(429, embed_chart.refusal_page(), None, wait)
     if not licence_enforce.status_of(request).allows_feature("embeds"):
         # Embeds are not part of the licence (spec 095): the page of every refusal, which
-        # says no more to the embedding site than any other. Nothing is looked up.
-        log.info("embed.refused", reason="licence", key_id=None)
-        return _answer(404, embed_chart.refusal_page(), None)
+        # says no more to the embedding site than any other and counts as one. No key is
+        # looked up.
+        return await _refuse(request, "licence", None)
     given = request.query_params.getlist("token")
     secret = settings.session_secret.get_secret_value() if settings.session_secret else None
     presented: service.Presented | None = None

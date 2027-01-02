@@ -30,7 +30,7 @@ export const WORKSPACE: Workspace = { id: "w1", name: "default", timezone: "UTC"
 
 /** What `/api/licence` answers unless a test says otherwise: licensing is off (spec 095),
  * as on every install without a public key. */
-export const LICENCE_OFF: Licence = { state: "off", expires_at: null, days_left: null, warning: null };
+export const LICENCE_OFF: Licence = { state: "off", expires_at: null, days_left: null, warning: null, unlicensed_features: [] };
 
 /** Stub `fetch` with a router function; a returned Response is passed through, anything else is JSON.
  * `/api/auth/me` answers `me` (the signed-in `ME` unless given), `/api/workspaces` the given

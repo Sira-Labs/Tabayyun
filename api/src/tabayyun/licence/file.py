@@ -120,9 +120,10 @@ def payload_of(text: str) -> dict[str, Any]:
     encoded, _ = split(text)
     try:
         payload = json.loads(_unb64url(encoded, "payload").decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
-        if isinstance(exc, LicenceError):
-            raise
+    except LicenceError:
+        raise
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        # A payload nested too deep for the parser is as unreadable as one that is not JSON.
         raise LicenceError("the payload is not UTF-8 JSON") from None
     if not isinstance(payload, dict):
         raise LicenceError("the payload is not a JSON object")

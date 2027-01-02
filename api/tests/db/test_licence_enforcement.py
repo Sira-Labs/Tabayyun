@@ -614,7 +614,7 @@ async def test_each_feature_is_refused_without_its_entitlement_and_works_with_it
 
     calls: dict[str, list[tuple[str, str, dict[str, Any] | None]]] = {
         "explorer": [("POST", "/api/explorer/query", {})],
-        "embeds": [("GET", "/api/embed-keys", None), ("POST", "/api/embed-keys", {})],
+        "embeds": [("POST", "/api/embed-keys", {}), ("PATCH", f"/api/embed-keys/{key.json()['id']}", {})],
         "plugins": [("GET", "/api/plugins", None)],
         "reports": [
             ("GET", "/api/reports", None),
@@ -624,8 +624,8 @@ async def test_each_feature_is_refused_without_its_entitlement_and_works_with_it
         ],
         "repair_flows": [("GET", "/api/repair-flows", None), ("POST", "/api/repair-flows", {})],
         "api_tokens": [
-            ("GET", "/api/service-accounts", None),
             ("POST", "/api/service-accounts", {}),
+            ("PATCH", f"/api/service-accounts/{account.json()['id']}", {}),
             ("POST", f"/api/service-accounts/{account.json()['id']}/tokens", {}),
         ],
     }
@@ -663,11 +663,19 @@ async def test_each_feature_is_refused_without_its_entitlement_and_works_with_it
     assert admin_env.events("auth.refused") == []
     # What exists can be removed whatever the licence says: the key, the report, the token.
     async with admin_env.client(ALICE, **(issuer.settings() | base)) as alice:
+        # What an admin manages is listed in every state, so that it can be found to be removed.
+        listed = await alice.get("/api/embed-keys")
+        assert listed.status_code == 200 and [k["id"] for k in listed.json()["items"]] == [key.json()["id"]]
+        accounts = await alice.get("/api/service-accounts")
+        assert accounts.status_code == 200 and len(accounts.json()["items"]) == 1
+        tokens = await alice.get(f"/api/service-accounts/{account.json()['id']}/tokens")
+        assert tokens.status_code == 200 and len(tokens.json()["items"]) == 1
+        assert (await alice.get("/api/reports")).json() == required("reports")
         assert (await alice.delete(f"/api/embed-keys/{key.json()['id']}")).status_code == 204
         assert (await alice.delete(f"/api/reports/{report.json()['id']}")).status_code == 204
         assert (await alice.delete(f"/api/api-tokens/{made.json()['id']}")).status_code == 204
         assert (await alice.delete(f"/api/service-accounts/{account.json()['id']}")).status_code == 204
-        assert (await alice.get("/api/embed-keys")).json() == required("embeds")
+        assert (await alice.post("/api/embed-keys", json={})).json() == required("embeds")
 
 
 async def test_flight_refuses_do_get_without_the_feature(service):  # noqa: F811

@@ -11,6 +11,8 @@ export type Licence = {
   days_left: number | null;
   /** A short text for every state but `off` and `valid`. */
   warning: string | null;
+  /** The optional features that are off now; empty with licensing off. */
+  unlicensed_features: string[];
 };
 
 export type LicenceEntitlements = {

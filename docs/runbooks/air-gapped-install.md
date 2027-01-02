@@ -143,6 +143,7 @@ beyond restoring the backup taken before the update.
   correct clock for Caddy's certificates (an internal CA otherwise), and, with a licence,
   for its period: the licence's state is read from the host's clock.
 - **Licence renewal**: a new licence arrives as a file, by the same way the bundle did.
-  Copy it over `licence/licence.txt`; it holds within a minute, without a restart. A banner
+  Copy it over `licence.txt` in the licence folder (`./licence` beside `.env`, or the folder
+  `TABAYYUN_LICENCE_DIR` names); it holds within a minute, without a restart. A banner
   tells every signed-in user from 30 days before the end, and the worker logs
   `licence.expiring` once a day from then on.

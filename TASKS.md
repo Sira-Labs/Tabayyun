@@ -1256,6 +1256,9 @@ Owner prerequisites before sprint 8 starts (Google OAuth client, Keycloak app, S
     (`TABAYYUN_ADMIN_EMAIL`) is exempt so an install can always get its administrator.
   - States without entitlements refuse growth as `licence_limit` with `allowed: 0`; reads,
     the admin pages and every `DELETE` of a gated feature keep working in every state.
+  - Embed keys, service accounts and tokens stay listed (`GET`) without their feature, and
+    `GET /api/licence` names the features that are off: what cannot be listed cannot be
+    found to revoke (review of #216).
   - `api_tokens` not licensed refuses requests that come with a token too, not only the
     management routes; Flight asks for `flight` only.
   - The api has no timer: a state change is recorded (`licence.changed` in every org) at

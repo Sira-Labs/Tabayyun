@@ -59,11 +59,15 @@ def _public_line(key_id: str, key: Ed25519PrivateKey) -> str:
 
 
 def _key_id(value: str) -> str:
+    # The id as an install reads it from `TABAYYUN_LICENCE_PUBLIC_KEYS` (blanks around it
+    # dropped): a licence must name exactly that, or the install has no key for it.
     try:
-        parse_licence_keys(f"{value}:{base64.b64encode(bytes(32)).decode('ascii')}")
+        keys = parse_licence_keys(f"{value}:{base64.b64encode(bytes(32)).decode('ascii')}")
     except ValueError:
         raise _UsageError("a key id is 1 to 32 characters of letters, digits, '.', '_' and '-'") from None
-    return value
+    if len(keys) != 1:
+        raise _UsageError("a key id is 1 to 32 characters of letters, digits, '.', '_' and '-'")
+    return next(iter(keys))
 
 
 def keygen(args: argparse.Namespace) -> int:
